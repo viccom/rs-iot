@@ -1,0 +1,498 @@
+# 历史引擎迁移到 Chronix 技术方案 v2（2026-12-03）
+
+> **状态**：D1–D10 已裁决；P0 上游基线未过，fork 复核 10/10 通过（2026-12-04，残余见 §20.6）；P1 未启动
+> **决策**：主线 Chronix 0.11.0，彻底移除 tsink；备选 VictoriaMetrics
+> **目标**：替换 `src/history/` 引擎实现，REST/前端/503/400 契约不变
+> **基线**：rs-iot HEAD `8dd6645`；Chronix HEAD `aa663c8`（0.11.0）
+> **审查**：`2026-12-03-history-chronix-migration-design-review.md`（P0/P1 已修复）
+
+## 0. 新会话实施入口
+
+新 Coding Agent 按以下顺序执行，不要重开已定决策：
+
+1. 读本文件 + `AGENTS.md` + 审查报告 §19 关闭矩阵；
+2. 执行 §15 的 P0→P5 任务，每个任务用对应“验证”命令；
+3. 每阶段结束报告：改动文件、实际命令与输出、未覆盖项；
+4. 不提交/不推送（除非用户明确要求）。
+
+可直接粘贴的启动提示：
+
+> 按 `docs/designs/2026-12-03-history-chronix-migration-design.md` v2 实施 Chronix 迁移，从 P0 开始；§1 的决策不得改动；每阶段按 §15 验证并回报真实输出。
+
+**当前仓库状态**：仅设计/审查文档有改动，`src/` 未动；`bench/` 是上一会话留下的未跟踪压测产物；Chronix 源码在 `../tsdb-research/chronix`。
+
+## 1. 已定决策（不再讨论）
+
+| # | 决策 |
+|---|---|
+| D1 | 保留同步 `HistoryReader::select`，不新增 `select_async`；REST 继续 `spawn_blocking` |
+| D2 | `/history/stats` 保持客户端聚合（现状），不改为 SQL stats |
+| D3 | 数据模型：measurement=metric，tags={devid,hwid}，五字段 `v_f64/v_i64/v_u64/v_bool/v_str`；列按需创建，查询前用 `db.schema(metric)` 动态选列 |
+| D4 | 所有 SQL 标识符/字面量必须经 `sql_ident`/`sql_str` 转义，不使用不存在的参数绑定 |
+| D5 | 桶原点用 `time_bucket(width, _time, 'UTC', TIMESTAMP '<start>')` 第 4 参，不用 `date_bin` |
+| D6 | 写路径 `FsyncPolicy::PerBatch` 固定；`wal_sync_ms==0` → `PerWrite`，`>0` → `PerBatch` |
+| D7 | cardinality：显式 `cardinality_limit>0` 原样；auto 模式用 1,000,000 上限（不再运行期收紧），白名单增长不再触发 R4 拒绝 |
+| D8 | 旧 tsink 数据目录检测到 `.tsink.lock`/`wal-*.log`/`delta-*.bin` 即 `init_failed`；不写导入器 |
+| D9 | 遥测：删除 17 个 tsink 专属指标，保留应用层 17 个，新增 10 个 `engine_*`；sysstatus 同步 |
+| D10 | 版本精确锁 `chronix = "=0.11.0"`，`default-features=false, features=["sql"]` |
+
+## 2. 现状耦合面
+
+| 位置 | 现状 | 动作 |
+|---|---|---|
+| `Cargo.toml:186` | `history = ["dep:tsink"]` + path 依赖 | 改 `dep:chronix`，删 tsink |
+| `src/history/mod.rs:105` | 同步 `HistoryReader::select` | 不变 |
+| `src/history/mod.rs:120` | `HistoryTelemetry` 6 方法（tsink 语义） | 按 §9 重定义 |
+| `src/history/engine.rs:247` | `select_with_options` | 改 Chronix SQL reader |
+| `src/history/engine.rs:441` | tsink `StorageBuilder` | 改 `Chronix::open` |
+| `src/history/engine.rs:549` | tsink close 选举 | 改 Chronix `close()` |
+| `src/history/writer.rs:113` | 多写线程 + deadband/lane → `insert_rows` | 保留状态机，末端 `insert_batch` |
+| `src/api/routes_history.rs:222/390` | `spawn_blocking` + timeout | 不变 |
+| `src/api/routes_history.rs:370-440` | stats 客户端聚合 + `truncated` | 不变 |
+| `src/config.rs:221` | 21 键 | 按 §8 缩减 |
+| `src/api/routes_metrics/render.rs` | 34 个 `rs_iot_history_*` | 按 §9 映射 |
+
+## 3. 目标架构
+
+```
+pipeline flush_batch
+  └─ fan_out（L3 白名单，不变）
+       └─ 有界 mpsc（满即丢，计数不变）
+            └─ writer × N（series 亲和，不变）
+                 ├─ deadband / lane / 同 ts 去重（不变）
+                 ├─ sql-free Point 构造（ms→ns）
+                 └─ Chronix::insert_batch(Vec<Point>)
+                       └─ WAL(PerBatch) → memtable → segment
+
+REST /history[/stats|/batch]
+  └─ HistoryReader（同步 trait，不变）
+       └─ ChronixReader
+            ├─ db.schema(metric) 取实际列
+            ├─ sql_ident/sql_str 转义
+            └─ Chronix::sql（spawn_blocking 内）
+```
+
+## 4. 数据模型与 schema 策略
+
+| rs-iot | Chronix |
+|---|---|
+| series `(metric,devid,hwid)` | `SeriesKey::new(metric, tags!{"devid"=>devid,"hwid"=>hwid})` |
+| measurement | metric（`SeriesKey::validate_name`，`types.rs:1076`） |
+| 四型 + UInt | 五字段：`v_f64/v_i64/v_u64/v_bool/v_str`，每行仅一个非空 |
+| `ts_ms` | `_time = ts_ms * 1_000_000`（checked；溢出归 `ts_rejected`） |
+
+**列不存在问题的修复**：Chronix 列只在首次写入创建，不能预声明（`schema` 字段 `pub(super)`，`db/mod.rs:237`）。因此：
+
+- raw：`SELECT *`，Rust 按返回 schema 找 `v_*` 非空列；
+- downsample/stats：先 `db.schema(metric)`（`accessors.rs:289`），None → `Ok(vec![])`；Some → 用 `columns()`（`schema.rs:350`）过滤 `ColumnRole::Field`，只对实际存在的列拼 SQL；
+- 每次查询取 schema（O(1) Arc），不长期缓存，避免新列不可见。
+
+## 5. SQL 构造与安全
+
+### 5.1 转义（必须）
+
+Chronix 只有 `sql(&str)`/`sql_async(&str)`，**没有参数绑定**（`accessors.rs:105/134`）。新增 `src/history/chronix/sql.rs`：
+
+```rust
+fn sql_ident(s: &str) -> String { format!("\"{}\"", s.replace('"', "\"\"")) }
+fn sql_str(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+```
+
+- metric 用于 `FROM`，必须 `sql_ident`；devid/hwid 必须 `sql_str`；
+- 单测覆盖 `'`、`"`、`;`、`--`、`\0`、超长字符串；
+- `tag`/`dev_id` 含 NUL 直接 400（Chronix 名字校验也拒绝 NUL）。
+
+### 5.2 时间字面量
+
+用 `chrono`（已有依赖）把 ns 格式化为 RFC3339（毫秒精度足够，输入是 ms）：
+
+```sql
+_time >= TIMESTAMP '2026-12-03T10:00:00.123Z'
+_time <  TIMESTAMP '2026-12-03T11:00:00.123Z'
+```
+
+禁止把 `_time` 与裸 i64 比较，避免隐式 cast 差异。
+
+### 5.3 raw 查询
+
+```sql
+SELECT * FROM "<metric>"
+WHERE devid = '<devid>' AND hwid = '<hwid>'
+  AND _time >= TIMESTAMP '<start>' AND _time < TIMESTAMP '<end>'
+ORDER BY _time ASC
+LIMIT <limit>
+```
+
+### 5.4 downsample 查询
+
+先用 schema 得到存在的字段集合 `F`，按 `HistoryAgg` 拼：
+
+| agg | 表达式 | 合法字段 |
+|---|---|---|
+| count | `count(v_x)` 对所有 `x∈F` 求和，别名 `value`（writer 每行只写一个字段，故求和=行数） | 全部 |
+| last | 每个 `x∈F` 输出 `last(v_x,_time) AS last_x`，Rust 取非空 | 全部 |
+| min/max | 每个 `x∈F` 输出 `min(v_x) AS min_x`/`max(v_x)`，Rust 取非空 | F64/I64/U64/String（Bool 待 POC；不支持则 400） |
+| sum/avg | 仅数值字段 `N⊆F`，`sum(CAST(v_x AS DOUBLE))`/`avg(...)`，Rust 取非空 | F64/I64/U64 |
+
+外层：
+
+```sql
+SELECT time_bucket('<interval>', _time, 'UTC', TIMESTAMP '<start>') AS bucket,
+       <agg columns>
+FROM "<metric>" WHERE ...半开窗...
+GROUP BY bucket ORDER BY bucket ASC LIMIT <limit>
+```
+
+- `<interval>` 用 `'{}s'`（REST 的 interval 是秒）；
+- 第 3 参 `'UTC'`、第 4 参 origin（`time_bucket.rs:106-170`）；三参是 timezone，不是 origin；
+- 空桶 GROUP BY 不产生行，与 tsink 一致；`limit` 截断桶数；
+- 非数值序列请求 `sum/avg`：同一查询附带 `count(v_bool)+count(v_str)` 与数值 count，Rust 判定 `numeric==0 && nonnumeric>0` → 返回 `Err("bad request: ...")`；空窗两者都 0 → 200 空。
+
+### 5.5 stats 不变
+
+`/history/stats` 仍走 `select(limit=100_000)` + Rust 聚合（`routes_history.rs:370-440`），保留 `truncated`、`count`、`last`、`last_ts` 秒语义；**不要**改 SQL stats。
+
+## 6. 写路径
+
+1. 保留 `BATCH_WINDOW=50ms`、`channel_capacity`、`batch_max_rows`、`writer_threads`、series 亲和分片（`writer.rs:41/113`）。
+2. `SampleValue` → 五字段之一；`Invalid` 不写（现有 `nonfinite/invalid` 过滤逻辑保留）。
+3. `Point::new(key, fields!{...}, ts_ns)`；`fields!` 支持 F64/I64/U64/Bool/Str（`macros.rs:30-63`）。
+4. **partial insert 记账**（Chronix `InsertResult{accepted,rejected}`，`error.rs:259-305`）：
+   - `written += accepted`；
+   - `rejected` 逐条映射：`FutureTimestamp` → `ts_rejected`；`Memtable(ShardOutOfRange)` → `backfill()` 重试，失败计 `stale_ts_dropped`；`CardinalityExceeded`/`NamespaceQuotaExceeded` → `error_rows[Cardinality]`；`Closed` → `error_rows[Closed]`；其余 → `error_rows[Other]`；
+   - 整批 `Err`（schema type conflict/WAL/cardinality/overload）维持现状“整批失败”路径，`classify_err` 五桶（`writer.rs:495`）。
+5. **backfill**：`ShardOutOfRange` 的索引对应点批量调用 `db.backfill()`；每批最多一次重试，避免与 rollup gate 长时间互斥；计 `rs_iot_history_backfill_total`/`backfill_failed_total`。
+6. **WAL**：显式 `FsyncPolicy::PerBatch`；不得使用 `ChronixConfig::small`（其 `Periodic(5s)`，`config.rs:650-690`）。
+7. **cardinality（D7）**：`cardinality_limit>0` 透传 `max_series_cardinality`；`=0` 时设 1,000,000。白名单增长不再调用引擎 setter（Chronix 无运行期 setter），`reconcile_cardinality` 只更新 rs-iot 指标；`history_cardinality_recalib_e2e` 按新语义重写（增长后写入必须成功）。
+
+8. **并发顺序**：Chronix 是单 WAL writer + group commit；rs-iot 仍按 `(devid,tag)` 稳定 hash 分片到 writer 线程，保证同一 series 的单写者全序，不得把所有 writer 合并成一个共享队列。
+
+## 7. 读路径
+
+### 7.1 raw
+
+- `db.schema(metric)` 为 `None` → `Ok(vec![])`；不执行 SQL（避免 table not found → 500）。
+- 执行 §5.3；`SELECT *` 的列按名取 `v_*`，按非空还原 `SampleValue`；`ts_ns / 1_000_000` 回转 `ts_ms`。
+
+### 7.2 downsample
+
+- schema 无字段 → 空；按 §5.4 拼 SQL；Rust 侧按 agg 取列并还原类型：
+  - `count` → `SampleValue::UInt(u64)`（SQL count 为 Int64，Rust 校验非负后转换，与 tsink 的 U64 JSON 整数一致）；
+  - `last/min/max` → 取非空列的原类型；
+  - `avg/sum` → `Float(f64)`。
+- 非法类型组合（如 Bool+avg）返回 `Err("bad request: ...")` → 400。
+
+### 7.3 stats / batch
+
+- stats 保持现状（§5.5）。
+- batch 扇出 ≤32、并发 4 不变；每条走同一 reader；单条错误字段化。
+
+### 7.4 超时
+
+- 保留同步 trait + `spawn_blocking`；Chronix `query_timeout` 新增配置 `query_timeout_secs` 默认 8s（REST 默认 10s，`routes_history.rs:42`）。
+- reader 把 `DbError::QueryTimeout` 映射为 `"history query timeout"`，REST 现有特判返回 503（`routes_history.rs:227-239`）。
+
+## 8. 配置映射（21 → 18：删 6、增 3）
+
+| 旧键 | 新键/值 |
+|---|---|
+| `enabled` | 不变 |
+| `data_dir` | 不变；按 §12 检测 tsink 布局 |
+| `memory_limit_mb=M`（要求 M≥64） | `max_memtable_memory=35%M`、`memtable_flush_threshold=10%M`、`segment_cache_size=25%M`、`per_query_memory_limit=15%M`、`max_query_result_bytes=10%M`（合计 95%，余 5% 开销；saturating） |
+| `cardinality_limit` | `max_series_cardinality`；0→1,000,000（D7） |
+| `retention_days` | `retention=Some(days)` |
+| `wal_sync_ms` | 0→PerWrite；>0→PerBatch（D6） |
+| `wal_size_limit_mb` | `wal.max_file_size` |
+| `channel_capacity` / `batch_max_rows` / `writer_threads` / `close_timeout_secs` | 不变 |
+| 新增 `query_timeout_secs`（默认 8） | `query_timeout` |
+| 新增 `ooo_tolerance_shards`（默认 2） | `ooo_shard_tolerance` |
+| 新增 `query_parallelism`（默认 2） | `parallelism=Threads(NonZeroUsize)`（0/1→Serial），避免 batch×Auto 过订阅 |
+| 删除 6 键 | `chunk_points/partition_secs/flush_interval_ms/seal_min_points/max_head_age_secs/catalog_persist_secs` |
+| `health_*` / `alarm_*` | 不变 |
+
+其他固定项：`compaction_concurrency=1`、`maintenance_interval=60s`、`future_write_tolerance` 保持默认、`compression=Lz4`（POC 可调 Zstd）。
+
+小内存：`M < 64` 时 `init_failed`（错误串说明 Chronix 最低预算），在 CHANGELOG 标 breaking；不允许“名义 32MB、实际超配”。
+
+补充：auto cardinality 不再使用 effective tag 数×1.2（会把 device×tag 的 series 低估）；auto 模式统一用 1,000,000，显式 `cardinality_limit>0` 才收紧。retention 以 shard（默认 1h）为单位删除，实际保留可能比 `retention_days` 多最多约 1 小时，文档需写明。
+
+## 9. 遥测、指标与 sysstatus
+
+### 9.1 新 trait
+
+```rust
+pub struct HistoryEngineStats {
+    pub series: u64, pub segments: u64, pub measurements: u64,
+    pub disk_usage_bytes: u64, pub wal_sequence: u64,
+    pub tombstones: u64, pub leased_segments: u64,
+    pub memtable_bytes: u64, pub interner_bytes: u64,
+    pub wal_buffer_bytes: u64, pub catalog_bytes: u64,
+}
+pub trait HistoryTelemetry: Send + Sync {
+    fn stats(&self) -> HistoryEngineStats;
+}
+```
+
+实现读 `Chronix::statistics()`（`accessors.rs:314-370`）。删除 `MemoryComponents`/`AdmissionMemoryGap`/`FlushGateMetrics` 类型与方法。
+
+### 9.2 指标
+
+- 保留 17 个应用层名字：13 counter（含 `deadband_evaluated`）+ `write_errors_total` + `archived_tags` + `series` + `deadband_reduction_ratio`。
+- 删除 17 个 tsink 专属：`memory_used/budget` + 五分量（7）、`seal_*`（4）、`catalog_*`（3）、`admission_*`（3）。
+- 新增 10 个：`engine_segment_count`、`engine_measurement_count`、`engine_disk_usage_bytes`、`engine_wal_sequence`、`engine_tombstone_count`、`engine_leased_segments`、`engine_memtable_bytes`、`engine_interner_bytes`、`engine_wal_buffer_bytes`、`engine_catalog_bytes`。
+- `series` 改读 `statistics().series_count`（精确）。
+
+### 9.3 sysstatus
+
+`history` 块保留 `{feature,enabled,engine,series,health,archived_tags,deadbands,stats}`（`engine` 仍是 `"ok"|"disabled"|"init_failed"` 状态串）；新增 **`engine_stats`**：`{segments,measurements,disk_usage_bytes,wal_sequence,tombstones,leased_segments,memory:{memtable,interner,wal_buffer,catalog}}`；删除 `memory_used_bytes/memory_budget_bytes/memory_components/admission/flush_gate`。同步更新 `api/mod.rs:102-118`、`routes_metrics/render.rs`、`routes_sys.rs`、`rest-api.md` §4.18。
+
+## 10. 错误映射
+
+| 来源 | 读路径 | 写路径 |
+|---|---|---|
+| 构造期参数（非法类型组合/NUL/溢出） | `bad request: ...` → 400 | — |
+| `DbError::Sql`/`Schema`/`Storage`/`Internal` | `history engine: ...` → 500 | `Other` |
+| `DbError::Closed` | `history engine: closed` → 500 | `Closed` |
+| `DbError::QueryTimeout` | `history query timeout` → 503 | — |
+| `DbError::CardinalityExceeded`/`NamespaceQuotaExceeded` | — | `Cardinality` |
+| `DbError::Wal`/`Io` | — | `WalDisk` |
+| `DbError::TransientOverload` | — | `MemoryBudget`（可重试） |
+| `DbError::PersistentOverload` | — | `WalDisk`（需运维） |
+| `DbError::FutureTimestamp` | — | `ts_rejected` |
+| `DbError::Memtable(ShardOutOfRange)` | — | backfill；失败 `stale_ts_dropped` |
+
+## 11. 生命周期
+
+- open：`ChronixConfig`（§8）→ `Chronix::open`（`db/mod.rs:461`）；保留 8MiB 专线线程（Windows 深链，沿用 `engine.rs:441` 模式）；失败 → `init_failed` fail-soft。
+- lock：Chronix fs2 目录锁；`LockFailed`/`DirectoryLive` → `init_failed`。
+- close 顺序：停止接受新查询（AppState 先 drop reader）→ writer 退出信号 → join 全部 writer → `db.close()`（`lifecycle.rs:107`，幂等）→ 超时预算 `close_timeout_secs`；超时只 warn，WAL 回放兜底。
+- 恢复：Chronix WAL replay；`PerBatch` 已 ACK 批次不丢。
+
+## 12. 旧数据目录
+
+启动时扫描 `data_dir` 直接子项，命中任一即 `init_failed`：
+
+- `.tsink.lock`（`../tsink_fork/src/engine/process_lock.rs:4`）；
+- `wal-*.log` 或 `delta-*.bin`；
+- 已知 tsink segment/catalog 目录特征（以 `tsink_fork` 实际布局为准，P1 实现时用 `read_dir` 匹配）。
+
+错误信息：`history data_dir contains tsink data; set a new [history].data_dir or clear it (data is discarded by decision)`。
+
+## 13. 彻底移除 tsink（逐文件）
+
+### 13.1 代码
+
+| 文件 | 动作 |
+|---|---|
+| `Cargo.toml` | 删 tsink path 依赖；`history = ["dep:chronix"]`；加 `chronix = { version = "=0.11.0", default-features = false, features = ["sql"] }` |
+| `Cargo.lock` | `cargo update` 重新生成，确认无 tsink |
+| `src/history/engine.rs` | 重写为 Chronix 组装/reader/telemetry |
+| `src/history/writer.rs` | 删全部 `tsink::` import；`insert_rows`→`insert_batch`；按 §6 记账 |
+| `src/history/mod.rs` | 更新文档注释；按 §9 重定义 telemetry 类型 |
+| `src/history/rows.rs` | 无 tsink 类型，保留；更新注释 |
+| `src/lib.rs:28/570` | 注释改为 Chronix；close 注释 `.tsink.lock`→Chronix 锁 |
+| `src/pipeline.rs:250`、`src/db/rtdata.rs:49`、`src/types.rs:161`、`src/model/types.rs:88` | 注释中的 tsink 改 Chronix/历史引擎 |
+| `src/error.rs` | `HistoryEngine` 错误文档去 tsink 措辞 |
+| `src/config.rs:221` | 按 §8 改 `HistoryConfig` 与注释 |
+| `src/api/routes_history.rs` | 头注释去 tsink；逻辑不改（stats/timeout 保持） |
+| `src/api/routes_metrics/render.rs` | 按 §9 改快照/指标 |
+| `src/api/routes_sys.rs` | 按 §9 改 history 块 |
+| `src/api/mod.rs:102-118` | 改 `history_telemetry_snapshot` |
+
+### 13.2 测试
+
+| 文件 | 动作 |
+|---|---|
+| `tests/history_read_e2e.rs` | 去掉 tsink seeding，改 Chronix `insert_batch`；保留全部契约断言；新增 §16 的 4/5/6/8/9 |
+| `tests/history_write_e2e.rs` | 用 REST/Chronix 查询验证，不再 `SeriesSelection` 读 tsink |
+| `tests/history_kill_recovery_e2e.rs` | 重写为 Chronix `PerBatch`：ACK 批次 kill -9 后仍在 |
+| `tests/history_dataflow_e2e.rs` | 去 tsink seeding，改 Chronix |
+| `tests/history_cardinality_recalib_e2e.rs` | 按 D7 重写：白名单增长后写入成功；显式 limit 仍生效 |
+| `tests/history_init_failed_e2e.rs` | 保留 fail-soft 断言；适配 Chronix 配置错误 |
+| `tests/history_init_stack_e2e.rs` | 改为 Chronix open 深链测试，或删除并说明 |
+| `tests/history_bi_e2e.rs`、`history_visibility_e2e.rs` | 不改（REST 契约基线） |
+| `src/history/engine.rs` 内单测（`:865-940`） | 按新 telemetry 重写 |
+
+### 13.3 构建/脚本/CI
+
+| 文件 | 动作 |
+|---|---|
+| `justfile:38-55` | 删除 tsink stub 跳过逻辑；all-features 直接编译 |
+| `.github/workflows/ci.yml:15-90` | 删两次 tsink checkout 与注释；history job 直接用 crates.io chronix |
+| `scripts/history_monitor.sh` | 重写为 Chronix 统计：series/segments/disk/wal_sequence/retention |
+| `scripts/check_docs.py:132-152` | 保留 tsink/lux 兄弟路径规则（历史文档仍引用），不视为运行时依赖；完成判据 allowlist |
+| `examples/bench_pipeline_e2e.rs:26/159/525` | 注释与 `.tsink.lock` 清理逻辑改 Chronix |
+| `bench/history-100k/*`（untracked） | 注释/README 改 Chronix；POC 复用该拓扑 |
+
+### 13.4 文档
+
+- 实时文档更新：`AGENTS.md` 历史段、`README.md`、`docs/reference/rest-api.md` §4.18、`docs/ops/history-100k-tuning.md`、`docs/architecture.md`、`docs/guides/testing-and-verification.md`、`docs/README.md` 索引。
+- 历史决策/设计文档保留 tsink 字样（历史记录，不改写）；在 `docs/README.md` 注明“历史文档中的 tsink 为当时选型”。
+- 完成判据：`rg -n "tsink" src tests examples justfile .github scripts Cargo.toml Cargo.lock` 为空（历史 docs 与 `scripts/check_docs.py` 的历史路径规则除外）。
+
+## 14. 测试矩阵（新增/保留）
+
+| 用例 | 断言 |
+|---|---|
+| raw 半开窗/limit | 最旧 n、`end` 排除、空窗 200 空 |
+| 桶 origin | `start` 非 epoch 对齐时首/末桶与 tsink 一致；空桶省略 |
+| 类型矩阵 | `Str+min→"a"`、`Bool+last→true`、`Bool+avg→400`、`count` 为 U64 |
+| schema 增长 | 先 f64 后 bool 写入，raw/downsample 均可见且不报列不存在 |
+| 不存在 measurement | 200 空列表，不 500 |
+| 注入串 | `tag/devid` 含 `'`/`"`/`;`/`--` 不改变查询语义 |
+| partial insert | 窗口外点走 backfill；失败计 `stale_ts_dropped`；accepted 仍 written |
+| cardinality | D7：白名单增长写入成功；显式 limit 超限拒绝 |
+| 超时 | Chronix QueryTimeout → 503 `history query timeout` |
+| 崩溃恢复 | `PerBatch` ACK 批次 kill -9 后仍在 |
+
+## 15. 分阶段任务（新会话按序执行）
+
+| 阶段 | 任务 | 验证 |
+|---|---|---|
+| P0（3–5 天） | 建 `tsdb-research/chronix-poc` 独立 crate：100k series×100k pts/s、200 QPS、kill -9、桶/类型/schema/注入/空 measurement/retention | §16 全过；产出报告 |
+| P1 | Cargo/config/engine 骨架：`Chronix::open`、8MiB init、close、失败 fail-soft；`history` feature 可编译 | `cargo check --features history -j 2`；`cargo run --features history` 空库启动 |
+| P2 | 写路径：Point 映射、partial 记账、backfill、PerBatch、cardinality D7 | `cargo test --features history -j 2 history_write` |
+| P3 | 读路径：schema/转义/time_bucket/raw/downsample/类型矩阵/超时；stats 不动 | `cargo test --features history -j 2 --test history_read_e2e --test history_bi_e2e` |
+| P4 | telemetry/metrics/sysstatus/config/docs | `cargo test --features history -j 2`；`/metrics`/`/sysstatus` 对照 |
+| P5 | 删 tsink 全部残留、测试重写、CI/justfile/scripts、release build/bench | §13 判据；`cargo build --release --features history -j 2` |
+
+每阶段结束必须报告：改动文件、实际命令与真实输出、失败/跳过/未覆盖项。
+
+## 16. POC 门禁（全过才进 P1）
+
+1. 100,001 series × 100k pts/s 30 分钟：写 ≥99k/s、无整批失败、RSS/accounted 内；
+2. 200 QPS 读：p99 < 500ms；
+3. `kill -9`：PerBatch 已 ACK 批次零丢失；
+4. 桶边界：非 epoch 起点逐点对齐 tsink；
+5. 类型矩阵：§14 五条；
+6. schema 增长：f64→bool 后 raw/downsample 正常；
+7. 注入串不改变语义；
+8. 不存在 measurement 200 空；
+9. 30 天 retention/compaction：目录有界、查询不退化；
+10. 三平台 `cargo check --features history`（Win/macOS/Linux）。
+
+## 17. 风险与回退
+
+| 风险 | 缓解 |
+|---|---|
+| Chronix 0.11 pre-1.0/单作者 | 精确锁版本；适配层集中 `src/history/chronix/`；保留 trait 边界 |
+| `time_bucket` 4 参/origin 行为差异 | P0 用 tsink 对照逐点验 |
+| Bool min/max 不支持 | P0 确认；不支持则返回 400 |
+| DataFusion 构建时间/二进制 | P1 实测；CI 缓存 |
+| 写吞吐/内存 | P0 门禁；不达标即切 VM |
+| 数据丢失 | PerBatch + kill -9 门禁；不做旧数据迁移 |
+
+回退：`ChronixReader` 换 `VmReader`，REST/前端/配置键不变；VM 方案见 `2026-12-03-history-engine-replacement-research.md` §4.4。
+
+## 18. 工作量
+
+| 项 | 估算 |
+|---|---|
+| Chronix 适配器（sql/read/write/telemetry） | 700–1000 行 |
+| engine/writer 改造 + 删 tsink | 净减约 3–4K 行 |
+| 配置/遥测/metrics/sysstatus/docs | 400–600 行 |
+| 测试重写（7 文件 + 单测 + seeding） | 800–1500 行 |
+| **合计** | **约 2–3K 行新增/改写，3–4 周（含 POC）** |
+
+## 19. 审查问题关闭矩阵
+
+| 审查项 | 关闭位置 |
+|---|---|
+| P0-1 SQL 注入/占位 | D4、§5.1 |
+| P0-2 五字段缺列 | D3、§4、§5.4 |
+| P0-3 async trait 矛盾 | D1、§7.4 |
+| P0-4 stats 语义 | D2、§5.5 |
+| P0-5 运行期 cardinality | D7、§6.7 |
+| P0-6 测试范围 | §13.2、§14、§18 |
+| P1-1 time_bucket origin | D5、§5.4 |
+| P1-2 max_series 全局 | D7、§8 |
+| P1-3 内存/查询预算 | §8 |
+| P1-4 telemetry 签名 | §9 |
+| P1-5 partial insert 记账 | §6.4、§10 |
+| P1-6 数据目录检测 | §12 |
+| P1-7 67 文件移除范围 | §13 |
+| P1-8 类型矩阵 | §5.4、§14 |
+| P1-9 不存在 measurement | §7.1 |
+| P1-10 超时映射 | §7.4、§10 |
+
+## 20. 实施偏差（P0 基线 2026-12-03；fork 复核 2026-12-04）
+
+> 本节只记录实施事实，不修改 §1 的 D1–D10。上游 0.11.0 基线未全过；fork 复核现已 10/10 通过，
+> 但仍停在 P0，未进入 P1。
+> 完整证据：`../tsdb-research/chronix-poc/P0-REPORT.md`（独立 crate，未改 `src/`）。
+
+### 20.1 P0 门禁结果
+
+| 门禁 | 结果 | 事实 |
+|---|---|---|
+| 1. 100k pts/s × 30min | **FAIL** | 4GB 预算 369s 失败；12GB 预算 1366s（22.8min）失败；均为 `TransientOverload: memtable memory at capacity`，rejected=0 |
+| 2. 200 QPS 读 | PASS | 135.86M 点 / 100k series / 4004 段：199.8 QPS，p99 34.4ms，0 错误 |
+| 3. kill -9 | PASS | 1548 个 PerBatch ACK 批（1,548,000 点）全部 WAL replay 可查 |
+| 4–8. 桶/类型/schema/注入/空 measurement | PASS | 见 P0 报告原始输出 |
+| 9. retention/compaction（缩放） | PASS | 10s shard / 60s retention：目录 15,087→5,084B，p99 1.02ms |
+| 10. 三平台编译 | **FAIL** | Linux/macOS 通过；Windows `chronix-engine` 使用 `memmap2::advise*`（unix-only）编译失败 |
+
+### 20.2 门禁 1 的根因事实（设计未覆盖）
+
+- 拓扑按真实 bench：1000 measurement（metric=tag 名）× 100 device = 100,000 series + 1 个 `chk_dead`。
+- Chronix 维护线程串行 flush 与 compaction。1000 measurement 下每轮 flush 约产生 1000 个 segment；观测一轮 compaction 6006→1001 约 210s，期间 memtable 以约 14MB/s 继续增长。
+- 4GB 预算（max memtable 1.43GB）在 369s 达上限；12GB 预算（max memtable 4.3GB）在 1366s 达上限。加内存只推迟失败，未改变趋势。
+- §8 固定 `maintenance_interval=60s`、`compaction_concurrency=1`；§10 标注 `TransientOverload`“可重试”，但观测到的 flush 阻塞为分钟级，退避重试无法保住 30 分钟平均 ≥99k/s（累计停顿需 <18s）。
+
+### 20.3 门禁 10 的 Windows 阻塞
+
+`../tsdb-research/chronix/crates/chronix-engine/src/segment/reader.rs:236/536/1050` 无条件调用 `Mmap::advise` / `advise_range` / `unchecked_advise`；`memmap2 0.9.12` 只在 `cfg(unix)` 暴露这些 API。`cargo xwin check --target x86_64-pc-windows-msvc` 报 E0432 + 三个 E0599。rs-iot 在 Windows 开 `history` feature 会同样失败。
+
+macOS 本次通过依赖两个环境 workaround：tuna 镜像缺 `rust-std-x86_64-apple-darwin`（404），从 rsproxy 手工安装；C 依赖用 `zig cc --target=x86_64-macos` 包装器编译。干净 CI 需在 macOS runner 复跑，不能把本次结果当作原生验证。
+
+### 20.4 POC 迭代偏差（已纠正）
+
+第一版 POC 把 100k series 放进 1 个 measurement，读门禁测得 19.5 QPS / p99 2.75s；该形状不符合 `measurement=metric` 的真实 bench（1000 个 tag），结果已作废。改为 1000 measurement 后读门禁通过。
+
+第二版 50 写线程门禁用了 `batch_size=5000`，但每线程只分到 2,000 series；同一批内同一 series 同 ts 被重复覆盖，`accepted` 仍计 5,000，唯一 series 覆盖被高估。POC 已加硬校验 `batch_size <= series/writers`。中间对照用 **2,000 点/批**（唯一 series，180M 点/30min）验证 c1；最终 50 写线程门禁进一步压到 **100 点/批**（50ms 窗、1,000 批/s），并用 c4 + 5ms 组提交达到 99,830/s。旧 `out/fork-c1-50w*` 结果保留作审计，不再作为通过证据。
+
+### 20.5 需用户裁决（不改 D1–D10）
+
+1. 门禁 1：接受调整 Chronix 调度/compaction 策略（需要引擎改动或 fork）、降低目标吞吐、还是切换 VictoriaMetrics？
+2. 门禁 10：给 Chronix 提 Windows patch 并维护 fork/精确锁 commit，还是明确 history 功能不支持 Windows？
+3. 是否继续 P1：P0 已有两条硬失败，按当前指令停在 P0，等裁决。
+
+**2026-12-04 已裁决**：fork Chronix，按三平台 + 100k/s + ≤50 写/读并发大修，不切 VictoriaMetrics。落实与复核见 §20.6。
+
+### 20.6 用户裁决与 fork 复核（2026-12-04）
+
+**裁决**：维护 `../tsdb-research/chronix-fork`（基线上游 `aa663c8` / 0.11.0，本地修改未提交），不切 VictoriaMetrics；D1–D10 未改。§20.5 的三项分别落实为：独立 flush 线程 + 并行 segment 写、Windows `cfg(unix)` patch、100k/s 门禁使用 4 GiB 历史预算。
+
+**Fork 改动**（8 个源码文件，`git diff --stat` 见 fork worktree）：
+
+1. `chronix-engine/src/segment/reader.rs`：`memmap2::advise*` 加 `#[cfg(unix)]`，Windows 编译通过。
+2. `chronix/src/maintenance.rs` + `db/mod.rs`：flush 拆到独立 `chronix::flush` 线程，不再与 compaction 共用 maintenance 线程；`close()` 先停/join flush 再取 `flush_gate`；后台线程创建失败返回 `DbError`，`Chronix::open` fail-soft。
+3. `chronix-engine/src/memtable/flush.rs` + `chronix-core/src/config.rs`：一次 flush 的 measurement 段并行写（`flush_concurrency` 默认 4），段 ID 串行预分配、注册顺序确定；失败清理保持全有或全无，frozen memtable 不丢。
+4. `chronix/src/db/mod.rs`：新增 `user_handles`/`background` 句柄计数，修掉 flush 线程持有 `Arc<DbInner>` 时最后用户句柄 `Drop` 可能跳过 `close()` 的回归；后台线程死亡诊断区分 maintenance/flush 并说明真实后果。
+5. `chronix/src/db/write.rs`：`maybe_flush`/admission 只唤醒 flush 线程；错误信息不再声称 maintenance 死时“no flush will clear it”。
+6. `chronix-engine/src/wal/writer.rs` + `chronix-core/src/config.rs`：新增 `WalConfig::group_commit_delay`（默认 0，5ms 可调）。sync leader 在 flush/fsync 前短暂等待，让并发小批落入同一 `BufWriter`，把 50×100 点/批的小写 IO 从磁盘瓶颈降下来。
+
+**P0 复核**（完整证据 `../tsdb-research/chronix-poc/P0-REPORT.md`）：
+
+| 门禁 | 结果 |
+|---|---|
+| 1. 100,001 series × 100k pts/s × 30min | **PASS**：4 写线程 avg 99,928/s；50 写线程×100 点/批（c4+5ms 聚合）avg **99,830/s**，p1 97.7k/s，0 错误、0 rejected，RSS 1.70 GiB |
+| 2. 200 QPS 读，p99 < 500ms | **PASS**：50 并发、1h 窗、最终 c4 数据集：200 QPS，p99 **176.7ms**，254,277 rows/s |
+| 3. kill -9 PerBatch | **PASS**：989 个 ACK 批全部 WAL replay 可查，子进程 status 9 |
+| 4–8. 桶/类型/schema/注入/空 measurement | **PASS** |
+| 9. retention/compaction（缩放） | **PASS**：目录 15,076→5,076B，近期读 30 行 |
+| 10. 三平台编译 | **PASS（交叉编译）**：Linux / Windows-msvc / apple-darwin 均 exit 0；原生运行时仅 Linux |
+
+**读目标**：取同量级（8C/16G）公开数据 GreptimeDB 285k rows/s 与 TimescaleDB 131k rows/s 的平均约 208k，门禁取整 **≥200,000 rows/s @50 并发，p99 < 500ms**。Fork 实测 200 QPS 下 **254,277 rows/s**；closed-loop 50 并发 340.3 QPS / **434,831 rows/s** / p99 312.1ms。
+
+**测试/编译**：`chronix` 默认特性全量 **745 passed / 0 failed / 3 ignored**（60 个测试二进制）；`chronix-core` 245、`chronix-engine` 365；`cargo fmt --all --check`、`clippy -D warnings`（core/engine/chronix，all-targets）clean；Linux/Windows-msvc/apple-darwin check 均 exit 0。
+
+**未覆盖/需在 P1 前处理**：
+
+- 30 分钟读写混跑未做（10 分钟混跑 195,377 rows/s 通过）。
+- Windows/macOS 只有交叉编译，无原生运行时；macOS x86_64 还依赖本机手工 rust-std + zig cc，干净 CI 须在原生 runner 复跑。
+- 50 写线程×100 点/批（50ms 窗、1,000 批/s）在 delay=0 时只有 93.6k/s；`c4 + 5ms` 后 30 分钟 **99,830/s、6,563 段**。5ms 是新增 `wal_group_commit_delay` 调优项，默认 0，需在 P1 §8 配置映射中显式写入。
+- `compaction_concurrency=1` 虽过 4 写线程门禁，但 50×100 的 30 分钟写入留下 26,026 段（c1 对照）；c4 才把最终段数压到 6,563。连续 30 天写入应使用 c4 或继续优化 compaction，需你确认 §8 从 1 改 4。
+- 查询并发 50 的宿主机级 semaphore 属 rs-iot 适配层，P3/P4 落地。
+
+P1–P5 未启动；按用户指令停在 P0 汇报，等确认后进入 P1。
