@@ -15,6 +15,7 @@ use ::chronix::prelude::*;
 use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
 use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
+use crate::history::HistoryPoint;
 use crate::types::SampleValue;
 
 /// MiB 换算。
@@ -386,6 +387,146 @@ fn flush(
     }
 }
 
+fn sql_ident(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn sql_str(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn timestamp_text_ms(ms: i64) -> Result<String, String> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        .ok_or_else(|| format!("timestamp out of range: {ms}ms"))
+}
+
+fn value_at(array: &dyn ::chronix::arrow::array::Array, row: usize) -> Result<SampleValue, String> {
+    use ::chronix::arrow::array::{
+        BooleanArray, Float64Array, Int64Array, StringArray, UInt64Array,
+    };
+    use ::chronix::arrow::datatypes::DataType;
+
+    if array.is_null(row) {
+        return Ok(SampleValue::Null);
+    }
+    match array.data_type() {
+        DataType::Float64 => Ok(SampleValue::Float(
+            array
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .ok_or("Float64 downcast failed")?
+                .value(row),
+        )),
+        DataType::Int64 => Ok(SampleValue::Int(
+            array
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or("Int64 downcast failed")?
+                .value(row),
+        )),
+        DataType::UInt64 => Ok(SampleValue::UInt(
+            array
+                .as_any()
+                .downcast_ref::<UInt64Array>()
+                .ok_or("UInt64 downcast failed")?
+                .value(row),
+        )),
+        DataType::Boolean => Ok(SampleValue::Bool(
+            array
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .ok_or("Boolean downcast failed")?
+                .value(row),
+        )),
+        DataType::Utf8 => Ok(SampleValue::Str(
+            array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or("Utf8 downcast failed")?
+                .value(row)
+                .to_string(),
+        )),
+        other => Err(format!("unsupported Arrow type: {other:?}")),
+    }
+}
+
+/// raw 半开窗查询：`[start_ms, end_ms)`，返回按 `_time` 升序的 HistoryPoint。
+///
+/// 只做 P3 raw 路径的第一块：先 `db.schema(metric)`（不存在即空），再
+/// `SELECT *` 并用实际 schema 找 `v_*` 非空列；downsample/stats 尚未实现。
+///
+/// # Errors
+///
+/// 非法时间/标识符或 Chronix SQL 错误返回可读错误串。
+pub fn select_history_rows(
+    db: &Chronix,
+    hwid: &str,
+    metric: &str,
+    devid: &str,
+    start_ms: i64,
+    end_ms: i64,
+    limit: usize,
+) -> Result<Vec<HistoryPoint>, String> {
+    if db.schema(metric).is_none() {
+        return Ok(Vec::new());
+    }
+    let start = timestamp_text_ms(start_ms)?;
+    let end = timestamp_text_ms(end_ms)?;
+    let limit = limit.max(1);
+    let sql = format!(
+        "SELECT * FROM {} WHERE devid = {} AND hwid = {} \
+         AND _time >= TIMESTAMP '{}' AND _time < TIMESTAMP '{}' \
+         ORDER BY _time ASC LIMIT {}",
+        sql_ident(metric),
+        sql_str(devid),
+        sql_str(hwid),
+        start,
+        end,
+        limit
+    );
+    let batches = db.sql(&sql).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for batch in &batches {
+        let time_index = batch
+            .schema()
+            .index_of("_time")
+            .map_err(|e| e.to_string())?;
+        let times = ::chronix::arrow::compute::cast(
+            batch.column(time_index),
+            &::chronix::arrow::datatypes::DataType::Int64,
+        )
+        .map_err(|e| e.to_string())?;
+        let times = times
+            .as_any()
+            .downcast_ref::<::chronix::arrow::array::Int64Array>()
+            .ok_or("_time is not Int64-compatible")?;
+        let value_indexes: Vec<usize> = batch
+            .schema()
+            .fields()
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| field.name().starts_with("v_"))
+            .map(|(index, _)| index)
+            .collect();
+        for row in 0..batch.num_rows() {
+            let mut value = SampleValue::Null;
+            for &index in &value_indexes {
+                let candidate = value_at(batch.column(index).as_ref(), row)?;
+                if !matches!(candidate, SampleValue::Null) {
+                    value = candidate;
+                    break;
+                }
+            }
+            out.push(HistoryPoint {
+                ts_ms: times.value(row) / 1_000_000,
+                value,
+            });
+        }
+    }
+    Ok(out)
+}
+
 impl Drop for ChronixEngine {
     fn drop(&mut self) {
         if let Err(e) = self.close() {
@@ -567,6 +708,20 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let points = select_history_rows(
+            engine.db(),
+            "hw1",
+            "probe",
+            "dev1",
+            now_ms - 2_000,
+            now_ms + 1_000,
+            10,
+        )
+        .expect("raw select");
+        assert_eq!(points.len(), 5);
+        assert!(points
+            .iter()
+            .all(|p| matches!(p.value, SampleValue::Float(_))));
         engine.close().expect("close");
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);

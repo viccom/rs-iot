@@ -632,6 +632,19 @@ series 亲和、批次内同 ts 后写胜出），writer 线程执行 lane/有�
 仍未完成：partial insert 的逐条 `rejected` 分型/backfill、reader/downsample/
 stats/telemetry、pipeline 注入、配置 21→18；`history` feature 未切换。
 
+**P3 raw reader 增量（2026-12-04，已完成）**：`history-chronix` 新增
+`select_history_rows`：先 `db.schema(metric)`（不存在返回空）、`sql_ident`/
+`sql_str` 转义、半开窗 `[start,end)`、`SELECT *` 后按实际 `v_*` 非空列还原
+Float/Int/UInt/Bool/Str，`_time` ns→ms。已验证：
+
+- `cargo test --features history-chronix --lib history::chronix -j 2` **3 passed**
+  （writer 落库后 raw select 读回 5 行且类型为 Float）；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check` exit 0。
+
+仍未实现 downsample/桶起点、stats、`HistoryReader` trait 接线、错误串
+400/503 映射；这些属于 P3 后续/P4。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
