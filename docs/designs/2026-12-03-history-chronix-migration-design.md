@@ -667,6 +667,28 @@ clippy/默认构建仍绿。
 sysstatus、错误 400/503 映射、pipeline `HostContext.history` 注入与
 `history` feature 切换。
 
+**P4 生命周期接线增量（2026-12-04，已完成）**：`lib.rs` 增加
+`history-chronix` 分支：`cfg.history.enabled` 时打开 `ChronixEngine`，经
+`EngineParts::of_chronix` 注入 `HostContext.history` / `AppState.history_reader`
+/ `history_stats`，关闭序在 pipeline join 后调用 `ChronixEngine::close()`。
+`history`/tsink 分支保持不变；两 feature 同时开启时 tsink 优先。
+
+空库启动烟测（临时配置，端口 20990/20991、临时 lux/history 目录、MQTT 关闭）：
+
+```text
+Opening Chronix database data_dir=/tmp/rsiot-chronix-smoke/history
+rs-iot ready. shutdown signal will stop all components.
+REST API listening on :20990
+shutdown signal received, shutting down
+Closing Chronix database
+Chronix database closed
+rs-iot stopped
+```
+
+说明：Chronix 已进入 rs-iot 主程序生命周期，但 telemetry 仍为 None
+（/metrics 暂省略 history 治理 family），config 仍用旧 21 键；`history`
+feature 尚未切换。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8

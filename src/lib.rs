@@ -313,14 +313,29 @@ pub async fn run_app_with_shutdown(
                 None
             }
         });
-    #[cfg(not(feature = "history"))]
+    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
+    let mut chronix_engine = if cfg.history.enabled {
+        match history::chronix::ChronixEngine::open(&cfg.history) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                tracing::error!("[history] Chronix 引擎初始化失败,归档停用: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(any(feature = "history", feature = "history-chronix")))]
     if cfg.history.enabled {
         // P7：L1/L2 正交——feature off 而 enabled=true 是配置错误，告警并忽略。
         tracing::warn!("[history] 配置 enabled=true 但编译未含 history feature,忽略");
     }
     #[cfg(feature = "history")]
     let parts = history::EngineParts::of(history_engine.as_ref(), &cfg.history, hwid.as_str());
-    #[cfg(not(feature = "history"))]
+    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
+    let parts =
+        history::EngineParts::of_chronix(chronix_engine.as_ref(), &cfg.history, hwid.as_str());
+    #[cfg(not(any(feature = "history", feature = "history-chronix")))]
     let parts = history::EngineParts::disabled();
     ctx.history = parts.handle;
     let history_stats = parts.stats;
@@ -573,6 +588,12 @@ pub async fn run_app_with_shutdown(
         e.close(std::time::Duration::from_secs(
             cfg.history.close_timeout_secs,
         ));
+    }
+    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
+    if let Some(e) = chronix_engine.as_mut() {
+        if let Err(error) = e.close() {
+            tracing::warn!(%error, "[history] Chronix 引擎关闭失败");
+        }
     }
     axum_handle.abort();
     if let Some(h) = bridge_handle {

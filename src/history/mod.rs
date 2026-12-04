@@ -255,4 +255,29 @@ impl EngineParts {
             },
         }
     }
+
+    /// `history-chronix` 分支：Chronix 引擎已提供 handle/reader/stats；
+    /// telemetry 在 P4 接入前为 None（/metrics 暂省略该 family）。
+    #[cfg(feature = "history-chronix")]
+    pub fn of_chronix(
+        engine: Option<&chronix::ChronixEngine>,
+        cfg: &crate::config::HistoryConfig,
+        hwid: &str,
+    ) -> Self {
+        let handle = engine.and_then(|e| e.handle());
+        let stats = handle.as_ref().map(|h| h.stats.clone());
+        Self {
+            reader: engine.map(|e| e.reader(hwid)),
+            telemetry: None,
+            handle,
+            stats,
+            state: if !cfg.enabled {
+                Arc::from("disabled")
+            } else if engine.is_some() {
+                Arc::from("ok")
+            } else {
+                Arc::from("init_failed")
+            },
+        }
+    }
 }
