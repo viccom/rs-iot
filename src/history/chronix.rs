@@ -15,7 +15,7 @@ use ::chronix::prelude::*;
 use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
 use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
-use crate::history::HistoryPoint;
+use crate::history::{HistoryAgg, HistoryPoint, HistoryQuery, HistoryReader};
 use crate::types::SampleValue;
 
 /// MiB 换算。
@@ -134,6 +134,15 @@ impl ChronixEngine {
         &self.stats
     }
 
+    /// REST 读路径句柄：P3 raw/downsample 的 `HistoryReader` 实现。
+    #[must_use]
+    pub fn reader(&self, hwid: &str) -> Arc<dyn HistoryReader> {
+        Arc::new(ChronixReader {
+            db: Arc::clone(&self.db),
+            hwid: hwid.to_string(),
+        })
+    }
+
     /// 幂等关闭：第一次调用执行 `Chronix::close`，之后 no-op。
     ///
     /// # Errors
@@ -153,6 +162,28 @@ impl ChronixEngine {
         self.db
             .close()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))
+    }
+}
+
+/// `HistoryReader` 的 Chronix 实现（P3）：raw 与六聚合 downsample。
+struct ChronixReader {
+    db: Arc<Chronix>,
+    hwid: String,
+}
+
+impl HistoryReader for ChronixReader {
+    fn select(
+        &self,
+        metric: &str,
+        devid: &str,
+        q: &HistoryQuery,
+    ) -> Result<Vec<HistoryPoint>, String> {
+        match q.downsample {
+            None => select_history_rows(
+                &self.db, &self.hwid, metric, devid, q.start_ms, q.end_ms, q.limit,
+            ),
+            Some(_) => select_downsample_rows(&self.db, &self.hwid, metric, devid, q),
+        }
     }
 }
 
@@ -399,6 +430,189 @@ fn timestamp_text_ms(ms: i64) -> Result<String, String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
         .map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
         .ok_or_else(|| format!("timestamp out of range: {ms}ms"))
+}
+
+fn interval_literal(interval_ms: i64) -> String {
+    let interval_ms = interval_ms.max(1);
+    if interval_ms % 1_000 == 0 {
+        format!("{}s", interval_ms / 1_000)
+    } else {
+        format!("{interval_ms}ms")
+    }
+}
+
+fn downsample_columns(agg: HistoryAgg, fields: &[(String, ColumnType)]) -> Option<Vec<String>> {
+    let numeric =
+        |ty: ColumnType| matches!(ty, ColumnType::F64 | ColumnType::I64 | ColumnType::U64);
+    let string = |ty: ColumnType| matches!(ty, ColumnType::String);
+    match agg {
+        HistoryAgg::Count => {
+            if fields.is_empty() {
+                return None;
+            }
+            let names: Vec<String> = fields
+                .iter()
+                .map(|(name, _)| format!("count({})", sql_ident(name)))
+                .collect();
+            Some(vec![format!("({}) AS value", names.join(" + "))])
+        }
+        HistoryAgg::Last => Some(
+            fields
+                .iter()
+                .map(|(name, _)| format!("last({}, _time) AS last_{}", sql_ident(name), name))
+                .collect(),
+        ),
+        HistoryAgg::Min | HistoryAgg::Max => {
+            let func = if matches!(agg, HistoryAgg::Min) {
+                "min"
+            } else {
+                "max"
+            };
+            let expressions: Vec<String> = fields
+                .iter()
+                .filter(|(_, ty)| numeric(*ty) || string(*ty))
+                .map(|(name, _)| format!("{func}({}) AS {func}_{}", sql_ident(name), name))
+                .collect();
+            if expressions.is_empty() {
+                None
+            } else {
+                Some(expressions)
+            }
+        }
+        HistoryAgg::Sum | HistoryAgg::Avg => {
+            let expressions: Vec<String> = fields
+                .iter()
+                .filter(|(_, ty)| numeric(*ty))
+                .map(|(name, _)| {
+                    let func = if matches!(agg, HistoryAgg::Sum) {
+                        "sum"
+                    } else {
+                        "avg"
+                    };
+                    format!(
+                        "{func}(CAST({} AS DOUBLE)) AS {func}_{}",
+                        sql_ident(name),
+                        name
+                    )
+                })
+                .collect();
+            if expressions.is_empty() {
+                None
+            } else {
+                Some(expressions)
+            }
+        }
+    }
+}
+
+/// 六聚合 downsample：`time_bucket(width, _time, 'UTC', origin=start)`。
+///
+/// 先按 schema 取实际字段列；`sum/avg` 仅数值字段，若 measurement 只有
+/// Bool/Str 字段则返回 400 语义的 bad request 字符串。
+pub fn select_downsample_rows(
+    db: &Chronix,
+    hwid: &str,
+    metric: &str,
+    devid: &str,
+    q: &HistoryQuery,
+) -> Result<Vec<HistoryPoint>, String> {
+    let Some((interval_ms, agg)) = q.downsample else {
+        return Err("downsample query missing interval/aggregation".to_string());
+    };
+    let start_ms = q.start_ms;
+    let end_ms = q.end_ms;
+    let limit = q.limit;
+    let Some(schema) = db.schema(metric) else {
+        return Ok(Vec::new());
+    };
+    let fields: Vec<(String, ColumnType)> = schema
+        .columns()
+        .iter()
+        .filter(|column| column.role == ColumnRole::Field)
+        .map(|column| (column.name.clone(), column.column_type))
+        .collect();
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has_numeric = fields
+        .iter()
+        .any(|(_, ty)| matches!(ty, ColumnType::F64 | ColumnType::I64 | ColumnType::U64));
+    let has_nonnumeric = fields
+        .iter()
+        .any(|(_, ty)| !matches!(ty, ColumnType::F64 | ColumnType::I64 | ColumnType::U64));
+    if matches!(agg, HistoryAgg::Sum | HistoryAgg::Avg) && !has_numeric && has_nonnumeric {
+        return Err(format!(
+            "bad request: {agg:?} requires a numeric field; measurement '{metric}' has none"
+        ));
+    }
+    let Some(aggregates) = downsample_columns(agg, &fields) else {
+        return Err(format!(
+            "bad request: {agg:?} is not supported for measurement '{metric}'"
+        ));
+    };
+    let start = timestamp_text_ms(start_ms)?;
+    let end = timestamp_text_ms(end_ms)?;
+    let sql = format!(
+        "SELECT time_bucket('{}', _time, 'UTC', TIMESTAMP '{}') AS bucket, {} \
+         FROM {} WHERE devid = {} AND hwid = {} \
+         AND _time >= TIMESTAMP '{}' AND _time < TIMESTAMP '{}' \
+         GROUP BY bucket ORDER BY bucket ASC LIMIT {}",
+        interval_literal(interval_ms),
+        start,
+        aggregates.join(", "),
+        sql_ident(metric),
+        sql_str(devid),
+        sql_str(hwid),
+        start,
+        end,
+        limit.max(1)
+    );
+    let batches = db.sql(&sql).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for batch in &batches {
+        let bucket_index = batch
+            .schema()
+            .index_of("bucket")
+            .map_err(|e| e.to_string())?;
+        let times = ::chronix::arrow::compute::cast(
+            batch.column(bucket_index),
+            &::chronix::arrow::datatypes::DataType::Int64,
+        )
+        .map_err(|e| e.to_string())?;
+        let times = times
+            .as_any()
+            .downcast_ref::<::chronix::arrow::array::Int64Array>()
+            .ok_or("bucket is not Int64-compatible")?;
+        let value_indexes: Vec<usize> = (0..batch.num_columns())
+            .filter(|&index| index != bucket_index)
+            .collect();
+        for row in 0..batch.num_rows() {
+            let mut value = SampleValue::Null;
+            for &index in &value_indexes {
+                let candidate = value_at(batch.column(index).as_ref(), row)?;
+                if !matches!(candidate, SampleValue::Null) {
+                    value = candidate;
+                    break;
+                }
+            }
+            if matches!(agg, HistoryAgg::Count) {
+                value = match value {
+                    SampleValue::Int(v) => SampleValue::UInt(
+                        u64::try_from(v)
+                            .map_err(|_| format!("count returned a negative value: {v}"))?,
+                    ),
+                    SampleValue::UInt(v) => SampleValue::UInt(v),
+                    SampleValue::Null => SampleValue::UInt(0),
+                    other => return Err(format!("count returned non-integer value: {other:?}")),
+                };
+            }
+            out.push(HistoryPoint {
+                ts_ms: times.value(row) / 1_000_000,
+                value,
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn value_at(array: &dyn ::chronix::arrow::array::Array, row: usize) -> Result<SampleValue, String> {
@@ -722,6 +936,25 @@ mod tests {
         assert!(points
             .iter()
             .all(|p| matches!(p.value, SampleValue::Float(_))));
+        let downsampled = engine
+            .reader("hw1")
+            .select(
+                "probe",
+                "dev1",
+                &HistoryQuery {
+                    start_ms: now_ms - 2_000,
+                    end_ms: now_ms + 1_000,
+                    downsample: Some((60_000, HistoryAgg::Count)),
+                    limit: 10,
+                },
+            )
+            .expect("downsample");
+        assert_eq!(downsampled.len(), 1);
+        assert!(
+            matches!(downsampled[0].value, SampleValue::UInt(5)),
+            "unexpected count: {:?}",
+            downsampled[0].value
+        );
         engine.close().expect("close");
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);

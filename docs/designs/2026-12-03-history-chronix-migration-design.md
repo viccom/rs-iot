@@ -645,6 +645,21 @@ Float/Int/UInt/Bool/Str，`_time` ns→ms。已验证：
 仍未实现 downsample/桶起点、stats、`HistoryReader` trait 接线、错误串
 400/503 映射；这些属于 P3 后续/P4。
 
+**P3 downsample/HistoryReader 增量（2026-12-04，已完成）**：新增
+`select_downsample_rows`（`time_bucket(width, _time, 'UTC', origin=start)`、
+六聚合 count/last/min/max/sum/avg、sum/avg 仅数值字段、Count→UInt）与
+`ChronixReader: HistoryReader`；`ChronixEngine::reader(hwid)` 返回
+`Arc<dyn HistoryReader>`，raw/downsample 都走同一 adapter。已验证：
+
+- `cargo test --features history-chronix --lib history::chronix -j 2` **3 passed**
+  （writer 落库 → raw 5 行 + 60s Count 聚合 1 桶/值 5）；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check` 仍通过。
+
+仍未完成：stats/`/history/stats` 客户端聚合保持不变、telemetry/metrics/
+sysstatus、错误 400/503 映射、pipeline `HostContext.history` 注入与
+`history` feature 切换。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
