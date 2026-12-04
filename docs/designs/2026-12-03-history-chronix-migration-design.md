@@ -606,6 +606,18 @@ default-features = false, features = ["sql"] }`，或 git 依赖/发布 patched 
 此增量只证明“能编进 rs-iot”；`engine.rs`/`writer.rs` 替换、pipeline 接线、配置 21→18
 仍未做，P1 未完成。
 
+**P2 第一增量（2026-12-04，已完成）**：`src/history/chronix.rs` 新增
+`insert_history_rows`，完成 `HistoryRow` → Chronix Point 的五类型映射
+（Float/Int/UInt/Bool/Str，Null 跳过）与 ms→ns checked 转换。已验证：
+
+- `cargo test --features history-chronix --lib history::chronix -j 2` **2 passed**
+  （open/close + 五类型写入后 SQL 读回 5 行）；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check` 与旧 `cargo check --features history` 仍 exit 0。
+
+尚未移植 writer 的 deadband/lane/去重状态机、reader/downsample/telemetry；`history`
+feature 未切换。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8

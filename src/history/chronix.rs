@@ -12,6 +12,8 @@ use ::chronix::prelude::*;
 
 use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
+use crate::history::rows::HistoryRow;
+use crate::types::SampleValue;
 
 /// MiB 换算。
 const MIB: usize = 1024 * 1024;
@@ -121,6 +123,42 @@ impl Drop for ChronixEngine {
     }
 }
 
+/// 将一批 rs-iot 历史行映射为 Chronix points 并写入。
+///
+/// 这是 P2 写路径的第一块：`metric=row.tag`，tags=`{devid,hwid}`，五字段
+/// `v_f64/v_i64/v_u64/v_bool/v_str`，时间毫秒→纳秒 checked。死区/去重/lane
+/// 状态机仍由现有 writer 负责，本函数只做最终类型映射；`SampleValue::Null`
+/// 按无效值跳过。
+///
+/// # Errors
+///
+/// series 名非法、时间溢出、Chronix 拒批时返回可读错误串。
+pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<usize, String> {
+    let mut points = Vec::with_capacity(rows.len());
+    for row in rows {
+        let fields = match &row.value {
+            SampleValue::Float(v) => fields! { "v_f64" => *v },
+            SampleValue::Int(v) => fields! { "v_i64" => *v },
+            SampleValue::UInt(v) => fields! { "v_u64" => *v },
+            SampleValue::Bool(v) => fields! { "v_bool" => *v },
+            SampleValue::Str(v) => fields! { "v_str" => v.clone() },
+            SampleValue::Null => continue,
+        };
+        let key = SeriesKey::new(
+            &row.tag,
+            tags! { "devid" => row.devid.as_str(), "hwid" => row.hwid.as_str() },
+        )
+        .map_err(|e| e.to_string())?;
+        let ts_ns = row
+            .ts_ms
+            .checked_mul(1_000_000)
+            .ok_or_else(|| format!("timestamp overflow: {}ms", row.ts_ms))?;
+        points.push(Point::new(key, fields, ts_ns).map_err(|e| e.to_string())?);
+    }
+    let result = db.insert_batch(&points).map_err(|e| e.to_string())?;
+    Ok(result.accepted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +181,58 @@ mod tests {
         assert!(engine.db().schema("probe").is_none());
         engine.close().expect("first close");
         engine.close().expect("second close is idempotent");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn writes_typed_history_rows_and_reads_them_back() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rsiot-chronix-p2-write-{}-{stamp}",
+            std::process::id()
+        ));
+        let cfg = HistoryConfig {
+            enabled: true,
+            data_dir: dir.to_string_lossy().into_owned(),
+            memory_limit_mb: 64,
+            ..HistoryConfig::default()
+        };
+        let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_millis() as i64;
+        let row = |offset: i64, value: SampleValue| HistoryRow {
+            devid: "dev1".into(),
+            hwid: "hw1".into(),
+            tag: "probe".into(),
+            ts_ms: now_ms - 1_000 + offset,
+            value,
+            deadband: None,
+        };
+        let rows = vec![
+            row(0, SampleValue::Float(1.5)),
+            row(1, SampleValue::Int(-2)),
+            row(2, SampleValue::UInt(3)),
+            row(3, SampleValue::Bool(true)),
+            row(4, SampleValue::Str("ok".into())),
+            row(5, SampleValue::Null),
+        ];
+        assert_eq!(insert_history_rows(engine.db(), &rows).expect("insert"), 5);
+        let batches = engine
+            .db()
+            .sql("SELECT * FROM \"probe\"")
+            .expect("SQL read");
+        let total: usize = batches
+            .iter()
+            .map(::chronix::arrow::record_batch::RecordBatch::num_rows)
+            .sum();
+        assert_eq!(total, 5, "five typed rows, Null skipped");
+        engine.close().expect("close");
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
     }
