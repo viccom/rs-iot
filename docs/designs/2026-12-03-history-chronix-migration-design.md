@@ -833,6 +833,18 @@ elapsed=9.961s rows/s=100,392
 （drop 18,239）。故目标档采用 **16 writer + 1M channel**，但全局默认仍保留
 保守值，部署按目标档覆盖。该测试默认 `#[ignore]`，不进入普通 CI。
 
+**适配层 50 并发读实测（2026-12-04，手动 `#[ignore]`）**：新增
+`tests/history_chronix_read_load_e2e.rs`，种子 1000 series ×1000 点（1M），
+50 个 std 线程并发走 `ChronixReader::select` SQL 路径 10 秒：
+
+```text
+rows=5,975,000 queries=5,975 elapsed=10.057s rows/s=594,126 p99=195.057ms
+```
+
+读取目标 ≥200k rows/s、p99<500ms 均通过（实际约 3 倍余量），且验证了
+rs-iot 同步 `HistoryReader` + Chronix SQL 的 50 并发可行性。该测试同样默认
+`#[ignore]`。
+
 未覆盖（P5）：§9 必选 `stats()` 契约、21→18 配置删除、旧 telemetry/metric family/sysstatus
 字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：Chronix 应用级
 `fan_out` → writer → REST e2e 已补；完整 `run_app_with_shutdown` + pipeline dispatcher
