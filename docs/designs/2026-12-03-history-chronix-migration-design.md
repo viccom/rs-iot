@@ -645,6 +645,13 @@ Float/Int/UInt/Bool/Str，`_time` ns→ms。已验证：
 仍未实现 downsample/桶起点、stats、`HistoryReader` trait 接线、错误串
 400/503 映射；这些属于 P3 后续/P4。
 
+**P2 partial insert 记账增量（2026-12-04，已完成）**：`insert_history_rows`
+返回 `InsertOutcome { accepted, rejected }`（Chronix `InsertResult` 的
+逐点 rejected 数），writer 将 rejected 计入 `WriteErrorKind::Other`，
+不再把 partial insert 静默当全成功。逐条错误分型/`backfill()` 仍未实现。
+`cargo test --features history-chronix --lib history::chronix -j 2` 3 passed，
+clippy/默认构建仍绿。
+
 **P3 downsample/HistoryReader 增量（2026-12-04，已完成）**：新增
 `select_downsample_rows`（`time_bucket(width, _time, 'UTC', origin=start)`、
 六聚合 count/last/min/max/sum/avg、sum/avg 仅数值字段、Count→UInt）与

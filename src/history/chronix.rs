@@ -405,10 +405,12 @@ fn flush(
         return;
     }
     match insert_history_rows(db, &accepted) {
-        Ok(n) => {
-            stats.written.fetch_add(n as u64, Ordering::Relaxed);
-            if n < accepted.len() {
-                stats.record_error_rows(WriteErrorKind::Other, (accepted.len() - n) as u64);
+        Ok(outcome) => {
+            stats
+                .written
+                .fetch_add(outcome.accepted as u64, Ordering::Relaxed);
+            if outcome.rejected > 0 {
+                stats.record_error_rows(WriteErrorKind::Other, outcome.rejected as u64);
             }
         }
         Err(e) => {
@@ -749,17 +751,24 @@ impl Drop for ChronixEngine {
     }
 }
 
+/// 一批写入的结果：接受数 + partial insert 逐点拒收数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertOutcome {
+    /// 实际接受的行数。
+    pub accepted: usize,
+    /// Chronix 逐点拒收的行数。
+    pub rejected: usize,
+}
+
 /// 将一批 rs-iot 历史行映射为 Chronix points 并写入。
 ///
-/// 这是 P2 写路径的第一块：`metric=row.tag`，tags=`{devid,hwid}`，五字段
-/// `v_f64/v_i64/v_u64/v_bool/v_str`，时间毫秒→纳秒 checked。死区/去重/lane
-/// 状态机仍由现有 writer 负责，本函数只做最终类型映射；`SampleValue::Null`
-/// 按无效值跳过。
+/// `metric=row.tag`，tags=`{devid,hwid}`，五字段
+/// `v_f64/v_i64/v_u64/v_bool/v_str`，时间毫秒→纳秒 checked；Null 跳过。
 ///
 /// # Errors
 ///
 /// series 名非法、时间溢出、Chronix 拒批时返回可读错误串。
-pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<usize, String> {
+pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOutcome, String> {
     let mut points = Vec::with_capacity(rows.len());
     for row in rows {
         let fields = match &row.value {
@@ -782,7 +791,10 @@ pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<usize, S
         points.push(Point::new(key, fields, ts_ns).map_err(|e| e.to_string())?);
     }
     let result = db.insert_batch(&points).map_err(|e| e.to_string())?;
-    Ok(result.accepted)
+    Ok(InsertOutcome {
+        accepted: result.accepted,
+        rejected: result.rejected.len(),
+    })
 }
 
 #[cfg(test)]
@@ -848,7 +860,12 @@ mod tests {
             row(4, SampleValue::Str("ok".into())),
             row(5, SampleValue::Null),
         ];
-        assert_eq!(insert_history_rows(engine.db(), &rows).expect("insert"), 5);
+        assert_eq!(
+            insert_history_rows(engine.db(), &rows)
+                .expect("insert")
+                .accepted,
+            5
+        );
         let batches = engine
             .db()
             .sql("SELECT * FROM \"probe\"")
