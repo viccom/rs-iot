@@ -256,8 +256,9 @@ impl EngineParts {
         }
     }
 
-    /// `history-chronix` 分支：Chronix 引擎已提供 handle/reader/stats；
-    /// telemetry 在 P4 接入前为 None（/metrics 暂省略该 family）。
+    /// `history-chronix` 分支：Chronix 引擎提供 handle/reader/stats，
+    /// telemetry 先按现有 `HistoryTelemetry` 过渡映射（§9 新 `engine_*`
+    /// 指标后续替换）。
     #[cfg(feature = "history-chronix")]
     pub fn of_chronix(
         engine: Option<&chronix::ChronixEngine>,
@@ -268,7 +269,7 @@ impl EngineParts {
         let stats = handle.as_ref().map(|h| h.stats.clone());
         Self {
             reader: engine.map(|e| e.reader(hwid)),
-            telemetry: None,
+            telemetry: engine.map(|e| e.telemetry()),
             handle,
             stats,
             state: if !cfg.enabled {

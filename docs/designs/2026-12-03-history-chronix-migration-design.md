@@ -689,6 +689,15 @@ rs-iot stopped
 （/metrics 暂省略 history 治理 family），config 仍用旧 21 键；`history`
 feature 尚未切换。
 
+**P4 telemetry 增量（2026-12-04，已完成）**：新增 `ChronixTelemetry`，把
+`Chronix::statistics()` 映射到现有 `HistoryTelemetry` 过渡口径
+（memory_used=memtable+interner+wal_buffer+catalog；components 映射
+registry/metadata/active；budget=配置 MiB）；`EngineParts::of_chronix` 不再
+返回 telemetry=None。已验证 `cargo test --features history-chronix --lib
+history::chronix -j 2` 3 passed（open/close、写入、raw+Count、budget/series），
+clippy/默认/旧 tsink check 均绿。§9 的 `engine_*` 新指标仍未实现，旧
+`HistoryTelemetry` 字段语义是过渡映射。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8

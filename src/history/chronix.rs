@@ -15,7 +15,10 @@ use ::chronix::prelude::*;
 use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
 use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
-use crate::history::{HistoryAgg, HistoryPoint, HistoryQuery, HistoryReader};
+use crate::history::{
+    AdmissionMemoryGap, FlushGateMetrics, HistoryAgg, HistoryPoint, HistoryQuery, HistoryReader,
+    HistoryTelemetry, MemoryComponents,
+};
 use crate::types::SampleValue;
 
 /// MiB 换算。
@@ -38,6 +41,7 @@ pub struct ChronixEngine {
     writer_joins: Option<Vec<std::thread::JoinHandle<()>>>,
     writer_shutdown: Arc<AtomicBool>,
     stats: Arc<HistoryStats>,
+    memory_budget_bytes: u64,
     closed: AtomicBool,
 }
 
@@ -112,6 +116,7 @@ impl ChronixEngine {
             writer_joins: Some(writer_joins),
             writer_shutdown,
             stats,
+            memory_budget_bytes: (cfg.memory_limit_mb as u64).saturating_mul(MIB as u64),
             closed: AtomicBool::new(false),
         })
     }
@@ -143,6 +148,15 @@ impl ChronixEngine {
         })
     }
 
+    /// 过渡 telemetry：把 Chronix `statistics()` 映射到现有 `HistoryTelemetry`。
+    #[must_use]
+    pub fn telemetry(&self) -> Arc<dyn HistoryTelemetry> {
+        Arc::new(ChronixTelemetry {
+            db: Arc::clone(&self.db),
+            budget_bytes: self.memory_budget_bytes,
+        })
+    }
+
     /// 幂等关闭：第一次调用执行 `Chronix::close`，之后 no-op。
     ///
     /// # Errors
@@ -162,6 +176,51 @@ impl ChronixEngine {
         self.db
             .close()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))
+    }
+}
+
+struct ChronixTelemetry {
+    db: Arc<Chronix>,
+    budget_bytes: u64,
+}
+
+impl HistoryTelemetry for ChronixTelemetry {
+    fn memory_used_bytes(&self) -> u64 {
+        let s = self.db.statistics();
+        let total = s
+            .memtable_memory_bytes
+            .saturating_add(s.interner_memory_bytes)
+            .saturating_add(s.wal_buffer_bytes)
+            .saturating_add(s.catalog_memory_bytes);
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    fn memory_budget_bytes(&self) -> u64 {
+        self.budget_bytes
+    }
+
+    fn series_count(&self) -> u64 {
+        self.db.statistics().series_count as u64
+    }
+
+    fn memory_components(&self) -> MemoryComponents {
+        let s = self.db.statistics();
+        MemoryComponents {
+            registry_bytes: s.interner_memory_bytes as u64,
+            metadata_cache_bytes: s.catalog_memory_bytes as u64,
+            persisted_index_bytes: 0,
+            persisted_mmap_bytes: 0,
+            active_and_sealed_bytes: s.memtable_memory_bytes.saturating_add(s.wal_buffer_bytes)
+                as u64,
+        }
+    }
+
+    fn admission_memory_gap(&self) -> AdmissionMemoryGap {
+        AdmissionMemoryGap::default()
+    }
+
+    fn flush_gate_metrics(&self) -> FlushGateMetrics {
+        FlushGateMetrics::default()
     }
 }
 
@@ -817,6 +876,10 @@ mod tests {
         };
         let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         assert!(engine.db().schema("probe").is_none());
+        let telemetry = engine.telemetry();
+        assert_eq!(telemetry.memory_budget_bytes(), 64 * MIB as u64);
+        assert_eq!(telemetry.series_count(), 0);
+        let _ = telemetry.memory_used_bytes();
         engine.close().expect("first close");
         engine.close().expect("second close is idempotent");
         drop(engine);
