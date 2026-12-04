@@ -812,9 +812,8 @@ tsink，本阶段保留旧方法和 `Option` 返回。P5 切换后改为必选 `
 
 验证：`cargo test --features history-chronix --lib -j 2` **764 passed / 9 ignored**；
 `history::chronix` **10 passed**；应用级 e2e **2 passed**；`clippy --tests -D warnings`
-exit 0。**注意**：这是复杂度/分配修正，尚无 rs-iot 适配层 50 写线程 100k/s
-长跑基准；P5 前应补一次 30–60s 适配层吞吐压测，不能把 P0 的原始引擎数据
-直接当作 rs-iot fan_out→writer 的证明。
+exit 0。复杂度/分配修正的持续性由下面的 5 分钟适配层 soak 验证；不能把 P0
+的原始引擎数据直接当作 rs-iot fan_out→writer 的证明。
 
 **适配层 100k/s 实测（2026-12-04，手动 `#[ignore]`）**：新增
 `tests/history_chronix_100k_e2e.rs`，50 个生产者 × 100 点/48ms，持续 10 秒，
