@@ -64,9 +64,9 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
-| [2026-12-03-history-chronix-migration-design-review.md](designs/2026-12-03-history-chronix-migration-design-review.md) | Chronix 迁移设计审查：6 个 P0 + 10 个 P1 + 事实勘误；**v2 已逐条关闭**，附复核矩阵 | **已关闭** |
-| [2026-12-03-history-chronix-migration-design.md](designs/2026-12-03-history-chronix-migration-design.md) | 历史引擎迁移到 Chronix v2：D1–D10 决策、schema/转义/桶/partial insert/cardinality、配置/遥测/错误矩阵、P0–P5 任务与门禁；§20.6 记录 fork P0 复核 | **P0 已通过（2026-12-04），P1 未启动** |
-| [2026-12-03-history-engine-replacement-research.md](designs/2026-12-03-history-engine-replacement-research.md) | 历史引擎替换选型调研：Rust 嵌入式 / 外部独立 / ReductStore 专项；结论已被 Chronix fork 裁决取代 | **已裁决：Chronix fork** |
+| [2026-12-03-history-chronix-migration-design-review.md](designs/2026-12-03-history-chronix-migration-design-review.md) | Chronix 迁移设计审查：6 个 P0 + 10 个 P1 + 事实勘误；**v2 已逐条关闭**，附复核矩阵 | **评审：已关闭** |
+| [2026-12-03-history-chronix-migration-design.md](designs/2026-12-03-history-chronix-migration-design.md) | 历史引擎迁移到 Chronix v2：D1–D10 决策、schema/转义/桶/partial insert/cardinality、配置/遥测/错误矩阵、P0–P5 任务与门禁；§20.6 记录 fork P0 复核 | **待实施（P0 已通过，P1 未启动）** |
+| [2026-12-03-history-engine-replacement-research.md](designs/2026-12-03-history-engine-replacement-research.md) | 历史引擎替换选型调研：Rust 嵌入式 / 外部独立 / ReductStore 专项；结论已被 Chronix fork 裁决取代 | **已被取代：Chronix fork（2026-12-04）** |
 | [2026-08-06-lua-script-collector-design.md](designs/2026-08-06-lua-script-collector-design.md) | Lua 脚本采集系统完整设计（luaClient，M10） | 已实施 |
 | [2026-08-10-packet-trace-design.md](designs/2026-08-10-packet-trace-design.md) | 报文 trace 开关（P1 子系统 2，阶段 1） | **部分实施**（阶段 2 后置） |
 | [2026-08-10-log-ringbuffer-design.md](designs/2026-08-10-log-ringbuffer-design.md) | 日志 ring buffer（P1 子系统 3） | 已实施 |

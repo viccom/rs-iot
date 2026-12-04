@@ -1,6 +1,6 @@
 # rs-iot 历史引擎替换选型调研（2026-12-03）
 
-> **状态**：research-complete；**已被 [Chronix 迁移设计](2026-12-03-history-chronix-migration-design.md) 的 fork 裁决取代（2026-12-04）**
+> **状态**：superseded（research-complete；**已被 [Chronix 迁移设计](2026-12-03-history-chronix-migration-design.md) 的 fork 裁决取代（2026-12-04）**）
 > **范围**：为 rs-iot 替换内嵌 tsink 历史引擎做两方向调研——① Rust 生态嵌入式引擎；② 外部独立时序数据库。另含 ReductStore 专项深挖。
 > **输入**：主会话契约实测 + 三路只读子智能体调研（嵌入式 / 外部独立 / ReductStore）
 > **证据分级**：`[已验证]` = 本轮命令或代码实测；`[未验证]` = 引用的公开资料或子智能体结论，需 POC 确认
@@ -288,7 +288,7 @@
 | rs-iot | Chronix SQL |
 |---|---|
 | 六聚合 | `min/max/avg/sum/count(value)` + `last(value, _time)`（`crates/chronix/src/sql/functions/aggregates.rs:123`） |
-| 固定桶 | `time_bucket(width, _time[, tz])`（`crates/chronix-core/src/timebucket.rs`） |
+| 固定桶 | `time_bucket(width, _time[, tz])`（上游 Chronix `../tsdb-research/chronix/crates/chronix/src/sql/functions/time_bucket.rs`） |
 | raw + 取最旧 n | `SELECT ... ORDER BY _time LIMIT n`（DataFusion 原生） |
 | 半开窗 | `WHERE _time >= $start AND _time < $end` |
 | 空桶 | GROUP BY 只返回非空组，与 tsink 跳过空桶一致 |
@@ -310,7 +310,7 @@
 
 | 改动 | 规模 |
 |---|---|
-| 新增 `src/history/chronix.rs`（open/insert_batch/SQL 构造/raw/stats/batch/错误映射） | ~400–700 行 |
+| 拟新增 `src/history/chronix.rs`（open/insert_batch/SQL 构造/raw/stats/batch/错误映射） | ~400–700 行 |
 | 替换 `engine.rs`/`writer.rs`（删 tsink 内部实现约 5.1K 行） | 净减 |
 | `[history]` 21 → ~8 键；遥测重定义 | ~300 行 |
 | 单测 + e2e 适配（19 项 REST 契约不变） | ~300–500 行 |

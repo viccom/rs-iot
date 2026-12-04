@@ -1,6 +1,7 @@
 # 历史引擎迁移到 Chronix 技术方案 v2（2026-12-03）
 
-> **状态**：D1–D10 已裁决；P0 上游基线未过，fork 复核 10/10 通过（2026-12-04，残余见 §20.6）；P1 未启动
+> **状态**：accepted（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；30 分钟混跑
+> 写入/records 达标，混合 200 QPS/p99 未达（§20.7）；P1 未启动）
 > **决策**：主线 Chronix 0.11.0，彻底移除 tsink；备选 VictoriaMetrics
 > **目标**：替换 `src/history/` 引擎实现，REST/前端/503/400 契约不变
 > **基线**：rs-iot HEAD `8dd6645`；Chronix HEAD `aa663c8`（0.11.0）
@@ -91,7 +92,7 @@ REST /history[/stats|/batch]
 
 ### 5.1 转义（必须）
 
-Chronix 只有 `sql(&str)`/`sql_async(&str)`，**没有参数绑定**（`accessors.rs:105/134`）。新增 `src/history/chronix/sql.rs`：
+Chronix 只有 `sql(&str)`/`sql_async(&str)`，**没有参数绑定**（`accessors.rs:105/134`）。拟新增 `src/history/chronix/sql.rs`：
 
 ```rust
 fn sql_ident(s: &str) -> String { format!("\"{}\"", s.replace('"', "\"\"")) }
@@ -417,8 +418,9 @@ pub trait HistoryTelemetry: Send + Sync {
 
 ## 20. 实施偏差（P0 基线 2026-12-03；fork 复核 2026-12-04）
 
-> 本节只记录实施事实，不修改 §1 的 D1–D10。上游 0.11.0 基线未全过；fork 复核现已 10/10 通过，
-> 但仍停在 P0，未进入 P1。
+> 本节只记录实施事实，不修改 §1 的 D1–D10。上游 0.11.0 基线未全过；fork 复核的 §16 十条门禁
+> 已全部通过，但附加的 30 分钟读写混跑只达到写入/records 目标，混合 200 QPS/p99 未达；
+> 仍停在 P0，未进入 P1。
 > 完整证据：`../tsdb-research/chronix-poc/P0-REPORT.md`（独立 crate，未改 `src/`）。
 
 ### 20.1 P0 门禁结果
@@ -461,7 +463,7 @@ macOS 本次通过依赖两个环境 workaround：tuna 镜像缺 `rust-std-x86_6
 
 ### 20.6 用户裁决与 fork 复核（2026-12-04）
 
-**裁决**：维护 `../tsdb-research/chronix-fork`（基线上游 `aa663c8` / 0.11.0，本地修改未提交），不切 VictoriaMetrics；D1–D10 未改。§20.5 的三项分别落实为：独立 flush 线程 + 并行 segment 写、Windows `cfg(unix)` patch、100k/s 门禁使用 4 GiB 历史预算。
+**裁决**：维护 `../tsdb-research/chronix-fork`（基线上游 `aa663c8` / 0.11.0，本地提交 `cee13a7`，未 push），不切 VictoriaMetrics；D1–D10 未改。§20.5 的三项分别落实为：独立 flush 线程 + 并行 segment 写、Windows `cfg(unix)` patch、100k/s 门禁使用 4 GiB 历史预算。
 
 **Fork 改动**（8 个源码文件，`git diff --stat` 见 fork worktree）：
 
@@ -485,14 +487,78 @@ macOS 本次通过依赖两个环境 workaround：tuna 镜像缺 `rust-std-x86_6
 
 **读目标**：取同量级（8C/16G）公开数据 GreptimeDB 285k rows/s 与 TimescaleDB 131k rows/s 的平均约 208k，门禁取整 **≥200,000 rows/s @50 并发，p99 < 500ms**。Fork 实测 200 QPS 下 **254,277 rows/s**；closed-loop 50 并发 340.3 QPS / **434,831 rows/s** / p99 312.1ms。
 
+**30 分钟读写混跑（附加压力门禁）**：50 读 + 50 写×100 点/批（1,000 批/s），c4+5ms，
+写入 **180,033,500 点 / 99,990/s / 0 错误 / 0 拒绝**；读 **226,466 rows/s**（≥200k 达标）；
+请求 200 QPS 实际 **178.7 QPS**，p99 **514.3ms**、p999 664ms，**混合 200 QPS/p99<500ms 未达**。
+段数 6,563→12,372，RSS 观测约 5.3 GiB。正式只读门禁仍 PASS；根因与优化见 §20.7。
+
 **测试/编译**：`chronix` 默认特性全量 **745 passed / 0 failed / 3 ignored**（60 个测试二进制）；`chronix-core` 245、`chronix-engine` 365；`cargo fmt --all --check`、`clippy -D warnings`（core/engine/chronix，all-targets）clean；Linux/Windows-msvc/apple-darwin check 均 exit 0。
 
 **未覆盖/需在 P1 前处理**：
 
-- 30 分钟读写混跑未做（10 分钟混跑 195,377 rows/s 通过）。
+- 30 分钟混跑已完成：写入与 records/s 达标，但混合 QPS/p99 未达；段数 6,563→12,372，
+  RSS ~5.3 GiB。根因与优化优先级见 §20.7。
 - Windows/macOS 只有交叉编译，无原生运行时；macOS x86_64 还依赖本机手工 rust-std + zig cc，干净 CI 须在原生 runner 复跑。
 - 50 写线程×100 点/批（50ms 窗、1,000 批/s）在 delay=0 时只有 93.6k/s；`c4 + 5ms` 后 30 分钟 **99,830/s、6,563 段**。5ms 是新增 `wal_group_commit_delay` 调优项，默认 0，需在 P1 §8 配置映射中显式写入。
 - `compaction_concurrency=1` 虽过 4 写线程门禁，但 50×100 的 30 分钟写入留下 26,026 段（c1 对照）；c4 才把最终段数压到 6,563。连续 30 天写入应使用 c4 或继续优化 compaction，需你确认 §8 从 1 改 4。
+- 4 GiB accounted 预算已证明；256 MiB 默认预算未证明能承载 100k/s，需实测或抬高最低预算。
 - 查询并发 50 的宿主机级 semaphore 属 rs-iot 适配层，P3/P4 落地。
 
 P1–P5 未启动；按用户指令停在 P0 汇报，等确认后进入 P1。
+
+### 20.7 P0 收口与后续优化（2026-12-04，不改 D1–D10）
+
+**结论**：§16 的 10 条正式门禁全部通过；按用户目标，Linux POC 上“100k/s × ≤50 写、
+50 并发读 ≥200k records/s”已基本达到。但三平台目前只有编译级证据，Windows/macOS
+没有原生运行时；30 分钟“50 读 + 50 写”混跑只过了写入与 records/s，混合 200 QPS/p99
+未达；rs-iot 内嵌（P1–P5）尚未开始。因此不能宣称总目标完成。
+
+| 目标 | 当前证据 | 判定 |
+|---|---|---|
+| Linux / Windows / macOS | Linux 原生运行；Win-msvc / apple-darwin 仅 `cargo check` | 部分达到 |
+| 写入 100k/s，≤50 并发写 | 50×100 点/批 30min **99,830/s**；30min 混跑 **99,990/s**；0 错误/0 拒绝 | POC 达到 |
+| 50 并发读，records/s 取主流均值 | 只读 **254,277 rows/s**；混跑 **226,466 rows/s**；目标 ≥200k | POC 达到 |
+| 设计 SLA：200 QPS，p99<500ms | 只读 PASS（176.7ms）；混跑 **178.7 QPS / 514.3ms** | 混合未达 |
+| rs-iot 内嵌历史引擎 | P1–P5 未启动 | 未达到 |
+
+**混跑瓶颈的源码事实**（不是 WAL 写吞吐；写侧 99,990/s、0 拒绝）：
+
+- `SegmentCatalog::active_segments_for_measurement()` 以 shard 为主键存储，查询时
+  `self.segments.values().flat_map(...).filter(...)` 全量扫描所有段
+  （`crates/chronix-engine/src/index/catalog.rs:556`）。全局段数从 6,563 涨到 12,372 后，
+  每次查询都要在 catalog 读锁下做 O(全部段) 扫描。
+- `register_flushed()` 每个 segment 取一次 catalog 写锁
+  （`crates/chronix/src/db/lifecycle.rs:1429`）和一次 bloom 写锁（`:1500`）；1000 个
+  measurement 的一次 flush 约产生 1000 次锁获取。
+- `flush_shard()` 对每个 flushed measurement 调 `detect_segment_overlaps()`（`:1364`），
+  后者再次调用 `active_segments_for_measurement()`（`:1480`），把上述全量扫描放大 1000 倍。
+- `compaction_concurrency=4` 在 50 写 + 50 读下仍未压住段数（6,563→12,372）；
+  读 p99 从只读 176.7ms 升到 514.3ms，RSS 观测约 5.3 GiB。
+
+**优化优先级（尚未实施）**：
+
+1. **catalog 二级索引**：维护 `measurement -> segment ids`，把查询和 flush overlap 检查
+   从 O(全部段) 降到 O(该 measurement 的段)；这是混跑 p99 的最高杠杆改动。
+2. **flush 批量注册**：一次 catalog 写锁/一次 manifest 追加注册整批 segment，bloom/tag index
+   同样批量更新；删除或索引化每个 measurement 的 `detect_segment_overlaps()` 全量扫描。
+3. **compaction 策略/调度**：调整 hybrid TWCS 的 count/size 阈值、fanout、c4→c8（按内存/IO
+   预算自适应）、压缩写放大预算与 I/O 优先级；为 `(shard, measurement)` 设段数上限。
+4. **查询准入与投影**：适配层 semaphore 限制 in-flight；`Parallelism::Serial` 或固定 1–2；
+   只读实际 value 列而非 `SELECT *`；按 metric/agg/时间形状缓存 SQL plan。
+5. **WAL 自适应 group commit**：当前 5ms 是固定 sleep（`wal/writer.rs:505`），低速率时白等；
+   改为“有并发才等、最多 5ms”的 leader deadline，并评估 `sync_data`。
+6. **内存档位**：实测 256MiB/512MiB/1GiB；RSS 与 accounted 分开报告，避免把 4GiB
+   预算误当成 RSS 上限。
+7. **原生三平台**：Windows 目前把 `madvise` 编译掉，失去 read prefetch；补
+   `PrefetchVirtualMemory` 或明确文档化 no-op，并在原生 Windows/macOS runner 复跑门禁。
+8. **长跑与容量**：360M 点压缩后约 388MiB（~1.08B/点）；100k/s 跑 30 天约 259B 点/≈280GB，
+   必须把 retention、压缩和 compaction 吞吐纳入部署预算；补 6h/24h soak 与段数平衡点。
+
+**P1 前待裁决**：
+
+1. 是否把 `compaction_concurrency=1→4`、`wal_group_commit_delay=0→5ms` 写入 §8
+   （属 §20 实施偏差，不改 D1–D10）；
+2. 100k/s 的最低内存预算：继续 4GiB，还是要求 ≥1GiB / 实测 256MiB；
+3. 混合 200 QPS/p99<500ms 是否作为 P1 门禁；若是，先做上述 1–3；
+4. 三平台是否要求原生 runtime 门禁，而不只是 cross-check；
+5. 30 天 retention/磁盘上限，以及 fork 维护方式（patch series 还是上游 PR）。
