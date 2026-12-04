@@ -97,7 +97,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
             let sent = h.sent.load(std::sync::atomic::Ordering::Relaxed);
             let errors = h.errors.load(std::sync::atomic::Ordering::Relaxed);
             let mut history = serde_json::json!({
-                "feature": cfg!(feature = "history"),
+                "feature": cfg!(any(feature = "history", feature = "history-chronix")),
                 "enabled": st.config.history.enabled,
                 "engine": st.history_engine_state.as_ref(),
                 // P4 僵尸上行：Closed 桶首增锁存（引擎僵尸/关停时 writer 置位，
@@ -172,7 +172,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
             history
         }
         None => serde_json::json!({
-            "feature": cfg!(feature = "history"),
+            "feature": cfg!(any(feature = "history", feature = "history-chronix")),
             "enabled": st.config.history.enabled,
             "engine": st.history_engine_state.as_ref(),
             "stats": serde_json::Value::Null,

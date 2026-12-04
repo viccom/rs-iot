@@ -781,12 +781,31 @@ tsink，本阶段保留旧方法和 `Option` 返回。P5 切换后改为必选 `
   缺席；`/sysstatus.history` 含 `series` 与完整 `engine_stats`（segments/measurements/
   disk_usage_bytes/wal_sequence/tombstones/leased_segments/memory 四分量），启动/关闭正常。
 
+**P4 应用级 e2e 与三平台集成检查（2026-12-04）**：新增
+`tests/history_chronix_app_e2e.rs`（仅在 `history-chronix` 且不启用旧 `history` 时编译）：
+
+- `chronix_fanout_to_rest_metrics_and_sysstatus`：真实 `fan_out` → Chronix writer →
+  `GET /api/v1/history`（raw/count）→ `/history/stats` → `/metrics` 27 family →
+  `/sysstatus.engine_stats`，2 passed；
+- `chronix_disabled_history_endpoint_reports_history_disabled`：`history-chronix`
+  reader 缺席时 503 reason=`history_disabled`，证明 feature 判定不再误报
+  `feature_not_compiled`。
+- 顺带修复 REST 503 判定与 sysstatus `feature`：由 `cfg!(feature="history")`
+  改为 `cfg!(any(feature="history", feature="history-chronix"))`（`routes_history.rs`/
+  `routes_sys.rs`）。
+
+三平台 rs-iot 集成编译（不是原生运行）：
+
+- macOS x86_64：`cargo zigbuild --lib --target x86_64-apple-darwin
+  --features history-chronix -j 2` exit 0（7m47s）；
+- Windows msvc：`cargo xwin check --target x86_64-pc-windows-msvc
+  --features history-chronix -j 2` exit 0（4m28s）。
+
 未覆盖（P5）：§9 必选 `stats()` 契约、21→18 配置删除、旧 telemetry/metric family/sysstatus
-字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：§14 的 REST/pipeline
-e2e（`history_read_e2e`/`history_bi_e2e`/write/dataflow/kill_recovery 等 7 文件）当前仍
-只在 tsink `history` 路径跑；Chronix 侧本轮以 9 个 adapter 单测覆盖核心契约，完整 REST
-e2e 需在 P5 切换 feature 后复用/改写并重跑。原生 Windows/macOS 运行时仍只有 P0 的
-交叉编译证据。P4 仅完成 `history-chronix` 过渡路径。
+字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：Chronix 应用级
+`fan_out` → writer → REST e2e 已补；完整 `run_app_with_shutdown` + pipeline dispatcher
+写历史 e2e、以及原 7 个 tsink 测试文件的 Chronix 改写仍留 P5。原生 Windows/macOS
+运行时仍只有交叉编译证据。P4 仅完成 `history-chronix` 过渡路径。
 
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；

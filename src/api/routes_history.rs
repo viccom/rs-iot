@@ -102,7 +102,7 @@ fn secs_to_ms(secs: i64) -> Option<i64> {
 /// `history_disabled`；"init_failed" → `init_failed`；其余（理论不可达）兜底
 /// `history_unavailable`。
 fn history_reason(engine_state: &str) -> &'static str {
-    if !cfg!(feature = "history") {
+    if !cfg!(any(feature = "history", feature = "history-chronix")) {
         "feature_not_compiled"
     } else {
         match engine_state {
