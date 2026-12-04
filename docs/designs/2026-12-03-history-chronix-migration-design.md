@@ -833,6 +833,16 @@ elapsed=9.961s rows/s=100,392
 （drop 18,239）。故目标档采用 **16 writer + 1M channel**，但全局默认仍保留
 保守值，部署按目标档覆盖。该测试默认 `#[ignore]`，不进入普通 CI。
 
+5 分钟 soak（`RSIOT_CHRONIX_LOAD_SECS=300`，30M 行）：
+
+```text
+written=30,000,000/30,000,000 dropped=0 errors=0 stale=0 ts_rejected=0
+elapsed=302.232s rows/s=99,261
+```
+
+短跑 10 秒 100,392/s；5 分钟平均 99,261/s，按 §16 门禁 1 的 **≥99k/s**
+通过，且 30M 行零丢失。读取侧 50 并发见下。
+
 **适配层 50 并发读实测（2026-12-04，手动 `#[ignore]`）**：新增
 `tests/history_chronix_read_load_e2e.rs`，种子 1000 series ×1000 点（1M），
 50 个 std 线程并发走 `ChronixReader::select` SQL 路径 10 秒：

@@ -17,11 +17,9 @@ use rs_iot::types::{tag_key, Hwid, Sample, SampleValue, TagProps};
 
 const PRODUCERS: usize = 50;
 const TAGS_PER_PRODUCER: usize = 2_000;
-const SECONDS: usize = 10;
+const DEFAULT_SECONDS: usize = 10;
 const CHUNKS_PER_SECOND: usize = 20;
 const CHUNK_SIZE: usize = TAGS_PER_PRODUCER / CHUNKS_PER_SECOND;
-const TICKS: usize = SECONDS * CHUNKS_PER_SECOND;
-const EXPECTED: u64 = (PRODUCERS * TAGS_PER_PRODUCER * SECONDS) as u64;
 const TICK_INTERVAL_MS: u64 = 48;
 
 fn now_secs() -> i64 {
@@ -34,6 +32,13 @@ fn now_secs() -> i64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual 100k adapter load; run with --ignored"]
 async fn chronix_adapter_100k_rows_per_second() {
+    let seconds = std::env::var("RSIOT_CHRONIX_LOAD_SECS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_SECONDS);
+    let ticks = seconds * CHUNKS_PER_SECOND;
+    let expected = (PRODUCERS * TAGS_PER_PRODUCER * seconds) as u64;
     let dir = std::env::temp_dir().join(format!(
         "rsiot-chronix-100k-{}-{}",
         std::process::id(),
@@ -97,12 +102,12 @@ async fn chronix_adapter_100k_rows_per_second() {
                 });
             }
             barrier.wait().await;
-            for tick in 0..TICKS {
+            for tick in 0..ticks {
                 let chunk = tick % CHUNKS_PER_SECOND;
                 let sample = &mut samples[chunk];
                 sample.timestamp = start_sec + (tick / CHUNKS_PER_SECOND) as i64;
                 fan_out(std::slice::from_ref(sample), &effective, &handle);
-                if tick + 1 < TICKS {
+                if tick + 1 < ticks {
                     tokio::time::sleep(Duration::from_millis(TICK_INTERVAL_MS)).await;
                 }
             }
@@ -124,13 +129,13 @@ async fn chronix_adapter_100k_rows_per_second() {
         elapsed.as_secs_f64()
     );
 
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         let written = engine
             .stats()
             .written
             .load(std::sync::atomic::Ordering::Relaxed);
-        if written >= EXPECTED {
+        if written >= expected {
             break;
         }
         if Instant::now() >= deadline {
@@ -156,7 +161,7 @@ async fn chronix_adapter_100k_rows_per_second() {
                     .nonfinite_skipped
                     .load(std::sync::atomic::Ordering::Relaxed),
             );
-            panic!("writer did not drain: written={written}/{EXPECTED}");
+            panic!("writer did not drain: written={written}/{expected}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -170,12 +175,20 @@ async fn chronix_adapter_100k_rows_per_second() {
         .load(std::sync::atomic::Ordering::Relaxed);
     let ts_rejected = stats.ts_rejected.load(std::sync::atomic::Ordering::Relaxed);
     let elapsed_secs = elapsed.as_secs_f64();
+    let rows_per_sec = written as f64 / elapsed_secs;
     println!(
-        "chronix adapter load: written={written}/{EXPECTED} dropped={dropped} errors={errors} \
+        "chronix adapter load: written={written}/{expected} dropped={dropped} errors={errors} \
          stale={stale} ts_rejected={ts_rejected} elapsed={elapsed_secs:.3}s rows/s={:.0}",
-        written as f64 / elapsed_secs
+        rows_per_sec
     );
-    assert!(written >= 950_000, "adapter write throughput too low");
+    assert_eq!(
+        written, expected,
+        "adapter lost rows: written={written} expected={expected}"
+    );
+    assert!(
+        rows_per_sec >= 99_000.0,
+        "adapter sustained throughput below 99k rows/s: {rows_per_sec:.0}"
+    );
     assert_eq!(dropped, 0, "channel drops in adapter load");
     assert_eq!(errors, 0, "writer errors in adapter load");
     assert_eq!(stale, 0, "unexpected stale timestamps");
