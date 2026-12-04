@@ -10,6 +10,11 @@
 #[cfg(feature = "history")]
 pub mod engine;
 
+/// Chronix 嵌入过渡骨架（P1）：只验证资源映射与 open/close，尚未接
+/// pipeline 读写路径；完整替换完成后由 `engine`/`writer` 接管。
+#[cfg(feature = "history-chronix")]
+pub mod chronix;
+
 /// fan-out 出口类型（HistoryRow/HistoryStats/HistoryHandle）与白名单过滤——
 /// 刻意不含 tsink 类型，P6 无条件编译，热路径纯 Rust 可测。
 pub mod rows;

@@ -593,6 +593,19 @@ default-features = false, features = ["sql"] }`，或 git 依赖/发布 patched 
    fail-soft；旧 tsink 组装/reader/telemetry 分阶段替换。
 4. P1 验证：`cargo check --features history -j 2`；空库启动 `cargo run --features history -j 2`。
 
+**P1 第一增量（2026-12-04，已完成）**：新增 `history-chronix` 过渡 feature +
+`src/history/chronix.rs` 骨架（`Chronix::open`/幂等 close/§8 资源映射），默认关闭，
+现有 `history`/tsink 路径不动。已验证：
+
+- `cargo check --features history-chronix -j 2` exit 0；
+- `cargo test --features history-chronix --lib history::chronix -j 2` 1 passed；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check -j 2` 与 `cargo check --features history -j 2` 均 exit 0。
+
+`Cargo.lock` 因新增 DataFusion/Chronix 依赖增加约 1.9k 行（新增包，现有版本未升级）。
+此增量只证明“能编进 rs-iot”；`engine.rs`/`writer.rs` 替换、pipeline 接线、配置 21→18
+仍未做，P1 未完成。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
