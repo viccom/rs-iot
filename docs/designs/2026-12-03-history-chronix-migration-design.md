@@ -1,7 +1,7 @@
 # 历史引擎迁移到 Chronix 技术方案 v2（2026-12-03）
 
-> **状态**：accepted（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；30 分钟混跑
-> 写入/records 达标，混合 200 QPS/p99 未达（§20.7）；P1 未启动）
+> **状态**：accepted（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；30 分钟
+> clean-start 混跑 PASS（191.9 QPS/p99 420.6ms），15k 段高压起步仍退化（§20.7）；P1 未启动）
 > **决策**：主线 Chronix 0.11.0，彻底移除 tsink；备选 VictoriaMetrics
 > **目标**：替换 `src/history/` 引擎实现，REST/前端/503/400 契约不变
 > **基线**：rs-iot HEAD `8dd6645`；Chronix HEAD `aa663c8`（0.11.0）
@@ -510,17 +510,17 @@ P1–P5 未启动；按用户指令停在 P0 汇报，等确认后进入 P1。
 
 **结论**：§16 的 10 条正式门禁全部通过；按用户目标，Linux POC 上“100k/s × ≤50 写、
 50 并发读 ≥200k records/s”已基本达到。后续已落地 catalog measurement 索引（`2734edc`）
-与 flush 批量注册/单次 fsync（`4259155`），受控 5 分钟混跑 p99 从 537.5ms 降到 491.4ms。
-但三平台仍只有编译级证据，Windows/macOS 没有原生运行时；30 分钟高压混跑仍为
-170.3 QPS / p99 573ms（写入 99,985/s、records/s 215.8k 达标，混合 QPS/p99 未达）；
-rs-iot 内嵌（P1–P5）尚未开始。因此不能宣称总目标完成。
+与 flush 批量注册/单次 fsync（`4259155`）；**clean-start 30 分钟混跑 PASS：191.9 QPS、
+p99 420.6ms、243,086 rows/s、写入 99,986/s、0 拒绝**（旧代码 178.7/514ms）。
+但三平台仍只有编译级证据，Windows/macOS 没有原生运行时；从 15k 段高压态起步的
+30 分钟混跑仍退化到 170.3 QPS/573ms；rs-iot 内嵌（P1–P5）尚未开始。因此不能宣称总目标完成。
 
 | 目标 | 当前证据 | 判定 |
 |---|---|---|
 | Linux / Windows / macOS | Linux 原生运行；Win-msvc / apple-darwin 仅 `cargo check` | 部分达到 |
 | 写入 100k/s，≤50 并发写 | 50×100 点/批 30min **99,830/s**；30min 混跑 **99,990/s**；0 错误/0 拒绝 | POC 达到 |
 | 50 并发读，records/s 取主流均值 | 只读 **254,277 rows/s**；混跑 226,466–233,965 rows/s；30min 高压 215,759 rows/s；目标 ≥200k | POC 达到 |
-| 设计 SLA：200 QPS，p99<500ms | 只读 PASS（176.7ms）；5min 混跑最佳 184.4 QPS/492ms；30min 高压 170.3/573ms | 混合未达 |
+| 设计 SLA：200 QPS，p99<500ms | 只读 PASS（176.7ms）；**30min clean-start 混跑 PASS（191.9 QPS/420.6ms）**；15k 段高压起步 170.3/573ms | clean-start 达到；高压段数边界未达 |
 | rs-iot 内嵌历史引擎 | P1–P5 未启动 | 未达到 |
 
 **已修复的两个混跑热点**（不是 WAL 写吞吐；写侧 99,985–99,990/s、0 拒绝）：
@@ -531,11 +531,12 @@ rs-iot 内嵌（P1–P5）尚未开始。因此不能宣称总目标完成。
   约 1000 次）；现在一次预留 ID、整批 `add_segments` 一次 manifest fsync、bloom/overlap
   各一次锁。受控 p99 537.5→491.4ms，QPS 177.6→182.7（c4），c8 到 184.4。
 
-**长跑仍存在的瓶颈（30min 高压 15k→16k 段）**：
+**长跑仍存在的瓶颈（30min 高压 15k→16k 段；clean-start 6,563→12,003 段）**：
 
 - 每次 flush 产生 1000 个 measurement 段；compaction 对整个 `(shard, measurement)`
-  组做整轮合并，1000 个任务在活读下耗时过长，段数无法收敛。c8/c8 5 分钟只把
-  QPS 从 182.7 提到 184.4，30 分钟仍退化到 170.3/573ms。
+  组做整轮合并，1000 个任务在活读下耗时过长。clean-start 30 分钟能收敛到 12,003 段
+  并通过门禁；但从 15k 段起步时，30 分钟仍退化到 170.3/573ms，说明高段数状态下
+  compaction 追赶能力不足。
 - 下一步必须优先解决段爆炸：更大 flush 阈值、多 flush 段合并、或增量/有界 compaction；
   单纯加 compaction 并发不够。
 
@@ -563,7 +564,8 @@ rs-iot 内嵌（P1–P5）尚未开始。因此不能宣称总目标完成。
 1. 是否把 `compaction_concurrency=1→4`、`wal_group_commit_delay=0→5ms` 写入 §8
    （属 §20 实施偏差，不改 D1–D10）；
 2. 100k/s 的最低内存预算：继续 4GiB，还是要求 ≥1GiB / 实测 256MiB；
-3. 混合 200 QPS/p99<500ms 是否作为 P1 门禁；若是，先做上述 3 的段爆炸/compaction；
+3. 混合 200 QPS/p99<500ms 已 clean-start PASS；是否把“15k 段起步仍 PASS”作为 P1 门禁；
+   若是，先做上述 3 的段爆炸/compaction；
 4. 三平台是否要求原生 runtime 门禁，而不只是 cross-check；
 5. 是否允许把 flush 阈值从内存预算 10% 调到 15–20%（换更少段数，需实测内存峰值）；
 6. 30 天 retention/磁盘上限，以及 fork 维护方式（patch series 还是上游 PR）。
