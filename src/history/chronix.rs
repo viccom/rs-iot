@@ -87,8 +87,8 @@ impl ChronixEngine {
             .per_query_memory_limit(mem.saturating_mul(15) / 100 * MIB)
             .max_query_result_bytes(mem.saturating_mul(10) / 100 * MIB)
             .max_series_cardinality(cardinality)
-            .flush_concurrency(4)
-            .compaction_concurrency(4)
+            .flush_concurrency(cfg.flush_concurrency)
+            .compaction_concurrency(cfg.compaction_concurrency)
             .shard_duration(Duration::from_secs(3_600))
             .retention(Some(retention))
             .wal_fsync_policy(if cfg.wal_sync_ms == 0 {
@@ -97,11 +97,11 @@ impl ChronixEngine {
                 FsyncPolicy::PerBatch
             })
             .wal_max_file_size(cfg.wal_size_limit_mb.saturating_mul(MIB))
-            .wal_group_commit_delay(Duration::ZERO)
+            .wal_group_commit_delay(Duration::from_millis(cfg.wal_group_commit_delay_ms))
             .maintenance_interval(Duration::from_secs(60))
-            .query_timeout(Duration::from_secs(8))
-            .parallelism(Parallelism::threads(2))
-            .ooo_shard_tolerance(2)
+            .query_timeout(Duration::from_secs(cfg.query_timeout_secs))
+            .parallelism(Parallelism::threads(cfg.query_parallelism))
+            .ooo_shard_tolerance(cfg.ooo_tolerance_shards)
             .build()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
         let db = Chronix::open(config).map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
@@ -872,6 +872,9 @@ mod tests {
             enabled: true,
             data_dir: dir.to_string_lossy().into_owned(),
             memory_limit_mb: 64,
+            flush_concurrency: 2,
+            compaction_concurrency: 2,
+            query_parallelism: 1,
             ..HistoryConfig::default()
         };
         let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");

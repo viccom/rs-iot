@@ -698,6 +698,30 @@ history::chronix -j 2` 3 passed（open/close、写入、raw+Count、budget/serie
 clippy/默认/旧 tsink check 均绿。§9 的 `engine_*` 新指标仍未实现，旧
 `HistoryTelemetry` 字段语义是过渡映射。
 
+**P4 配置增量（2026-12-04，已完成，默认档待裁决）**：`HistoryConfig` 新增
+6 个 `history-chronix` 过渡键并接入 `ChronixConfig`：
+
+| 键 | 默认值 | 取值 | 映射 |
+|---|---:|---:|---|
+| `flush_concurrency` | 4 | 1..=1024 | `flush_concurrency` |
+| `compaction_concurrency` | 4 | 1..=1024 | `compaction_concurrency` |
+| `wal_group_commit_delay_ms` | 0 | 0..=1000 | `wal_group_commit_delay` |
+| `query_timeout_secs` | 8 | 0..=3600 | `query_timeout`（0=不设超时） |
+| `ooo_tolerance_shards` | 2 | 0..=64 | `ooo_shard_tolerance` |
+| `query_parallelism` | 2 | 0..=64 | `Parallelism::threads`（0/1=Serial） |
+
+默认档保持保守值（c4/c4/0ms），目标 100k/s 档 `memory_limit_mb=4096`、
+c8/c8/5ms 仍需用户裁决后写入部署配置；当前没有把这些值设为全局默认。已验证：
+
+- `cargo check --features history-chronix -j 2` exit 0；
+- `cargo test --features history-chronix --lib history::chronix -j 2` 3 passed；
+- `cargo test --features history-chronix --lib config -j 2` 77 passed；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check -j 2` 与旧 `cargo check --features history -j 2` 均 exit 0。
+
+这仍不是 §8 的最终 21→18 配置收口：旧 tsink 键保留，因为 `history` 默认仍走
+tsink；只有 P5 切换 `history` feature 后才能删除旧键并完成 §9 指标替换。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8

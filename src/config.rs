@@ -267,6 +267,18 @@ pub struct HistoryConfig {
     /// 同一 writer(稳定 hash),死区/lane/乱序状态机的单写者全序保持;每分片
     /// 独立有界 channel(容量 = channel_capacity÷N 向上取整)。压测建议 4
     pub writer_threads: usize,
+    /// Chronix flush 并行度（history-chronix 过渡；默认 4）。
+    pub flush_concurrency: usize,
+    /// Chronix compaction 并行度（默认 4；目标档可配 8）。
+    pub compaction_concurrency: usize,
+    /// Chronix WAL group-commit 最长等待毫秒（0=立即；目标档 5）。
+    pub wal_group_commit_delay_ms: u64,
+    /// Chronix 查询超时秒（0=不设超时）。
+    pub query_timeout_secs: u64,
+    /// Chronix 乱序 shard 容忍数（默认 2）。
+    pub ooo_tolerance_shards: u32,
+    /// Chronix 单查询并行度（0/1=Serial；默认 2）。
+    pub query_parallelism: usize,
     /// sysstatus history.health degrading 档阈值(Task B/#4,T17 配置化):
     /// 累计占比 dropped/(sent+dropped) **严格大于**此值转 degrading。
     /// (0,1] 且须 < [`Self::health_dropping_ratio`];默认 0.005(=T17 原常量,
@@ -305,6 +317,12 @@ impl Default for HistoryConfig {
             max_head_age_secs: 0,
             catalog_persist_secs: 0,
             writer_threads: 1,
+            flush_concurrency: 4,
+            compaction_concurrency: 4,
+            wal_group_commit_delay_ms: 0,
+            query_timeout_secs: 8,
+            ooo_tolerance_shards: 2,
+            query_parallelism: 2,
             // Task B/#4：默认值 = T17/T18 原硬编码常量（serde default 零漂移）
             health_degrading_ratio: 0.005,
             health_dropping_ratio: 0.05,
@@ -389,6 +407,42 @@ impl HistoryConfig {
             return Err(format!(
                 "writer_threads 必须在 1..=64（1=单写线程零回归），实际 {}",
                 self.writer_threads
+            ));
+        }
+        if self.flush_concurrency < 1 || self.flush_concurrency > 1_024 {
+            return Err(format!(
+                "flush_concurrency 必须在 1..=1024，实际 {}",
+                self.flush_concurrency
+            ));
+        }
+        if self.compaction_concurrency < 1 || self.compaction_concurrency > 1_024 {
+            return Err(format!(
+                "compaction_concurrency 必须在 1..=1024，实际 {}",
+                self.compaction_concurrency
+            ));
+        }
+        if self.wal_group_commit_delay_ms > 1_000 {
+            return Err(format!(
+                "wal_group_commit_delay_ms 必须在 0..=1000，实际 {}",
+                self.wal_group_commit_delay_ms
+            ));
+        }
+        if self.query_timeout_secs > 3_600 {
+            return Err(format!(
+                "query_timeout_secs 必须在 0..=3600，实际 {}",
+                self.query_timeout_secs
+            ));
+        }
+        if self.ooo_tolerance_shards > 64 {
+            return Err(format!(
+                "ooo_tolerance_shards 必须在 0..=64，实际 {}",
+                self.ooo_tolerance_shards
+            ));
+        }
+        if self.query_parallelism > 64 {
+            return Err(format!(
+                "query_parallelism 必须在 0..=64，实际 {}",
+                self.query_parallelism
             ));
         }
         // Task B/#4（阈值配置化）：health 两键 (0,1] 且 degrading < dropping
