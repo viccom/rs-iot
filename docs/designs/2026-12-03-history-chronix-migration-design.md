@@ -801,6 +801,38 @@ tsink，本阶段保留旧方法和 `Option` 返回。P5 切换后改为必选 `
 - Windows msvc：`cargo xwin check --target x86_64-pc-windows-msvc
   --features history-chronix -j 2` exit 0（4m28s）。
 
+**writer 热路径修正（2026-12-04）**：源码审计发现两个直接阻碍 100k/s 的
+适配层问题，已修：
+
+- `push_dedup` 原用 `buf.iter_mut().find(...)` 线性查找，批内最坏 O(n²)；
+  改为 `devid -> tag -> (ts,index)` 两级索引，稳态 O(1)，仅 series 首见构造
+  owned 键。索引跟踪该 series 当前 ts，更旧 ts 由 flush stale 路径丢弃。
+- per-series 状态机原用 `(String,String)` 键并每行 clone；改为
+  `devid -> tag -> SeriesState` 两级表 + 借用命中，稳态零 String 分配。
+
+验证：`cargo test --features history-chronix --lib -j 2` **764 passed / 9 ignored**；
+`history::chronix` **10 passed**；应用级 e2e **2 passed**；`clippy --tests -D warnings`
+exit 0。**注意**：这是复杂度/分配修正，尚无 rs-iot 适配层 50 写线程 100k/s
+长跑基准；P5 前应补一次 30–60s 适配层吞吐压测，不能把 P0 的原始引擎数据
+直接当作 rs-iot fan_out→writer 的证明。
+
+**适配层 100k/s 实测（2026-12-04，手动 `#[ignore]`）**：新增
+`tests/history_chronix_100k_e2e.rs`，50 个生产者 × 100 点/48ms，持续 10 秒，
+真实走 `fan_out -> HistoryHandle -> Chronix writer`，不走引擎直写。配置：
+`memory_limit_mb=4096`、`writer_threads=16`、`channel_capacity=1_048_576`、
+`batch_max_rows=8192`、c8/c8、5ms。结果：
+
+```text
+written=1,000,000/1,000,000 dropped=0 errors=0 stale=0 ts_rejected=0
+elapsed=9.961s rows/s=100,392
+```
+
+调参对照：4 writer → 724,616/1M（drop 275,384）；8 writer → 930,320/1M
+（drop 69,680）；16 writer → 994,750/1M（drop 5,250，channel 262k）；16 writer +
+1M channel → **1M/1M，0 drop，100,392/s**；20 writer 反而 981,761/1M
+（drop 18,239）。故目标档采用 **16 writer + 1M channel**，但全局默认仍保留
+保守值，部署按目标档覆盖。该测试默认 `#[ignore]`，不进入普通 CI。
+
 未覆盖（P5）：§9 必选 `stats()` 契约、21→18 配置删除、旧 telemetry/metric family/sysstatus
 字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：Chronix 应用级
 `fan_out` → writer → REST e2e 已补；完整 `run_app_with_shutdown` + pipeline dispatcher

@@ -378,26 +378,27 @@ fn writer_loop(
         }
     };
     let mut buf: Vec<HistoryRow> = Vec::with_capacity(batch_max);
-    let mut state: HashMap<(String, String), SeriesState> = HashMap::new();
+    let mut state: HashMap<String, HashMap<String, SeriesState>> = HashMap::new();
+    let mut dedup: HashMap<String, HashMap<String, (i64, usize)>> = HashMap::new();
     loop {
         if shutdown.load(Ordering::Acquire) {
-            drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state);
+            drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state, &mut dedup);
             break;
         }
         match rt.block_on(async { tokio::time::timeout(BATCH_WINDOW, rx.recv()).await }) {
             Ok(Some(row)) => {
-                push_dedup(&mut buf, row);
+                push_dedup(&mut buf, &mut dedup, row);
                 if buf.len() >= batch_max {
-                    flush(&db, &stats, &mut buf, &mut state);
+                    flush(&db, &stats, &mut buf, &mut state, &mut dedup);
                 }
             }
             Ok(None) => {
-                drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state);
+                drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state, &mut dedup);
                 break;
             }
             Err(_) => {
                 if !buf.is_empty() {
-                    flush(&db, &stats, &mut buf, &mut state);
+                    flush(&db, &stats, &mut buf, &mut state, &mut dedup);
                 }
             }
         }
@@ -409,32 +410,58 @@ fn drain_and_flush(
     stats: &HistoryStats,
     rx: &mut tokio::sync::mpsc::Receiver<HistoryRow>,
     buf: &mut Vec<HistoryRow>,
-    state: &mut HashMap<(String, String), SeriesState>,
+    state: &mut HashMap<String, HashMap<String, SeriesState>>,
+    dedup: &mut HashMap<String, HashMap<String, (i64, usize)>>,
 ) {
     while let Ok(row) = rx.try_recv() {
-        push_dedup(buf, row);
+        push_dedup(buf, dedup, row);
     }
-    flush(db, stats, buf, state);
+    flush(db, stats, buf, state, dedup);
 }
 
-fn push_dedup(buf: &mut Vec<HistoryRow>, row: HistoryRow) {
-    if let Some(existing) = buf
-        .iter_mut()
-        .find(|r| r.devid == row.devid && r.tag == row.tag && r.ts_ms == row.ts_ms)
+/// 批内追加 + 同 series 当前 ts 去重（后写胜出）。
+///
+/// 两级 `devid -> tag -> (ts_ms, buf index)` 索引把原来的线性 `find`
+/// O(n²) 降为稳态 O(1)；仅批内首见 series 时构造 owned 键。索引只跟踪
+/// 该 series 最新 ts；更旧 ts 由 flush 的 stale 路径丢弃（D-T3 迟到样本）。
+fn push_dedup(
+    buf: &mut Vec<HistoryRow>,
+    dedup: &mut HashMap<String, HashMap<String, (i64, usize)>>,
+    row: HistoryRow,
+) {
+    if let Some(slot) = dedup
+        .get_mut(row.devid.as_str())
+        .and_then(|inner| inner.get_mut(row.tag.as_str()))
     {
-        existing.value = row.value;
-        existing.deadband = row.deadband;
-    } else {
-        buf.push(row);
+        if slot.0 == row.ts_ms {
+            buf[slot.1].value = row.value;
+            buf[slot.1].deadband = row.deadband;
+        } else {
+            *slot = (row.ts_ms, buf.len());
+            buf.push(row);
+        }
+        return;
     }
+    let index = buf.len();
+    dedup
+        .entry(row.devid.clone())
+        .or_default()
+        .entry(row.tag.clone())
+        .or_insert((row.ts_ms, index));
+    buf.push(row);
 }
 
 fn flush(
     db: &Chronix,
     stats: &HistoryStats,
     buf: &mut Vec<HistoryRow>,
-    state: &mut HashMap<(String, String), SeriesState>,
+    state: &mut HashMap<String, HashMap<String, SeriesState>>,
+    dedup: &mut HashMap<String, HashMap<String, (i64, usize)>>,
 ) {
+    // 索引只对当前 buf 有效；清空内层、保留外层容量。
+    for inner in dedup.values_mut() {
+        inner.clear();
+    }
     let now = now_ms();
     let mut accepted = Vec::with_capacity(buf.len());
     for row in buf.drain(..) {
@@ -444,8 +471,7 @@ fn flush(
             stats.ts_rejected.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let key = (row.devid.clone(), row.tag.clone());
-        let state = state.entry(key).or_default();
+        let state = series_state(state, row.devid.as_str(), row.tag.as_str());
         let lane = lane_of(&row.value);
         if lane == 5 {
             stats.nonfinite_skipped.fetch_add(1, Ordering::Relaxed);
@@ -513,6 +539,29 @@ fn flush(
             tracing::warn!(error = %e, "chronix insert_history_rows failed (batch dropped)");
         }
     }
+}
+
+/// 两级 series 状态查找：稳态命中路径只借用 `&str`，不构造 owned 键；
+/// `devid` / `tag` 仅在批生命周期内首见该 series 时各分配一次。
+fn series_state<'a>(
+    state: &'a mut HashMap<String, HashMap<String, SeriesState>>,
+    devid: &str,
+    tag: &str,
+) -> &'a mut SeriesState {
+    if state
+        .get(devid)
+        .is_some_and(|inner| inner.contains_key(tag))
+    {
+        return state
+            .get_mut(devid)
+            .and_then(|inner| inner.get_mut(tag))
+            .expect("contains_key 已确认 series 存在");
+    }
+    state
+        .entry(devid.to_owned())
+        .or_default()
+        .entry(tag.to_owned())
+        .or_default()
 }
 
 fn sql_ident(value: &str) -> String {
@@ -1569,5 +1618,36 @@ mod tests {
         engine.close().expect("close");
         drop(handle);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn batch_dedup_is_indexed_and_keeps_current_ts_last_write() {
+        let mut buf = Vec::new();
+        let mut dedup = HashMap::new();
+        push_dedup(
+            &mut buf,
+            &mut dedup,
+            sample("dev1", "dedup", 100, SampleValue::Float(1.0)),
+        );
+        push_dedup(
+            &mut buf,
+            &mut dedup,
+            sample("dev1", "dedup", 100, SampleValue::Float(2.0)),
+        );
+        assert_eq!(buf.len(), 1);
+        assert!(matches!(buf[0].value, SampleValue::Float(v) if v == 2.0));
+
+        push_dedup(
+            &mut buf,
+            &mut dedup,
+            sample("dev1", "dedup", 200, SampleValue::Float(3.0)),
+        );
+        push_dedup(
+            &mut buf,
+            &mut dedup,
+            sample("dev1", "dedup", 200, SampleValue::Float(4.0)),
+        );
+        assert_eq!(buf.len(), 2);
+        assert!(matches!(buf[1].value, SampleValue::Float(v) if v == 4.0));
     }
 }
