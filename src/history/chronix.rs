@@ -580,6 +580,25 @@ fn query_error(error: DbError) -> String {
     }
 }
 
+static SQL_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+
+/// `HistoryReader::select` 是同步 trait；用共享 multi-thread runtime 执行
+/// `Chronix::sql_async`，避免 `Chronix::sql()` 的单 current-thread runtime
+/// 串行化，也避免每个 reader 线程各建一个 runtime 造成线程过订阅。
+fn run_sql(
+    db: &Chronix,
+    sql: &str,
+) -> Result<Vec<::chronix::arrow::record_batch::RecordBatch>, DbError> {
+    let runtime = SQL_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("chronix reader sql runtime")
+    });
+    runtime.block_on(db.sql_async(sql))
+}
+
 fn timestamp_text_ms(ms: i64) -> Result<String, String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
         .map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
@@ -721,7 +740,7 @@ pub fn select_downsample_rows(
         end,
         limit.max(1)
     );
-    let batches = db.sql(&sql).map_err(query_error)?;
+    let batches = run_sql(db, &sql).map_err(query_error)?;
     let mut out = Vec::new();
     for batch in &batches {
         let bucket_index = batch
@@ -853,7 +872,7 @@ pub fn select_history_rows(
         end,
         limit
     );
-    let batches = db.sql(&sql).map_err(query_error)?;
+    let batches = run_sql(db, &sql).map_err(query_error)?;
     let mut out = Vec::new();
     for batch in &batches {
         let time_index = batch

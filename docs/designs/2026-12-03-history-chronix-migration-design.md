@@ -848,12 +848,27 @@ elapsed=302.232s rows/s=99,261
 50 个 std 线程并发走 `ChronixReader::select` SQL 路径 10 秒：
 
 ```text
-rows=5,975,000 queries=5,975 elapsed=10.057s rows/s=594,126 p99=195.057ms
+rows=5,773,000 queries=5,773 elapsed=10.055s rows/s=574,147 p99=201.024ms
 ```
 
 读取目标 ≥200k rows/s、p99<500ms 均通过（实际约 3 倍余量），且验证了
 rs-iot 同步 `HistoryReader` + Chronix SQL 的 50 并发可行性。该测试同样默认
 `#[ignore]`。
+
+**适配层稳态混跑实测（2026-12-04，手动 `#[ignore]`）**：新增
+`tests/history_chronix_mixed_load_e2e.rs`。先预置 100k 写侧 series（避免把
+建卡冷启动算进稳态 SLA），再以 50 writer 维持 100k/s + 50 reader 目标
+250 QPS（实际约 212 QPS）混跑 10 秒；配置 16 writer、batch 1024、channel
+1M、query_parallelism=1、共享 4-worker SQL runtime：
+
+```text
+writes=1,000,000/1,000,000 dropped=0 errors=0
+reads=2,164,000 read_rows/s=211,699 read_p99=81.7ms elapsed=10.222s
+```
+
+读写同时达标。对照：不预置 100k series 的冷启动混跑会把读压到约 127k
+rows/s/p99 958ms（batch 1024），说明 **建卡风暴是独立启动阶段风险**，不能
+把它和稳态 SLA 混为一谈。该测试默认 `#[ignore]`。
 
 未覆盖（P5）：§9 必选 `stats()` 契约、21→18 配置删除、旧 telemetry/metric family/sysstatus
 字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：Chronix 应用级
