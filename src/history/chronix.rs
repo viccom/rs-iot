@@ -16,8 +16,8 @@ use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
 use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
 use crate::history::{
-    AdmissionMemoryGap, FlushGateMetrics, HistoryAgg, HistoryPoint, HistoryQuery, HistoryReader,
-    HistoryTelemetry, MemoryComponents,
+    AdmissionMemoryGap, FlushGateMetrics, HistoryAgg, HistoryEngineStats, HistoryPoint,
+    HistoryQuery, HistoryReader, HistoryTelemetry, MemoryComponents,
 };
 use crate::types::SampleValue;
 
@@ -185,6 +185,23 @@ struct ChronixTelemetry {
 }
 
 impl HistoryTelemetry for ChronixTelemetry {
+    fn engine_stats(&self) -> Option<HistoryEngineStats> {
+        let s = self.db.statistics();
+        Some(HistoryEngineStats {
+            series: s.series_count as u64,
+            segments: s.segment_count as u64,
+            measurements: s.measurement_count as u64,
+            disk_usage_bytes: self.db.disk_usage_bytes(),
+            wal_sequence: s.wal_sequence,
+            tombstones: s.tombstone_count as u64,
+            leased_segments: s.leased_segments as u64,
+            memtable_bytes: s.memtable_memory_bytes as u64,
+            interner_bytes: s.interner_memory_bytes as u64,
+            wal_buffer_bytes: s.wal_buffer_bytes as u64,
+            catalog_bytes: s.catalog_memory_bytes as u64,
+        })
+    }
+
     fn memory_used_bytes(&self) -> u64 {
         let s = self.db.statistics();
         let total = s
@@ -237,6 +254,15 @@ impl HistoryReader for ChronixReader {
         devid: &str,
         q: &HistoryQuery,
     ) -> Result<Vec<HistoryPoint>, String> {
+        if metric.contains('\0') {
+            return Err("bad request: metric contains NUL".to_string());
+        }
+        if devid.contains('\0') {
+            return Err("bad request: dev_id contains NUL".to_string());
+        }
+        if self.hwid.contains('\0') {
+            return Err("bad request: hwid contains NUL".to_string());
+        }
         match q.downsample {
             None => select_history_rows(
                 &self.db, &self.hwid, metric, devid, q.start_ms, q.end_ms, q.limit,
@@ -468,12 +494,22 @@ fn flush(
             stats
                 .written
                 .fetch_add(outcome.accepted as u64, Ordering::Relaxed);
-            if outcome.rejected > 0 {
-                stats.record_error_rows(WriteErrorKind::Other, outcome.rejected as u64);
+            if outcome.ts_rejected > 0 {
+                stats
+                    .ts_rejected
+                    .fetch_add(outcome.ts_rejected as u64, Ordering::Relaxed);
+            }
+            if outcome.stale_ts_dropped > 0 {
+                stats
+                    .stale_ts_dropped
+                    .fetch_add(outcome.stale_ts_dropped as u64, Ordering::Relaxed);
+            }
+            if outcome.other_rejected > 0 {
+                stats.record_error_rows(WriteErrorKind::Other, outcome.other_rejected as u64);
             }
         }
         Err(e) => {
-            stats.record_error_rows(WriteErrorKind::Other, accepted.len() as u64);
+            stats.record_error_rows(classify_chronix_err(&e), accepted.len() as u64);
             tracing::warn!(error = %e, "chronix insert_history_rows failed (batch dropped)");
         }
     }
@@ -485,6 +521,14 @@ fn sql_ident(value: &str) -> String {
 
 fn sql_str(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+fn query_error(error: DbError) -> String {
+    if matches!(error, DbError::QueryTimeout(_)) {
+        "history query timeout".to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 fn timestamp_text_ms(ms: i64) -> Result<String, String> {
@@ -628,7 +672,7 @@ pub fn select_downsample_rows(
         end,
         limit.max(1)
     );
-    let batches = db.sql(&sql).map_err(|e| e.to_string())?;
+    let batches = db.sql(&sql).map_err(query_error)?;
     let mut out = Vec::new();
     for batch in &batches {
         let bucket_index = batch
@@ -760,7 +804,7 @@ pub fn select_history_rows(
         end,
         limit
     );
-    let batches = db.sql(&sql).map_err(|e| e.to_string())?;
+    let batches = db.sql(&sql).map_err(query_error)?;
     let mut out = Vec::new();
     for batch in &batches {
         let time_index = batch
@@ -811,12 +855,24 @@ impl Drop for ChronixEngine {
 }
 
 /// 一批写入的结果：接受数 + partial insert 逐点拒收数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InsertOutcome {
     /// 实际接受的行数。
     pub accepted: usize,
-    /// Chronix 逐点拒收的行数。
-    pub rejected: usize,
+    /// Chronix 逐点拒收的未来时间戳行数。
+    pub ts_rejected: usize,
+    /// 窗口外回填失败、按迟到样本丢弃的行数。
+    pub stale_ts_dropped: usize,
+    /// 其余逐点拒收行数。
+    pub other_rejected: usize,
+}
+
+impl InsertOutcome {
+    /// 逐点拒收总数。
+    #[must_use]
+    pub fn rejected(&self) -> usize {
+        self.ts_rejected + self.stale_ts_dropped + self.other_rejected
+    }
 }
 
 /// 将一批 rs-iot 历史行映射为 Chronix points 并写入。
@@ -826,8 +882,8 @@ pub struct InsertOutcome {
 ///
 /// # Errors
 ///
-/// series 名非法、时间溢出、Chronix 拒批时返回可读错误串。
-pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOutcome, String> {
+/// series 名非法、时间溢出、Chronix 拒批时返回 [`DbError`]。
+pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOutcome, DbError> {
     let mut points = Vec::with_capacity(rows.len());
     for row in rows {
         let fields = match &row.value {
@@ -841,24 +897,485 @@ pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOu
         let key = SeriesKey::new(
             &row.tag,
             tags! { "devid" => row.devid.as_str(), "hwid" => row.hwid.as_str() },
-        )
-        .map_err(|e| e.to_string())?;
-        let ts_ns = row
-            .ts_ms
-            .checked_mul(1_000_000)
-            .ok_or_else(|| format!("timestamp overflow: {}ms", row.ts_ms))?;
-        points.push(Point::new(key, fields, ts_ns).map_err(|e| e.to_string())?);
+        )?;
+        let ts_ns = row.ts_ms.checked_mul(1_000_000).ok_or_else(|| {
+            DbError::InvalidRequest(format!("timestamp overflow: {}ms", row.ts_ms))
+        })?;
+        points.push(Point::new(key, fields, ts_ns)?);
     }
-    let result = db.insert_batch(&points).map_err(|e| e.to_string())?;
-    Ok(InsertOutcome {
+    if points.is_empty() {
+        return Ok(InsertOutcome::default());
+    }
+
+    let result = db.insert_batch(&points)?;
+    let mut outcome = InsertOutcome {
         accepted: result.accepted,
-        rejected: result.rejected.len(),
-    })
+        ..InsertOutcome::default()
+    };
+    let mut backfill = Vec::new();
+    for (index, error) in result.rejected {
+        match error {
+            DbError::FutureTimestamp { .. } => outcome.ts_rejected += 1,
+            DbError::Memtable(
+                ::chronix::chronix_engine::memtable::MemtableError::ShardOutOfRange { .. },
+            ) => backfill.push(points[index].clone()),
+            _ => outcome.other_rejected += 1,
+        }
+    }
+    if backfill.is_empty() {
+        return Ok(outcome);
+    }
+
+    match db.backfill(&backfill) {
+        Ok(result) => {
+            outcome.accepted += result.accepted;
+            for (_, error) in result.rejected {
+                if matches!(error, DbError::FutureTimestamp { .. }) {
+                    outcome.ts_rejected += 1;
+                } else {
+                    outcome.other_rejected += 1;
+                }
+            }
+        }
+        Err(error) => {
+            outcome.stale_ts_dropped += backfill.len();
+            tracing::warn!(
+                error = %error,
+                rows = backfill.len(),
+                "chronix backfill failed; stale points dropped"
+            );
+        }
+    }
+    Ok(outcome)
+}
+
+/// Chronix 整批写失败 → rs-iot 五桶。逐点窗口拒收在
+/// [`insert_history_rows`] 内单独处理，不会进入这里。
+fn classify_chronix_err(error: &DbError) -> WriteErrorKind {
+    use ::chronix::chronix_engine::memtable::MemtableError;
+
+    match error {
+        DbError::CardinalityExceeded { .. } | DbError::NamespaceQuotaExceeded { .. } => {
+            WriteErrorKind::Cardinality
+        }
+        DbError::Closed => WriteErrorKind::Closed,
+        DbError::Wal(_) | DbError::Io(_) | DbError::PersistentOverload { .. } => {
+            WriteErrorKind::WalDisk
+        }
+        DbError::TransientOverload { .. }
+        | DbError::Memtable(MemtableError::CapacityExceeded { .. }) => WriteErrorKind::MemoryBudget,
+        _ => WriteErrorKind::Other,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn open_test_engine(
+        label: &str,
+        configure: impl FnOnce(&mut HistoryConfig),
+    ) -> (ChronixEngine, std::path::PathBuf) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rsiot-chronix-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let mut cfg = HistoryConfig {
+            enabled: true,
+            data_dir: dir.to_string_lossy().into_owned(),
+            memory_limit_mb: 64,
+            ..HistoryConfig::default()
+        };
+        configure(&mut cfg);
+        let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
+        (engine, dir)
+    }
+
+    fn sample(devid: &str, tag: &str, ts_ms: i64, value: SampleValue) -> HistoryRow {
+        HistoryRow {
+            devid: devid.into(),
+            hwid: "hw1".into(),
+            tag: tag.into(),
+            ts_ms,
+            value,
+            deadband: None,
+        }
+    }
+
+    fn query(
+        start_ms: i64,
+        end_ms: i64,
+        downsample: Option<(i64, HistoryAgg)>,
+        limit: usize,
+    ) -> HistoryQuery {
+        HistoryQuery {
+            start_ms,
+            end_ms,
+            downsample,
+            limit,
+        }
+    }
+
+    #[test]
+    fn raw_window_is_half_open_and_limit_keeps_oldest() {
+        let (mut engine, dir) = open_test_engine("raw-window", |_| {});
+        let base = now_ms() - 20_000;
+        for i in 0..5 {
+            let out = insert_history_rows(
+                engine.db(),
+                &[sample(
+                    "dev1",
+                    "raw_window",
+                    base + i * 1_000,
+                    SampleValue::Float(i as f64),
+                )],
+            )
+            .expect("insert raw row");
+            assert_eq!(out.accepted, 1);
+        }
+
+        let window = select_history_rows(
+            engine.db(),
+            "hw1",
+            "raw_window",
+            "dev1",
+            base + 1_000,
+            base + 4_000,
+            10,
+        )
+        .expect("half-open raw query");
+        assert_eq!(window.len(), 3);
+        assert_eq!(window[0].ts_ms, base + 1_000);
+        assert_eq!(window[2].ts_ms, base + 3_000);
+
+        let limited = select_history_rows(
+            engine.db(),
+            "hw1",
+            "raw_window",
+            "dev1",
+            base,
+            base + 5_000,
+            2,
+        )
+        .expect("limited raw query");
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].ts_ms, base);
+        assert_eq!(limited[1].ts_ms, base + 1_000);
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn downsample_uses_start_origin_and_preserves_type_matrix() {
+        let (mut engine, dir) = open_test_engine("downsample", |_| {});
+        let start = now_ms() - 30_000;
+        for (tag, values) in [
+            (
+                "f64m",
+                vec![SampleValue::Float(1.0), SampleValue::Float(3.0)],
+            ),
+            ("i64m", vec![SampleValue::Int(10), SampleValue::Int(20)]),
+            (
+                "boolm",
+                vec![SampleValue::Bool(false), SampleValue::Bool(true)],
+            ),
+            (
+                "strm",
+                vec![SampleValue::Str("b".into()), SampleValue::Str("a".into())],
+            ),
+        ] {
+            for (i, value) in values.into_iter().enumerate() {
+                insert_history_rows(
+                    engine.db(),
+                    &[sample("dev1", tag, start + i as i64 * 1_000, value)],
+                )
+                .expect("insert matrix row");
+            }
+        }
+
+        let reader = engine.reader("hw1");
+        let avg = reader
+            .select(
+                "f64m",
+                "dev1",
+                &query(start, start + 5_000, Some((5_000, HistoryAgg::Avg)), 10),
+            )
+            .expect("f64 avg");
+        assert_eq!(avg.len(), 1);
+        assert_eq!(avg[0].ts_ms, start, "bucket origin must be query start");
+        assert!(matches!(avg[0].value, SampleValue::Float(v) if (v - 2.0).abs() < f64::EPSILON));
+
+        let count = reader
+            .select(
+                "i64m",
+                "dev1",
+                &query(start, start + 5_000, Some((5_000, HistoryAgg::Count)), 10),
+            )
+            .expect("i64 count");
+        assert!(matches!(count[0].value, SampleValue::UInt(2)));
+
+        let last = reader
+            .select(
+                "boolm",
+                "dev1",
+                &query(start, start + 5_000, Some((5_000, HistoryAgg::Last)), 10),
+            )
+            .expect("bool last");
+        assert!(matches!(last[0].value, SampleValue::Bool(true)));
+
+        let error = reader
+            .select(
+                "boolm",
+                "dev1",
+                &query(start, start + 5_000, Some((5_000, HistoryAgg::Avg)), 10),
+            )
+            .expect_err("bool avg must be bad request");
+        assert!(
+            error.starts_with("bad request: "),
+            "unexpected error: {error}"
+        );
+
+        let min = reader
+            .select(
+                "strm",
+                "dev1",
+                &query(start, start + 5_000, Some((5_000, HistoryAgg::Min)), 10),
+            )
+            .expect("str min");
+        assert!(matches!(&min[0].value, SampleValue::Str(v) if v == "a"));
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn schema_growth_and_missing_measurement_are_safe() {
+        let (mut engine, dir) = open_test_engine("schema-growth", |_| {});
+        let start = now_ms() - 10_000;
+        insert_history_rows(
+            engine.db(),
+            &[sample("dev1", "growth", start, SampleValue::Float(1.5))],
+        )
+        .expect("first lane");
+        insert_history_rows(
+            engine.db(),
+            &[sample(
+                "dev1",
+                "growth",
+                start + 1_000,
+                SampleValue::Bool(true),
+            )],
+        )
+        .expect("new column");
+
+        let raw = select_history_rows(
+            engine.db(),
+            "hw1",
+            "growth",
+            "dev1",
+            start,
+            start + 2_000,
+            10,
+        )
+        .expect("raw after schema growth");
+        assert_eq!(raw.len(), 2);
+        assert!(matches!(raw[0].value, SampleValue::Float(_)));
+        assert!(matches!(raw[1].value, SampleValue::Bool(true)));
+
+        let count = engine
+            .reader("hw1")
+            .select(
+                "growth",
+                "dev1",
+                &query(start, start + 2_000, Some((5_000, HistoryAgg::Count)), 10),
+            )
+            .expect("downsample after schema growth");
+        assert!(matches!(count[0].value, SampleValue::UInt(2)));
+
+        assert!(select_history_rows(
+            engine.db(),
+            "hw1",
+            "does_not_exist",
+            "dev1",
+            start,
+            start + 2_000,
+            10,
+        )
+        .expect("missing measurement")
+        .is_empty());
+        assert!(engine
+            .reader("hw1")
+            .select(
+                "does_not_exist",
+                "dev1",
+                &query(start, start + 2_000, Some((5_000, HistoryAgg::Count)), 10,),
+            )
+            .expect("missing measurement downsample")
+            .is_empty());
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sql_escaping_keeps_injection_strings_literal() {
+        assert_eq!(sql_ident("a\"b"), "\"a\"\"b\"");
+        assert_eq!(sql_str("a'b"), "'a''b'");
+        assert_eq!(sql_str("x'; DROP TABLE y; --"), "'x''; DROP TABLE y; --'");
+
+        let (mut engine, dir) = open_test_engine("sql-injection", |_| {});
+        let ts = now_ms() - 2_000;
+        let devid = "dev' OR '1'='1";
+        let metric = "inj\"x;--";
+        insert_history_rows(
+            engine.db(),
+            &[sample(devid, metric, ts, SampleValue::Float(7.0))],
+        )
+        .expect("injection-shaped identifiers must be valid literal names");
+        let rows = select_history_rows(
+            engine.db(),
+            "hw1",
+            metric,
+            devid,
+            ts - 1_000,
+            ts + 1_000,
+            10,
+        )
+        .expect("escaped read");
+        assert_eq!(rows.len(), 1);
+        let rows = select_history_rows(
+            engine.db(),
+            "hw1",
+            metric,
+            "dev1",
+            ts - 1_000,
+            ts + 1_000,
+            10,
+        )
+        .expect("other devid read");
+        assert!(rows.is_empty());
+
+        let nul = engine
+            .reader("hw1")
+            .select(
+                "metric\0x",
+                "dev1",
+                &query(ts - 1_000, ts + 1_000, None, 10),
+            )
+            .expect_err("NUL must be a bad request");
+        assert!(nul.starts_with("bad request: "), "unexpected error: {nul}");
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn partial_ooo_insert_backfills_and_future_timestamp_is_rejected() {
+        let (mut engine, dir) = open_test_engine("backfill", |_| {});
+        let now = now_ms();
+        insert_history_rows(
+            engine.db(),
+            &[sample(
+                "dev1",
+                "backfill",
+                now - 1_000,
+                SampleValue::Float(1.0),
+            )],
+        )
+        .expect("newest point");
+
+        let old = now - 12 * 3_600_000;
+        let outcome = insert_history_rows(
+            engine.db(),
+            &[sample("dev1", "backfill", old, SampleValue::Float(2.0))],
+        )
+        .expect("backfill path");
+        assert_eq!(outcome.accepted, 1);
+        assert_eq!(outcome.stale_ts_dropped, 0);
+
+        let rows = select_history_rows(
+            engine.db(),
+            "hw1",
+            "backfill",
+            "dev1",
+            old - 1_000,
+            now + 1_000,
+            10,
+        )
+        .expect("read backfilled point");
+        assert_eq!(rows.len(), 2, "newest + backfilled point must both exist");
+
+        let future = insert_history_rows(
+            engine.db(),
+            &[sample(
+                "dev1",
+                "backfill",
+                now + 2 * 3_600_000,
+                SampleValue::Float(3.0),
+            )],
+        )
+        .expect("future point is a partial rejection, not a batch error");
+        assert_eq!(future.accepted, 0);
+        assert_eq!(future.ts_rejected, 1);
+        assert_eq!(future.rejected(), 1);
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cardinality_and_error_classification() {
+        let (mut engine, dir) = open_test_engine("cardinality", |cfg| {
+            cfg.cardinality_limit = 1;
+        });
+        let ts = now_ms() - 2_000;
+        insert_history_rows(
+            engine.db(),
+            &[sample("dev1", "card_a", ts, SampleValue::Float(1.0))],
+        )
+        .expect("first series");
+        let error = insert_history_rows(
+            engine.db(),
+            &[sample("dev1", "card_b", ts + 1, SampleValue::Float(2.0))],
+        )
+        .expect_err("second series exceeds cardinality");
+        assert!(matches!(error, DbError::CardinalityExceeded { .. }));
+        assert_eq!(classify_chronix_err(&error), WriteErrorKind::Cardinality);
+        assert_eq!(
+            query_error(DbError::QueryTimeout(Duration::from_secs(1))),
+            "history query timeout"
+        );
+        assert_eq!(
+            classify_chronix_err(&DbError::Closed),
+            WriteErrorKind::Closed
+        );
+        assert_eq!(
+            classify_chronix_err(&DbError::TransientOverload {
+                reason: "memtable".into()
+            }),
+            WriteErrorKind::MemoryBudget
+        );
+        assert_eq!(
+            classify_chronix_err(&DbError::PersistentOverload {
+                reason: "wal".into()
+            }),
+            WriteErrorKind::WalDisk
+        );
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn opens_and_closes_idempotently() {
@@ -882,6 +1399,10 @@ mod tests {
         let telemetry = engine.telemetry();
         assert_eq!(telemetry.memory_budget_bytes(), 64 * MIB as u64);
         assert_eq!(telemetry.series_count(), 0);
+        let stats = telemetry.engine_stats().expect("Chronix engine stats");
+        assert_eq!(stats.series, 0);
+        assert_eq!(stats.segments, 0);
+        assert_eq!(stats.measurements, 0);
         let _ = telemetry.memory_used_bytes();
         engine.close().expect("first close");
         engine.close().expect("second close is idempotent");
@@ -941,6 +1462,13 @@ mod tests {
             .map(::chronix::arrow::record_batch::RecordBatch::num_rows)
             .sum();
         assert_eq!(total, 5, "five typed rows, Null skipped");
+        let stats = engine
+            .telemetry()
+            .engine_stats()
+            .expect("Chronix engine stats");
+        assert_eq!(stats.series, 1);
+        assert_eq!(stats.measurements, 1);
+        assert!(stats.memtable_bytes > 0, "memtable accounting must be live");
         engine.close().expect("close");
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);

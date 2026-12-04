@@ -1,7 +1,8 @@
 # 历史引擎迁移到 Chronix 技术方案 v2（2026-12-03）
 
 > **状态**：accepted（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；30 分钟
-> clean-start 混跑 PASS（191.9 QPS/p99 420.6ms），15k 段高压起步仍退化（§20.7）；P1 未启动）
+> clean-start 混跑 PASS（191.9 QPS/p99 420.6ms），15k 段高压起步仍退化（§20.7）；
+> P1–P4 `history-chronix` 过渡路径已实现并验证；P5 未启动）
 > **决策**：主线 Chronix 0.11.0，彻底移除 tsink；备选 VictoriaMetrics
 > **目标**：替换 `src/history/` 引擎实现，REST/前端/503/400 契约不变
 > **基线**：rs-iot HEAD `8dd6645`；Chronix HEAD `aa663c8`（0.11.0）
@@ -646,11 +647,15 @@ Float/Int/UInt/Bool/Str，`_time` ns→ms。已验证：
 400/503 映射；这些属于 P3 后续/P4。
 
 **P2 partial insert 记账增量（2026-12-04，已完成）**：`insert_history_rows`
-返回 `InsertOutcome { accepted, rejected }`（Chronix `InsertResult` 的
-逐点 rejected 数），writer 将 rejected 计入 `WriteErrorKind::Other`，
-不再把 partial insert 静默当全成功。逐条错误分型/`backfill()` 仍未实现。
-`cargo test --features history-chronix --lib history::chronix -j 2` 3 passed，
-clippy/默认构建仍绿。
+返回 `InsertOutcome { accepted, ts_rejected, stale_ts_dropped, other_rejected }`
+（Chronix `InsertResult` 的逐点 rejected 分型）。`FutureTimestamp → ts_rejected`；
+`Memtable(ShardOutOfRange)` 收集为 `backfill()` 重试，失败按
+`stale_ts_dropped` 计；`backfill` 的 future 仍计 `ts_rejected`；其余逐点拒收
+计 `other_rejected` 并归 `WriteErrorKind::Other`。整批错误按 `DbError` 映射：
+`CardinalityExceeded`/`NamespaceQuotaExceeded → Cardinality`、`Closed → Closed`、
+`Wal`/`Io`/`PersistentOverload → WalDisk`、
+`TransientOverload`/`Memtable(CapacityExceeded) → MemoryBudget`，其余 `Other`。
+不再把 partial insert 静默当全成功。
 
 **P3 downsample/HistoryReader 增量（2026-12-04，已完成）**：新增
 `select_downsample_rows`（`time_bucket(width, _time, 'UTC', origin=start)`、
@@ -666,6 +671,21 @@ clippy/默认构建仍绿。
 仍未完成：stats/`/history/stats` 客户端聚合保持不变、telemetry/metrics/
 sysstatus、错误 400/503 映射、pipeline `HostContext.history` 注入与
 `history` feature 切换。
+
+**P2/P3 补口（2026-12-04，已完成）**：新增 6 个 Chronix 单测（合计 9 个），覆盖：
+
+- raw 半开窗 `[start,end)`、limit 保留最旧 n；
+- downsample 桶原点=query start，`Float avg / Int count→UInt / Bool last /
+  Str min` 类型矩阵，`Bool avg` 返回 `bad request:`；
+- f64→bool schema 增长后 raw/downsample 均正常，不存在 measurement 返回空；
+- `sql_ident`/`sql_str` 对 `'`/`"`/`;`/`--` 的等值转义，注入形状的
+  devid/measurement 按字面读写，NUL 查询返回 `bad request:`；
+- OOO 窗口外点经 `backfill()` 落盘，未来时间戳计 `ts_rejected`；
+- 显式 cardinality 上限拒绝第二个 series，`DbError` 五桶分类正确，
+  `QueryTimeout → "history query timeout"`。
+
+验证：`cargo test --features history-chronix --lib history::chronix -j 2`
+**9 passed / 0 failed**；全 lib **763 passed / 9 ignored**。
 
 **P4 生命周期接线增量（2026-12-04，已完成）**：`lib.rs` 增加
 `history-chronix` 分支：`cfg.history.enabled` 时打开 `ChronixEngine`，经
@@ -721,6 +741,52 @@ c8/c8/5ms 仍需用户裁决后写入部署配置；当前没有把这些值设�
 
 这仍不是 §8 的最终 21→18 配置收口：旧 tsink 键保留，因为 `history` 默认仍走
 tsink；只有 P5 切换 `history` feature 后才能删除旧键并完成 §9 指标替换。
+
+**P4 §9 遥测/指标增量（2026-12-04，已完成，过渡形态）**：新增
+`HistoryEngineStats`（§9 的 11 字段）与
+`HistoryTelemetry::engine_stats() -> Option<HistoryEngineStats>`。Chronix 实现直接映射
+`DatabaseStatistics` + 60s 缓存的 `disk_usage_bytes()`；tsink 返回 `None` 继续走旧口径。
+
+- `/metrics`：Chronix 输出 **27 family** = 应用层 17（13 counter + `write_errors_total`
+  五桶 + `archived_tags` + `series` + 死区削减率）+ 10 个 `rs_iot_history_engine_*`；
+  旧 tsink 的 7 内存水位/5 分量、7 seal/catalog、3 admission family 在 Chronix 路径
+  **不输出**。tsink 路径仍输出原 34 family，默认部署零回归。
+- `/sysstatus`：Chronix `history` 块新增 `engine_stats:{segments,measurements,
+  disk_usage_bytes,wal_sequence,tombstones,leased_segments,memory:{memtable,interner,
+  wal_buffer,catalog}}`，`series` 取精确值；旧 `memory_used_bytes/memory_budget_bytes`
+  仅在 tsink 路径保留。
+
+**过渡偏差**：§9 最终要求 `stats()` 为必选且删除旧方法/类型；因 `history` 默认仍为
+tsink，本阶段保留旧方法和 `Option` 返回。P5 切换后改为必选 `stats()` 并删除旧 telemetry
+类型、旧 metric family 与 sysstatus 旧字段。已验证：
+
+- `cargo test --features history-chronix --lib api::routes_metrics::render -j 2` 11 passed
+  （含 Chronix 27 family/旧 family 不输出断言）；
+- `cargo test --features history-chronix --lib history::chronix -j 2` 9 passed
+  （engine_stats 精确断言 + P2/P3 读写/注入/backfill/cardinality 矩阵）；
+- `cargo check --features history-chronix -j 2` exit 0。
+
+**P4 收口验证（2026-12-04）**：
+
+- `cargo test --features history -j 2`：lib **788 passed / 0 failed / 9 ignored**，
+  history_write/read/bi/visibility/dataflow/kill_recovery/init_failed/init_stack/cardinality
+  全套 e2e 通过；doc-tests 0 failed。
+- `cargo test --features history-chronix --lib -j 2`：**763 passed / 0 failed / 9 ignored**。
+- `cargo test --features history --test history_visibility_e2e -j 2`：10 passed（tsink 旧
+  metrics/sysstatus 口径零回归）。
+- `cargo check --features history -j 2`、`cargo check --features 'history history-chronix' -j 2`、
+  `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` 均 exit 0。
+- 真进程烟测（`cargo build --features history-chronix -j 2`，临时 64MiB 库）：`/metrics`
+  输出 **27** 个 `rs_iot_history_*` family，10 个 `engine_*` 全在，旧 memory/seal family
+  缺席；`/sysstatus.history` 含 `series` 与完整 `engine_stats`（segments/measurements/
+  disk_usage_bytes/wal_sequence/tombstones/leased_segments/memory 四分量），启动/关闭正常。
+
+未覆盖（P5）：§9 必选 `stats()` 契约、21→18 配置删除、旧 telemetry/metric family/sysstatus
+字段删除、tsink 代码与脚本/CI 清理、`history` feature 切换。另：§14 的 REST/pipeline
+e2e（`history_read_e2e`/`history_bi_e2e`/write/dataflow/kill_recovery 等 7 文件）当前仍
+只在 tsink `history` 路径跑；Chronix 侧本轮以 9 个 adapter 单测覆盖核心契约，完整 REST
+e2e 需在 P5 切换 feature 后复用/改写并重跑。原生 Windows/macOS 运行时仍只有 P0 的
+交叉编译证据。P4 仅完成 `history-chronix` 过渡路径。
 
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；

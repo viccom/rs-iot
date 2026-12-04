@@ -96,7 +96,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
             let dropped = h.dropped.load(std::sync::atomic::Ordering::Relaxed);
             let sent = h.sent.load(std::sync::atomic::Ordering::Relaxed);
             let errors = h.errors.load(std::sync::atomic::Ordering::Relaxed);
-            serde_json::json!({
+            let mut history = serde_json::json!({
                 "feature": cfg!(feature = "history"),
                 "enabled": st.config.history.enabled,
                 "engine": st.history_engine_state.as_ref(),
@@ -115,9 +115,6 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
                     st.config.history.health_degrading_ratio,
                     st.config.history.health_dropping_ratio,
                 ),
-                "memory_used_bytes": snap.memory_used_bytes,
-                "memory_budget_bytes": snap.memory_budget_bytes,
-                "series": snap.series,
                 "archived_tags": archived_tags,
                 "deadbands": {
                     "evaluated": evaluated,
@@ -149,7 +146,30 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
                     "errors": errors,
                     "errors_by_kind": serde_json::Value::Object(errors_by_kind),
                 },
-            })
+            });
+            if let Some(es) = snap.engine_stats {
+                history["series"] = serde_json::json!(es.series);
+                history["engine_stats"] = serde_json::json!({
+                    "segments": es.segments,
+                    "measurements": es.measurements,
+                    "disk_usage_bytes": es.disk_usage_bytes,
+                    "wal_sequence": es.wal_sequence,
+                    "tombstones": es.tombstones,
+                    "leased_segments": es.leased_segments,
+                    "memory": {
+                        "memtable": es.memtable_bytes,
+                        "interner": es.interner_bytes,
+                        "wal_buffer": es.wal_buffer_bytes,
+                        "catalog": es.catalog_bytes,
+                    },
+                });
+            } else {
+                // P5 前的 tsink 兼容字段；Chronix 路径走上面的 engine_stats。
+                history["memory_used_bytes"] = serde_json::json!(snap.memory_used_bytes);
+                history["memory_budget_bytes"] = serde_json::json!(snap.memory_budget_bytes);
+                history["series"] = serde_json::json!(snap.series);
+            }
+            history
         }
         None => serde_json::json!({
             "feature": cfg!(feature = "history"),

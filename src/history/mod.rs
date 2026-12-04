@@ -118,11 +118,50 @@ pub trait HistoryReader: Send + Sync {
     ) -> Result<Vec<HistoryPoint>, String>;
 }
 
+/// 引擎级统计快照（§9 最终口径）。
+///
+/// `history-chronix` 路径直接映射 Chronix `DatabaseStatistics` 与
+/// `disk_usage_bytes()`；旧 tsink 路径暂时返回 `None`，P5 切换后本结构成为
+/// 唯一遥测口径。所有字段均为 O(1) 原子/锁读或 Chronix 的 60s 磁盘缓存。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HistoryEngineStats {
+    /// 当前活跃 series 数。
+    pub series: u64,
+    /// 持久化 segment 数。
+    pub segments: u64,
+    /// measurement（rs-iot metric）数。
+    pub measurements: u64,
+    /// 数据目录磁盘占用字节（Chronix 内部 60s 缓存）。
+    pub disk_usage_bytes: u64,
+    /// WAL 当前 sequence。
+    pub wal_sequence: u64,
+    /// tombstone 数。
+    pub tombstones: u64,
+    /// 查询/回收租约中的 segment 数。
+    pub leased_segments: u64,
+    /// memtable 内存字节。
+    pub memtable_bytes: u64,
+    /// series/字段 interner 内存字节。
+    pub interner_bytes: u64,
+    /// WAL 写缓冲内存字节。
+    pub wal_buffer_bytes: u64,
+    /// catalog 内存字节。
+    pub catalog_bytes: u64,
+}
+
 /// 历史引擎资源水位（Phase 3 治理，P4 无条件编译）：tsink 引擎内部口径
 /// 外露——D6 恒设 memory_limit 故记账常开，读数纯原子。impl 藏 feature
 /// 门控的 engine.rs（同 [`HistoryReader`] 先例），AppState 持
 /// `Option<Arc<dyn HistoryTelemetry>>` 零 cfg 散布，feature off 构建不拉 tsink。
 pub trait HistoryTelemetry: Send + Sync {
+    /// §9 引擎统计快照。
+    ///
+    /// 过渡期语义：`Some` = 引擎已提供新统计口径（当前仅 Chronix）；`None` =
+    /// 旧 tsink 路径，继续使用下列兼容方法。P5 删除 tsink 后改为必选方法。
+    fn engine_stats(&self) -> Option<HistoryEngineStats> {
+        None
+    }
+
     /// 内存水位（tsink `memory_used()` 口径，字节；记账常开时读数纯原子）。
     fn memory_used_bytes(&self) -> u64;
     /// 内存预算（D6 `memory_limit_mb` 换算字节，即配即读）。
