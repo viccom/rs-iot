@@ -463,7 +463,7 @@ macOS 本次通过依赖两个环境 workaround：tuna 镜像缺 `rust-std-x86_6
 
 ### 20.6 用户裁决与 fork 复核（2026-12-04）
 
-**裁决**：维护 `../tsdb-research/chronix-fork`（基线上游 `aa663c8` / 0.11.0，本地提交 `cee13a7` + `2734edc` + `4259155`，未 push），不切 VictoriaMetrics；D1–D10 未改。§20.5 的三项分别落实为：独立 flush 线程 + 并行 segment 写、Windows `cfg(unix)` patch、100k/s 门禁使用 4 GiB 历史预算。
+**裁决**：维护 `../chronix-fork`（rs-iot 平级路径；基线上游 `aa663c8` / 0.11.0，本地提交 `cee13a7` + `2734edc` + `4259155`，未 push），不切 VictoriaMetrics；D1–D10 未改。§20.5 的三项分别落实为：独立 flush 线程 + 并行 segment 写、Windows `cfg(unix)` patch、100k/s 门禁使用 4 GiB 历史预算。
 
 **Fork 改动**（8 个源码文件，`git diff --stat` 见 fork worktree）：
 
@@ -569,3 +569,31 @@ p99 420.6ms、243,086 rows/s、写入 99,986/s、0 拒绝**（旧代码 178.7/51
 4. 三平台是否要求原生 runtime 门禁，而不只是 cross-check；
 5. 是否允许把 flush 阈值从内存预算 10% 调到 15–20%（换更少段数，需实测内存峰值）；
 6. 30 天 retention/磁盘上限，以及 fork 维护方式（patch series 还是上游 PR）。
+
+### 20.8 fork 路径迁移与 P1 入口（2026-12-04）
+
+**已完成**：`chronix-fork` 从 `../tsdb-research/chronix-fork` 移到 rs-iot 平级
+`../chronix-fork`（git 历史保留，`main` 仍 ahead 6）；POC `Cargo.toml` 改为
+`path = "../../chronix-fork/crates/chronix"`，`cargo check -j 2` exit 0；rs-iot 设计/
+研究文档与工作区 `AGENTS.md` 的项目地图已同步路径。
+
+**D10 偏差（需裁决）**：D10 原文是 crates.io `chronix = "=0.11.0"`；嵌入本地 fork 需要
+`chronix = { path = "../chronix-fork/crates/chronix", version = "=0.11.0",
+default-features = false, features = ["sql"] }`，或 git 依赖/发布 patched crate。
+版本与 feature 锁仍保持，但来源从 crates.io 变为 fork。这是 P1 的唯一硬性设计偏差；
+未获确认前不改 rs-iot `Cargo.toml`。
+
+**P1 入口（确认后执行）**：
+
+1. `Cargo.toml`：`history = ["dep:chronix"]`，加上述 path 依赖；删 tsink path 依赖；
+   `Cargo.lock` 重建。
+2. `src/config.rs`：按 §8 缩减 21→18 键；新增 `query_timeout_secs`/`ooo_tolerance_shards`/
+   `query_parallelism`；`memory_limit_mb` 映射 35/10/25/15/10；`<64MiB` fail-fast。
+3. `src/history/engine.rs`：`Chronix::open` + 8MiB 专线线程 + `close()` + `init_failed`
+   fail-soft；旧 tsink 组装/reader/telemetry 分阶段替换。
+4. P1 验证：`cargo check --features history -j 2`；空库启动 `cargo run --features history -j 2`。
+
+**P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
+`flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
+clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
+会失去 100k/s 证据。建议 P1 显式新增这三个键，默认值按目标档；低配现场可在配置中降到 c4/0ms。
