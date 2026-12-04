@@ -5,14 +5,16 @@
 //! rs-iot，但尚未接 pipeline/reader/writer。完整 P1 再把 `history` feature
 //! 切到 Chronix，并删除 tsink 分支。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ::chronix::prelude::*;
 
 use crate::config::HistoryConfig;
 use crate::error::{RsIotError, TResult};
-use crate::history::rows::HistoryRow;
+use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
 use crate::types::SampleValue;
 
 /// MiB 换算。
@@ -21,10 +23,20 @@ const MIB: usize = 1024 * 1024;
 const MIN_MEMORY_MIB: usize = 64;
 /// 一天秒数（retention 映射）。
 const SECS_PER_DAY: u64 = 86_400;
+/// writer 攒批窗口（与 fan-out 50ms 节奏对齐）。
+const BATCH_WINDOW: Duration = Duration::from_millis(50);
+/// 拒绝时间戳的时界窗。
+const TS_BACKSTOP_BEFORE_MS: i64 = 7 * 24 * 3600 * 1000;
+/// 拒绝未来时间戳的容忍窗。
+const TS_BACKSTOP_AFTER_MS: i64 = 3600 * 1000;
 
 /// Chronix 引擎骨架：持有打开后的数据库，close 幂等。
 pub struct ChronixEngine {
-    db: Chronix,
+    db: Arc<Chronix>,
+    handle: Option<HistoryHandle>,
+    writer_joins: Option<Vec<std::thread::JoinHandle<()>>>,
+    writer_shutdown: Arc<AtomicBool>,
+    stats: Arc<HistoryStats>,
     closed: AtomicBool,
 }
 
@@ -88,8 +100,17 @@ impl ChronixEngine {
             .build()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
         let db = Chronix::open(config).map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
+        let db = Arc::new(db);
+        let writer_shutdown = Arc::new(AtomicBool::new(false));
+        let (handle, writer_joins) =
+            spawn_chronix_writer(Arc::clone(&db), cfg, Arc::clone(&writer_shutdown))?;
+        let stats = Arc::clone(&handle.stats);
         Ok(Self {
             db,
+            handle: Some(handle),
+            writer_joins: Some(writer_joins),
+            writer_shutdown,
+            stats,
             closed: AtomicBool::new(false),
         })
     }
@@ -100,18 +121,268 @@ impl ChronixEngine {
         &self.db
     }
 
+    /// writer 发送句柄；`HostContext.history`/test 侧 fan-out 用。
+    #[must_use]
+    pub fn handle(&self) -> Option<HistoryHandle> {
+        self.handle.clone()
+    }
+
+    /// 旁路计数（与现有 `HistoryHandle.stats` 同源）。
+    #[must_use]
+    pub fn stats(&self) -> &Arc<HistoryStats> {
+        &self.stats
+    }
+
     /// 幂等关闭：第一次调用执行 `Chronix::close`，之后 no-op。
     ///
     /// # Errors
     ///
     /// Chronix flush/WAL close 失败时返回 [`RsIotError::HistoryEngine`]。
-    pub fn close(&self) -> TResult<()> {
+    pub fn close(&mut self) -> TResult<()> {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
+        }
+        self.writer_shutdown.store(true, Ordering::Release);
+        self.handle = None;
+        if let Some(joins) = self.writer_joins.take() {
+            for join in joins {
+                let _ = join.join();
+            }
         }
         self.db
             .close()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))
+    }
+}
+
+/// 每个 series 的 lane / 死区 / 时间戳状态（跨批保持）。
+#[derive(Debug, Clone, Copy)]
+struct SeriesState {
+    lane: Option<u8>,
+    last_val: Option<f64>,
+    last_ts: i64,
+}
+
+impl Default for SeriesState {
+    fn default() -> Self {
+        Self {
+            lane: None,
+            last_val: None,
+            last_ts: i64::MIN,
+        }
+    }
+}
+
+fn lane_of(value: &SampleValue) -> u8 {
+    match value {
+        SampleValue::Float(_) => 0,
+        SampleValue::Int(_) => 1,
+        SampleValue::UInt(_) => 2,
+        SampleValue::Bool(_) => 3,
+        SampleValue::Str(_) => 4,
+        SampleValue::Null => 5,
+    }
+}
+
+fn numeric(value: &SampleValue) -> Option<f64> {
+    match value {
+        SampleValue::Float(v) => Some(*v),
+        SampleValue::Int(v) => Some(*v as f64),
+        SampleValue::UInt(v) => Some(*v as f64),
+        SampleValue::Bool(_) | SampleValue::Str(_) | SampleValue::Null => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 启动 N 个 Chronix writer 线程（系列亲和由 `HistoryHandle::send` 路由）。
+fn spawn_chronix_writer(
+    db: Arc<Chronix>,
+    cfg: &HistoryConfig,
+    shutdown: Arc<AtomicBool>,
+) -> TResult<(HistoryHandle, Vec<std::thread::JoinHandle<()>>)> {
+    let shards = cfg.writer_threads.max(1);
+    let per_shard_cap = cfg.channel_capacity.div_ceil(shards).max(1);
+    let batch_max = cfg.batch_max_rows.max(1);
+    let stats = Arc::new(HistoryStats::default());
+    let mut txs = Vec::with_capacity(shards);
+    let mut rxs = Vec::with_capacity(shards);
+    for _ in 0..shards {
+        let (tx, rx) = tokio::sync::mpsc::channel(per_shard_cap);
+        txs.push(tx);
+        rxs.push(rx);
+    }
+    let mut joins = Vec::with_capacity(shards);
+    for (i, rx) in rxs.into_iter().enumerate() {
+        let db = Arc::clone(&db);
+        let stats = Arc::clone(&stats);
+        let writer_shutdown = Arc::clone(&shutdown);
+        let spawned = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .name(format!("chronix-history-writer-{i}"))
+            .spawn(move || writer_loop(db, stats, rx, batch_max, writer_shutdown));
+        match spawned {
+            Ok(join) => joins.push(join),
+            Err(e) => {
+                shutdown.store(true, Ordering::Release);
+                drop(txs);
+                for join in joins {
+                    let _ = join.join();
+                }
+                return Err(RsIotError::HistoryEngine(format!(
+                    "spawn chronix writer {i}: {e}"
+                )));
+            }
+        }
+    }
+    Ok((HistoryHandle::new(txs, Arc::clone(&stats)), joins))
+}
+
+fn writer_loop(
+    db: Arc<Chronix>,
+    stats: Arc<HistoryStats>,
+    mut rx: tokio::sync::mpsc::Receiver<HistoryRow>,
+    batch_max: usize,
+    shutdown: Arc<AtomicBool>,
+) {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            tracing::error!(error = %e, "chronix history writer runtime build failed");
+            return;
+        }
+    };
+    let mut buf: Vec<HistoryRow> = Vec::with_capacity(batch_max);
+    let mut state: HashMap<(String, String), SeriesState> = HashMap::new();
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state);
+            break;
+        }
+        match rt.block_on(async { tokio::time::timeout(BATCH_WINDOW, rx.recv()).await }) {
+            Ok(Some(row)) => {
+                push_dedup(&mut buf, row);
+                if buf.len() >= batch_max {
+                    flush(&db, &stats, &mut buf, &mut state);
+                }
+            }
+            Ok(None) => {
+                drain_and_flush(&db, &stats, &mut rx, &mut buf, &mut state);
+                break;
+            }
+            Err(_) => {
+                if !buf.is_empty() {
+                    flush(&db, &stats, &mut buf, &mut state);
+                }
+            }
+        }
+    }
+}
+
+fn drain_and_flush(
+    db: &Chronix,
+    stats: &HistoryStats,
+    rx: &mut tokio::sync::mpsc::Receiver<HistoryRow>,
+    buf: &mut Vec<HistoryRow>,
+    state: &mut HashMap<(String, String), SeriesState>,
+) {
+    while let Ok(row) = rx.try_recv() {
+        push_dedup(buf, row);
+    }
+    flush(db, stats, buf, state);
+}
+
+fn push_dedup(buf: &mut Vec<HistoryRow>, row: HistoryRow) {
+    if let Some(existing) = buf
+        .iter_mut()
+        .find(|r| r.devid == row.devid && r.tag == row.tag && r.ts_ms == row.ts_ms)
+    {
+        existing.value = row.value;
+        existing.deadband = row.deadband;
+    } else {
+        buf.push(row);
+    }
+}
+
+fn flush(
+    db: &Chronix,
+    stats: &HistoryStats,
+    buf: &mut Vec<HistoryRow>,
+    state: &mut HashMap<(String, String), SeriesState>,
+) {
+    let now = now_ms();
+    let mut accepted = Vec::with_capacity(buf.len());
+    for row in buf.drain(..) {
+        if row.ts_ms < now.saturating_sub(TS_BACKSTOP_BEFORE_MS)
+            || row.ts_ms > now.saturating_add(TS_BACKSTOP_AFTER_MS)
+        {
+            stats.ts_rejected.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let key = (row.devid.clone(), row.tag.clone());
+        let state = state.entry(key).or_default();
+        let lane = lane_of(&row.value);
+        if lane == 5 {
+            stats.nonfinite_skipped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if let Some(previous) = state.lane {
+            if previous != lane {
+                stats.lane_mismatch.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        } else {
+            state.lane = Some(lane);
+        }
+        if let Some(v) = numeric(&row.value) {
+            if !v.is_finite() {
+                stats.nonfinite_skipped.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            if let Some(db) = row.deadband {
+                stats.deadband_evaluated.fetch_add(1, Ordering::Relaxed);
+                if state.last_val.is_some_and(|last| (v - last).abs() < db) {
+                    stats.deadbanded.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
+        }
+        if row.ts_ms == state.last_ts {
+            stats.dup_ts_skipped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if row.ts_ms < state.last_ts {
+            stats.stale_ts_dropped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        state.last_ts = row.ts_ms;
+        if let Some(v) = numeric(&row.value) {
+            state.last_val = Some(v);
+        }
+        accepted.push(row);
+    }
+    if accepted.is_empty() {
+        return;
+    }
+    match insert_history_rows(db, &accepted) {
+        Ok(n) => {
+            stats.written.fetch_add(n as u64, Ordering::Relaxed);
+            if n < accepted.len() {
+                stats.record_error_rows(WriteErrorKind::Other, (accepted.len() - n) as u64);
+            }
+        }
+        Err(e) => {
+            stats.record_error_rows(WriteErrorKind::Other, accepted.len() as u64);
+            tracing::warn!(error = %e, "chronix insert_history_rows failed (batch dropped)");
+        }
     }
 }
 
@@ -177,7 +448,7 @@ mod tests {
             memory_limit_mb: 64,
             ..HistoryConfig::default()
         };
-        let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
+        let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         assert!(engine.db().schema("probe").is_none());
         engine.close().expect("first close");
         engine.close().expect("second close is idempotent");
@@ -201,7 +472,7 @@ mod tests {
             memory_limit_mb: 64,
             ..HistoryConfig::default()
         };
-        let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
+        let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock before epoch")
@@ -234,6 +505,70 @@ mod tests {
         assert_eq!(total, 5, "five typed rows, Null skipped");
         engine.close().expect("close");
         drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn writer_handle_persists_rows() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rsiot-chronix-p2-handle-{}-{stamp}",
+            std::process::id()
+        ));
+        let cfg = HistoryConfig {
+            enabled: true,
+            data_dir: dir.to_string_lossy().into_owned(),
+            memory_limit_mb: 64,
+            batch_max_rows: 16,
+            ..HistoryConfig::default()
+        };
+        let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
+        let handle = engine.handle().expect("writer handle");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_millis() as i64;
+        for i in 0..5 {
+            handle
+                .send(HistoryRow {
+                    devid: "dev1".into(),
+                    hwid: "hw1".into(),
+                    tag: "probe".into(),
+                    ts_ms: now_ms - 1_000 + i,
+                    value: SampleValue::Float(i as f64),
+                    deadband: None,
+                })
+                .expect("channel accepts row");
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let written = engine.stats().written.load(Ordering::Relaxed);
+            // The table does not exist until the writer's first flush; a
+            // missing table is a retry condition, not a failure.
+            let rows: usize = engine
+                .db()
+                .sql("SELECT * FROM \"probe\"")
+                .map(|batches| {
+                    batches
+                        .iter()
+                        .map(::chronix::arrow::record_batch::RecordBatch::num_rows)
+                        .sum()
+                })
+                .unwrap_or(0);
+            if written >= 5 && rows >= 5 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "writer did not persist rows: written={written}, rows={rows}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        engine.close().expect("close");
+        drop(handle);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

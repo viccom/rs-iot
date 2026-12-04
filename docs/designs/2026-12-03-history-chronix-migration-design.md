@@ -618,6 +618,20 @@ default-features = false, features = ["sql"] }`，或 git 依赖/发布 patched 
 尚未移植 writer 的 deadband/lane/去重状态机、reader/downsample/telemetry；`history`
 feature 未切换。
 
+**P2 writer 增量（2026-12-04，已完成）**：`history-chronix` 新增
+`spawn_chronix_writer` + `HistoryHandle` 接线（N 分片 channel、50ms 窗口、
+series 亲和、批次内同 ts 后写胜出），writer 线程执行 lane/有限值/绝对死区/
+重复与回卷时间戳过滤，再经 `insert_history_rows` 落 Chronix；`ChronixEngine::close`
+先置位 writer 退出信号、join 全部 writer，再 close DB。已验证：
+
+- `cargo test --features history-chronix --lib history::chronix -j 2` **3 passed**
+  （open/close、五类型直写、`handle()` 经 writer 落库后 SQL 读回 5 行）；
+- `cargo clippy --features history-chronix --lib -j 2 -- -D warnings` exit 0；
+- 默认 `cargo check` 与旧 `cargo check --features history` 仍通过。
+
+仍未完成：partial insert 的逐条 `rejected` 分型/backfill、reader/downsample/
+stats/telemetry、pipeline 注入、配置 21→18；`history` feature 未切换。
+
 **P1 配置档（需裁决）**：目标 100k/s 的已验证组合是 `memory_limit_mb=4096`、
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
