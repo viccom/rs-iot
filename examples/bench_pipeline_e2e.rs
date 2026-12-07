@@ -23,7 +23,7 @@
 //! - `off`（A 档基线）：不起引擎，`ctx.history=None`，行为与本 bench 改造前完全一致；
 //! - `idle`（需 `--features history` 编译）：起引擎+注入 handle（同 on），但全部
 //!   tag 建模 `history=false`（effective 无白名单）→ fan_out 每 flush 都被调、
-//!   每 tag 查表判 skipped、零行发送（writer/tsink 空转）→ 结束照打 stats
+//!   每 tag 查表判 skipped、零行发送（writer/引擎空转）→ 结束照打 stats
 //!   （skipped 巨量/written=0）+ close 排空。off vs idle = 引擎固定成本 +
 //!   fan_out 判空成本；ts 互异重写仅 on 档（idle 零行发送，ts 无归档语义，
 //!   避免原子序号成本混入 off-idle 归因）；
@@ -156,7 +156,7 @@ enum HistMode {
     /// A 档基线：不起引擎，`ctx.history=None`。
     Off,
     /// 引擎+handle 注入同 on，但建模全 `history=false`——fan_out 每 flush
-    /// 每 tag 判 skipped、零行发送（writer/tsink 空转）。
+    /// 每 tag 判 skipped、零行发送（writer/引擎空转）。
     Idle,
     /// B 档饱和：全量白名单旁路归档。
     On,
@@ -276,7 +276,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // idle/on 档：起历史引擎（L2 on + 独立临时目录，照本 bench 临时目录惯例）并取
     // 发送句柄。off 档（engine_on=false）本块整体短路为 None——ctx.history=None，
     // 与改造前完全一致。idle 档 effective 全 history=false：maybe_init 照常起引擎
-    // （auto_cardinality 空白名单下限 1），fan_out 每查表必 skipped、零行发送。
+    // （D7 auto 固定 1M），fan_out 每查表必 skipped、零行发送。
     #[cfg(feature = "history")]
     let hist_dir = std::env::temp_dir().join(format!("rs-iot-bench-pipeline-hist-{pid}-{ts}"));
     #[cfg(feature = "history")]
@@ -499,7 +499,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // off 档（engine=None）本块零输出零行为，与改造前一致。
     #[cfg(feature = "history")]
     if let Some(engine) = history_engine.as_mut() {
-        engine.close(Duration::from_secs(15));
+        engine.close().expect("history engine close");
     }
     #[cfg(feature = "history")]
     if let Some(h) = &history_handle {
@@ -522,7 +522,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     handle.shutdown_and_wait().await?;
 
     // 清理 temp dir（best-effort，失败不掩盖 bench 结果）。idle/on 档 hist 目录
-    // 在 engine.close 释放 .tsink.lock 后一并清理。
+    // 在 engine.close 释放 Chronix 目录锁后一并清理。
     #[cfg(feature = "history")]
     if engine_on {
         let _ = std::fs::remove_dir_all(&hist_dir);

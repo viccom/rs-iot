@@ -1,10 +1,9 @@
-//! 陷阱 4 回归门（总方案 §四·陷阱 4 / 上游 tsink issue #17）：
+//! init 深栈回归门（陷阱 4；Chronix 版）：
 //!
 //! **本机复现形态**：真实二进制 debug 档带 `[history].enabled=true` 启动时
-//! 主线程（Windows debug 主线程栈 1MiB）跑 `maybe_init` → tsink
-//! StorageBuilder build 深链栈溢出，进程崩溃（thread 'main' has overflowed
-//! its stack；enabled=false 正常起）。既有 e2e 全在测试 harness 线程（更大
-//! 栈）上跑 init，故从未暴露。
+//! 主线程（Windows debug 主线程栈 1MiB）跑 `maybe_init` 时，引擎 open
+//! 深链可能栈溢出。`ChronixEngine::open` 现在把实际 open 移入 8MiB 专线
+//! 线程，本门固化该行为。
 //!
 //! **门形态**：子进程模式（`stack_child_mode` + env `RSIOT_STACK_CHILD`）在
 //! 显式 1MiB 栈线程（复刻 Windows debug 主线程栈预算）里调
@@ -26,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rs_iot::config::HistoryConfig;
 use rs_iot::history::engine::maybe_init;
 
-/// 子模式标记 env：值为 init 子进程的 tsink 数据目录。
+/// 子模式标记 env：值为 init 子进程的 Chronix 数据目录。
 const CHILD_ENV: &str = "RSIOT_STACK_CHILD";
 /// 复刻 Windows debug 主线程栈预算的显式线程栈（陷阱 4 溢出形态）。
 const INIT_STACK_BYTES: usize = 1024 * 1024;
@@ -76,7 +75,7 @@ fn stack_child_mode() {
         .spawn(move || {
             let effective = HashMap::new();
             if let Some(Ok(mut engine)) = maybe_init(&cfg, &effective) {
-                engine.close(Duration::from_secs(cfg.close_timeout_secs));
+                engine.close().expect("close");
             }
             // Some(Err)：init 失败交还调用方（P8 fail-soft）——存活
             // None：enabled 判定旁路（cfg 已显式 true，实际不可达）——存活

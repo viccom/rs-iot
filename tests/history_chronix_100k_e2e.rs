@@ -4,7 +4,7 @@
 //! 走真实 `fan_out -> HistoryHandle -> Chronix writer`，不直接调用引擎
 //! `insert_batch`，用于区分 P0 原始引擎结论和适配层结论。
 
-#![cfg(all(feature = "history-chronix", not(feature = "history")))]
+#![cfg(feature = "history")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

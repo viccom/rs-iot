@@ -37,8 +37,8 @@
 | 7 family 全 counter,自研 Prometheus text 渲染(无 prometheus crate),`render_history(h:&HistoryStats)` | `src/api/routes_metrics/render.rs:326-375` |
 | handler 挂点:`if let Some(history)=&st.history_stats` 才 append(仅引擎 ok);/metrics 免 JWT | `src/api/routes_metrics/mod.rs:50-52`,`src/api/mod.rs:78` |
 | `HistoryStats` 恰 7 个 AtomicU64(sent/written/dropped/deadbanded/skipped/lane_mismatch/errors) | `src/history/rows.rs:42-58` |
-| writer insert 失败:`errors.fetch_add(n)`(n=批行数,整批丢弃),错误对象仅进 1s 节流 warn,类型被丢;**无分型** | `src/history/writer.rs:275-293` |
-| deadband 判定点(writer flush 状态机):deadband=Some 且数值且 `|new−last|<db` → deadbanded++ | `src/history/writer.rs:241-248` |
+| writer insert 失败:`errors.fetch_add(n)`(n=批行数,整批丢弃),错误对象仅进 1s 节流 warn,类型被丢;**无分型** | `src/history/chronix.rs:275-293` |
+| deadband 判定点(writer flush 状态机):deadband=Some 且数值且 `|new−last|<db` → deadbanded++ | `src/history/chronix.rs:241-248` |
 | /sysstatus history 块:`{feature,enabled,engine,stats}`,stats 为 7 计数 JSON(Some 时) | `src/api/routes_sys.rs:54-67` |
 | AppState 三字段:`history_stats:Option<Arc<HistoryStats>>`/`history_engine_state:Arc<str>`/`history_reader:Option<Arc<dyn HistoryReader>>`;**测试构造点约 16 文件**(加字段=机械补 None) | `src/api/mod.rs:57-69`,Phase 2 R5 |
 | `HistoryReader` trait 无条件编译在 mod.rs,impl 藏 engine.rs(P6 先例——本计划 telemetry 照此) | `src/history/mod.rs:84-93` |
@@ -86,7 +86,7 @@
 
 **Files**:
 - Modify: `src/history/rows.rs`(WriteErrorKind + HistoryStats 新字段/方法)
-- Modify: `src/history/writer.rs`(deadband 判定点 evaluated++ / insert 失败路径分型)
+- Modify: `src/history/chronix.rs`(deadband 判定点 evaluated++ / insert 失败路径分型)
 - Test: 两文件内 `#[cfg(test)]` 扩展(rows 无条件 / writer feature 档)
 
 **红**:

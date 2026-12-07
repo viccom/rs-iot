@@ -1,9 +1,9 @@
 //! fan-out 出口行/旁路计数/发送句柄与白名单过滤（Task 4，P6）。
 //!
-//! 本文件**无条件编译、零 tsink 类型依赖**：`HistoryHandle` 被 pipeline 热路径
-//! 持有（`HostContext.history`），若含 tsink 类型则 L1 裁剪（feature off）时
+//! 本文件**无条件编译、零引擎类型依赖**：`HistoryHandle` 被 pipeline 热路径
+//! 持有（`HostContext.history`），若含引擎类型则 L1 裁剪（feature off）时
 //! 调用点需要 cfg 散布——中间类型 `HistoryRow` 只用 `SampleValue`，热路径纯
-//! Rust 可测（D4 类型保真在 writer 侧映射 tsink Value）。
+//! Rust 可测（D4 类型保真在 writer 侧映射 Chronix 字段）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,19 +14,19 @@ use tokio::sync::mpsc;
 use crate::types::{tag_key, Sample, SampleValue, TagProps};
 
 /// fan_out 时界窗下界回看（D-C，毫秒口径）：早于 now−7d 的 ts 拒收——工业采集
-/// 正常抖动远小于窗；现场回补历史是显式运维动作，可走 tsink 工具不走本写路径。
+/// 正常抖动远小于窗；现场回补历史是显式运维动作，不走本写路径。
 const TS_WINDOW_PAST_MS: i64 = 7 * 86_400_000;
 /// fan_out 时界窗上界前瞻（D-C，毫秒口径）：晚于 now+1h 的 ts 拒收（容采集端
 /// 小幅时钟超前；大幅超前视为错配/恶意）。
 const TS_WINDOW_FUTURE_MS: i64 = 3_600_000;
 /// fan_out 长度预检上限（M2，UTF-8 字节）：tag ≤ 64KiB——`String::len` 即
-/// 字节长；超长行单行拒收计 `len_rejected`，不再以 tsink 拒整批方式连坐。
+/// 字节长；超长行单行拒收计 `len_rejected`，不再以拒整批方式连坐。
 const TAG_MAX_BYTES: usize = 65_535;
 /// fan_out 长度预检上限（M2，UTF-8 字节）：devid/hwid series label ≤ 16KiB。
 const LABEL_MAX_BYTES: usize = 16 * 1024;
 
 /// fan-out 出口行：`fan_out` 产出、writer 线程消费的热路径中间类型
-/// （刻意不含 tsink 类型，P6）。
+/// （刻意不含引擎类型，P6）。
 ///
 /// `deadband` 在 fan-out 时从 effective 快照的 `TagProps` 取——writer 不回读
 /// 全局缓存，快照与行一致（运行期改 deadband 对在途行不生效，下一批生效）。
@@ -36,11 +36,11 @@ pub struct HistoryRow {
     pub devid: String,
     /// 边缘端硬件 ID（series label `hwid`）。
     pub hwid: String,
-    /// 标签原名（tsink metric；P1 非空即合法，不做字符替换）。
+    /// 标签原名（Chronix measurement；P1 非空即合法，不做字符替换）。
     pub tag: String,
     /// 毫秒时间戳（`Sample.timestamp` 秒 ×1000，D4）。
     pub ts_ms: i64,
-    /// 采样值（writer 侧映射 tsink Value）。
+    /// 采样值（writer 侧映射 Chronix 五字段）。
     pub value: SampleValue,
     /// 绝对死区（`TagProps.deadband` 快照；None = 无死区）。
     pub deadband: Option<f64>,
@@ -103,7 +103,7 @@ pub struct HistoryStats {
 /// 写失败分型桶（writer.rs `classify_err` 产出；计数按行，Σkind == errors）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteErrorKind {
-    /// tsink 内存预算超限（`MemoryBudgetExceeded`）。
+    /// 引擎内存预算超限。
     MemoryBudget,
     /// series 基数超限（`CardinalityLimitExceeded`）。
     Cardinality,
@@ -273,7 +273,7 @@ impl HistoryHandle {
 /// history 默认 false 是安全默认）；白名单命中后再过 **M1 时界钳制**：
 /// `timestamp.checked_mul(1000)` 溢出或 `ts_ms` 落在 `[now_ms−7d,
 /// now_ms+1h]`（D-C 窗，批首取一次 now）之外 → `ts_rejected++` 单行拒收
-/// ——坏时间戳不再以 tsink 拒整批的方式连坐同批好行；随后 **M2 长度预检**：
+/// ——坏时间戳不再以拒整批的方式连坐同批好行；随后 **M2 长度预检**：
 /// tag > 64KiB / devid、hwid > 16KiB（UTF-8 字节）→ `len_rejected++` 单行
 /// 拒收（同理防连坐）；通过者构造 [`HistoryRow`] 经 `try_send` 直通——Ok 计
 /// `sent`，Err（满或断开）计 `dropped`，均不阻塞。
@@ -324,7 +324,7 @@ pub fn fan_out(samples: &[Sample], effective: &HashMap<String, TagProps>, h: &Hi
                 }
             };
             // M2 长度预检：tag/devid/hwid 超长（UTF-8 字节）单行拒收——
-            // tsink 对超长行拒整批，写入侧预检避免连坐同批好行。
+            // 引擎对超长行可能拒整批，写入侧预检避免连坐同批好行。
             if tag.len() > TAG_MAX_BYTES
                 || sample.devid.len() > LABEL_MAX_BYTES
                 || sample.hwid.as_ref().len() > LABEL_MAX_BYTES
@@ -795,7 +795,7 @@ mod tests {
     }
 
     /// 8. fan_out 长度预检（M2）：白名单命中后 tag 超长（70KiB > 64KiB 上限）
-    ///    → len_rejected==1 且不发送——超长行不再以 tsink 拒整批方式连坐
+    ///    → len_rejected==1 且不发送——超长行不再以拒整批方式连坐
     ///    同批好行；同批窗内正常 tag 照常发送。当前实现照发（红：len_rejected==0）。
     #[test]
     fn fan_out_oversize_tag_rejected() {

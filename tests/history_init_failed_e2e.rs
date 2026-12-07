@@ -1,7 +1,7 @@
 //! init_failed 真实路径独立 e2e（Phase 3 Task 4，P9）。
 //!
 //! 与 `history_visibility_e2e`（注入态 AppState）不同，本测试走 `lib.rs`
-//! 真实 init 折叠：先对临时目录 `build_storage` 占住 `.tsink.lock`（句柄
+//! 真实 init 折叠：先对临时目录 `ChronixEngine::open` 占住目录锁（句柄
 //! 存活即持锁），再 `run_app_with_shutdown` 进程内起**全量 app**（真实 lux
 //! + identity bootstrap + axum 真端口），断言三面：
 //!
@@ -19,7 +19,7 @@
 #![cfg(feature = "history")]
 
 use rs_iot::config::{AppConfig, HistoryConfig, LogConfig, LuxConfig, MqttConfig};
-use rs_iot::history::engine::build_storage;
+use rs_iot::history::chronix::ChronixEngine;
 use rs_iot::run_app_with_shutdown;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 /// 唯一临时目录：tag + pid + 纳秒时钟（`src/history/engine.rs` 测试 unique_dir
 /// 惯例——dataflow 的 `test_data_dir` 复用同名目录，而本测试目录须全新保证
-/// `.tsink.lock` 可被占锁方首次获取，故用纳秒唯一形态）。
+/// 目录锁可被占锁方首次获取，故用纳秒唯一形态）。
 fn unique_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -52,13 +52,16 @@ fn free_port() -> u16 {
 /// init_failed 真实路径：占锁 → 全量 app → 503/三态/fail-soft → 优雅退出。
 #[tokio::test]
 async fn init_failed_real_lock_503_and_failsoft() {
-    // ---- 1. 占锁：临时目录 A 上 build_storage 一次，句柄存活即 .tsink.lock 被占 ----
+    // ---- 1. 占锁：临时目录 A 上 ChronixEngine::open 一次，句柄存活即目录锁被占 ----
     let hist_dir = unique_dir("lock");
     let lock_cfg = HistoryConfig {
+        enabled: true,
         data_dir: hist_dir.to_string_lossy().into_owned(),
+        memory_limit_mb: 64,
         ..HistoryConfig::default()
     };
-    let lock_handle = build_storage(&lock_cfg, 8).expect("占锁 build_storage 必须成功(全新目录)");
+    let lock_handle =
+        ChronixEngine::open(&lock_cfg).expect("占锁 ChronixEngine::open 必须成功(全新目录)");
 
     // ---- 2. AppConfig：history.enabled=true 指向同目录；lux 独立唯一目录(port 0)； ----
     // api_port 空闲；mqtt 显式关(host="" 不生成默认北向)；log 文件层关(dir=""

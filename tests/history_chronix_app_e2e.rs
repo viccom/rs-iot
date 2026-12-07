@@ -1,9 +1,9 @@
-//! `history-chronix` 应用级 e2e：fan_out → Chronix writer → REST read/stats，
+//! `history` 应用级 e2e：fan_out → Chronix writer → REST read/stats，
 //! 以及 `/metrics` / `/sysstatus` 的 Chronix 过渡口径。
 //!
-//! 仅在不启用旧 `history` feature 时编译，避免与 tsink 测试 helper 冲突。
+//! 随 `history` feature 编译，覆盖 Chronix 过渡到默认引擎后的 REST/metrics 契约。
 
-#![cfg(all(feature = "history-chronix", not(feature = "history")))]
+#![cfg(feature = "history")]
 
 mod common;
 
@@ -254,7 +254,16 @@ async fn chronix_fanout_to_rest_metrics_and_sysstatus() {
         .lines()
         .filter(|line| line.starts_with("# TYPE rs_iot_history_"))
         .count();
-    assert_eq!(families, 27, "unexpected Chronix metric family count");
+    // 41 = the 27 families present at HEAD (commit b0963cc) + the 14 added by
+    // the DEV-4..DEV-9 soak gates (RSS / compaction / admission / in-flight).
+    // Kept as an exact count on purpose: it is the guard that trips if a metric
+    // family is added or dropped by accident. See plan doc 6 DEV-10.
+    // `rs_iot_history_rss_bytes` renders only on Linux => one family fewer there.
+    let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
+    assert_eq!(
+        families, expected_families,
+        "unexpected Chronix metric family count"
+    );
     assert!(metrics.contains("rs_iot_history_engine_segment_count"));
     assert!(metrics.contains("rs_iot_history_series 1"));
     assert!(!metrics.contains("rs_iot_history_memory_used_bytes"));
@@ -263,10 +272,7 @@ async fn chronix_fanout_to_rest_metrics_and_sysstatus() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     let history = &json["history"];
-    assert_eq!(
-        history["feature"], true,
-        "history-chronix must count as compiled"
-    );
+    assert_eq!(history["feature"], true, "history feature must be compiled");
     assert_eq!(history["engine"], "ok");
     assert_eq!(history["series"], 1);
     let engine_stats = history["engine_stats"]

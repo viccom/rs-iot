@@ -69,7 +69,7 @@
 
 ## 三、任务分组与派发
 
-- **G1（Rust 写路径+引擎+治理）**：H1、H4、M1、M2、M3、M6、M11 + 四个新计数上治理面。文件：`src/history/writer.rs`、`src/history/rows.rs`、`src/history/engine.rs`、`src/config.rs`、`src/api/routes_sys.rs`、`src/api/routes_metrics/render.rs`、`tests/history_write_e2e.rs`（如需）。
+- **G1（Rust 写路径+引擎+治理）**：H1、H4、M1、M2、M3、M6、M11 + 四个新计数上治理面。文件：`src/history/chronix.rs`、`src/history/rows.rs`、`src/history/engine.rs`、`src/config.rs`、`src/api/routes_sys.rs`、`src/api/routes_metrics/render.rs`、`tests/history_write_e2e.rs`（如需）。
 - **G2（Rust 读+订阅）**：H3、H5、M4、M5、M10。文件：`src/api/routes_history.rs`、`src/api/rtdata_watch.rs`、`src/api/routes_rtdata_subscribe.rs`、`tests/history_read_e2e.rs`、`tests/rtdata_subscribe_e2e.rs`、`tests/rtdata_watch_e2e.rs`、`docs/designs/2026-08-25-history-read-subscribe-plan.md`（M10 登记）。
 - **G3（前端）**：H2 前端、M7、M8、M9。文件：`frontend/src/lib/historyQuery.ts`、`frontend/src/lib/historyQuery.test.ts`、`frontend/src/components/devmeta/HistoryQuery.vue`。
 - **G4（hub 收口）**：`docs/reference/rest-api.md` 两条（§4.18 非有限值拒收语义 / §4.18.1 差溢出 400）、提交编排、全量门禁、merge master。

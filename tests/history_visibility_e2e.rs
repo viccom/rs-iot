@@ -46,35 +46,38 @@ fn preset_stats() -> Arc<HistoryStats> {
     Arc::new(s)
 }
 
-/// 固定读数的假 telemetry（used=111 / budget=256MiB / series=7——互异且
-/// budget 字面即 268435456，断言防串位；Task 6 扩：内存五分量与 admission
-/// 缺口固定读数，同样互异防串位）。
+/// 固定读数的假 telemetry（各字段互异，断言防串位）。
 struct FakeTelemetry;
 
 impl rs_iot::history::HistoryTelemetry for FakeTelemetry {
-    fn memory_used_bytes(&self) -> u64 {
-        111
-    }
-    fn memory_budget_bytes(&self) -> u64 {
-        268_435_456
-    }
-    fn series_count(&self) -> u64 {
-        7
-    }
-    fn memory_components(&self) -> rs_iot::history::MemoryComponents {
-        rs_iot::history::MemoryComponents {
-            registry_bytes: 1_000,
-            metadata_cache_bytes: 2_000,
-            persisted_index_bytes: 3_000,
-            persisted_mmap_bytes: 4_000,
-            active_and_sealed_bytes: 5_000,
-        }
-    }
-    fn admission_memory_gap(&self) -> rs_iot::history::AdmissionMemoryGap {
-        rs_iot::history::AdmissionMemoryGap {
-            rejections_total: 2,
-            last_estimate_bytes: 6_000,
-            last_shortfall_bytes: 7_000,
+    fn stats(&self) -> rs_iot::history::HistoryEngineStats {
+        rs_iot::history::HistoryEngineStats {
+            series: 7,
+            segments: 8,
+            measurements: 9,
+            disk_usage_bytes: 10,
+            wal_sequence: 11,
+            tombstones: 12,
+            leased_segments: 13,
+            memtable_bytes: 14,
+            interner_bytes: 15,
+            wal_buffer_bytes: 16,
+            catalog_bytes: 17,
+            tag_index_bytes: 18,
+            blooms_bytes: 19,
+            known_series_bytes: 20,
+            max_segments_per_group: 21,
+            frozen_memtable_bytes: 22,
+            active_queries: 23,
+            query_inflight_bytes: 24,
+            compaction_inflight_bytes: 25,
+            flush_inflight_bytes: 26,
+            compaction_pending_tasks: 27,
+            compaction_deferred_tasks: 28,
+            compaction_last_duration_ms: 29,
+            compaction_tasks_completed_total: 30,
+            compaction_task_failures_total: 31,
+            compaction_running: true,
         }
     }
 }
@@ -338,7 +341,7 @@ async fn metrics_history_families() {
 
 /// /metrics：引擎 ok + telemetry 注入 + 恰 1 个 history=true tag → 治理
 /// 七 family 全量输出（Phase 3 P1/P2/P3）：
-/// - 四水位 gauge（archived_tags/series/memory_used_bytes/memory_budget_bytes）
+/// - 治理 gauge（archived_tags/series + 10 个 engine_*）
 ///   值取 FakeTelemetry 固定读数与 effective 计数；
 /// - 死区评估 counter 与削减率 gauge（P2：ratio = deadbanded/evaluated =
 ///   5/8 = 0.625——恰为 f64 精确二进制表示，Rust 最短回转 Display 与
@@ -377,7 +380,7 @@ async fn metrics_history_governance_families() {
     assert_eq!(resp.status(), StatusCode::OK, "/metrics 免 JWT");
     let body = body_text(resp).await;
 
-    // 十四个无 label family：HELP/TYPE 头 + 精确数值行
+    // 十四个无 label family：应用治理 3 + Chronix 统计 11。
     let gov_families: [(&str, &str, &str); 14] = [
         (
             "rs_iot_history_archived_tags",
@@ -386,14 +389,54 @@ async fn metrics_history_governance_families() {
         ),
         ("rs_iot_history_series", "gauge", "rs_iot_history_series 7"),
         (
-            "rs_iot_history_memory_used_bytes",
+            "rs_iot_history_engine_segment_count",
             "gauge",
-            "rs_iot_history_memory_used_bytes 111",
+            "rs_iot_history_engine_segment_count 8",
         ),
         (
-            "rs_iot_history_memory_budget_bytes",
+            "rs_iot_history_engine_measurement_count",
             "gauge",
-            "rs_iot_history_memory_budget_bytes 268435456",
+            "rs_iot_history_engine_measurement_count 9",
+        ),
+        (
+            "rs_iot_history_engine_disk_usage_bytes",
+            "gauge",
+            "rs_iot_history_engine_disk_usage_bytes 10",
+        ),
+        (
+            "rs_iot_history_engine_wal_sequence",
+            "gauge",
+            "rs_iot_history_engine_wal_sequence 11",
+        ),
+        (
+            "rs_iot_history_engine_tombstone_count",
+            "gauge",
+            "rs_iot_history_engine_tombstone_count 12",
+        ),
+        (
+            "rs_iot_history_engine_leased_segments",
+            "gauge",
+            "rs_iot_history_engine_leased_segments 13",
+        ),
+        (
+            "rs_iot_history_engine_memtable_bytes",
+            "gauge",
+            "rs_iot_history_engine_memtable_bytes 14",
+        ),
+        (
+            "rs_iot_history_engine_interner_bytes",
+            "gauge",
+            "rs_iot_history_engine_interner_bytes 15",
+        ),
+        (
+            "rs_iot_history_engine_wal_buffer_bytes",
+            "gauge",
+            "rs_iot_history_engine_wal_buffer_bytes 16",
+        ),
+        (
+            "rs_iot_history_engine_catalog_bytes",
+            "gauge",
+            "rs_iot_history_engine_catalog_bytes 17",
         ),
         (
             "rs_iot_history_deadband_evaluated_total",
@@ -404,48 +447,6 @@ async fn metrics_history_governance_families() {
             "rs_iot_history_deadband_reduction_ratio",
             "gauge",
             "rs_iot_history_deadband_reduction_ratio 0.625",
-        ),
-        // Task 6 内存分量 gauge（FakeTelemetry 固定读数，互异千位值防串位）
-        (
-            "rs_iot_history_memory_registry_bytes",
-            "gauge",
-            "rs_iot_history_memory_registry_bytes 1000",
-        ),
-        (
-            "rs_iot_history_memory_metadata_bytes",
-            "gauge",
-            "rs_iot_history_memory_metadata_bytes 2000",
-        ),
-        (
-            "rs_iot_history_memory_persisted_index_bytes",
-            "gauge",
-            "rs_iot_history_memory_persisted_index_bytes 3000",
-        ),
-        (
-            "rs_iot_history_memory_persisted_mmap_bytes",
-            "gauge",
-            "rs_iot_history_memory_persisted_mmap_bytes 4000",
-        ),
-        (
-            "rs_iot_history_memory_active_sealed_bytes",
-            "gauge",
-            "rs_iot_history_memory_active_sealed_bytes 5000",
-        ),
-        // Task 6 admission 缺口（拒绝 counter + 预估/缺口 gauge）
-        (
-            "rs_iot_history_admission_rejections_total",
-            "counter",
-            "rs_iot_history_admission_rejections_total 2",
-        ),
-        (
-            "rs_iot_history_admission_last_estimate_bytes",
-            "gauge",
-            "rs_iot_history_admission_last_estimate_bytes 6000",
-        ),
-        (
-            "rs_iot_history_admission_shortfall_bytes",
-            "gauge",
-            "rs_iot_history_admission_shortfall_bytes 7000",
         ),
     ];
     for (name, ty, line) in gov_families {
@@ -509,20 +510,19 @@ async fn metrics_history_governance_omitted_when_not_ok() {
     let new_families = [
         "rs_iot_history_archived_tags",
         "rs_iot_history_series",
-        "rs_iot_history_memory_used_bytes",
-        "rs_iot_history_memory_budget_bytes",
         "rs_iot_history_deadband_evaluated_total",
         "rs_iot_history_deadband_reduction_ratio",
         "rs_iot_history_write_errors_total",
-        // Task 6：内存分量与 admission 缺口 family 同缺席语义
-        "rs_iot_history_memory_registry_bytes",
-        "rs_iot_history_memory_metadata_bytes",
-        "rs_iot_history_memory_persisted_index_bytes",
-        "rs_iot_history_memory_persisted_mmap_bytes",
-        "rs_iot_history_memory_active_sealed_bytes",
-        "rs_iot_history_admission_rejections_total",
-        "rs_iot_history_admission_last_estimate_bytes",
-        "rs_iot_history_admission_shortfall_bytes",
+        "rs_iot_history_engine_segment_count",
+        "rs_iot_history_engine_measurement_count",
+        "rs_iot_history_engine_disk_usage_bytes",
+        "rs_iot_history_engine_wal_sequence",
+        "rs_iot_history_engine_tombstone_count",
+        "rs_iot_history_engine_leased_segments",
+        "rs_iot_history_engine_memtable_bytes",
+        "rs_iot_history_engine_interner_bytes",
+        "rs_iot_history_engine_wal_buffer_bytes",
+        "rs_iot_history_engine_catalog_bytes",
     ];
     for name in new_families {
         assert!(
@@ -588,10 +588,11 @@ async fn sysstatus_history_governance_fields() {
     let hist = &json["history"];
     assert_eq!(hist["engine"], "ok");
 
-    // P6 治理字段：水位/series（telemetry 口径）+ archived_tags（effective 计数）
-    assert_eq!(hist["memory_used_bytes"], 111);
-    assert_eq!(hist["memory_budget_bytes"], 268_435_456u64);
+    // 治理字段：engine_stats/series（telemetry 口径）+ archived_tags（effective 计数）
     assert_eq!(hist["series"], 7);
+    assert_eq!(hist["engine_stats"]["segments"], 8);
+    assert_eq!(hist["engine_stats"]["measurements"], 9);
+    assert_eq!(hist["engine_stats"]["memory"]["memtable"], 14);
     assert_eq!(hist["archived_tags"], 1);
     // 死区削减率（P2 同 /metrics 口径：5/8 = 0.625）
     assert_eq!(hist["deadbands"]["evaluated"], 8);

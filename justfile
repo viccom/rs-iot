@@ -35,8 +35,8 @@ docs:
 layers:
     python3 scripts/check_layers.py
 
-# lint 双档：默认裁剪面（现场形态）+ 全开。history 档依赖 tsink path 依赖，
-# 本机若为 stub 则跳过并显式提示（不是静默通过）。
+# lint 双档：默认裁剪面（现场形态）+ 全开。history 档依赖同级
+# ../chronix-fork；缺失时跳过并显式提示（不是静默通过）。
 [group('quality')]
 lint:
     @echo "── clippy 默认档（default = lua,lua-http,opcua,modbus）──"
@@ -45,14 +45,14 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     @echo "── clippy 最小裁剪档（--no-default-features --features lua）──"
     cargo clippy --no-default-features --features lua --all-targets -- -D warnings
-    @echo "── clippy all-features（history 依赖 tsink；stub 环境自动跳过）──"
-    @if grep -q "stub:" ../tsink_fork/src/lib.rs 2>/dev/null; then \
-        echo "⚠️  ../tsink_fork 为 stub（无真实 tsink）—— history 档不可编译，跳过 all-features"; \
+    @echo "── clippy all-features（history 依赖 ../chronix-fork）──"
+    @if [[ ! -f ../chronix-fork/crates/chronix/Cargo.toml ]]; then \
+        echo "⚠️  ../chronix-fork 不存在—— history 档不可编译，跳过 all-features"; \
     else \
         cargo clippy --all-features --all-targets -- -D warnings; \
     fi
 
-# 单测 + e2e（默认 feature 面；历史档随 tsink 可用性）
+# 单测 + e2e（默认 feature 面；history 档由 lint 的 all-features 覆盖）
 [group('quality')]
 test:
     cargo test --lib
@@ -63,6 +63,37 @@ test:
 [group('quality')]
 check-s7-eip:
     cargo test --features "s7,eip" --test s7_e2e --test eip_client_e2e --test feature_gate_e2e
+
+# ── Chronix 历史引擎可复现测试（脚本与轻量 POC 在 scripts/history-bench/）──────
+# 首次运行会编译 release 测试/POC；结果默认写到 $HOME/rsiot-history-bench-runs。
+
+[group('history')]
+history-check-env:
+    bash scripts/history-bench/check-env.sh
+
+[group('history')]
+history-quick:
+    bash scripts/history-bench/run-quick.sh
+
+[group('history')]
+history-canonical:
+    bash scripts/history-bench/run-canonical.sh
+
+[group('history')]
+history-soak-a:
+    bash scripts/history-bench/run-profile-a.sh
+
+[group('history')]
+history-soak-b:
+    bash scripts/history-bench/run-profile-b.sh
+
+[group('history')]
+history-crash-replay:
+    bash scripts/history-bench/run-crash-replay.sh
+
+[group('history')]
+history-poc-p0:
+    bash scripts/history-bench/run-poc-p0.sh
 
 # ── 编译缓存维护（2026-11-01 实测 target/debug 积到 132G：换 feature 组合会累积
 #    新 deps，旧产物 cargo 永不回收；全盘 81% 用量就是这么来的）─────────────────

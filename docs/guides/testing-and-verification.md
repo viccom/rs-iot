@@ -22,9 +22,9 @@ just lint                    # clippy 默认档 + lua-only 档（均 -- -D warni
 just test                    # cargo test --lib + cargo test --tests --no-default-features --features lua
 ```
 
-> **不要用 `--all-features` 作为日常门禁**：`history` feature 依赖 `../tsink_fork` 真实仓库，
-> 本机若为占位 stub 则不可编译（`just lint` 会自动跳过并打印原因）。
-> 需要全开时显式确认 tsink 可用：`cargo test --all-targets --all-features`。
+> **`--all-features` 需要同级 `../chronix-fork`**：本机存在时 `just lint` 会跑 all-features；
+> 缺失时自动跳过并打印原因。CI 目前显式排除 history（fork 尚无 GitHub 远端）。
+> 本机全开：`cargo test --all-targets --all-features`。
 
 ## 一、按改动面选验证集
 
@@ -39,13 +39,15 @@ just test                    # cargo test --lib + cargo test --tests --no-defaul
   + `cargo run --release --example bench_pipeline_e2e`（吞吐基线对照）
 - **改 rtdata 写路径**：`cargo test --lib db::rtdata`（含 per-devid 容错与旁路过滤语义）
 
-### 历史存储（feature `history`，需真实 tsink）
+### 历史存储（feature `history`，需同级 `../chronix-fork`）
 
 | 改动面 | 验证命令 |
 |---|---|
-| 写路径 / pipeline 出口（Phase 1b） | `cargo test -j 2 --features history --test history_dataflow_e2e --test history_write_e2e --test history_kill_recovery_e2e --test history_visibility_e2e` |
-| 读路径 / 订阅读源（Phase 2） | `cargo test -j 2 --features history --test history_read_e2e` + `--test rtdata_subscribe_e2e --test rtdata_watch_e2e`（双 impl 等价守门） |
-| 治理 / init 路径（Phase 3） | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `npm run test -- --run historyQuery` |
+| 写路径 / pipeline 出口 | `cargo test -j 2 --features history --test history_dataflow_e2e --test history_write_e2e --test history_kill_recovery_e2e --test history_visibility_e2e` |
+| 读路径 / 订阅读源 | `cargo test -j 2 --features history --test history_read_e2e --test history_bi_e2e` + `--test rtdata_subscribe_e2e --test rtdata_watch_e2e`（双 impl 等价守门） |
+| 治理 / init 路径 | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `npm run test -- --run historyQuery` |
+| 全量 app e2e | `cargo test -j 2 --features history --test history_chronix_full_app_e2e --test history_chronix_app_e2e` |
+| 100k/50 并发手动门禁 | `cargo test -j 2 --features history --test history_chronix_100k_e2e --test history_chronix_read_load_e2e --test history_chronix_mixed_load_e2e -- --ignored` |
 
 bench 守门（主链路劣化 <5%）：
 ```bash

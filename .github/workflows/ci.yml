@@ -11,14 +11,16 @@ env:
   CARGO_TERM_COLOR: always
 
 # ── 私有 path 依赖与检出布局（2026-11-25 方案①）──────────────────────────────
-# rs-iot 依赖两个同级库：../lux（必需；lux-db/lux 0.37.1 + 本地补丁，私有）与
-# ../tsink_fork（仅 history feature；viccom/tsink，公开）。
+# rs-iot 依赖同级 ../lux（必需；lux-db/lux 0.37.1 + 本地补丁，私有）。
+# history feature 依赖同级 ../chronix-fork（本地 fork，目前尚无 GitHub 远端）；
+# 因此本 CI 的 all-features 档显式排除 history，history 由本机 `just lint` 的
+# all-features 档覆盖。fork 推送后应恢复 CI history 档。
 #
 # 布局：actions/checkout 不允许检出到工作区之外，所以用到 Rust 的 job 一律是
-#   $GITHUB_WORKSPACE/{rs-iot, lux, tsink_fork}
-# ——本仓检出到子目录 rs-iot/，lux、tsink 检出到它的同级；各 job 以
+#   $GITHUB_WORKSPACE/{rs-iot, lux}
+# ——本仓检出到子目录 rs-iot/，lux 检出到它的同级；各 job 以
 # defaults.run.working-directory 进 rs-iot/ 执行 cargo。
-# （2026-11-25 之前 lux/tsink 写成 path: ../lux、../tsink_fork，被 checkout 以
+# （2026-11-25 之前 lux 写成 path: ../lux，被 checkout 以
 #   "Repository path … is not under …" 拒绝——Rust job 自 CI 建立以来从未跑通过。）
 #
 # 私有依赖 viccom/lux 经 **deploy key（SSH）** 拉取：仓库 secret `LUX_DEPLOY_KEY`
@@ -29,11 +31,7 @@ env:
 # 一步失败。lux 镜像的建立与同步、deploy key 的办理与轮换，见
 # docs/ops/lux-upstream-sync-strategy.md「CI 可达性」。
 #
-# tsink 检出 viccom/tsink 的 master：rs-iot 的 path 依赖没有版本锚，本地开发与部署
-# 用的都是 master；旧基线标签 rs-iot-1b-baseline 停在 2026-08-25，已不适用。
-# 它是公开仓库，检出时不传凭据（SSH 私钥只对 lux 生效）。
-#
-# docs / frontend / audit 三个 job 不依赖这两个库，恒定可跑。
+# docs / frontend / audit 三个 job 不依赖这个库，恒定可跑。
 #
 # 「Install libudev-dev」对 `apt-get update` 的失败宽容：runner 镜像里预置的
 # packages.microsoft.com 源偶发 403（与本仓无关；2026-11-27 实测 ubuntu-latest
@@ -57,12 +55,6 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
-      - name: Checkout tsink (path dep, history feature)
-        uses: actions/checkout@v4
-        with:
-          repository: viccom/tsink
-          ref: master
-          path: tsink_fork
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -84,12 +76,6 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
-      - name: Checkout tsink (path dep, history feature)
-        uses: actions/checkout@v4
-        with:
-          repository: viccom/tsink
-          ref: master
-          path: tsink_fork
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -101,7 +87,7 @@ jobs:
           sudo apt-get install -y libudev-dev
       # 全开档
       - name: clippy (all features)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform" -- -D warnings
       # 默认档（现场默认编译面 = lua,lua-http,opcua,modbus）
       - name: clippy (default features)
         run: cargo clippy --all-targets -- -D warnings
@@ -129,19 +115,13 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
-      - name: Checkout tsink (path dep, history feature)
-        uses: actions/checkout@v4
-        with:
-          repository: viccom/tsink
-          ref: master
-          path: tsink_fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y libudev-dev
-      - run: cargo test --all-targets --all-features
+      - run: cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform"
 
   minimal:
     # 验证裁剪组合可编译：关掉三协议，覆盖最小现场部署（lua 脚本采集）。
@@ -161,12 +141,6 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
-      - name: Checkout tsink (path dep, history feature)
-        uses: actions/checkout@v4
-        with:
-          repository: viccom/tsink
-          ref: master
-          path: tsink_fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
@@ -199,23 +173,17 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
-      - name: Checkout tsink (path dep, history feature)
-        uses: actions/checkout@v4
-        with:
-          repository: viccom/tsink
-          ref: master
-          path: tsink_fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y libudev-dev
-      - run: cargo doc --no-deps --all-features
+      - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform"
 
   frontend:
     # 前端类型 + 单测 + 构建门禁（审查 P1：rust-embed 产物此前零 CI 覆盖）。
-    # 不依赖 lux/tsink，恒定可执行。
+    # 不依赖 lux/chronix-fork，恒定可执行。
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -251,7 +219,7 @@ jobs:
   # 维护义务：每条 ignore 的解除条件到期（依赖升级）时应删除对应行。
   #
   # 设计取舍：不使用 --deny warnings。unmaintained/unsound/yanked 类警告当前
-  # 有 17 条（heapless 0.7 unsound ×8、rhai→smartstring、tsink→bincode 1.3、
+  # 有 17 条（heapless 0.7 unsound ×8、rhai→smartstring、旧历史引擎→bincode 1.3、
   # async-opcua→chrono、rumqttc→rustls-pemfile、postcard→atomic-polyfill 等，
   # 全是无修复版本的传递依赖），--deny warnings 会把它们全部变成失败，噪音大于
   # 信号。它们仍完整打印在本作业日志里供人工审阅；哪条将来出了漏洞变体，会以

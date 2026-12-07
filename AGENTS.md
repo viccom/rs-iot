@@ -48,13 +48,15 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **统一会话与主题（2026-10-28，与 hmi-studio 共享）**：两套同源 SPA（gateway `/` 控制台 + `/hmi` 组态）共享登录态——权威凭证是 login 下发的 HttpOnly cookie `token=<jwt>`（gateway `/api/gw/login` 透传 rs-iot Set-Cookie，auth 中间件三通道 Bearer/?token=/Cookie），SSE 靠同源 cookie 免 query token；localStorage 镜像键 `webhmi_token`/`webhmi_user`（旧 `rsiot_*`/`hmi_*` 一次性迁移）只做守卫判据与 Bearer；主题键 `webhmi_theme`，**默认工业深色**（暗色选择器统一 `html.dark` class，密度仍 `data-density`）。前端工具链对齐 hmi-studio：Vite 8 / TS 5.9 / vitest 5 / vue-router 5 / pinia 3 / vue-tsc 3（CI node 22）。
 
-**历史写放大根治（2026-10-29，tsink P1）**：后台 flush 的当前 head 受 **seal 门控**（默认 最小点数=chunk_points÷8 / head 年龄 300s / 未落盘 WAL 64MiB；满仓 rotate、分区滚动、准入压力与显式/关闭 flush 不受限），段注册表 catalog 改为**节流持久化**（默认 30s，checkpoint/关闭强制，启动可由段目录重建）。`[history]` 新增 `flush_interval_ms`/`seal_min_points`/`max_head_age_secs`/`catalog_persist_secs`（0=引擎默认）；`/metrics` 新增 `rs_iot_history_seal_*`/`catalog_*` 七 counter。实测 20 点/s 场景 CPU 28.3%→3.3%、每段 5.9→3,476 点。详见 tsink_fork `docs/plans/2026-10-29-low-rate-seal-catalog-amplification.md`。
+**历史引擎 Chronix（2026-12-04，P5 完成）**：`history` feature 已从 tsink 切到同级 `../chronix-fork`（本地 fork，精确版本 `=0.11.0` + `sql`）。写路径保留 fan-out/有界 channel/N writer/deadband/lane/去重；末端走 Chronix `insert_batch`（PerBatch）并逐点记账 `accepted/ts_rejected/stale_ts_dropped/other_rejected`。读路径 `HistoryReader` 保持同步 trait，Chronix SQL raw + 六聚合（`time_bucket` origin=query start）；schema 不存在返回空，SQL 标识符/字面量统一转义。遥测为 §9 的 11 字段 `HistoryEngineStats`，`/metrics` 输出应用层 17 + `engine_*` 10 family（共 27）；`/sysstatus.history` 含 `engine_stats`。旧 tsink 配置键/指标 family/代码路径已删除；新增 `flush_threshold_percent`（默认 10，目标高压档 25）用于降低 measurement 段数。详见 `docs/designs/2026-12-03-history-chronix-migration-design.md` §20。
+
+**Chronix 验证与线上迁移边界（2026-12-04 用户裁决，长期有效）**：旧 tsink 历史数据不迁移；线上 rs-iot 继续运行 `bin-backup/rs-iot/20261202-8dd6645` 的 tsink 版本，不替换，直到 Chronix 版本基础夯实并再次获得用户明确批准。Chronix 版本的 rs-iot 测试必须使用独立 `[history].data_dir` 和独立端口，与现有 rs-iot（20000/20001/20010-20013/18080）隔离，禁止复用当前混合了 tsink 数据的 `data/history`。必要时可整体停止现有 rs-iot（用户已同意），停前后按 `docs/warden-guide.md` 汇报。
 
 **agent-hmi 元存储三资源族（P0 版本管理 + P3a，routes_meta.rs MetaKind 泛化）**：screens/themes 七端点 + symbols 四端点（`/api/v1/symbols[/{id}]` GET/PUT/DELETE——站点自建组合图元模板，hmi-studio「我的符号」存取面；无 versions 浏览/rollback，PUT/DELETE 内部版本捕获/级联删除免费继承）；`?if_version=` 乐观锁 + `sv:` 版本键族 + SSE `screen` 帧（resource: screen/theme/symbol）；指标 `rs_iot_meta_*{kind=screen|theme|symbol}`。契约见 `docs/reference/rest-api.md` §4.19，测试 `tests/meta_versioning.rs`。
 **BI 大屏数据面（2026-10-29，供 `../hmi-studio` 通道 B 消费）**：`GET /api/v1/history/stats`（单 series 整窗统计 `{stats:{count,last,last_ts,avg,min,max,sum}}`，数值聚合仅数值 lane）+ `POST /api/v1/history/batch`（多 series 批量：≤32 条、条间并发 cap 4、单条错误字段化整体仍 200）——契约见 `docs/reference/rest-api.md` §4.18.2，测试 `tests/history_bi_e2e.rs`。**告警只存当前活跃集**（`GET /api/v1/alarms`，无历史）——消费方只能做快照统计，不能做趋势/发生率。
 
 **存储布局与环境依赖**：lux Hash 表清单（users/passwords/devmodels/devreg/rtdata:*/alarms/discoveries…）、
-path 依赖（`../lux` / `../tsink_fork`）、端口与日志配置——**详见 [docs/architecture.md](docs/architecture.md) §三**。
+path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详见 [docs/architecture.md](docs/architecture.md) §三**。
 
 ## 架构原则
 
@@ -177,7 +179,7 @@ cargo build --features "s7,eip"                                      # 加装西
 **一键门禁**：`just check`（= fmt + docs + clippy 三档 + 单测/裁剪档 e2e；本机实测全绿）。
 分步：`just fmt` / `just docs` / `just lint` / `just test` / `just check-s7-eip`。
 
-- **不要用 `--all-features` 当日常门禁**：`history` 依赖 `../tsink_fork` 真实仓库，stub 环境不可编译。
+- **`--all-features` 需要同级 `../chronix-fork`**：本机存在时 `just lint` 会跑 all-features；缺失时显式跳过并提示。CI 目前显式排除 history（fork 尚无 GitHub 远端）。
 - 按改动面选精准验证集（插件/管道/历史/协议真机/REST 端点/数据流端到端/前端 rust-embed 陷阱）：
   **完整清单见 [docs/guides/testing-and-verification.md](docs/guides/testing-and-verification.md)**。
 - 已知豁免（不视为失败）：Windows Service `sc stop` 退出码 1066；`lua_north_e2e` 生命周期用例

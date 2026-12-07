@@ -14,11 +14,13 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rs_iot::api::{build_router, AppState};
 use rs_iot::config::HistoryConfig;
+use rs_iot::history::chronix::insert_history_rows;
 use rs_iot::history::engine::{maybe_init, HistoryEngine};
+use rs_iot::history::rows::HistoryRow;
 use rs_iot::history::{HistoryPoint, HistoryQuery, HistoryReader};
 use rs_iot::host::{CtlRegistry, HostContext};
 use rs_iot::plugin::instance::InstanceManager;
-use rs_iot::types::Hwid;
+use rs_iot::types::{Hwid, SampleValue};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,7 +28,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use tsink::{DataPoint, Label, Row, Value};
 
 /// 假 reader：恒返回空结果并计数 select 调用次数——400 矩阵据此断言参数错
 /// 在解析层拦截、不打到 reader。
@@ -233,7 +234,7 @@ async fn history_400_param_matrix() {
 }
 
 /// reader 就绪态 + 空 series：200 `{dev_id, tag, points: [], count: 0}`
-/// （空窗/不存在 series 是 Ok(vec![]) 而非错误——tsink 语义）。
+/// （空窗/不存在 series 是 Ok(vec![]) 而非错误——历史引擎语义）。
 #[tokio::test]
 async fn history_ok_shape_empty() {
     let (app, handle) = test_app(Some(FakeReader::new()), Arc::from("ok")).await;
@@ -297,15 +298,26 @@ fn test_engine(tag: &str) -> (HistoryEngine, PathBuf) {
     (engine, dir)
 }
 
-/// 写路径 labels 契约 [devid, hwid]（字典序）：hwid 与 reader(HWID) 同值，
-/// 锚定 reader 的 hwid 参数参与 series 身份。
-fn labels(devid: &str) -> Vec<Label> {
-    vec![Label::new("devid", devid), Label::new("hwid", HWID)]
+/// 构造 Chronix 历史行：metric=tag，labels={devid, HWID}。
+fn history_row(metric: &str, devid: &str, ts_ms: i64, value: SampleValue) -> HistoryRow {
+    HistoryRow {
+        devid: devid.to_string(),
+        hwid: HWID.to_string(),
+        tag: metric.to_string(),
+        ts_ms,
+        value,
+        deadband: None,
+    }
 }
 
-/// 收尾三连：close 排空（15s 看门狗，释放 .tsink.lock）→ 停 lux → 清目录。
+/// 直接写一批历史行（测试铺数据，绕过 fan-out）。
+fn seed(engine: &HistoryEngine, rows: &[HistoryRow]) {
+    insert_history_rows(engine.db(), rows).expect("seed insert_history_rows");
+}
+
+/// 收尾三连：close 排空（释放 Chronix 目录锁）→ 停 lux → 清目录。
 async fn teardown(engine: &mut HistoryEngine, handle: lux::ServerHandle, dir: &PathBuf) {
-    engine.close(Duration::from_secs(15));
+    engine.close().expect("engine close");
     common::stop_lux(handle).await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -319,30 +331,21 @@ async fn teardown(engine: &mut HistoryEngine, handle: lux::ServerHandle, dir: &P
 async fn history_raw_roundtrip_typed() {
     let (mut engine, dir) = test_engine("raw-rt");
     let t0 = now_secs();
-    let cases: [(&str, Value); 4] = [
-        ("f_t", Value::F64(1.5)),
-        ("f_i", Value::I64(-7)),
-        ("f_b", Value::Bool(true)),
-        ("f_s", Value::String("txt".into())),
+    let cases: [(&str, SampleValue); 4] = [
+        ("f_t", SampleValue::Float(1.5)),
+        ("f_i", SampleValue::Int(-7)),
+        ("f_b", SampleValue::Bool(true)),
+        ("f_s", SampleValue::Str("txt".into())),
     ];
-    let rows: Vec<Row> = cases
+    let rows: Vec<HistoryRow> = cases
         .iter()
         .flat_map(|(m, v)| {
             (0..5)
-                .map(|i| {
-                    Row::with_labels(
-                        *m,
-                        labels("dev-rt"),
-                        DataPoint::new((t0 + i) * 1000, v.clone()),
-                    )
-                })
+                .map(|i| history_row(m, "dev-rt", (t0 + i) * 1000, v.clone()))
                 .collect::<Vec<_>>()
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -361,19 +364,19 @@ async fn history_raw_roundtrip_typed() {
         assert_eq!(points[0]["ts"], t0, "{metric} 首点 ts 应为写入首秒");
         let v0 = &points[0]["value"];
         // 类型精确：Float/Int → JSON number；Bool → bool；Str → string
-        if matches!(want, Value::F64(_) | Value::I64(_)) {
+        if matches!(want, SampleValue::Float(_) | SampleValue::Int(_)) {
             assert!(v0.is_number(), "{metric} 值应为 JSON number，实际: {v0}");
-        } else if matches!(want, Value::Bool(_)) {
+        } else if matches!(want, SampleValue::Bool(_)) {
             assert!(v0.is_boolean(), "{metric} 值应为 JSON bool，实际: {v0}");
         } else {
             assert!(v0.is_string(), "{metric} 值应为 JSON string，实际: {v0}");
         }
         // 值保真（serde_json Number 跨 i64/f64 表示不等，一并锁数值精度类型）
         let want_json = match want {
-            Value::F64(f) => serde_json::json!(f),
-            Value::I64(i) => serde_json::json!(i),
-            Value::Bool(b) => serde_json::json!(b),
-            Value::String(s) => serde_json::json!(s),
+            SampleValue::Float(f) => serde_json::json!(f),
+            SampleValue::Int(i) => serde_json::json!(i),
+            SampleValue::Bool(b) => serde_json::json!(b),
+            SampleValue::Str(s) => serde_json::json!(s),
             _ => unreachable!("铺数据仅四型，不可达"),
         };
         assert_eq!(v0, &want_json, "{metric} 值保真");
@@ -388,19 +391,17 @@ async fn history_raw_roundtrip_typed() {
 async fn history_raw_window_half_open() {
     let (mut engine, dir) = test_engine("raw-half");
     let t0 = now_secs();
-    let rows: Vec<Row> = (0..5)
+    let rows: Vec<HistoryRow> = (0..5)
         .map(|i| {
-            Row::with_labels(
+            history_row(
                 "w_m",
-                labels("dev-w"),
-                DataPoint::new((t0 + i) * 1000, Value::F64(i as f64)),
+                "dev-w",
+                (t0 + i) * 1000,
+                SampleValue::Float(i as f64),
             )
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -425,25 +426,23 @@ async fn history_raw_window_half_open() {
 }
 
 /// Task 2 红：limit 取最旧——10 点 ts 递增（t0..t0+9）→ limit=3 →
-/// 最旧 3 点升序（ts 严格递增、首点==t0；tsink 语义 limit 取时间升序
+/// 最旧 3 点升序（ts 严格递增、首点==t0；limit 取时间升序
 /// 最旧 n，非最新）。
 #[tokio::test]
 async fn history_raw_limit_oldest_first() {
     let (mut engine, dir) = test_engine("raw-limit");
     let t0 = now_secs();
-    let rows: Vec<Row> = (0..10)
+    let rows: Vec<HistoryRow> = (0..10)
         .map(|i| {
-            Row::with_labels(
+            history_row(
                 "l_m",
-                labels("dev-l"),
-                DataPoint::new((t0 + i) * 1000, Value::F64(i as f64)),
+                "dev-l",
+                (t0 + i) * 1000,
+                SampleValue::Float(i as f64),
             )
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -473,7 +472,7 @@ async fn history_raw_limit_oldest_first() {
 }
 
 /// Task 2 红：未写过的 (dev,tag) → 200 `{points: [], count: 0}`（空窗/
-/// 不存在 series 是 Ok 而非错误——tsink 语义）。T1 的 shape 测走
+/// 不存在 series 是 Ok 而非错误——历史引擎语义）。T1 的 shape 测走
 /// FakeReader，本测锁定**真引擎**路径（占位 select 恒 Err → 本测当前
 /// 500，随 Task 2 绿转 200）。
 #[tokio::test]
@@ -511,19 +510,17 @@ async fn history_raw_missing_series_200_empty() {
 async fn history_downsample_buckets() {
     let (mut engine, dir) = test_engine("ds-bucket");
     let t0 = now_secs();
-    let rows: Vec<Row> = (0..10)
+    let rows: Vec<HistoryRow> = (0..10)
         .map(|i| {
-            Row::with_labels(
+            history_row(
                 "ds_m",
-                labels("dev-ds"),
-                DataPoint::new((t0 + i) * 1000, Value::F64((i + 1) as f64)),
+                "dev-ds",
+                (t0 + i) * 1000,
+                SampleValue::Float((i + 1) as f64),
             )
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -570,9 +567,9 @@ async fn history_downsample_buckets() {
 /// s_min（Str "a","b"），interval=5 单桶覆盖全点：
 /// ① i_cnt agg=count → number 且 ==3（Count 恒 U64，整型 JSON）；
 /// ② b_last agg=last → JSON boolean（Last 保原类型；ts 升序末点值
-///    true——任务原文写 false 与 tsink `Last => points.last()` 语义
+///    true——任务原文写 false 与 `Last => points.last()` 语义
 ///    冲突，按冻结语义断言 true，见会话回传报告）；
-/// ③ b_last agg=avg → **400**（数值聚合作用于 Bool → tsink
+/// ③ b_last agg=avg → **400**（数值聚合作用于 Bool → 引擎
 ///    UnsupportedAggregation，REST 须映射 400；当前占位 Err 统一 500，
 ///    本测红在 500≠400）；
 /// ④ s_min agg=min → JSON string "a"（Min 保原类型）。
@@ -580,36 +577,38 @@ async fn history_downsample_buckets() {
 async fn history_agg_type_matrix() {
     let (mut engine, dir) = test_engine("agg-matrix");
     let t0 = now_secs();
-    let series: [(&str, Vec<Value>); 3] = [
-        ("i_cnt", vec![Value::I64(1), Value::I64(2), Value::I64(3)]),
+    let series: [(&str, Vec<SampleValue>); 3] = [
+        (
+            "i_cnt",
+            vec![
+                SampleValue::Int(1),
+                SampleValue::Int(2),
+                SampleValue::Int(3),
+            ],
+        ),
         (
             "b_last",
-            vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)],
+            vec![
+                SampleValue::Bool(true),
+                SampleValue::Bool(false),
+                SampleValue::Bool(true),
+            ],
         ),
         (
             "s_min",
-            vec![Value::String("a".into()), Value::String("b".into())],
+            vec![SampleValue::Str("a".into()), SampleValue::Str("b".into())],
         ),
     ];
-    let rows: Vec<Row> = series
+    let rows: Vec<HistoryRow> = series
         .into_iter()
         .flat_map(|(m, vs)| {
             vs.iter()
                 .enumerate()
-                .map(|(i, v)| {
-                    Row::with_labels(
-                        m,
-                        labels("dev-mx"),
-                        DataPoint::new((t0 + i as i64) * 1000, v.clone()),
-                    )
-                })
+                .map(|(i, v)| history_row(m, "dev-mx", (t0 + i as i64) * 1000, v.clone()))
                 .collect::<Vec<_>>()
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -673,21 +672,19 @@ async fn history_downsample_empty_bucket_skipped() {
     let (mut engine, dir) = test_engine("ds-gap");
     let t0 = now_secs();
     let offsets = [0i64, 1, 2, 20, 21];
-    let rows: Vec<Row> = offsets
+    let rows: Vec<HistoryRow> = offsets
         .iter()
         .enumerate()
         .map(|(i, off)| {
-            Row::with_labels(
+            history_row(
                 "gap_m",
-                labels("dev-gap"),
-                DataPoint::new((t0 + off) * 1000, Value::F64((i + 1) as f64)),
+                "dev-gap",
+                (t0 + off) * 1000,
+                SampleValue::Float((i + 1) as f64),
             )
         })
         .collect();
-    engine
-        .storage()
-        .insert_rows(&rows)
-        .expect("铺数据 insert_rows 必须成功");
+    seed(&engine, &rows);
 
     let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
     let token = login_token(&app).await;
@@ -720,7 +717,7 @@ async fn history_downsample_empty_bucket_skipped() {
     teardown(&mut engine, handle, &dir).await;
 }
 
-/// 读超时护栏（2026-11-25）：tsink 可见性栅栏在目录发布拍里持写锁，异常时
+/// 读超时护栏（2026-11-25）：历史引擎后台发布/压缩持锁异常时
 /// **所有** history 读会无限期阻塞（症状：写入继续、查询永不返回、优雅停机
 /// 卡在 engine close）。REST 层给读加超时，超时 → 503 `{error:"history query
 /// timeout"}`——客户端立刻看到"读超时"，而不是白屏等下去。

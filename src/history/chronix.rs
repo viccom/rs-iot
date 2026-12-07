@@ -1,9 +1,7 @@
 //! Chronix 嵌入过渡骨架（P1）。
 //!
-//! 本模块只在 `history-chronix` feature 下编译，与现有 `history`/tsink
-//! 路径并存：它验证 `Chronix::open`、资源预算映射、幂等 close 能编入
-//! rs-iot，但尚未接 pipeline/reader/writer。完整 P1 再把 `history` feature
-//! 切到 Chronix，并删除 tsink 分支。
+//! 本模块是 `history` feature 的唯一引擎实现：负责 `Chronix::open`、资源预算
+//! 映射、writer/reader/telemetry 接线与幂等 close。旧引擎分支已移除。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,12 +10,11 @@ use std::time::Duration;
 
 use ::chronix::prelude::*;
 
-use crate::config::HistoryConfig;
+use crate::config::{HistoryCompactionStrategy, HistoryConfig};
 use crate::error::{RsIotError, TResult};
 use crate::history::rows::{HistoryHandle, HistoryRow, HistoryStats, WriteErrorKind};
 use crate::history::{
-    AdmissionMemoryGap, FlushGateMetrics, HistoryAgg, HistoryEngineStats, HistoryPoint,
-    HistoryQuery, HistoryReader, HistoryTelemetry, MemoryComponents,
+    HistoryAgg, HistoryEngineStats, HistoryPoint, HistoryQuery, HistoryReader, HistoryTelemetry,
 };
 use crate::types::SampleValue;
 
@@ -41,7 +38,7 @@ pub struct ChronixEngine {
     writer_joins: Option<Vec<std::thread::JoinHandle<()>>>,
     writer_shutdown: Arc<AtomicBool>,
     stats: Arc<HistoryStats>,
-    memory_budget_bytes: u64,
+    close_timeout_secs: u64,
     closed: AtomicBool,
 }
 
@@ -56,21 +53,68 @@ impl std::fmt::Debug for ChronixEngine {
 impl ChronixEngine {
     /// 按 rs-iot `[history]` 配置打开 Chronix。
     ///
-    /// P1 只验证资源映射：内存 35/10/25/15/10、4 GiB 目标档之外的字段暂用
-    /// 设计默认（c4/c4、5ms 组提交、query 8s、并行度 2）。完整配置键在
-    /// P1 收口时补齐。
+    /// 资源映射：memtable 35%、flush 阈值 `flush_threshold_percent`（默认 10）、
+    /// segment cache 25%、per-query 15%、result 10%；shard 1h、maintenance 60s。
     ///
     /// # Errors
     ///
     /// 配置低于 64 MiB 预算、目录创建失败、Chronix 打开/锁失败时返回
     /// [`RsIotError::HistoryEngine`] 或 [`RsIotError::Config`]。
     pub fn open(cfg: &HistoryConfig) -> TResult<Self> {
+        let cfg = cfg.clone();
+        let join = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .name("chronix-history-init".into())
+            .spawn(move || Self::open_inner(&cfg))
+            .map_err(|e| RsIotError::HistoryEngine(format!("spawn chronix init thread: {e}")))?;
+        join.join()
+            .map_err(|_| RsIotError::HistoryEngine("chronix init thread panicked".to_string()))?
+    }
+
+    /// D8：拒绝复用一个已有 tsink 布局的 data_dir。
+    ///
+    /// 只检查直属子项，避免把用户的其他目录误判为引擎数据。旧 tsink 数据
+    /// 不做迁移；命中任一特征即让上层进入 `init_failed`，而不是让 Chronix
+    /// 与旧文件混写。
+    fn reject_legacy_tsink_layout(dir: &std::path::Path) -> TResult<()> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(RsIotError::HistoryEngine(format!(
+                    "read history data_dir {}: {error}",
+                    dir.display()
+                )));
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                RsIotError::HistoryEngine(format!(
+                    "read history data_dir {} entry: {error}",
+                    dir.display()
+                ))
+            })?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_legacy_tsink_marker(&name) {
+                return Err(RsIotError::HistoryEngine(
+                    "history data_dir contains tsink data; set a new [history].data_dir or clear it (data is discarded by decision)"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn open_inner(cfg: &HistoryConfig) -> TResult<Self> {
+        cfg.validate().map_err(RsIotError::Config)?;
         if cfg.memory_limit_mb < MIN_MEMORY_MIB {
             return Err(RsIotError::Config(format!(
                 "[history] memory_limit_mb={} 低于 Chronix 最低 {MIN_MEMORY_MIB} MiB",
                 cfg.memory_limit_mb
             )));
         }
+        Self::reject_legacy_tsink_layout(std::path::Path::new(&cfg.data_dir))?;
         std::fs::create_dir_all(&cfg.data_dir)?;
         let mem = cfg.memory_limit_mb;
         let cardinality = if cfg.cardinality_limit == 0 {
@@ -82,13 +126,31 @@ impl ChronixEngine {
         let config = ChronixConfig::builder()
             .data_dir(&cfg.data_dir)
             .max_memtable_memory(mem.saturating_mul(35) / 100 * MIB)
-            .memtable_flush_threshold(mem.saturating_mul(10) / 100 * MIB)
+            .memtable_flush_threshold(mem.saturating_mul(cfg.flush_threshold_percent) / 100 * MIB)
             .segment_cache_size(mem.saturating_mul(25) / 100 * MIB)
             .per_query_memory_limit(mem.saturating_mul(15) / 100 * MIB)
             .max_query_result_bytes(mem.saturating_mul(10) / 100 * MIB)
             .max_series_cardinality(cardinality)
             .flush_concurrency(cfg.flush_concurrency)
             .compaction_concurrency(cfg.compaction_concurrency)
+            .compaction_count_trigger(cfg.compaction_count_trigger)
+            .compaction_strategy(match cfg.compaction_strategy {
+                HistoryCompactionStrategy::Twcs => {
+                    ::chronix::chronix_core::config::CompactionStrategy::Twcs
+                }
+                HistoryCompactionStrategy::SizeTiered => {
+                    ::chronix::chronix_core::config::CompactionStrategy::SizeTiered
+                }
+                HistoryCompactionStrategy::Hybrid => {
+                    ::chronix::chronix_core::config::CompactionStrategy::Hybrid
+                }
+            })
+            .compaction_size_tier_threshold(cfg.compaction_size_tier_threshold)
+            .compaction_max_input_bytes(cfg.compaction_max_input_bytes)
+            .compaction_max_inflight_bytes(cfg.compaction_max_inflight_bytes)
+            .maintenance_interval(Duration::from_secs(cfg.maintenance_interval_secs))
+            .compaction_pass_budget(Duration::from_secs(cfg.compaction_pass_budget_secs))
+            .compaction_max_tasks_per_pass(cfg.compaction_max_tasks_per_pass)
             .shard_duration(Duration::from_secs(3_600))
             .retention(Some(retention))
             .wal_fsync_policy(if cfg.wal_sync_ms == 0 {
@@ -98,8 +160,8 @@ impl ChronixEngine {
             })
             .wal_max_file_size(cfg.wal_size_limit_mb.saturating_mul(MIB))
             .wal_group_commit_delay(Duration::from_millis(cfg.wal_group_commit_delay_ms))
-            .maintenance_interval(Duration::from_secs(60))
             .query_timeout(Duration::from_secs(cfg.query_timeout_secs))
+            .max_active_queries(cfg.max_active_queries)
             .parallelism(Parallelism::threads(cfg.query_parallelism))
             .ooo_shard_tolerance(cfg.ooo_tolerance_shards)
             .build()
@@ -116,7 +178,7 @@ impl ChronixEngine {
             writer_joins: Some(writer_joins),
             writer_shutdown,
             stats,
-            memory_budget_bytes: (cfg.memory_limit_mb as u64).saturating_mul(MIB as u64),
+            close_timeout_secs: cfg.close_timeout_secs,
             closed: AtomicBool::new(false),
         })
     }
@@ -153,7 +215,6 @@ impl ChronixEngine {
     pub fn telemetry(&self) -> Arc<dyn HistoryTelemetry> {
         Arc::new(ChronixTelemetry {
             db: Arc::clone(&self.db),
-            budget_bytes: self.memory_budget_bytes,
         })
     }
 
@@ -169,8 +230,30 @@ impl ChronixEngine {
         self.writer_shutdown.store(true, Ordering::Release);
         self.handle = None;
         if let Some(joins) = self.writer_joins.take() {
-            for join in joins {
-                let _ = join.join();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("chronix-history-close".into())
+                .spawn(move || {
+                    for join in joins {
+                        let _ = join.join();
+                    }
+                    let _ = tx.send(());
+                });
+            match spawned {
+                Ok(_) => {
+                    if rx
+                        .recv_timeout(Duration::from_secs(self.close_timeout_secs))
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            timeout_secs = self.close_timeout_secs,
+                            "[history] writer drain timed out; proceeding to Chronix close (WAL replay recovers ACKed batches)"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "[history] writer drain watchdog spawn failed");
+                }
             }
         }
         self.db
@@ -181,13 +264,12 @@ impl ChronixEngine {
 
 struct ChronixTelemetry {
     db: Arc<Chronix>,
-    budget_bytes: u64,
 }
 
 impl HistoryTelemetry for ChronixTelemetry {
-    fn engine_stats(&self) -> Option<HistoryEngineStats> {
+    fn stats(&self) -> HistoryEngineStats {
         let s = self.db.statistics();
-        Some(HistoryEngineStats {
+        HistoryEngineStats {
             series: s.series_count as u64,
             segments: s.segment_count as u64,
             measurements: s.measurement_count as u64,
@@ -199,45 +281,22 @@ impl HistoryTelemetry for ChronixTelemetry {
             interner_bytes: s.interner_memory_bytes as u64,
             wal_buffer_bytes: s.wal_buffer_bytes as u64,
             catalog_bytes: s.catalog_memory_bytes as u64,
-        })
-    }
-
-    fn memory_used_bytes(&self) -> u64 {
-        let s = self.db.statistics();
-        let total = s
-            .memtable_memory_bytes
-            .saturating_add(s.interner_memory_bytes)
-            .saturating_add(s.wal_buffer_bytes)
-            .saturating_add(s.catalog_memory_bytes);
-        u64::try_from(total).unwrap_or(u64::MAX)
-    }
-
-    fn memory_budget_bytes(&self) -> u64 {
-        self.budget_bytes
-    }
-
-    fn series_count(&self) -> u64 {
-        self.db.statistics().series_count as u64
-    }
-
-    fn memory_components(&self) -> MemoryComponents {
-        let s = self.db.statistics();
-        MemoryComponents {
-            registry_bytes: s.interner_memory_bytes as u64,
-            metadata_cache_bytes: s.catalog_memory_bytes as u64,
-            persisted_index_bytes: 0,
-            persisted_mmap_bytes: 0,
-            active_and_sealed_bytes: s.memtable_memory_bytes.saturating_add(s.wal_buffer_bytes)
-                as u64,
+            tag_index_bytes: s.tag_index_bytes as u64,
+            blooms_bytes: s.blooms_bytes as u64,
+            known_series_bytes: s.known_series_bytes as u64,
+            max_segments_per_group: s.max_segments_per_group as u64,
+            frozen_memtable_bytes: s.frozen_memtable_bytes as u64,
+            active_queries: s.active_queries as u64,
+            query_inflight_bytes: s.query_inflight_bytes as u64,
+            compaction_inflight_bytes: s.compaction_inflight_bytes as u64,
+            flush_inflight_bytes: s.flush_inflight_bytes as u64,
+            compaction_pending_tasks: s.compaction_pending_tasks as u64,
+            compaction_deferred_tasks: s.compaction_deferred_tasks as u64,
+            compaction_last_duration_ms: s.compaction_last_duration_ms,
+            compaction_tasks_completed_total: s.compaction_tasks_completed_total,
+            compaction_task_failures_total: s.compaction_task_failures_total,
+            compaction_running: s.compaction_running,
         }
-    }
-
-    fn admission_memory_gap(&self) -> AdmissionMemoryGap {
-        AdmissionMemoryGap::default()
-    }
-
-    fn flush_gate_metrics(&self) -> FlushGateMetrics {
-        FlushGateMetrics::default()
     }
 }
 
@@ -582,6 +641,16 @@ fn query_error(error: DbError) -> String {
 
 static SQL_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
+fn sql_runtime() -> &'static tokio::runtime::Runtime {
+    SQL_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("chronix reader sql runtime")
+    })
+}
+
 /// `HistoryReader::select` 是同步 trait；用共享 multi-thread runtime 执行
 /// `Chronix::sql_async`，避免 `Chronix::sql()` 的单 current-thread runtime
 /// 串行化，也避免每个 reader 线程各建一个 runtime 造成线程过订阅。
@@ -589,14 +658,20 @@ fn run_sql(
     db: &Chronix,
     sql: &str,
 ) -> Result<Vec<::chronix::arrow::record_batch::RecordBatch>, DbError> {
-    let runtime = SQL_RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .expect("chronix reader sql runtime")
-    });
-    runtime.block_on(db.sql_async(sql))
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            // 同步 trait 在 async 测试/调用点内也能工作：让出当前 worker，
+            // 用当前 runtime 执行 SQL（与 Chronix::sql 的多线程分支同语义）。
+            return tokio::task::block_in_place(|| handle.block_on(db.sql_async(sql)));
+        }
+        // current-thread runtime 不能阻塞唯一 worker：移到独立线程执行。
+        let db = db.clone();
+        let sql = sql.to_owned();
+        return std::thread::spawn(move || sql_runtime().block_on(db.sql_async(&sql)))
+            .join()
+            .map_err(|_| DbError::Internal("chronix reader sql thread panicked".into()))?;
+    }
+    sql_runtime().block_on(db.sql_async(sql))
 }
 
 fn timestamp_text_ms(ms: i64) -> Result<String, String> {
@@ -1036,6 +1111,13 @@ fn classify_chronix_err(error: &DbError) -> WriteErrorKind {
     }
 }
 
+/// 旧 tsink 数据目录的直属特征名（D8）。
+fn is_legacy_tsink_marker(name: &str) -> bool {
+    name == ".tsink.lock"
+        || (name.starts_with("wal-") && name.ends_with(".log"))
+        || (name.starts_with("delta-") && name.ends_with(".bin"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1465,17 +1547,52 @@ mod tests {
         let mut engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         assert!(engine.db().schema("probe").is_none());
         let telemetry = engine.telemetry();
-        assert_eq!(telemetry.memory_budget_bytes(), 64 * MIB as u64);
-        assert_eq!(telemetry.series_count(), 0);
-        let stats = telemetry.engine_stats().expect("Chronix engine stats");
+        let stats = telemetry.stats();
         assert_eq!(stats.series, 0);
         assert_eq!(stats.segments, 0);
         assert_eq!(stats.measurements, 0);
-        let _ = telemetry.memory_used_bytes();
         engine.close().expect("first close");
         engine.close().expect("second close is idempotent");
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_legacy_tsink_layout_markers() {
+        for marker in [".tsink.lock", "wal-000001.log", "delta-000001.bin"] {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock before epoch")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "rsiot-chronix-legacy-{}-{stamp}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create legacy fixture dir");
+            std::fs::write(dir.join(marker), b"marker").expect("write legacy marker");
+            let cfg = HistoryConfig {
+                enabled: true,
+                data_dir: dir.to_string_lossy().into_owned(),
+                memory_limit_mb: 64,
+                ..HistoryConfig::default()
+            };
+            match ChronixEngine::open(&cfg) {
+                Ok(mut engine) => {
+                    let _ = engine.close();
+                    drop(engine);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    panic!("legacy marker {marker} must be rejected before Chronix opens");
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    assert!(
+                        text.contains("contains tsink data"),
+                        "marker {marker} must produce the D8 error, got: {text}"
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
@@ -1530,10 +1647,7 @@ mod tests {
             .map(::chronix::arrow::record_batch::RecordBatch::num_rows)
             .sum();
         assert_eq!(total, 5, "five typed rows, Null skipped");
-        let stats = engine
-            .telemetry()
-            .engine_stats()
-            .expect("Chronix engine stats");
+        let stats = engine.telemetry().stats();
         assert_eq!(stats.series, 1);
         assert_eq!(stats.measurements, 1);
         assert!(stats.memtable_bytes > 0, "memtable accounting must be live");

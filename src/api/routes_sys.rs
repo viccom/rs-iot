@@ -97,7 +97,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
             let sent = h.sent.load(std::sync::atomic::Ordering::Relaxed);
             let errors = h.errors.load(std::sync::atomic::Ordering::Relaxed);
             let mut history = serde_json::json!({
-                "feature": cfg!(any(feature = "history", feature = "history-chronix")),
+                "feature": cfg!(feature = "history"),
                 "enabled": st.config.history.enabled,
                 "engine": st.history_engine_state.as_ref(),
                 // P4 僵尸上行：Closed 桶首增锁存（引擎僵尸/关停时 writer 置位，
@@ -161,18 +161,32 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
                         "interner": es.interner_bytes,
                         "wal_buffer": es.wal_buffer_bytes,
                         "catalog": es.catalog_bytes,
+                        "tag_index": es.tag_index_bytes,
+                        "blooms": es.blooms_bytes,
+                        "known_series": es.known_series_bytes,
+                        "frozen_memtable": es.frozen_memtable_bytes,
+                    },
+                    "max_segments_per_group": es.max_segments_per_group,
+                    "active_queries": es.active_queries,
+                    "inflight_bytes": {
+                        "query": es.query_inflight_bytes,
+                        "compaction": es.compaction_inflight_bytes,
+                        "flush": es.flush_inflight_bytes,
+                    },
+                    "compaction": {
+                        "running": es.compaction_running,
+                        "pending_tasks": es.compaction_pending_tasks,
+                        "deferred_tasks": es.compaction_deferred_tasks,
+                        "last_duration_ms": es.compaction_last_duration_ms,
+                        "tasks_completed_total": es.compaction_tasks_completed_total,
+                        "task_failures_total": es.compaction_task_failures_total,
                     },
                 });
-            } else {
-                // P5 前的 tsink 兼容字段；Chronix 路径走上面的 engine_stats。
-                history["memory_used_bytes"] = serde_json::json!(snap.memory_used_bytes);
-                history["memory_budget_bytes"] = serde_json::json!(snap.memory_budget_bytes);
-                history["series"] = serde_json::json!(snap.series);
             }
             history
         }
         None => serde_json::json!({
-            "feature": cfg!(any(feature = "history", feature = "history-chronix")),
+            "feature": cfg!(feature = "history"),
             "enabled": st.config.history.enabled,
             "engine": st.history_engine_state.as_ref(),
             "stats": serde_json::Value::Null,

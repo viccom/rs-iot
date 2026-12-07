@@ -183,7 +183,7 @@ Run: `cargo test -j 2 --features history engine_` → 全绿;clippy `--features 
 
 **Files**:
 - Create: `src/history/rows.rs`(HistoryRow/HistoryStats/HistoryHandle/fan_out——无 tsink 依赖)
-- Modify: `src/history/writer.rs`(线程循环+deadband+insert)、`src/history/engine.rs`(spawn 接线)、`src/history/mod.rs`
+- Modify: `src/history/chronix.rs`(线程循环+deadband+insert)、`src/history/engine.rs`(spawn 接线)、`src/history/mod.rs`
 
 **红**(分两组;A 组不依赖 tsink 可无条件测,B 组 feature gate):
 A(fan_out 纯函数):

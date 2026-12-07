@@ -3,7 +3,7 @@
 //! 50 个 reader 线程并发查询 1000 个 series（各 1000 点），统计真实
 //! `ChronixReader::select` 的 rows/s 与 p99，用于验证读取目标 ≥200k rows/s。
 
-#![cfg(all(feature = "history-chronix", not(feature = "history")))]
+#![cfg(feature = "history")]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

@@ -1,5 +1,5 @@
-//! 历史写路径 e2e（Task 5 红）：pipeline flush_batch 出口旁路 fan_out 全链路
-//! （hub → pipeline → 白名单过滤 → writer → tsink 落盘）+ L2 关闭零副作用。
+//! 历史写路径 e2e：pipeline flush_batch 出口旁路 fan_out 全链路
+//! （hub → pipeline → 白名单过滤 → writer → Chronix 落盘）+ L2 关闭零副作用。
 //!
 //! 本文件锚定**尚不存在**的公共 API 面（绿阶段按此实现，见
 //! docs/designs/2026-08-25-history-write-path-plan.md「Task 5」）：
@@ -10,9 +10,8 @@
 //! - pipeline `flush_batch` 出口在 `ctx.history == Some` 时调用
 //!   `history::fan_out`（经由发送 Sample 后 `stats.written` 增长可观测）。
 //!
-//! 已存在的基础设施（不重锚定）：`history::engine::maybe_init`/`build_storage`、
-//! `engine.close`、`history::rows::fan_out`/`HistoryHandle`/`HistoryStats`、
-//! `history::writer::spawn_writer`。
+//! 已存在的基础设施：`history::engine::maybe_init`、`engine.close`、
+//! `history::rows::fan_out`/`HistoryHandle`/`HistoryStats`。
 #![cfg(feature = "history")]
 // 绿阶段 lint 放行(非断言改动,显式报告)：SERIALIZE 的 std MutexGuard 刻意
 // 跨 await 持有——序列化语义要求锁覆盖两用例的整个 async 体(await 点正是
@@ -28,14 +27,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs_iot::config::HistoryConfig;
-use rs_iot::history::engine::{auto_cardinality, build_storage, maybe_init};
+use rs_iot::history::chronix::ChronixEngine;
+use rs_iot::history::engine::maybe_init;
 use rs_iot::history::rows::HistoryHandle;
+use rs_iot::history::HistoryQuery;
 use rs_iot::host::{CtlRegistry, HostContext};
 use rs_iot::plugin::traits::Processor;
 use rs_iot::transform::passthrough::Passthrough;
 use rs_iot::types::{ChildSpec, DeviceSpec, Hwid, Sample, SampleValue, TagProps};
 use tokio_util::sync::CancellationToken;
-use tsink::{Label, SeriesSelection};
 
 /// 同 binary 两用例串行化锁：`model::cache` 的 effective 是进程级全局
 /// （OnceLock cell），测试 2 的 store 写路径（register_devices_as_models →
@@ -271,56 +271,36 @@ async fn history_dataflow_end_to_end() {
     //    排空）→ engine.close 排空关闭（D10：join writer + 释放进程锁）
     drop(hub_tx);
     pipeline_task.await.expect("pipeline join");
-    engine.close(Duration::from_secs(15));
+    engine.close().expect("engine close");
 
-    // 7. 同目录重开（close 排空并释放 .tsink.lock 后必须成功）→ 门禁一断言：
-    //    series 集合**恰好** = {metric tagA, labels 含 devid=hdev1}，tagB 零出现
-    let reopened = build_storage(&cfg, auto_cardinality(&effective))
-        .expect("engine.close 排空并释放进程锁后，同目录重开必须成功");
-    let series = reopened
-        .select_series(&SeriesSelection::new())
-        .expect("select_series 必须成功");
-    assert_eq!(
-        series.len(),
-        1,
-        "门禁一：series 集合必须恰好一个（tagA×hdev1），实际: {series:?}"
-    );
-    assert_eq!(
-        series[0].name, "tagA",
-        "唯一 series 的 metric 必须是 tag 原名 tagA（P1）"
-    );
-    assert!(
-        series[0]
-            .labels
-            .iter()
-            .any(|l| l.name == "devid" && l.value == "hdev1"),
-        "series labels 必须含 devid=hdev1，实际: {:?}",
-        series[0].labels
-    );
-    assert!(
-        !series
-            .iter()
-            .any(|s| s.name.contains("tagB") || s.labels.iter().any(|l| l.value.contains("tagB"))),
-        "门禁一：白名单外 tagB 零出现（metric 与 labels 均不得含 tagB）"
-    );
-
-    // 8. tagA 点数（唯一 ts 计数）== 20（R3：跨批同 ts 双点残留依赖读取端折叠，
-    //    此处以唯一 ts 数断言，不受读取端折叠语义影响）
-    let pts = reopened
-        .select(
-            "tagA",
-            &[Label::new("devid", "hdev1"), Label::new("hwid", "it-hwid")],
-            0,
-            i64::MAX,
-        )
+    // 7. 同目录重开（close 排空并释放 Chronix 目录锁后必须成功）→ 门禁一断言：
+    //    tagA×hdev1 有 20 点，tagB×hdev1 为空。
+    let mut reopened =
+        ChronixEngine::open(&cfg).expect("engine.close 排空并释放进程锁后，同目录重开必须成功");
+    let reader = reopened.reader("it-hwid");
+    let q = HistoryQuery {
+        start_ms: 0,
+        end_ms: now_secs() * 1000 + 3_600_000,
+        downsample: None,
+        limit: 100,
+    };
+    let pts = reader
+        .select("tagA", "hdev1", &q)
         .expect("tagA select 必须成功");
-    let unique_ts: std::collections::HashSet<i64> = pts.iter().map(|p| p.timestamp).collect();
+    let unique_ts: std::collections::HashSet<i64> = pts.iter().map(|p| p.ts_ms).collect();
     assert_eq!(
         unique_ts.len(),
         20,
         "tagA 唯一 ts 点数必须 == 20，实际回读 {} 点（唯一 ts {} 个）",
         pts.len(),
         unique_ts.len()
+    );
+    assert!(
+        reader
+            .select("tagB", "hdev1", &q)
+            .expect("tagB select 必须成功")
+            .is_empty(),
+        "门禁一：白名单外 tagB 零出现"
     );
 
     reopened.close().expect("重开实例 close");
@@ -331,7 +311,7 @@ async fn history_dataflow_end_to_end() {
 
 /// L2 关闭零副作用：enabled=false → maybe_init 返回 None；HostContext.history
 /// = None 时数据流照常入库 rtdata（主链路不因历史配置受损）；data_dir 路径
-/// （父目录均不存在）保持不存在——无目录、无 .tsink.lock。
+/// （父目录均不存在）保持不存在——无目录、无引擎锁文件。
 #[tokio::test]
 async fn history_disabled_zero_side_effect() {
     let _serial = serialize();
@@ -389,12 +369,8 @@ async fn history_disabled_zero_side_effect() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // 5. 零副作用断言：无目录、无 .tsink.lock
+    // 5. 零副作用断言：无目录、无引擎锁文件
     assert!(!hist_dir.exists(), "L2 关闭不得创建 data_dir");
-    assert!(
-        !hist_dir.join(".tsink.lock").exists(),
-        "L2 关闭不得创建进程锁文件"
-    );
 
     // 6. 收尾（hist_dir 本不存在，无需清理）
     drop(hub_tx);

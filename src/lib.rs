@@ -25,7 +25,7 @@ pub mod db;
 pub mod error;
 /// 事件总线（SSE 实时推送 · 阶段一）：进程内 broadcast 扇出。
 pub mod event_bus;
-/// 历史时序存储写路径（Phase 1b）：旁路 fan-out → 有界 channel → 单写线程 → tsink。
+/// 历史时序存储写路径：旁路 fan-out → 有界 channel → N 写线程 → Chronix。
 pub mod history;
 pub mod host;
 /// 硬件 ID 生成。
@@ -313,29 +313,14 @@ pub async fn run_app_with_shutdown(
                 None
             }
         });
-    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
-    let mut chronix_engine = if cfg.history.enabled {
-        match history::chronix::ChronixEngine::open(&cfg.history) {
-            Ok(e) => Some(e),
-            Err(e) => {
-                tracing::error!("[history] Chronix 引擎初始化失败,归档停用: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    #[cfg(not(any(feature = "history", feature = "history-chronix")))]
+    #[cfg(not(feature = "history"))]
     if cfg.history.enabled {
         // P7：L1/L2 正交——feature off 而 enabled=true 是配置错误，告警并忽略。
         tracing::warn!("[history] 配置 enabled=true 但编译未含 history feature,忽略");
     }
     #[cfg(feature = "history")]
     let parts = history::EngineParts::of(history_engine.as_ref(), &cfg.history, hwid.as_str());
-    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
-    let parts =
-        history::EngineParts::of_chronix(chronix_engine.as_ref(), &cfg.history, hwid.as_str());
-    #[cfg(not(any(feature = "history", feature = "history-chronix")))]
+    #[cfg(not(feature = "history"))]
     let parts = history::EngineParts::disabled();
     ctx.history = parts.handle;
     let history_stats = parts.stats;
@@ -582,15 +567,9 @@ pub async fn run_app_with_shutdown(
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), pipeline_handle).await;
     // 历史引擎关停（D10 序）：pipeline join 之后（flush 出口不再 fan_out）、
     // shutdown_lux 之前——close 断 writer sender → 排空 + 最终 flush +
-    // storage.close（释放 .tsink.lock）；超时放弃由 WAL 回放兜底，不阻塞主序。
+    // 释放 Chronix 目录锁；超时放弃由 WAL 回放兜底，不阻塞主序。
     #[cfg(feature = "history")]
     if let Some(e) = history_engine.as_mut() {
-        e.close(std::time::Duration::from_secs(
-            cfg.history.close_timeout_secs,
-        ));
-    }
-    #[cfg(all(feature = "history-chronix", not(feature = "history")))]
-    if let Some(e) = chronix_engine.as_mut() {
         if let Err(error) = e.close() {
             tracing::warn!(%error, "[history] Chronix 引擎关闭失败");
         }

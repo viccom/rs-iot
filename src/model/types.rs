@@ -85,7 +85,7 @@ pub enum TagRw {
 /// 全局设备实体（物理设备全局唯一；D-M1）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct DeviceEntry {
-    /// 物理设备全局唯一 id（= rtdata/tsink 的 devid，不变）。
+    /// 物理设备全局唯一 id（= rtdata/历史引擎的 devid，不变）。
     pub devid: String,
     /// 所属模型 model_id 引用。
     pub model: String,

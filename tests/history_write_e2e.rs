@@ -1,9 +1,9 @@
 //! 四门禁 e2e 之门禁一/门禁二（Task 6 验收，总方案 §五 1b 行）：
 //!
 //! - 门禁一（白名单外零写入）：2 设备 × 各 3 tag 的混合白名单矩阵全量流经
-//!   pipeline（hub → flush_batch → fan_out 白名单过滤 → writer → tsink）→
-//!   close 排空后同目录重开，`select_series` 的 (tag, devid) 集合**精确等于**
-//!   白名单三对——不多不少（集合相等断言，非子集断言）；
+//!   pipeline（hub → flush_batch → fan_out 白名单过滤 → writer → Chronix）→
+//!   close 排空后同目录重开，逐 (tag, devid) 查询验证白名单三对有 30 点、
+//!   非白名单三对为空；
 //! - 门禁二（死区生效）：同设备 tagD（history=true + deadband=5.0）对值序列
 //!   0..=19 只档 |Δ|≥5 的点（PI exception：首点必档、剔行者不更新
 //!   last_archived）→ 归档点恰为 {0,5,10,15}；对照组 tagF（history=true 无
@@ -26,21 +26,22 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rs_iot::config::HistoryConfig;
-use rs_iot::history::engine::{auto_cardinality, build_storage, maybe_init};
+use rs_iot::history::chronix::ChronixEngine;
+use rs_iot::history::engine::maybe_init;
 use rs_iot::history::rows::HistoryHandle;
+use rs_iot::history::HistoryQuery;
 use rs_iot::host::{CtlRegistry, HostContext};
 use rs_iot::plugin::traits::Processor;
 use rs_iot::transform::passthrough::Passthrough;
 use rs_iot::types::{tag_key, ChildSpec, DeviceSpec, Hwid, Sample, SampleValue, TagProps};
 use tokio_util::sync::CancellationToken;
-use tsink::{Label, SeriesSelection, Value};
 
 /// 同 binary 两用例串行化锁：`model::cache` 的 effective 是进程级全局快照
 /// （OnceLock cell），后一用例的 register_devices_as_models（set_model/
@@ -136,11 +137,11 @@ async fn poll_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// 从 tsink Value 提取 F64（类型漂移即 panic，带实际值便于定位）。
-fn f64_of(v: &Value) -> f64 {
-    match v {
-        Value::F64(x) => *x,
-        other => panic!("期望 Value::F64，实际: {other:?}"),
+/// 从 HistoryPoint 提取 Float（类型漂移即 panic，带实际值便于定位）。
+fn f64_of(p: &rs_iot::history::HistoryPoint) -> f64 {
+    match &p.value {
+        SampleValue::Float(x) => *x,
+        other => panic!("期望 SampleValue::Float，实际: {other:?}"),
     }
 }
 
@@ -278,55 +279,40 @@ async fn gate1_whitelist_exact_set() {
     // 5. 收尾：drop hub sender → pipeline 收尾 → engine.close 排空（D10）
     drop(hub_tx);
     pipeline_task.await.expect("pipeline join");
-    engine.close(Duration::from_secs(15));
+    engine.close().expect("engine close");
 
-    // 6. 同目录重开 → 门禁一断言：series 集合**精确等于**白名单三对
-    //    {(tag1,g1dev1),(tag2,g1dev1),(tag1,g1dev2)}（集合相等，不多不少）
-    let reopened = build_storage(&cfg, auto_cardinality(&effective))
-        .expect("engine.close 排空并释放进程锁后，同目录重开必须成功");
-    let series = reopened
-        .select_series(&SeriesSelection::new())
-        .expect("select_series 必须成功");
-    let got: BTreeSet<(String, String)> = series
-        .iter()
-        .map(|ms| {
-            let devid = ms
-                .labels
-                .iter()
-                .find(|l| l.name == "devid")
-                .expect("series 必带 devid label")
-                .value
-                .clone();
-            (ms.name.clone(), devid)
-        })
-        .collect();
-    let expected: BTreeSet<(String, String)> =
-        [("tag1", "g1dev1"), ("tag2", "g1dev1"), ("tag1", "g1dev2")]
-            .into_iter()
-            .map(|(t, d)| (t.to_string(), d.to_string()))
-            .collect();
-    assert_eq!(
-        got, expected,
-        "门禁一：series 集合必须精确等于白名单三对（不多不少），实际: {series:?}"
-    );
+    // 6. 同目录重开 → 门禁一断言：白名单三对有 30 点，非白三对为空。
+    let mut reopened =
+        ChronixEngine::open(&cfg).expect("engine.close 排空并释放进程锁后，同目录重开必须成功");
+    let reader = reopened.reader("it-hwid");
+    let q = HistoryQuery {
+        start_ms: 0,
+        end_ms: now_secs() * 1000 + 3_600_000,
+        downsample: None,
+        limit: 100,
+    };
 
     // 7. 每白 series 唯一 ts 点数 == 30（盘上数据级复核；3×30=90 与 written 对账）
     for (tag, dev) in [("tag1", "g1dev1"), ("tag2", "g1dev1"), ("tag1", "g1dev2")] {
-        let pts = reopened
-            .select(
-                tag,
-                &[Label::new("devid", dev), Label::new("hwid", "it-hwid")],
-                0,
-                i64::MAX,
-            )
+        let pts = reader
+            .select(tag, dev, &q)
             .expect("白 series select 必须成功");
-        let unique_ts: HashSet<i64> = pts.iter().map(|p| p.timestamp).collect();
+        let unique_ts: HashSet<i64> = pts.iter().map(|p| p.ts_ms).collect();
         assert_eq!(
             unique_ts.len(),
             30,
             "白 series {dev}.{tag} 唯一 ts 点数必须 == 30（实际回读 {} 点/唯一 ts {} 个）",
             pts.len(),
             unique_ts.len()
+        );
+    }
+    for (tag, dev) in [("tag3", "g1dev1"), ("tag2", "g1dev2"), ("tag3", "g1dev2")] {
+        assert!(
+            reader
+                .select(tag, dev, &q)
+                .expect("非白 series select 必须成功")
+                .is_empty(),
+            "门禁一：非白名单 {dev}.{tag} 必须零写入"
         );
     }
 
@@ -456,18 +442,24 @@ async fn gate2_deadband_effective() {
     // 5. 收尾 + 同目录重开
     drop(hub_tx);
     pipeline_task.await.expect("pipeline join");
-    engine.close(Duration::from_secs(15));
-    let reopened = build_storage(&cfg, auto_cardinality(&effective))
-        .expect("close 排空并释放进程锁后，同目录重开必须成功");
+    engine.close().expect("engine close");
+    let mut reopened =
+        ChronixEngine::open(&cfg).expect("close 排空并释放进程锁后，同目录重开必须成功");
 
-    // 6. 门禁二断言：按 metric + labels(devid) 分别断言精确点数与值集合
-    let labels = [Label::new("devid", "g2dev1"), Label::new("hwid", "it-hwid")];
+    // 6. 门禁二断言：按 metric + devid 分别断言精确点数与值集合
+    let reader = reopened.reader("it-hwid");
+    let q = HistoryQuery {
+        start_ms: 0,
+        end_ms: now_secs() * 1000 + 3_600_000,
+        downsample: None,
+        limit: 100,
+    };
 
-    let d_pts = reopened
-        .select("tagD", &labels, 0, i64::MAX)
+    let d_pts = reader
+        .select("tagD", "g2dev1", &q)
         .expect("tagD select 必须成功");
-    let d_unique_ts: HashSet<i64> = d_pts.iter().map(|p| p.timestamp).collect();
-    let mut d_vals: Vec<f64> = d_pts.iter().map(|p| f64_of(&p.value)).collect();
+    let d_unique_ts: HashSet<i64> = d_pts.iter().map(|p| p.ts_ms).collect();
+    let mut d_vals: Vec<f64> = d_pts.iter().map(f64_of).collect();
     d_vals.sort_by(|a, b| a.partial_cmp(b).expect("有限 f64 可比较"));
     assert_eq!(
         d_unique_ts.len(),
@@ -482,11 +474,11 @@ async fn gate2_deadband_effective() {
         "tagD 归档值集合必须精确为 {{0,5,10,15}}（首点必档；|Δ|≥5 才档；剔行者不更新 last_archived）"
     );
 
-    let f_pts = reopened
-        .select("tagF", &labels, 0, i64::MAX)
+    let f_pts = reader
+        .select("tagF", "g2dev1", &q)
         .expect("tagF select 必须成功");
-    let f_unique_ts: HashSet<i64> = f_pts.iter().map(|p| p.timestamp).collect();
-    let mut f_vals: Vec<f64> = f_pts.iter().map(|p| f64_of(&p.value)).collect();
+    let f_unique_ts: HashSet<i64> = f_pts.iter().map(|p| p.ts_ms).collect();
+    let mut f_vals: Vec<f64> = f_pts.iter().map(f64_of).collect();
     f_vals.sort_by(|a, b| a.partial_cmp(b).expect("有限 f64 可比较"));
     assert_eq!(
         f_unique_ts.len(),

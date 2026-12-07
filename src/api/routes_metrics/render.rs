@@ -388,21 +388,8 @@ pub(crate) fn render_instances(rows: &[InstanceRow]) -> String {
 /// 时以零快照输出（调用方 `history_stats` Some 前置下理论不可达）。
 #[derive(Default)]
 pub(crate) struct TelemetrySnapshot {
-    /// §9 新引擎统计口径；`None` 表示仍走旧 tsink 兼容字段（P5 删除）。
+    /// §9 引擎统计口径；`None` = telemetry 缺席（防御降级）。
     pub(crate) engine_stats: Option<crate::history::HistoryEngineStats>,
-    /// 内存已用字节（tsink `memory_used()` 口径）。
-    pub(crate) memory_used_bytes: u64,
-    /// 内存预算字节（D6 `memory_limit_mb` 换算）。
-    pub(crate) memory_budget_bytes: u64,
-    /// series 数（tsink registry 原子口径，近似——与 list_metrics 物化口径
-    /// 可能有 rollup/未剪枝死 series 差异）。
-    pub(crate) series: u64,
-    /// 内存五分量（Task 6：区分 admission 误拒时"预估虚高"vs"真用满"）。
-    pub(crate) memory_components: crate::history::MemoryComponents,
-    /// admission 缺口（Task 6：最近一次内存预算拒绝的预估与缺口）。
-    pub(crate) admission: crate::history::AdmissionMemoryGap,
-    /// P1 flush/seal 门控与 catalog 节流计数（低速率写放大根治的观测面）。
-    pub(crate) flush_gate: crate::history::FlushGateMetrics,
 }
 
 /// 历史旁路计数器（七计数器 + H1/M11 拒收与跳过计数）+ Phase 3 治理七 family
@@ -505,7 +492,7 @@ pub(crate) fn render_history(
     );
 
     if let Some(stats) = t.engine_stats {
-        // §9 新口径：Chronix 统计替换 17 个 tsink 专属 family。
+        // §9 新口径：Chronix 统计替换旧引擎专属 family。
         for (name, help, val) in [
             (
                 "rs_iot_history_series",
@@ -562,124 +549,116 @@ pub(crate) fn render_history(
                 "历史引擎 catalog 内存字节",
                 stats.catalog_bytes,
             ),
+            (
+                "rs_iot_history_engine_tag_index_bytes",
+                "历史引擎倒排 tag 索引内存字节",
+                stats.tag_index_bytes,
+            ),
+            (
+                "rs_iot_history_engine_blooms_bytes",
+                "历史引擎 series bloom filter 内存字节",
+                stats.blooms_bytes,
+            ),
+            (
+                "rs_iot_history_engine_known_series_bytes",
+                "历史引擎 known-series 集合内存字节",
+                stats.known_series_bytes,
+            ),
+            (
+                "rs_iot_history_engine_max_segments_per_group",
+                "历史引擎任意 shard/measurement 组内最大活动段数",
+                stats.max_segments_per_group,
+            ),
+            (
+                "rs_iot_history_engine_frozen_memtable_bytes",
+                "历史引擎冻结 memtable 字节",
+                stats.frozen_memtable_bytes,
+            ),
+            (
+                "rs_iot_history_active_queries",
+                "历史引擎当前持有扫描流的查询数",
+                stats.active_queries,
+            ),
+            (
+                "rs_iot_history_compaction_running",
+                "历史引擎是否有 compaction pass 正在运行",
+                u64::from(stats.compaction_running),
+            ),
+            (
+                "rs_iot_history_compaction_pending_tasks",
+                "最近一轮 compaction 选中的任务数",
+                stats.compaction_pending_tasks,
+            ),
+            (
+                "rs_iot_history_compaction_deferred_tasks",
+                "最近一轮 compaction 因预算/停机延后的任务数",
+                stats.compaction_deferred_tasks,
+            ),
+            (
+                "rs_iot_history_compaction_last_duration_ms",
+                "最近一轮 compaction 墙钟耗时（毫秒）",
+                stats.compaction_last_duration_ms,
+            ),
         ] {
             family_header(&mut s, name, help, "gauge");
             metric_line(&mut s, name, "", &val.to_string());
         }
-    } else {
-        // P5 前的 tsink 兼容口径；Chronix 路径不会进入此分支。
-        for (name, help, val) in [
-            (
-                "rs_iot_history_series",
-                "历史引擎 series 数(registry 原子口径,近似)",
-                t.series.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_used_bytes",
-                "历史引擎内存已用字节(tsink 口径)",
-                t.memory_used_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_budget_bytes",
-                "历史引擎内存预算字节(D6 memory_limit)",
-                t.memory_budget_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_registry_bytes",
-                "历史引擎 series registry 字典内存字节(tsink registry 分量)",
-                t.memory_components.registry_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_metadata_bytes",
-                "历史引擎元数据缓存/簿记内存字节(tsink metadata_cache 分量:pending series+可见性摘要+watermarks)",
-                t.memory_components.metadata_cache_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_persisted_index_bytes",
-                "历史引擎持久化索引常驻内存字节(chunk refs/时间戳索引/postings)",
-                t.memory_components.persisted_index_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_persisted_mmap_bytes",
-                "历史引擎持久化段 mmap 映射字节(页缓存 RSS 口径,随归档增长)",
-                t.memory_components.persisted_mmap_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_memory_active_sealed_bytes",
-                "历史引擎 active head+sealed chunk 热数据字节",
-                t.memory_components.active_and_sealed_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_admission_last_estimate_bytes",
-                "历史引擎最近一次内存预算拒绝的批预估增量字节(used+estimate=错误串 required)",
-                t.admission.last_estimate_bytes.to_string(),
-            ),
-            (
-                "rs_iot_history_admission_shortfall_bytes",
-                "历史引擎最近一次内存预算拒绝的缺口字节(required-budget)",
-                t.admission.last_shortfall_bytes.to_string(),
-            ),
-        ] {
-            family_header(&mut s, name, help, "gauge");
-            metric_line(&mut s, name, "", &val);
-        }
 
-        // P1 seal 门控与 catalog 节流（2026-10-29 低速率写放大根治观测面）：
-        // seal_hold 持续增长而 seal_trigger 稀少 = 门控生效（低速攒批）；
-        // catalog_persisted 应只在锚点/跨窗口增长，接近 attempts 说明节流失效。
         for (name, help, val) in [
             (
-                "rs_iot_history_seal_trigger_points_total",
-                "tsink 后台 flush 因 head 达到最小点数而 seal 的次数(P1)",
-                t.flush_gate.seal_trigger_points_total,
+                "rs_iot_history_compaction_tasks_completed_total",
+                "历史引擎成功完成的 compaction 任务累计数",
+                stats.compaction_tasks_completed_total,
             ),
             (
-                "rs_iot_history_seal_trigger_age_total",
-                "tsink 后台 flush 因 head 年龄到期而 seal 的次数(P1 低速兜底)",
-                t.flush_gate.seal_trigger_age_total,
-            ),
-            (
-                "rs_iot_history_seal_trigger_wal_total",
-                "tsink 后台 flush 因未落盘 WAL 达上限而 seal 的次数(P1 高速安全阀)",
-                t.flush_gate.seal_trigger_wal_total,
-            ),
-            (
-                "rs_iot_history_seal_hold_total",
-                "tsink 后台 flush 因未达 seal 门槛而保持 head 打开的 series×拍计数(P1)",
-                t.flush_gate.seal_hold_total,
-            ),
-            (
-                "rs_iot_history_catalog_persist_attempts_total",
-                "tsink catalog 持久化路径进入次数(P1)",
-                t.flush_gate.catalog_persist_attempts_total,
-            ),
-            (
-                "rs_iot_history_catalog_persisted_total",
-                "tsink catalog 实际写盘次数(P1:稳态应远小于 attempts)",
-                t.flush_gate.catalog_persisted_total,
-            ),
-            (
-                "rs_iot_history_catalog_persist_skipped_total",
-                "tsink catalog 被节流或内容未变跳过的次数(P1)",
-                t.flush_gate.catalog_persist_skipped_total,
+                "rs_iot_history_compaction_task_failures_total",
+                "历史引擎失败的 compaction 任务累计数",
+                stats.compaction_task_failures_total,
             ),
         ] {
             family_header(&mut s, name, help, "counter");
             metric_line(&mut s, name, "", &val.to_string());
         }
 
-        // admission 拒绝累计（Task 6）：counter 语义,持续增长即事故进行中。
         family_header(
             &mut s,
-            "rs_iot_history_admission_rejections_total",
-            "历史引擎内存预算 admission 拒绝累计次数",
-            "counter",
+            "rs_iot_history_inflight_bytes",
+            "历史引擎在途工作集字节。三个 kind 单位不同, 不可相加: query/compaction 是解码后工作集估算, flush 是正在落盘的 frozen memtable 字节(已计入 rs_iot_history_engine_memtable_bytes)",
+            "gauge",
+        );
+        for (kind, val) in [
+            ("query", stats.query_inflight_bytes),
+            ("compaction", stats.compaction_inflight_bytes),
+            ("flush", stats.flush_inflight_bytes),
+        ] {
+            metric_line(
+                &mut s,
+                "rs_iot_history_inflight_bytes",
+                &format!("{{kind=\"{kind}\"}}"),
+                &val.to_string(),
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some((anon, file)) = linux_process_rss() {
+        family_header(
+            &mut s,
+            "rs_iot_history_rss_bytes",
+            "rs-iot 进程 RSS 分项(anon/file)",
+            "gauge",
         );
         metric_line(
             &mut s,
-            "rs_iot_history_admission_rejections_total",
-            "",
-            &t.admission.rejections_total.to_string(),
+            "rs_iot_history_rss_bytes",
+            "{kind=\"anon\"}",
+            &anon.to_string(),
+        );
+        metric_line(
+            &mut s,
+            "rs_iot_history_rss_bytes",
+            "{kind=\"file\"}",
+            &file.to_string(),
         );
     }
 
@@ -733,6 +712,29 @@ pub(crate) fn render_history(
         );
     }
     s
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_rss() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let mut anon = None;
+    let mut file = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("RssAnon:") {
+            anon = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|kib| kib.saturating_mul(1024));
+        } else if let Some(rest) = line.strip_prefix("RssFile:") {
+            file = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|kib| kib.saturating_mul(1024));
+        }
+    }
+    Some((anon?, file?))
 }
 
 #[cfg(test)]
@@ -980,34 +982,16 @@ mod tests {
         let out = render_history(
             &history_stats(),
             &TelemetrySnapshot {
-                engine_stats: None,
-                flush_gate: Default::default(),
-                memory_used_bytes: 111,
-                memory_budget_bytes: 268_435_456,
-                series: 7,
-                memory_components: crate::history::MemoryComponents {
-                    registry_bytes: 1_000,
-                    metadata_cache_bytes: 2_000,
-                    persisted_index_bytes: 3_000,
-                    persisted_mmap_bytes: 4_000,
-                    active_and_sealed_bytes: 5_000,
-                },
-                admission: crate::history::AdmissionMemoryGap {
-                    rejections_total: 2,
-                    last_estimate_bytes: 6_000,
-                    last_shortfall_bytes: 7_000,
-                },
+                engine_stats: Some(crate::history::HistoryEngineStats::default()),
             },
             1,
         );
-        // 恰好 34 个 family:8 既有+新增 counter(nonfinite_skipped/dup_ts_skipped/
-        // stale_ts_dropped/ts_rejected/len_rejected)+ 7 治理(四水位 gauge + 死区评估 counter +
-        // 削减率 gauge + 写错误五桶 labeled counter)+ 8 观测扩展(五内存分量 gauge +
-        // admission 拒绝 counter + 预估/缺口 gauge)+ 7 P1 seal 门控/catalog 节流 counter
+        let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
+        // 应用层 family + Chronix engine/在途/RSS 扩展。
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
-            34,
-            "history 应输出 34 个 metric family"
+            expected_families,
+            "history 应输出 {expected_families} 个 metric family"
         );
         // 每个 family:HELP/TYPE 头 + 数值行
         for (name, val) in [
@@ -1037,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn render_history_engine_stats_replaces_tsink_telemetry_families() {
+    fn render_history_engine_stats_families() {
         let out = render_history(
             &history_stats(),
             &TelemetrySnapshot {
@@ -1053,15 +1037,30 @@ mod tests {
                     interner_bytes: 15,
                     wal_buffer_bytes: 16,
                     catalog_bytes: 17,
+                    tag_index_bytes: 18,
+                    blooms_bytes: 19,
+                    known_series_bytes: 20,
+                    max_segments_per_group: 21,
+                    frozen_memtable_bytes: 22,
+                    active_queries: 23,
+                    query_inflight_bytes: 24,
+                    compaction_inflight_bytes: 25,
+                    flush_inflight_bytes: 26,
+                    compaction_pending_tasks: 27,
+                    compaction_deferred_tasks: 28,
+                    compaction_last_duration_ms: 29,
+                    compaction_tasks_completed_total: 30,
+                    compaction_task_failures_total: 31,
+                    compaction_running: true,
                 }),
-                ..TelemetrySnapshot::default()
             },
             1,
         );
+        let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
-            27,
-            "Chronix 口径应输出 27 个 metric family"
+            expected_families,
+            "Chronix 口径应输出 {expected_families} 个 metric family"
         );
         for (name, val) in [
             ("rs_iot_history_series", "7"),
@@ -1075,6 +1074,12 @@ mod tests {
             ("rs_iot_history_engine_interner_bytes", "15"),
             ("rs_iot_history_engine_wal_buffer_bytes", "16"),
             ("rs_iot_history_engine_catalog_bytes", "17"),
+            ("rs_iot_history_engine_tag_index_bytes", "18"),
+            ("rs_iot_history_engine_blooms_bytes", "19"),
+            ("rs_iot_history_engine_known_series_bytes", "20"),
+            ("rs_iot_history_engine_max_segments_per_group", "21"),
+            ("rs_iot_history_engine_frozen_memtable_bytes", "22"),
+            ("rs_iot_history_active_queries", "23"),
         ] {
             assert!(
                 out.contains(&format!("# TYPE {name} gauge")),
@@ -1092,87 +1097,13 @@ mod tests {
         ] {
             assert!(!out.contains(legacy), "新口径不应输出 {legacy}:\n{out}");
         }
-    }
-
-    /// 内存分量与 admission 缺口 family（Task 6，2026-08-29 压测观测缺口）：
-    /// 五分量 gauge + admission 拒绝 counter + 预估/缺口 gauge，数值逐一取自
-    /// telemetry 快照（防串位：五分量互异千位值）。
-    #[test]
-    fn render_history_memory_component_and_admission_families() {
-        let out = render_history(
-            &history_stats(),
-            &TelemetrySnapshot {
-                engine_stats: None,
-                flush_gate: Default::default(),
-                memory_used_bytes: 111,
-                memory_budget_bytes: 268_435_456,
-                series: 7,
-                memory_components: crate::history::MemoryComponents {
-                    registry_bytes: 1_000,
-                    metadata_cache_bytes: 2_000,
-                    persisted_index_bytes: 3_000,
-                    persisted_mmap_bytes: 4_000,
-                    active_and_sealed_bytes: 5_000,
-                },
-                admission: crate::history::AdmissionMemoryGap {
-                    rejections_total: 2,
-                    last_estimate_bytes: 6_000,
-                    last_shortfall_bytes: 7_000,
-                },
-            },
-            1,
-        );
-        for (name, ty, line) in [
-            (
-                "rs_iot_history_memory_registry_bytes",
-                "gauge",
-                "rs_iot_history_memory_registry_bytes 1000",
-            ),
-            (
-                "rs_iot_history_memory_metadata_bytes",
-                "gauge",
-                "rs_iot_history_memory_metadata_bytes 2000",
-            ),
-            (
-                "rs_iot_history_memory_persisted_index_bytes",
-                "gauge",
-                "rs_iot_history_memory_persisted_index_bytes 3000",
-            ),
-            (
-                "rs_iot_history_memory_persisted_mmap_bytes",
-                "gauge",
-                "rs_iot_history_memory_persisted_mmap_bytes 4000",
-            ),
-            (
-                "rs_iot_history_memory_active_sealed_bytes",
-                "gauge",
-                "rs_iot_history_memory_active_sealed_bytes 5000",
-            ),
-            (
-                "rs_iot_history_admission_rejections_total",
-                "counter",
-                "rs_iot_history_admission_rejections_total 2",
-            ),
-            (
-                "rs_iot_history_admission_last_estimate_bytes",
-                "gauge",
-                "rs_iot_history_admission_last_estimate_bytes 6000",
-            ),
-            (
-                "rs_iot_history_admission_shortfall_bytes",
-                "gauge",
-                "rs_iot_history_admission_shortfall_bytes 7000",
-            ),
-        ] {
+        for (kind, val) in [("query", "24"), ("compaction", "25"), ("flush", "26")] {
             assert!(
-                out.contains(&format!("# HELP {name} ")),
-                "{name} HELP 行缺失:\n{out}"
+                out.contains(&format!(
+                    "rs_iot_history_inflight_bytes{{kind=\"{kind}\"}} {val}"
+                )),
+                "inflight {kind} 缺数值行:\n{out}"
             );
-            assert!(
-                out.contains(&format!("# TYPE {name} {ty}")),
-                "{name} TYPE 行缺失(期望 {ty}):\n{out}"
-            );
-            assert!(out.contains(line), "数值行缺失(期望 \"{line}\"):\n{out}");
         }
     }
 

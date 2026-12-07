@@ -247,7 +247,7 @@ async fn flush_batch(
                 );
             }
             // 旁路消费者只消费**确认入库**的样本（failed_devids 过滤）——未写进 lux 的值
-            // 若继续下传，会进发现队列误报、归档进 tsink 造成历史与实时分叉、推幽灵值给 SSE
+            // 若继续下传，会进发现队列误报、归档进历史引擎造成历史与实时分叉、推幽灵值给 SSE
             // （审查 P1：原实现把全量 buf 喂给三个旁路）。全部成功时走零拷贝借用路径。
             let written_owned;
             let written: &[Sample] = if outcome.all_ok() {

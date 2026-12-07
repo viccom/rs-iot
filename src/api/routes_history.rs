@@ -4,7 +4,7 @@
 //!   半开 [start,end)（P2：REST 出入秒，内部 ×1000 ms）；`agg` ∈
 //!   min/max/avg/sum/count/last 六值；`interval` 秒，与 agg 联动（有 agg 必有
 //!   interval、有 interval 必有 agg，否则 400）；`limit` 缺省 10000、上限
-//!   100000（取最旧 n，tsink 语义）；降采样桶数 `(end-start)/interval` 上限
+//!   100000（取最旧 n）；降采样桶数 `(end-start)/interval` 上限
 //!   100000（超限 400——downsample 全窗聚合的读放大护栏，raw 有 limit 早停
 //!   不受限）；
 //! - 503 矩阵（P5）：reader 未注入（`AppState.history_reader == None`）时按
@@ -12,16 +12,16 @@
 //!   init_failed / history_unavailable 兜底），body
 //!   `{error:"history unavailable", reason}`；
 //! - 200：`{dev_id, tag, points:[{ts(秒), value}...], count}`（ts = ts_ms/1000）；
-//!   空窗/不存在 series 是 `Ok(vec![])` 而非错误（tsink 语义）；
+//!   空窗/不存在 series 是 `Ok(vec![])` 而非错误（历史引擎语义）；
 //! - select 经 `spawn_blocking` 包裹（P6：长窗 raw 扫描可能 >1ms，不占
 //!   runtime worker）；reader 的 `Err(String)` 分层映射（P12）：串含
-//!   `bad request: ` 前缀（engine 侧对参数类 tsink 错误构造，见
+//!   `bad request: ` 前缀（engine 侧对参数类错误构造，见
 //!   engine.rs `classify_err`）→ 400 去前缀返 `{error}`，其余 → 500。
-//! - **读超时护栏**（2026-11-25）：tsink 存储引擎的可见性栅栏（visibility fence）
+//! - **读超时护栏**（2026-11-25）：历史引擎读可能被后台发布/压缩阻塞，
 //!   在目录发布拍里持写锁；该拍异常时会**全局阻塞读路径**（症状：写入继续、
 //!   任何 history 查询都不返回，优雅停机也卡在 engine close）。REST 层给读
 //!   加超时：超时 → 503 `{error:"history query timeout"}`，不让请求无限挂住
-//!   （阻塞线程仍会被 tsink 归还，但客户端能立刻看到"读超时"而不是白屏）。
+//!   （阻塞线程仍会被引擎归还，但客户端能立刻看到"读超时"而不是白屏）。
 
 use crate::api::AppState;
 use crate::history::{HistoryAgg, HistoryQuery};
@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-/// 单次历史读的超时预算（秒）。tsink 可见性栅栏异常时读会无限期阻塞，
+/// 单次历史读的超时预算（秒）。引擎读异常时可能无限期阻塞，
 /// 这里给上限：超时按 503 返回，前端面板显示"查询超时"而不是一直空白。
 pub const HISTORY_READ_TIMEOUT_SECS: u64 = 20;
 
@@ -78,7 +78,7 @@ const MAX_LIMIT: usize = 100_000;
 /// downsample 聚合输出规模与引擎扫描粒度的上界，与 `MAX_LIMIT` 同量级。
 const MAX_BUCKETS: u64 = 100_000;
 
-/// agg 参数解析：六值（P3，对齐 tsink 聚合推荐面），未知值 `None` → 400。
+/// agg 参数解析：六值（P3），未知值 `None` → 400。
 fn parse_agg(s: &str) -> Option<HistoryAgg> {
     match s {
         "min" => Some(HistoryAgg::Min),
@@ -102,7 +102,7 @@ fn secs_to_ms(secs: i64) -> Option<i64> {
 /// `history_disabled`；"init_failed" → `init_failed`；其余（理论不可达）兜底
 /// `history_unavailable`。
 fn history_reason(engine_state: &str) -> &'static str {
-    if !cfg!(any(feature = "history", feature = "history-chronix")) {
+    if !cfg!(feature = "history") {
         "feature_not_compiled"
     } else {
         match engine_state {
@@ -153,7 +153,7 @@ pub async fn history(State(st): State<AppState>, Query(q): Query<HistoryParams>)
         return bad_request("interval must > 0");
     }
     // 6) 降采样桶数上限（R6 读放大护栏）：桶数 = (end-start)/interval 是聚合
-    //    输出规模与引擎扫描粒度的上界——downsample 路径 tsink 侧全窗读入后
+    //    输出规模与引擎扫描粒度的上界——downsample 路径引擎侧全窗读入后
     //    聚合（rollup 物化仅部分加速），无护栏时大窗+窄桶构成重查询 DoS 面。
     //    raw 路径有 limit 分页早停（select_raw_series_page），不受此限。
     if let Some(iv) = q.interval {
@@ -257,7 +257,7 @@ pub async fn history(State(st): State<AppState>, Query(q): Query<HistoryParams>)
             .into_response()
         }
         // P12 分层：`bad request: ` 前缀（engine 侧 classify_err 对参数类
-        // tsink 错误构造）→ 400 去前缀返 {error}；其余（`history engine: `
+        // 引擎参数错误构造）→ 400 去前缀返 {error}；其余（`history engine: `
         // 前缀的引擎类 / spawn_blocking 任务失败）→ 500。body 形与 500 对齐
         // （Json {error}；解析层 400 是纯文本，二者面不同源不混同）。
         Err(e) => {

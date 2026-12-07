@@ -46,7 +46,7 @@ pub async fn write(
 /// + continue 后续 devid。prep 错（serde_json cell 编码）仍 `?` 传播。
 ///
 /// **失败集合而非计数**：调用方的旁路消费者（discovery / history / SSE notify）必须
-/// 只消费**真正入库**的样本，否则未写入 lux 的值会进发现队列、归档进 tsink、推给 SSE
+/// 只消费**真正入库**的样本，否则未写入 lux 的值会进发现队列、归档进历史引擎、推给 SSE
 /// （历史与实时分叉，违反"lux rtdata 是唯一数据交汇点"）。故返回失败 devid 集合，
 /// 由 [`WriteBatchOutcome::successful`] 过滤原始样本。
 pub async fn write_batch(

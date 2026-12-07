@@ -70,7 +70,7 @@ fn effective_read_survives_lock_poison() {
 
 ### T3（P1）writer 跨批回卷双点——复核驱动，证实则修
 
-**文件**：`src/history/writer.rs`（flush step 2）、`src/history/rows.rs`（计数）
+**文件**：`src/history/chronix.rs`（flush step 2）、`src/history/rows.rs`（计数）
 **步骤**：
 1. **复核测试**（新增 writer 单测）：同 series 跨批发 t5 → t3 → t6 → t3（批间 poll written 推进确保分批）：断言盘上 t3 点数。当前实现 = 2（双点证实）或 1（证伪——若批内路径已消化）。
 2. **证实则修（裁定 D-T3）**：step 2 等值判定前加严格更旧判定 `row.ts_ms < st.last_ts` → `stale_ts_dropped++` 剔行（lane/last_val 不动）；`HistoryStats` 增 `stale_ts_dropped`（sysstatus/metrics 接线循 F1 模式——十三计数器扩为十四）；复核测试改断言 t3 恰 1 点 + stale_ts_dropped==1 转绿；乱序单点场景（t5→t3 无回卷）补锁定测试（t3 被 drop——**语义变更**：迟到样本不再落盘）。

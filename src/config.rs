@@ -19,11 +19,6 @@ pub const DEFAULT_JWT_SECRET: &str = "qwerty1234567890asdfgh1234567890";
 /// 配置项经 `BridgeRegistry::with_hb_timeout()` 生效（下限 1s 钳制），本常量只是缺省。
 pub const DEFAULT_HEARTBEAT_TIMEOUT_SECS: u64 = 15;
 
-/// [history] partition_secs 上界（T9）：36500 天秒数，与 retention_days 上界
-/// 对齐——分区窗口超过保留上界无意义。u64 显式后缀防 format! 独立表达式
-/// 整型推断回退 i32 溢出（deny(arithmetic_overflow)）。
-const MAX_PARTITION_SECS: u64 = 36_500 * 86_400;
-
 /// 应用总配置。从 toml 加载，缺失字段走 Default。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -215,21 +210,37 @@ pub struct PipelineConfig {
     pub workers: usize,
 }
 
+/// Chronix compaction 策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistoryCompactionStrategy {
+    /// 纯 TWCS：按组内段数触发，合并整组。
+    Twcs,
+    /// 纯 size-tiered：只合并同一尺寸层，避免每轮重写整组历史。
+    SizeTiered,
+    /// TWCS 优先，剩余组走 size-tiered。
+    #[default]
+    Hybrid,
+}
+
 /// [history] 历史时序存储配置(L2 部署期开关;L1=Cargo feature,L3=TagProps.history)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryConfig {
-    /// L2 部署期开关:false 时不初始化引擎、不获取 .tsink.lock
+    /// L2 部署期开关:false 时不初始化引擎、不创建 data_dir
     pub enabled: bool,
-    /// tsink 数据目录(独立于 lux data_dir;.tsink.lock 进程锁所在)
+    /// Chronix 数据目录(独立于 lux data_dir;目录锁所在)
     pub data_dir: String,
     /// 引擎内存预算(MiB),D6
     pub memory_limit_mb: usize,
-    /// series 基数上限;0=按 effective() history=true 计数×1.2 自动校准,D6
+    /// memtable flush 阈值（占内存预算百分比；默认 10，范围 5..=30）。
+    /// 调大可减少 flush 次数与 measurement 段数，但会增加单次 flush 与内存峰值。
+    pub flush_threshold_percent: usize,
+    /// series 基数上限;0=自动档（固定 1,000,000，D7）
     pub cardinality_limit: usize,
     /// 保留期(天),D6
     pub retention_days: u64,
-    /// WAL 同步:0=PerAppend 严格档,>0=Periodic(ms),P9
+    /// WAL 同步:0=PerWrite 严格档,>0=PerBatch（D6）
     pub wal_sync_ms: u64,
     /// WAL 大小上限(MiB),D6
     pub wal_size_limit_mb: usize,
@@ -239,38 +250,46 @@ pub struct HistoryConfig {
     pub batch_max_rows: usize,
     /// 关停排空超时(秒;超时放弃,WAL 回放兜底),D10
     pub close_timeout_secs: u64,
-    /// 单 chunk 点数上限(active 内存主控)。0=不透传,走 tsink 引擎默认 2048;
-    /// 非 0 透传 tsink `with_chunk_points`(入参被钳位到 [1,65535])。
-    /// 10 万 series 场景建议 ≤512:active 稳态 ≈ series×cap×40B
-    /// (2048→~4.1GB / 512→~1GB,2026-08-29 压测审查)
-    pub chunk_points: usize,
-    /// 分区窗口(秒)。0=不透传,走 tsink 引擎默认 3600;非 0 透传 tsink
-    /// `with_partition_duration`。窗口越小 head 越早 seal(内存回收越快),
-    /// 但乱序跨窗写入受 tsink max_active_partition_heads_per_series 约束
-    pub partition_secs: u64,
-    /// P1 seal 门控:后台 flush 拍长(ms)。0=tsink 默认 250ms。拍长只是
-    /// 「seal 候选判定的最小时延」,不再等于「每拍 seal」——实际 seal 由
-    /// [`Self::seal_min_points`]/[`Self::max_head_age_secs`]/WAL 阈值决定
-    pub flush_interval_ms: u64,
-    /// P1 seal 门控:当前 head 最小 seal 点数。0=按 chunk_points/8 推导
-    /// (引擎默认 chunk 2048 → 256 点)。低速现场靠它把段粒度从「每拍 1 点」
-    /// 拉回百点级,把 catalog 全量重写成本摊薄 ~2 个数量级
-    pub seal_min_points: usize,
-    /// P1 seal 门控:当前 head 最长存活秒数,到期强制 seal(低速兜底:
-    /// 保证 WAL 与 active 内存有界)。0=tsink 默认 300s
-    pub max_head_age_secs: u64,
-    /// P1 catalog 最小重写间隔秒(段注册表缓存是派生数据,启动可由段目录
-    /// 重建)。0=tsink 默认 30s;checkpoint/优雅关闭锚点强制刷新
-    pub catalog_persist_secs: u64,
     /// 写线程数(T14,10 万点压测)。1=单写线程(行为与现状完全一致,零回归);
     /// n>1 启用 N 写线程 series 亲和分片:同一 series(devid+tag)恒定路由到
     /// 同一 writer(稳定 hash),死区/lane/乱序状态机的单写者全序保持;每分片
     /// 独立有界 channel(容量 = channel_capacity÷N 向上取整)。压测建议 4
     pub writer_threads: usize,
-    /// Chronix flush 并行度（history-chronix 过渡；默认 4）。
+    /// Chronix flush 并行度（默认 4）。
     pub flush_concurrency: usize,
     /// Chronix compaction 并行度（默认 4；目标档可配 8）。
     pub compaction_concurrency: usize,
+    /// Chronix maintenance 轮询间隔秒（默认 60；单轮结束后再等待此值；
+    /// flush 周期更短的目标档建议 30）。
+    pub maintenance_interval_secs: u64,
+    /// Chronix 单轮 compaction 时间预算秒（默认 30；0=不限）。
+    pub compaction_pass_budget_secs: u64,
+    /// Chronix 单轮 compaction 最多任务数（0=不限；默认 0）。
+    ///
+    /// 有界 pass 可避免 154 个 measurement 一次做完导致轮次长于 flush
+    /// 周期；未处理任务由下一轮轮转接管。
+    pub compaction_max_tasks_per_pass: usize,
+    /// 同一 (shard, measurement) 触发 compaction 的活动段数阈值
+    /// （默认 4，范围 2..=32）。封口 shard 的短期收尾阈值固定为 2，
+    /// 该键只调整活动 shard 的阈值。
+    pub compaction_count_trigger: usize,
+    /// Chronix compaction 策略（默认 hybrid）。
+    pub compaction_strategy: HistoryCompactionStrategy,
+    /// 同一尺寸层触发 compaction 的段数（默认 4，范围 2..=32）。
+    pub compaction_size_tier_threshold: usize,
+    /// 单个 compaction 任务的输入字节上限（引擎默认 256 MiB；0=不限）。
+    ///
+    /// 超限时 picker 把整组切成多个子任务，避免单个任务把整组历史读进堆。
+    pub compaction_max_input_bytes: usize,
+    /// 单轮 compaction 的在途输入字节上限（引擎默认 2 GiB；0=不限）。
+    ///
+    /// 直接约束混跑期间的 compaction 瞬时工作集。口径是**解码后工作集估算**
+    /// （`rows × (columns×8 + 156)`，引擎侧 `estimated_task_footprint_bytes`），
+    /// **不是**输入的压缩后落盘大小——用压缩字节时一轮 707 MiB 的真实工作集
+    /// 只读出 8 MiB，任何取值都触发不了截断，这个旋钮等于不存在（见计划 DEV-9）。
+    /// 估算偏保守（高估实测约 1.6 倍）⇒ 只会略微提前切轮，不会放行超预算的轮次。
+    /// 调低可压低 2h 长跑的 RSS 峰，代价是段数收敛变慢。
+    pub compaction_max_inflight_bytes: usize,
     /// Chronix WAL group-commit 最长等待毫秒（0=立即；目标档 5）。
     pub wal_group_commit_delay_ms: u64,
     /// Chronix 查询超时秒（0=不设超时）。
@@ -279,6 +298,11 @@ pub struct HistoryConfig {
     pub ooo_tolerance_shards: u32,
     /// Chronix 单查询并行度（0/1=Serial；默认 2）。
     pub query_parallelism: usize,
+    /// 同时持有扫描流的查询上限（默认 8；0=不限）。
+    ///
+    /// 客户端连接数可以高于此值；超过上限的请求在 `query_timeout_secs`
+    /// 内等待准入，仍无空位则返回可重试的查询超时/503。
+    pub max_active_queries: usize,
     /// sysstatus history.health degrading 档阈值(Task B/#4,T17 配置化):
     /// 累计占比 dropped/(sent+dropped) **严格大于**此值转 degrading。
     /// (0,1] 且须 < [`Self::health_dropping_ratio`];默认 0.005(=T17 原常量,
@@ -303,6 +327,7 @@ impl Default for HistoryConfig {
             enabled: false,
             data_dir: "./data/history".into(),
             memory_limit_mb: 256,
+            flush_threshold_percent: 10,
             cardinality_limit: 0,
             retention_days: 30,
             wal_sync_ms: 500,
@@ -310,19 +335,22 @@ impl Default for HistoryConfig {
             channel_capacity: 65536,
             batch_max_rows: 8192,
             close_timeout_secs: 15,
-            chunk_points: 0,
-            partition_secs: 0,
-            flush_interval_ms: 0,
-            seal_min_points: 0,
-            max_head_age_secs: 0,
-            catalog_persist_secs: 0,
             writer_threads: 1,
             flush_concurrency: 4,
             compaction_concurrency: 4,
+            maintenance_interval_secs: 60,
+            compaction_pass_budget_secs: 30,
+            compaction_max_tasks_per_pass: 0,
+            compaction_count_trigger: 4,
+            compaction_strategy: HistoryCompactionStrategy::Hybrid,
+            compaction_size_tier_threshold: 4,
+            compaction_max_input_bytes: 256 * 1024 * 1024,
+            compaction_max_inflight_bytes: 2 * 1024 * 1024 * 1024,
             wal_group_commit_delay_ms: 0,
             query_timeout_secs: 8,
             ooo_tolerance_shards: 2,
             query_parallelism: 2,
+            max_active_queries: 8,
             // Task B/#4：默认值 = T17/T18 原硬编码常量（serde default 零漂移）
             health_degrading_ratio: 0.005,
             health_dropping_ratio: 0.05,
@@ -336,7 +364,7 @@ impl HistoryConfig {
     /// 边界校验（H4）：enabled=true 时引擎组装前置检查，非法配置在
     /// `maybe_init` 入口走既有 init_failed Err 通道（error! + 引擎 None +
     /// /history 503 + 主程序继续），不以巨值乘法路径硬闯组装。上限取值的
-    /// 依据：MiB→字节/天→秒换算在上限内不可能溢出（`build_storage` 的
+    /// 依据：MiB→字节/天→秒换算在上限内不可能溢出（`ChronixEngine::open` 的
     /// saturating 乘法是校验之外的双保险）。`wal_sync_ms`/`close_timeout_secs`
     /// 不设限——0 有合法语义（PerAppend 严格档 / 立即放弃等待）。
     pub fn validate(&self) -> Result<(), String> {
@@ -345,6 +373,12 @@ impl HistoryConfig {
                 "memory_limit_mb 必须在 1..={} MiB，实际 {}",
                 1 << 20,
                 self.memory_limit_mb
+            ));
+        }
+        if self.flush_threshold_percent < 5 || self.flush_threshold_percent > 30 {
+            return Err(format!(
+                "flush_threshold_percent 必须在 5..=30，实际 {}",
+                self.flush_threshold_percent
             ));
         }
         if self.wal_size_limit_mb < 1 || self.wal_size_limit_mb > 1 << 20 {
@@ -376,30 +410,13 @@ impl HistoryConfig {
         }
         if self.cardinality_limit > 1 << 24 {
             return Err(format!(
-                "cardinality_limit 必须在 0..={}（0=自动校准），实际 {}",
+                "cardinality_limit 必须在 0..={}（0=自动档 1,000,000），实际 {}",
                 1 << 24,
                 self.cardinality_limit
             ));
         }
         if self.data_dir.is_empty() {
             return Err("data_dir 不能为空".to_string());
-        }
-        // T9（2026-08-29 压测调参面）：上界 65535 = tsink builder 钳位上界
-        // （u16::MAX）——越界透传会被 tsink 静默钳位（配置谎言），显式拒绝；
-        // 下界 0 有合法语义（不透传走引擎默认 2048）
-        if self.chunk_points > 65_535 {
-            return Err(format!(
-                "chunk_points 必须在 0..=65535（0=引擎默认 2048），实际 {}",
-                self.chunk_points
-            ));
-        }
-        // T9：上界 36500 天（秒）= retention_days 上界对齐——分区窗口超过
-        // 保留上界无意义；0 有合法语义（不透传走引擎默认 3600s）
-        if self.partition_secs > MAX_PARTITION_SECS {
-            return Err(format!(
-                "partition_secs 必须在 0..={MAX_PARTITION_SECS}（0=引擎默认 3600s），实际 {}",
-                self.partition_secs
-            ));
         }
         // T14：writer_threads 下界 1（单写线程，0 无 auto 语义）；上界 64——
         // 每线程 8MiB 栈，64×8MiB=512MiB 已是荒谬配置，显式拒绝防误配
@@ -419,6 +436,30 @@ impl HistoryConfig {
             return Err(format!(
                 "compaction_concurrency 必须在 1..=1024，实际 {}",
                 self.compaction_concurrency
+            ));
+        }
+        if self.compaction_count_trigger < 2 || self.compaction_count_trigger > 32 {
+            return Err(format!(
+                "compaction_count_trigger 必须在 2..=32，实际 {}",
+                self.compaction_count_trigger
+            ));
+        }
+        if self.compaction_size_tier_threshold < 2 || self.compaction_size_tier_threshold > 32 {
+            return Err(format!(
+                "compaction_size_tier_threshold 必须在 2..=32，实际 {}",
+                self.compaction_size_tier_threshold
+            ));
+        }
+        if self.maintenance_interval_secs < 1 || self.maintenance_interval_secs > 3_600 {
+            return Err(format!(
+                "maintenance_interval_secs 必须在 1..=3600，实际 {}",
+                self.maintenance_interval_secs
+            ));
+        }
+        if self.compaction_pass_budget_secs > 3_600 {
+            return Err(format!(
+                "compaction_pass_budget_secs 必须在 0..=3600，实际 {}",
+                self.compaction_pass_budget_secs
             ));
         }
         if self.wal_group_commit_delay_ms > 1_000 {
@@ -443,6 +484,18 @@ impl HistoryConfig {
             return Err(format!(
                 "query_parallelism 必须在 0..=64，实际 {}",
                 self.query_parallelism
+            ));
+        }
+        if self.compaction_max_tasks_per_pass > 4096 {
+            return Err(format!(
+                "compaction_max_tasks_per_pass 必须在 0..=4096，实际 {}",
+                self.compaction_max_tasks_per_pass
+            ));
+        }
+        if self.max_active_queries > 64 {
+            return Err(format!(
+                "max_active_queries 必须在 0..=64，实际 {}",
+                self.max_active_queries
             ));
         }
         // Task B/#4（阈值配置化）：health 两键 (0,1] 且 degrading < dropping
@@ -731,34 +784,45 @@ password = "s3cret""#,
         );
     }
 
-    /// [history] 默认值（L2 部署期开关默认关：false 时不初始化引擎、不获取
-    /// .tsink.lock，现有部署零影响）。
+    /// [history] 默认值（L2 部署期开关默认关：false 时不初始化引擎、不创建
+    /// data_dir，现有部署零影响）。
     #[test]
     fn history_config_default_off() {
         let h = AppConfig::default().history;
         assert!(!h.enabled, "L2 默认关：历史写路径零影响");
         assert_eq!(h.data_dir, "./data/history");
         assert_eq!(h.memory_limit_mb, 256);
-        assert_eq!(
-            h.cardinality_limit, 0,
-            "0=按 effective() history=true 计数×1.2 自动校准"
-        );
+        assert_eq!(h.flush_threshold_percent, 10);
+        assert_eq!(h.cardinality_limit, 0, "0=自动档固定 1,000,000");
         assert_eq!(h.retention_days, 30);
         assert_eq!(h.wal_sync_ms, 500);
         assert_eq!(h.wal_size_limit_mb, 1024);
         assert_eq!(h.channel_capacity, 65536);
         assert_eq!(h.batch_max_rows, 8192);
         assert_eq!(h.close_timeout_secs, 15);
-        // T9（2026-08-29 压测调参面）：缺省 0 = 不透传，走 tsink 引擎默认
-        // （chunk 2048 点 / 分区 3600s）
+        assert_eq!(h.writer_threads, 1);
+        assert_eq!(h.flush_concurrency, 4);
+        assert_eq!(h.compaction_concurrency, 4);
+        assert_eq!(h.maintenance_interval_secs, 60);
+        assert_eq!(h.compaction_pass_budget_secs, 30);
+        assert_eq!(h.compaction_count_trigger, 4);
         assert_eq!(
-            h.chunk_points, 0,
-            "0=引擎默认 2048（不调 with_chunk_points）"
+            h.compaction_max_input_bytes,
+            256 * 1024 * 1024,
+            "单任务输入上限走引擎默认 256 MiB"
         );
         assert_eq!(
-            h.partition_secs, 0,
-            "0=引擎默认 3600s（不调 with_partition_duration）"
+            h.compaction_max_inflight_bytes,
+            2 * 1024 * 1024 * 1024,
+            "单轮在途上限走引擎默认 2 GiB"
         );
+        assert_eq!(h.compaction_strategy, HistoryCompactionStrategy::Hybrid);
+        assert_eq!(h.compaction_size_tier_threshold, 4);
+        assert_eq!(h.wal_group_commit_delay_ms, 0);
+        assert_eq!(h.query_timeout_secs, 8);
+        assert_eq!(h.ooo_tolerance_shards, 2);
+        assert_eq!(h.query_parallelism, 2);
+        assert_eq!(h.max_active_queries, 8);
     }
 
     /// [history] 完整节显式配置：每字段给非默认值，解析后逐字段覆盖默认。
@@ -769,6 +833,7 @@ password = "s3cret""#,
 enabled = true
 data_dir = "/var/rs-iot/history"
 memory_limit_mb = 512
+flush_threshold_percent = 20
 cardinality_limit = 10000
 retention_days = 90
 wal_sync_ms = 0
@@ -776,15 +841,24 @@ wal_size_limit_mb = 2048
 channel_capacity = 1024
 batch_max_rows = 4096
 close_timeout_secs = 30
-chunk_points = 512
-partition_secs = 1800
-writer_threads = 4"#,
+writer_threads = 4
+flush_concurrency = 8
+compaction_concurrency = 8
+maintenance_interval_secs = 30
+compaction_pass_budget_secs = 120
+compaction_count_trigger = 2
+wal_group_commit_delay_ms = 5
+query_timeout_secs = 12
+ooo_tolerance_shards = 3
+query_parallelism = 1
+max_active_queries = 16"#,
         )
         .unwrap();
         let h = cfg.history;
         assert!(h.enabled);
         assert_eq!(h.data_dir, "/var/rs-iot/history");
         assert_eq!(h.memory_limit_mb, 512);
+        assert_eq!(h.flush_threshold_percent, 20);
         assert_eq!(h.cardinality_limit, 10000);
         assert_eq!(h.retention_days, 90);
         assert_eq!(h.wal_sync_ms, 0, "0=PerAppend 严格档");
@@ -792,11 +866,18 @@ writer_threads = 4"#,
         assert_eq!(h.channel_capacity, 1024);
         assert_eq!(h.batch_max_rows, 4096);
         assert_eq!(h.close_timeout_secs, 30);
-        // T9：两新键显式配置覆盖默认 0（透传 tsink builder）
-        assert_eq!(h.chunk_points, 512);
-        assert_eq!(h.partition_secs, 1800);
-        // T14：writer_threads 显式 4 覆盖默认 1（N 写线程 series 亲和分片）
+        // writer_threads 显式 4 覆盖默认 1（N 写线程 series 亲和分片）
         assert_eq!(h.writer_threads, 4);
+        assert_eq!(h.flush_concurrency, 8);
+        assert_eq!(h.compaction_concurrency, 8);
+        assert_eq!(h.maintenance_interval_secs, 30);
+        assert_eq!(h.compaction_pass_budget_secs, 120);
+        assert_eq!(h.compaction_count_trigger, 2);
+        assert_eq!(h.wal_group_commit_delay_ms, 5);
+        assert_eq!(h.query_timeout_secs, 12);
+        assert_eq!(h.ooo_tolerance_shards, 3);
+        assert_eq!(h.query_parallelism, 1);
+        assert_eq!(h.max_active_queries, 16);
     }
 
     /// 无 [history] 节（有最小其他内容）：解析成功，history 走 Default
@@ -818,6 +899,7 @@ writer_threads = 4"#,
         assert!(h.enabled);
         assert_eq!(h.data_dir, "./data/history");
         assert_eq!(h.memory_limit_mb, 256);
+        assert_eq!(h.flush_threshold_percent, 10);
         assert_eq!(h.cardinality_limit, 0);
         assert_eq!(h.retention_days, 30);
         assert_eq!(h.wal_sync_ms, 500);
@@ -825,9 +907,6 @@ writer_threads = 4"#,
         assert_eq!(h.channel_capacity, 65536);
         assert_eq!(h.batch_max_rows, 8192);
         assert_eq!(h.close_timeout_secs, 15);
-        // partial-default 契约覆盖两新键：只设 enabled，新键仍走 Default 0
-        assert_eq!(h.chunk_points, 0);
-        assert_eq!(h.partition_secs, 0);
         // T14：writer_threads 缺省走 Default 1（单写线程，行为与现状一致）
         assert_eq!(h.writer_threads, 1);
     }
@@ -940,16 +1019,12 @@ alarm_drop_ratio = 0.05"#,
         c.data_dir = String::new();
         assert!(c.validate().is_err(), "data_dir 空串必须拒绝");
 
-        // T9 负路径：chunk_points 超 tsink builder 钳位上界（u16::MAX）必须
-        // 显式拒绝——透传会被 tsink 静默钳到 65535（配置谎言），不如拒启
         let mut c = base.clone();
-        c.chunk_points = 65_536;
-        assert!(c.validate().is_err(), "chunk_points>65535 必须拒绝");
-
-        // T9 负路径：partition_secs 超 retention 上界（36500 天秒数）必须拒绝
+        c.flush_threshold_percent = 4;
+        assert!(c.validate().is_err(), "flush_threshold_percent=4 必须拒绝");
         let mut c = base.clone();
-        c.partition_secs = MAX_PARTITION_SECS + 1;
-        assert!(c.validate().is_err(), "partition_secs>36500 天必须拒绝");
+        c.flush_threshold_percent = 31;
+        assert!(c.validate().is_err(), "flush_threshold_percent=31 必须拒绝");
 
         // T14 负路径：writer_threads=0（单写线程是下确界，0 无"auto"语义）
         // 与 >64（8MiB 栈/线程 ×64=512MiB 已是荒谬配置）必须拒绝
@@ -959,6 +1034,23 @@ alarm_drop_ratio = 0.05"#,
         let mut c = base.clone();
         c.writer_threads = 65;
         assert!(c.validate().is_err(), "writer_threads=65 必须拒绝");
+
+        let mut c = base.clone();
+        c.compaction_count_trigger = 1;
+        assert!(c.validate().is_err(), "compaction_count_trigger=1 必须拒绝");
+        let mut c = base.clone();
+        c.compaction_count_trigger = 33;
+        assert!(
+            c.validate().is_err(),
+            "compaction_count_trigger=33 必须拒绝"
+        );
+
+        let mut c = base.clone();
+        c.maintenance_interval_secs = 0;
+        assert!(
+            c.validate().is_err(),
+            "maintenance_interval_secs=0 必须拒绝"
+        );
     }
 
     /// [history] 边界校验接受（H4）：默认值、各字段上下确界与 0 哨兵语义
@@ -976,25 +1068,22 @@ alarm_drop_ratio = 0.05"#,
             channel_capacity: 1 << 24,
             batch_max_rows: 1 << 20,
             cardinality_limit: 1 << 24,
-            // T9 上下确界：chunk_points 上界 = tsink 钳位上界 65535；
-            // partition_secs 上界 = 36500 天（retention 上界）秒数
-            chunk_points: 65_535,
-            partition_secs: MAX_PARTITION_SECS,
+            flush_threshold_percent: 30,
+            compaction_count_trigger: 32,
+            maintenance_interval_secs: 3_600,
+            compaction_pass_budget_secs: 3_600,
             // T14 上确界：writer_threads=64（最大分片数）
             writer_threads: 64,
             ..HistoryConfig::default()
         };
         assert_eq!(c.validate(), Ok(()), "上下确界组合必须合法");
 
-        // 0 哨兵语义合法：cardinality_limit=0 自动校准；wal_sync_ms=0 =
+        // 0 哨兵语义合法：cardinality_limit=0 自动档；wal_sync_ms=0 =
         // PerAppend；close_timeout_secs=0 = 立即放弃（均不设限字段）；
-        // chunk_points/partition_secs=0 = 引擎默认（T9）
         let c = HistoryConfig {
             cardinality_limit: 0,
             wal_sync_ms: 0,
             close_timeout_secs: 0,
-            chunk_points: 0,
-            partition_secs: 0,
             ..HistoryConfig::default()
         };
         assert_eq!(c.validate(), Ok(()));

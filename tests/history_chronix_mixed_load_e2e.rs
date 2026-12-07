@@ -3,7 +3,7 @@
 //! 50 个写生产者维持 100k rows/s，同时 50 个 reader 目标约 250 QPS（每查询
 //! 1000 点 ⇒ ≥200k rows/s），验证稳态竞争下的写入零丢失与读取 p99。
 
-#![cfg(all(feature = "history-chronix", not(feature = "history")))]
+#![cfg(feature = "history")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Barrier};

@@ -25,11 +25,8 @@ repository = { workspace = true }
 [dependencies]
 # 嵌入式内存数据库：对外 RESP + Tiered 持久化
 lux = { path = "../lux" }
-# 历史时序存储引擎（Phase 1b 写路径终态存储；path 依赖同级 fork，跟随其 master——
-# 无版本锚，与本地开发和 CI 一致）。仅 feature `history` 引入，默认构建依赖面零变化。
-tsink = { path = "../tsink_fork", optional = true }
-# Chronix 嵌入过渡骨架（P1）：与现有 history/tsink feature 并存，默认关闭。
-# 仅 history-chronix feature 拉入；完整替换完成后删除 tsink 分支。
+# 历史时序存储引擎：本地维护的 Chronix fork（rs-iot 平级 path 依赖）。
+# D10 版本/feature 锁保持；仅依赖来源由 crates.io 改为 fork。
 chronix = { path = "../chronix-fork/crates/chronix", version = "=0.11.0", default-features = false, features = ["sql"], optional = true }
 
 # 异步运行时
@@ -183,12 +180,10 @@ opcua = ["dep:async-opcua"]
 modbus = ["dep:tokio-modbus"]
 s7 = ["dep:tokio-s7"]
 eip = ["dep:rust-ethernet-ip"]
-# 历史时序存储写路径（Phase 1b）：旁路 fan-out → 有界 channel → 单写线程 → tsink。
+# 历史时序存储写路径：旁路 fan-out → 有界 channel → N 写线程 → Chronix。
 # L1 编译期开关（L2=[history].enabled、L3=TagProps.history）；不进 default，
-# 默认/裁剪构建不拉 tsink。见 docs/designs/2026-08-25-history-write-path-plan.md。
-history = ["dep:tsink"]
-# P1 过渡骨架：Chronix 引擎可编译/可 open/close，尚未接 pipeline 读写路径。
-history-chronix = ["dep:chronix"]
+# 默认/裁剪构建不拉 Chronix。见 docs/designs/2026-12-03-history-chronix-migration-design.md。
+history = ["dep:chronix"]
 # opcuaClient 订阅 e2e（OPC-9）：进程内 async-opcua-server 真实联调（订阅首值/
 # 变化推送/写回执）。测试专用，不进 default；需与 opcua 同开（`--features
 # "opcua,opcua-e2e"`），默认 feature 面已含 opcua。

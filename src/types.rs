@@ -158,7 +158,7 @@ pub struct TagProps {
 
 /// 标签身份单一规范化源：`(devid, tag)` → 全局唯一键 `<devid>.<tag>`。
 ///
-/// rtdata field（`db/rtdata.rs`）、lux `tags` 表 field、后续 tsink series 与
+/// rtdata field（`db/rtdata.rs`）、lux `tags` 表 field、历史引擎 series 与
 /// 报警 key 全部经本函数——保证"标签变量 id 一致性"。语义与 rtdata 历史行为
 /// 完全一致（tag 已含 devid 串则原样返回，不重复拼接）。
 pub fn tag_key(devid: &str, tag: &str) -> String {

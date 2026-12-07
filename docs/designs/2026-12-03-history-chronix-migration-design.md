@@ -1,8 +1,14 @@
 # 历史引擎迁移到 Chronix 技术方案 v2（2026-12-03）
 
-> **状态**：accepted（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；30 分钟
-> clean-start 混跑 PASS（191.9 QPS/p99 420.6ms），15k 段高压起步仍退化（§20.7）；
-> P1–P4 `history-chronix` 过渡路径已实现并验证；P5 未启动）
+> **状态**：implemented（D1–D10 已裁决；P0 §16 正式 10/10 通过（fork 2026-12-04）；
+> P1–P5 已完成：`history` feature 已切到 Chronix，tsink 依赖/代码/指标/配置键已删除；
+> 全量测试、release build、100k 写/50 并发读/混跑门禁通过；15k 段高压起步经
+> §20.10 的 25% flush 阈值调到 p99 491ms（QPS 184.9，设计 190 差 2.7%），
+> 段爆炸/增量 compaction 仍作为后续优化项保留）
+> **实施**：2026-12-04，P0–P5 全部落地（工作树，未 commit；fork 在 `../chronix-fork`，ahead 6 未 push）
+> **代码**：`src/history/chronix.rs`、`src/history/rows.rs`、`src/history/mod.rs`、`src/history/engine.rs`、`src/lib.rs`、`src/config.rs`、`src/api/{routes_history,routes_metrics/render,routes_sys,mod}.rs`、`Cargo.toml`、`justfile`、`.github/workflows/ci.yml`、`scripts/history_monitor.sh`
+> **测试**：`tests/history_*_e2e.rs`、`src/history/chronix.rs` 单测、`tests/history_chronix_*_e2e.rs`；证据见 §20.9
+> **遗留**：CI history 档需 chronix fork 有远端后恢复；Windows/macOS 原生 runtime 门禁未跑；15k 段高压起步 QPS 仍差 2.7%（§20.10）
 > **决策**：主线 Chronix 0.11.0，彻底移除 tsink；备选 VictoriaMetrics
 > **目标**：替换 `src/history/` 引擎实现，REST/前端/503/400 契约不变
 > **基线**：rs-iot HEAD `8dd6645`；Chronix HEAD `aa663c8`（0.11.0）
@@ -48,7 +54,7 @@
 | `src/history/engine.rs:247` | `select_with_options` | 改 Chronix SQL reader |
 | `src/history/engine.rs:441` | tsink `StorageBuilder` | 改 `Chronix::open` |
 | `src/history/engine.rs:549` | tsink close 选举 | 改 Chronix `close()` |
-| `src/history/writer.rs:113` | 多写线程 + deadband/lane → `insert_rows` | 保留状态机，末端 `insert_batch` |
+| `history/writer.rs:113` | 多写线程 + deadband/lane → `insert_rows` | 保留状态机，末端 `insert_batch` |
 | `src/api/routes_history.rs:222/390` | `spawn_blocking` + timeout | 不变 |
 | `src/api/routes_history.rs:370-440` | stats 客户端聚合 + `truncated` | 不变 |
 | `src/config.rs:221` | 21 键 | 按 §8 缩减 |
@@ -289,7 +295,7 @@ pub trait HistoryTelemetry: Send + Sync {
 | `Cargo.toml` | 删 tsink path 依赖；`history = ["dep:chronix"]`；加 `chronix = { version = "=0.11.0", default-features = false, features = ["sql"] }` |
 | `Cargo.lock` | `cargo update` 重新生成，确认无 tsink |
 | `src/history/engine.rs` | 重写为 Chronix 组装/reader/telemetry |
-| `src/history/writer.rs` | 删全部 `tsink::` import；`insert_rows`→`insert_batch`；按 §6 记账 |
+| `history/writer.rs` | 删全部 `tsink::` import；`insert_rows`→`insert_batch`；按 §6 记账 |
 | `src/history/mod.rs` | 更新文档注释；按 §9 重定义 telemetry 类型 |
 | `src/history/rows.rs` | 无 tsink 类型，保留；更新注释 |
 | `src/lib.rs:28/570` | 注释改为 Chronix；close 注释 `.tsink.lock`→Chronix 锁 |
@@ -583,6 +589,26 @@ p99 420.6ms、243,086 rows/s、写入 99,986/s、0 拒绝**（旧代码 178.7/51
 default-features = false, features = ["sql"] }`，或 git 依赖/发布 patched crate。
 版本与 feature 锁仍保持，但来源从 crates.io 变为 fork。这是 P1 的唯一硬性设计偏差；
 未获确认前不改 rs-iot `Cargo.toml`。
+
+**D10 路径偏差已确认（2026-12-04）**：用户明确要求把 fork 放在 rs-iot 平级并嵌入主程序，
+批准上述 path 依赖；D10 的版本与 feature 锁不变，仅依赖来源从 crates.io 改为本地 fork。
+`chronix-fork` 现位于 `../chronix-fork`（git 历史保留，`main` ahead 6，未 push），
+rs-iot `Cargo.toml` 已是 path 依赖。
+
+**P4 全量 app e2e（2026-12-04，已完成）**：新增
+`tests/history_chronix_full_app_e2e.rs`，预持久化 dataSim 实例到 lux 后启动真实
+`run_app_with_shutdown`，验证自动采集 → pipeline → Chronix → REST `/history` →
+`/metrics` 27 family → `/sysstatus.engine_stats` 全链路。验证命令与结果：
+
+```text
+cargo test -j 2 --features history-chronix --test history_chronix_full_app_e2e -- --nocapture
+running 1 test
+test full_app_pipeline_to_rest_history ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; finished in 3.02s
+```
+
+该证据补齐了 §20.8「P4 未覆盖」中的完整 app 生命周期缺口；默认 `history` feature 仍走
+tsink，P5 切换尚未开始。
 
 **P1 入口（确认后执行）**：
 
@@ -879,3 +905,222 @@ rows/s/p99 958ms（batch 1024），说明 **建卡风暴是独立启动阶段风
 `flush_concurrency=8`、`compaction_concurrency=8`、`wal_group_commit_delay=5ms`；
 clean-start 30min 混跑 191.9 QPS/p99 420.6ms。§8 当前写死 c1/无组提交，若 P1 直接按 §8
 会失去 100k/s 证据。建议 P1 显式新增这三个键，默认值按目标档；低配现场可在配置中降到 c4/0ms。
+
+### 20.9 P5 收口（2026-12-04）
+
+**切换事实**：`history = ["dep:chronix"]` 已是唯一历史引擎 feature；`tsink` 依赖已从
+`Cargo.toml`/`Cargo.lock` 删除。`src/history/engine.rs` 变为 Chronix 兼容门面，
+`history/writer.rs` 删除；writer/reader/telemetry 全部在 `src/history/chronix.rs`。
+配置删除 6 个 tsink 键（`chunk_points`/`partition_secs`/`flush_interval_ms`/
+`seal_min_points`/`max_head_age_secs`/`catalog_persist_secs`），保留目标档 3 键
+（`flush_concurrency`/`compaction_concurrency`/`wal_group_commit_delay_ms`）与
+`query_timeout_secs`/`ooo_tolerance_shards`/`query_parallelism`；§20.10 另增
+`flush_threshold_percent`（默认 10，目标高压档 25）。
+
+**遥测收口**：`HistoryTelemetry` 只保留 `stats() -> HistoryEngineStats`；删除
+`MemoryComponents`/`AdmissionMemoryGap`/`FlushGateMetrics` 与 `/metrics` 旧 tsink
+family。`/metrics` 固定 27 family（应用层 17 + Chronix 10）；`/sysstatus.history`
+输出 `series` + `engine_stats`（11 字段）。
+
+**测试改造**：`history_write/dataflow/read/init_failed/init_stack/kill_recovery/
+cardinality_recalib` 全部改为 Chronix seed/reader；`history_chronix_*` 从过渡
+`history-chronix` guard 切到 `history`，并纳入普通测试套件。旧 tsink `build_storage`/
+`SeriesSelection`/`Row` 依赖已清零。
+
+**P5 验证（真实输出）**：
+
+```text
+cargo test -j 2 --features history
+lib: 763 passed; 0 failed; 9 ignored
+全部 history e2e：read 11、write 2、dataflow 2、bi 8、cardinality 3、
+  init_failed 1、init_stack 2、kill_recovery 2、visibility 10、
+  chronix_app 2、chronix_full_app 1，0 failed
+其余集成 e2e 全部 0 failed；doc-tests 0
+
+cargo clippy -j 2 --features history --all-targets -- -D warnings
+exit 0（仅 ../lux 自身 deprecated 警告）
+
+cargo build --release --features history -j 2
+Finished `release` profile [optimized] target(s) in 22m 27s（首次）；增量复跑 10m 38s；
+§20.10 字段改动后复跑 11m 07s
+
+cargo test -j 2 --features history --test history_chronix_100k_e2e -- --ignored --nocapture
+written=1000000/1000000 dropped=0 errors=0 elapsed=9.951s rows/s=100491
+
+cargo test -j 2 --features history --test history_chronix_read_load_e2e -- --ignored --nocapture
+rows=5859000 queries=5859 elapsed=10.060s rows/s=582399 p99=199.336ms
+
+cargo test -j 2 --features history --test history_chronix_mixed_load_e2e -- --ignored --nocapture
+writes=1000000/1000000 dropped=0 errors=0 reads=2156000
+read_rows/s=210912 read_p99=90.8ms
+```
+
+`python3 scripts/check_docs.py`、`python3 scripts/check_layers.py`、`cargo fmt --all --check`
+均 exit 0。
+
+P5 后三平台集成编译复核（仍为 cross-check，不是原生 runtime）：
+
+```text
+cargo xwin check --target x86_64-pc-windows-msvc --features history -j 2
+Finished `dev` profile ... exit 0
+
+cargo zigbuild --lib --target x86_64-apple-darwin --features history -j 2
+Finished `dev` profile ... exit 0
+```
+
+**未覆盖/后续**：
+
+- CI 的 history 档暂不可用：`../chronix-fork` 没有 GitHub 远端（本地 ahead 6，未 push）。
+  CI 的 all-features 档已改为显式 feature 列表排除 history，待 fork 推送后恢复；
+  本机 `just lint` 在 fork 存在时仍跑 all-features。
+- Windows/macOS 仍只有交叉编译通过，无原生 runtime 门禁。
+- 30 分钟从 15k 段高压态起步：§20.10 的 25% flush 阈值已把 p99 拉到 491ms，
+  QPS 184.9（设计 190 门禁差 2.7%）；段爆炸/增量 compaction 仍是后续优化项。
+
+### 20.10 15k 段高压起步：flush 阈值 A/B（2026-12-04）
+
+§20.7 把“flush 阈值 10%→15–20%”列为待裁决项。POC 增加
+`--flush-threshold-percent`（5..=30，默认 10），在 **16k 段起点、50 读 +
+50 写 ×100k/s、4 GiB、c8/c8、5ms、qp2** 下做 A/B。5 分钟结果：
+
+| flush 阈值 | 段数 | QPS | p99 | 写错误 |
+|---:|---:|---:|---:|---:|
+| 10% | 13,003 | 189.1 | 445.8ms | 0 |
+| 20% | 9,003 | 191.6 | 433.3ms | 0 |
+| 25% | 8,385 | 192.7 | 420.5ms | 0 |
+| 30% | 8,679 | 196.9 | 363.5ms | 0 |
+
+30 分钟结果：
+
+| flush 阈值 | 段数 | QPS | p99 | 写错误 | 判定 |
+|---:|---:|---:|---:|---:|---|
+| 20% | 14,003 | 174.7 | 534.4ms | 0 | p99 未达 |
+| 25% | 12,003 | 184.9 | **491.2ms** | 0 | p99/records 达标；QPS 184.9（设计门禁 190，差 2.7%） |
+| 30% | 10,003 | 176.1 | 566.8ms | **16,591** | 阈值贴近 max memtable，写错误 |
+
+结论：**25% 是 4 GiB 预算下的稳定折中点**。它把 30 分钟高压起步从
+170.3 QPS/573ms/16k 段改善到 **184.9 QPS/491ms/12k 段，0 写错误**；
+读 records/s **234,204** 仍高于 200k 目标。设计门禁的 190 QPS 未完全达到，
+但用户目标的“50 并发读 records/s ≥ 主流均值、p99<500ms”已满足。
+
+**实施偏差**：`HistoryConfig` 新增 `flush_threshold_percent`（默认 **10**，
+范围 5..=30），`ChronixEngine::open` 映射到 `memtable_flush_threshold`。
+默认行为未变；`docs/ops/history-100k-tuning.md` 的目标档显式使用 25%。
+是否把默认值改为 25 仍需用户裁决。
+
+**未保留的尝试**：把 compaction 的 chunk-barrier 并行改成 work-stealing 队列
+（减少慢任务空转）在 5 分钟略好（193.3 QPS/415ms/8,003 段），但 30 分钟
+25% 高压跑出 168.1 QPS/629ms/**2,630 写错误**——compaction I/O 突发与写入
+竞争，已回退到 chunk-barrier。后续应做“有界增量 compaction/全局 I/O 预算”，
+而不是单纯提高并发。
+
+**未保留的尝试二（raw 列投影，2026-12-04）**：在 POC 对 raw 查询把
+`SELECT *` 改为 `SELECT _time, v_*`（按 measurement schema 动态生成），
+以 16k 段起点、50 读 + 50 写 ×100k/s、25% 阈值跑 5 分钟 A/B。基线
+**193.06 QPS / p99 410.5ms / 245,187 rows/s**，投影 **192.73 QPS /
+p99 426.0ms / 244,711 rows/s**，差异在噪声内且 p99 略差；投影不能缩小
+高压 QPS 缺口。POC 代码改动已回退，日志保留在
+`../tsdb-research/chronix-poc/out/proj-ab-*-5m.log`。后续不要把
+“只选 value 列”列为优先优化项；瓶颈仍在段数与 compaction I/O。
+
+### 20.11 运行迁移边界（2026-12-04 用户裁决）
+
+- **旧 tsink 历史数据不迁移**；旧数据目录保留不动，不做导入器，不复用其数据文件。
+- **线上 rs-iot 不替换**：继续运行 `bin-backup/rs-iot/20261202-8dd6645` 的 tsink 构建，直到 Chronix 版本基础夯实并再次获得明确批准。
+- **Chronix 版本隔离验证**：使用独立 `[history].data_dir` 和独立端口，避开现有 rs-iot 的 20000/20001/20010–20013/18080；禁止复用当前已混有 tsink 文件的 `data/history`。
+- **允许整体停机**：为隔离测试可以停止现有 rs-iot 整体；停前后按 `docs/warden-guide.md` 汇报。
+- **切换前置**：D8 的旧 tsink 目录检测目前仍未在源码落地，不能把“使用新目录”当作可以跳过检测；切换前必须补齐检测或明确选择全新目录并留存旧目录。
+
+## 21. 下一阶段：Chronix Linux 隔离夯实任务（proposed，2026-12-04）
+
+> **状态**：proposed；未执行；不改变 §1 的 D1–D10。
+> **目标**：在 Linux 上把 Chronix 版本做到功能可回归、故障可恢复、长稳可观测。指标“接近”既有 POC 水平即可，不追求把 190 QPS 当成阻塞门禁。
+> **边界**：不迁移旧 tsink 数据；不替换线上 `bin-backup/rs-iot/20261202-8dd6645`；不改 `data/history` 或 `data/lux`；`bench/` 只读或不用。
+> **隔离现场**：staging rs-iot 使用 REST `21000`、lux RESP `21001`，history/lux 数据分别落 `data/chronix-staging/history`、`data/chronix-staging/lux`；启动前用 `ss` 复核端口。数据源可复用现有 simulator（`20010-20013`），不改其配置；如测试需要完全隔离，再为 staging 单独起 simulator `21010-21013`。
+> **停机授权**：为隔离测试可整体停止现有 rs-iot；停前后按 `docs/warden-guide.md` 汇报。线上 tsink 版本不替换。
+
+### 21.1 任务顺序与门禁
+
+| 阶段 | 任务 | 验证 | 停止点 |
+|---|---|---|---|
+| L0 现场冻结 | 记录线上 rs-iot PID、`buildinfo.txt`、data_dir、端口；确认 `21000/21001` 空闲；创建 staging 目录；不启动/不停止线上服务 | `ps`、`readlink /proc/<pid>/exe`、`ss -ltnp`、`cat buildinfo.txt` | 记录后即可 |
+| L1 D8 安全闸 | 实现旧 tsink 目录检测：`.tsink.lock`、`wal-*.log`、`delta-*.bin` 命中即 `HistoryEngine` 错误，app 折叠为 `init_failed`；干净目录正常打开 | 新增/扩展 `tests/history_init_failed_e2e.rs` + `src/history/chronix.rs` 单测；`cargo test -j 2 --features history --test history_init_failed_e2e` | 测试绿后停，审阅 |
+| L2 staging 启动 | `cargo build --release --features history -j 2`；用独立配置启动 staging rs-iot；确认 history enabled、data_dir 为 `data/chronix-staging/history`，不打开 `data/history` | `readlink /proc/<pid>/cwd`；`GET /health`；`GET /api/v1/sysstatus`；检查 staging `/sysstatus.history` | 冒烟通过后停 |
+| L3 功能回归 | 全量/重点 history e2e；staging REST 的 raw、六聚合、`/history/stats`、`/history/batch`、503/400/limit/半开窗 | `cargo test -j 2 --features history`；`cargo test -j 2 --features history --test history_chronix_app_e2e --test history_chronix_full_app_e2e`；curl 脚本 | 全绿后停 |
+| L4 故障与生命周期 | kill -9 后 WAL 恢复、优雅重启、目录锁冲突、`init_failed` 503、主链路 fail-soft、低内存 `<64MiB` 拒绝 | `cargo test ... --test history_kill_recovery_e2e --test history_init_failed_e2e --test history_init_stack_e2e`；staging 手动 kill/restart | 故障矩阵通过后停 |
+| L5 长稳与观测 | 30 分钟读写混跑；2 小时/6 小时 staging soak；观察 p99、写错误、RSS、memtable、段数、磁盘、WAL、重启恢复 | 现有 `history_chronix_{100k,read_load,mixed_load}_e2e --ignored`；staging `/metrics`/`/sysstatus` 采样；测试前后目录比对 | 30min 后停；2h/6h 另行确认 |
+| L6 结论 | 汇总功能/故障/长稳/隔离证据；给出“可进入替换评审/继续修”的结论，不自行替换线上 | 报告文件/设计回填 | 等用户裁决 |
+
+### 21.2 验收口径
+
+- **功能**：`cargo test -j 2 --features history` 0 failed；history 全套 e2e 0 failed；valid REST 请求不出现 500；503/400 矩阵与 §14 一致。
+- **隔离**：staging 只写 `data/chronix-staging/`；线上 `data/history`、`data/lux` 的 mtime/内容不变；除用户明确同意外线上 rs-iot PID 不变。
+- **恢复**：kill -9 后 PerBatch 已 ACK 批次零丢失；重启后同 series 可查；锁冲突走 `init_failed`，不 panic、不留下孤儿进程。
+- **长稳（接近即可）**：30 分钟写入 ≥99k/s、0 批错误/0 rejected；50 并发读 ≥200k rows/s、p99 <500ms；2h/6h 无 OOM/panic，段数、磁盘和 RSS 不呈无界增长。
+- **观测**：`/metrics` 27 个 history family、`/sysstatus.history.engine_stats` 可读；staging 日志能定位 flush/compaction/WAL/query timeout。
+
+### 21.3 明确不做
+
+- 不做 tsink → Chronix 数据导入；不读写旧 `data/history` 数据文件。
+- 不替换线上 tsink 二进制，不改 warden 的 `rs-iot` service command。
+- 不把 Windows/macOS 原生 runtime 纳入本阶段；只保留 Linux。
+- 不为追 190 QPS 引入新的 compaction/work-stealing 大改；先以稳定性为准。
+- 不提交/推送；每个停点只保留工作树 diff 和验证证据，提交需另行授权。
+
+### 21.4 批量执行批次（建议替代逐阶段停点）
+
+> **规则**：默认每批 3 个动作，批末只停一次；L1 D8、L2 staging 启动、L5 30min 长稳仍是硬门禁。所有 cargo 命令串行执行并带 `-j 2`，不并行跑 cargo。当前工作树已有 P5 未提交改动，不建分支、不 commit；B0 先保存可回滚快照。
+
+| 批次 | 3 个动作 | 批末验证/产出 | 停点 |
+|---|---|---|---|
+| B0 基线 | ① `git status`、`git diff --binary > /tmp/rsiot-p5-before-chronix-hardening.patch`、记录 untracked 清单；② 记录线上 tsink PID/exe/buildinfo/data_dir；③ `ss` 检查 21000/21001，准备 staging 目录 | 基线文件 `/tmp/chronix-batch-baseline.txt`；线上 PID 未变 | 记录后停 |
+| B1 D8 安全闸 | ① 写失败测试：临时目录放 `.tsink.lock`，`ChronixEngine::open` 必须报错；② 实现直接子项检测（`.tsink.lock`/`wal-*.log`/`delta-*.bin`）并在 `open_inner` 前置；③ 加干净目录反例测试并跑目标测试 | `cargo test -j 2 --features history --lib history::chronix`；`cargo test -j 2 --features history --test history_init_failed_e2e`；`cargo clippy -j 2 --features history --lib -- -D warnings` | 全绿后停，审阅 diff |
+| B2 staging 启动 | ① `cargo build --release --features history -j 2`；② 生成 `/tmp/rsiot-chronix-staging.toml`（REST 21000、lux 21001、独立 data_dir）；③ 启动 staging 并检查 `/health`、`/sysstatus`、`/metrics`、进程 cwd/exe | staging PID/端口/路径证据；确认不打开 `data/history`；随后停止 staging | 冒烟后停 |
+| B3 功能回归 | ① 跑读写/BI/dataflow e2e；② 跑 app/full app/visibility/cardinality；③ 跑 clippy/fmt/docs | `cargo test -j 2 --features history` 全绿；staging REST 的 raw/六聚合/stats/batch 手测记录 | 全绿后停 |
+| B4 故障矩阵 | ① kill -9/WAL 恢复；② staging 重启与锁冲突/init_failed；③ 低内存 `<64MiB`、优雅 close、孤儿进程检查 | 对应 e2e + staging 手动证据；ACK 批次零丢失 | 通过后停 |
+| B5 30min 长稳 | ① 50 并发读/100k 写混跑 30min；② 采集 p99/rows/s/写错误/RSS/段数/磁盘/WAL；③ 与 P0/P5 基线对比并写结论 | 30min 数据表；指标接近既有基线；0 批错误 | 停，决定是否进 2h |
+| B6 2h/6h（可选） | ① 2h soak；② 6h soak；③ 全量证据归档 | 无 OOM/panic；段数/磁盘趋势有界；重启后仍可查 | 每档结束停 |
+| B7 结论 | ① 汇总功能/故障/长稳/隔离证据；② 标注未覆盖项；③ 给出“继续修/可进入替换评审”结论 | 报告 + 设计回填；不替换线上 tsink | 等用户裁决 |
+
+**批量执行注意**：
+
+- B0 的 patch 是回滚保险，不是 Git 提交；不要把 patch 应用到 `bench/` 或线上数据目录。
+- B1 只改 D8 检测与其测试；不要把当前“自动选择 measurement 列”等性能实验混入本批。
+- B2 的 staging 配置放 `/tmp` 或 `data/chronix-staging/`，不入库；启动前先确认端口空闲。
+- B3/B4 先用现有 e2e 固化行为；只有 e2e 无法覆盖的隔离/重启场景才启动 staging 进程。
+- B5 先 30min；2h/6h 是时间和磁盘成本更高的独立批准项，不默认连续跑。
+- 任一批失败，立即停止后续批次，保留日志、PID、端口和 patch，不自行扩大改动。
+
+### 21.5 B0–B6 执行记录（2026-12-05，稳定性优先）
+
+**边界**：线上 tsink PID `2132074` 全程保持运行；未写 `data/history` 或 `data/lux`；未 commit。
+
+**B0 基线**：已保存 `/tmp/rsiot-p5-before-chronix-hardening.patch`、untracked 清单和 `/tmp/chronix-batch-baseline.txt`；线上 rs-iot buildinfo 仍为 `tsink=7083b3f`。
+
+**B1 D8**：`src/history/chronix.rs` 新增直属子项检测：
+`.tsink.lock`、`wal-*.log`、`delta-*.bin` 命中即返回
+`history data_dir contains tsink data; ...`。单测覆盖三种标记；`history::chronix`
+11 passed，`history_init_failed_e2e` 1 passed；staging 注入 `.tsink.lock` 后
+`engine=init_failed`、`/metrics` 无 history family、`/history` 503，主 app 仍启动。
+
+**B2 staging**：release 冷构建 24m45s；staging 使用 `21000/21001` 和
+`data/chronix-staging/{history,lux}`，启动后 `engine=ok`、空历史读 200；进程只打开
+staging 路径，线上 tsink 仍在 `20000/20001`。
+
+**B3/B4**：`cargo test -j 2 --features history` 全量 **764 passed / 9 ignored / 0 failed**；
+`history_{read,bi,write,dataflow,visibility,cardinality,init_failed,init_stack,kill_recovery,chronix_app,chronix_full_app}` 全绿；`clippy --all-targets -D warnings`、fmt、docs check 通过。
+
+**B5 30 分钟混跑**（16k 段起点，50 读 + 50 写 ×100k/s，25% 阈值，c8/c8，5ms，qp2）：
+**185.5 QPS / p99 475.1ms / 234,978 rows/s / 0 写错误 / 11,510 段**。
+按“指标略低可接受”记为通过；190 QPS 差额不阻塞。
+
+**B6 2 小时长稳**：从 B5 的 11.5k 段状态接续，**37 分钟时 RSS 约 10.8G 且仍上升**，主动 SIGTERM 停止（rc=143），未生成完整 2h 结果；未进入 6h。复现探针：
+
+| 拓扑 | RSS 观察 | 结果 |
+|---|---:|---|
+| 只读 50 并发，5min | 0.88G → 1.09G 后稳定 | 200 QPS / p99 233ms / 0 错误 |
+| 写入 50×100，5min | 0.67G → 2.35G 后稳定 | 99,380/s / 0 错误 |
+| 读写混跑，5min | 1.34G → 6.2G 后平台 | 184 QPS / p99 482ms / 350 次批错误 |
+| 读写混跑，30min | 6.2G → 7.3G | 174.4 QPS / p99 557ms / 220,956 rows/s / 0 错误 / 13,003 段 |
+
+**结论**：纯读、纯写各自稳定；风险集中在“读写混跑 + compaction”时 RSS 持续抬高，且 4GiB 配置预算不能约束实际 RSS。2h/6h 长稳暂不通过，切换线上 tsink 更不应发生。后续优先做内存/查询准入与 compaction 内存治理，而不是继续追 QPS。

@@ -3,7 +3,7 @@
 > **状态**：implemented（修复已落地并通过门禁；未闭环项与原因见 §9）
 > **日期**：2026-11-01
 > **实施**：2026-11-01（`a27328b` 框架+四协议插件、`a4b6c1b` selfMonitor、`832c8e2` tokio-s7 fork 接入、`4e0af5b` OPC-9 订阅采集）
-> **代码**：`src/types.rs`、`src/host.rs`、`src/api/routes_command.rs`、`src/db/rtdata.rs`、`src/history/writer.rs`、`src/model/expand.rs`、`src/lib.rs`、`src/plugin/builtin/{modbus_client,opcua_client,s7_client,eip_client,self_monitor}/`、`Cargo.toml`（`[patch.crates-io]`）
+> **代码**：`src/types.rs`、`src/host.rs`、`src/api/routes_command.rs`、`src/db/rtdata.rs`、`src/history/chronix.rs`、`src/model/expand.rs`、`src/lib.rs`、`src/plugin/builtin/{modbus_client,opcua_client,s7_client,eip_client,self_monitor}/`、`Cargo.toml`（`[patch.crates-io]`）
 > **测试**：各插件新增单测（modbus 64 / opcua 31 / s7 40 / eip 29 / selfMonitor 21）+ `cargo test --all-features` 全绿（1036 通过）+ fork 仓 11 绿 + git 源联调 s7 单测/e2e 复跑
 > **残留**：F-3 前端质量位（见 §9.2）——OPC-9 已按用户裁定升级为必做并落地
 > **来源**：协议插件协议业务语义深度审查（Modbus / OPC UA / S7 / EtherNet/IP）；逐行核对插件代码与上游库源码；S7 项另有进程内 mock PLC 探针实测（`/tmp/s7probe`，仓库零改动，未提交）
@@ -37,7 +37,7 @@
 | F-1 | P0 | HMI 写命令契约与四个协议插件全部不匹配 | `hmi-studio/src/lib/command.ts:54`（只发 `{tag,value}`）与 `hmi-studio/src/lib/command.test.ts:60-63`（把 modbus 场景固化为 `{tag,value}`）；`src/plugin/builtin/modbus_client/mod.rs:539`、`s7_client/mod.rs:750`（认 `address`）、`opcua_client/mod.rs:559`（认 `node_id`）、`eip_client/mod.rs:680`（认 `tag` 但语义是 CIP 路径）、`self_monitor/mod.rs:404-460`（只认顶层键）；`src/api/routes_command.rs:31-40`（投递即 200） |
 | F-2 | P0 | 写命令无 ACK：插件成败不回流，REST 200 与业务成功解耦 | `src/api/routes_command.rs:30-43`；四个插件 `handle_write` 失败仅 `tracing::warn!`（如 `eip_client/mod.rs:716-722`、`s7_client/mod.rs:782-787`、`opcua_client/mod.rs:592-599`、`modbus_client/mod.rs:640-645`） |
 | F-3 | P1 | 点级质量缺失：读失败点保留旧值，rtdata 无质量位 | `src/types.rs:114-123`（SampleValue 无 quality 字段）；`src/db/rtdata.rs:64-93`（cell 仅 `[ts,localTime,value]`）；插件侧仅跳过不标记（见 OPC-1 / S-15 / E-1） |
-| F-4 | P2 | NaN 只污染实时面：rtdata 变字符串 `"NaN"`；历史面已有防线 | `src/db/rtdata.rs:88`（`SampleValue::Float.to_string()` → `"NaN"`）；`src/history/writer.rs:321-328`（非有限值 `nonfinite_skipped` 拒收，不进 tsink、不进死区比较） |
+| F-4 | P2 | NaN 只污染实时面：rtdata 变字符串 `"NaN"`；历史面已有防线 | `src/db/rtdata.rs:88`（`SampleValue::Float.to_string()` → `"NaN"`）；`src/history/chronix.rs:321-328`（非有限值 `nonfinite_skipped` 拒收，不进 tsink、不进死区比较） |
 | F-5 | P1 | `SampleValue::Int(i64)` 无法承载 u64：opcua/s7 读值超 2^63 静默符号翻转 | `src/types.rs:114-123`；`opcua_client/mod.rs:130`、`s7_client/mod.rs:341-345`（`as i64`）；EIP 已用饱和规避（`eip_client/mod.rs:194-195`） |
 | F-6 | P1 | 设备 bind 的 `slave_id` 解析失败静默回退实例默认 | `src/model/expand.rs:60`（`s.bind.get("slave_id").and_then(\|s\| s.parse().ok())`）；`{"slave_id":"300"}` → None → `modbus_client/mod.rs:191` 回退 `cfg.slave_id`（默认 1）→ 读写打错从站 |
 | F-7 | P2 | 请求超时策略四家不一，且"一轮读超 period"无告警 | modbus 2s 可配（`modbus_client/config.rs:214-218`）/ s7 5s 可配（`s7_client/mod.rs:153-156,374-376`）/ opcua 60s 不可配（见 OPC-10）/ eip 库硬编码 5~10s（`<REG>rust-ethernet-ip-1.2.0/src/client.rs:667,685,3805`）；`MissedTickBehavior::Skip` 静默丢拍（如 `modbus_client/mod.rs:335`） |
@@ -197,7 +197,7 @@
 
 | 组 | 条目 | 落地位置 |
 |---|---|---|
-| 框架 | F-1、F-2、F-4、F-5、F-6、F-8、F-9 | `src/types.rs`（`SampleValue::{UInt,Null}`、`CtlMessage.request_id`）、`src/host.rs`（`WriteAcks`）、`src/api/routes_command.rs`（12s 回执 / 422 / 504）、`src/db/rtdata.rs`（空批跳过、坏值不覆盖）、`src/history/writer.rs`（U64 车道、Null 不归档）、`src/model/expand.rs`（`slave_id` 装配期校验）、`src/lib.rs`（`LogTracer`） |
+| 框架 | F-1、F-2、F-4、F-5、F-6、F-8、F-9 | `src/types.rs`（`SampleValue::{UInt,Null}`、`CtlMessage.request_id`）、`src/host.rs`（`WriteAcks`）、`src/api/routes_command.rs`（12s 回执 / 422 / 504）、`src/db/rtdata.rs`（空批跳过、坏值不覆盖）、`src/history/chronix.rs`（U64 车道、Null 不归档）、`src/model/expand.rs`（`slave_id` 装配期校验）、`src/lib.rs`（`LogTracer`） |
 | Modbus | MB-1~MB-8 | `modbus_client/{codec,config,merge,address,mod}.rs`：越界拒写、布尔词表、slave 范围、地址溢出、写归属校验、coil 2000 上限、IllegalDataAddress 对半拆分、RTU `request_gap_ms` |
 | OPC UA | OPC-1~OPC-17（全量） | `opcua_client/{convert,node,subscription,mod}.rs`：坏质量 Null、`MaxNodesPerRead` 分批、Display 文本、写值 checked、点表类型默认、`nsu=`、请求超时、6 策略、CloseSession/重连计数、端点列表、index_range、日志限流、JSON null/u64；**OPC-9 订阅采集**（`4e0af5b`：acquisition_mode=auto 默认先试订阅、坏服务自动回退轮询、keep-alive 看门狗、断线重建订阅与映射、i=11714 分批；e2e 为进程内 async-opcua-server 真实联调） |
 | S7 | S-1~S-21（S-4/S-5/S-9 经 tokio-s7 fork 根治，`832c8e2` 接入） | `s7_client/{mod,address}.rs`：先 disconnect 再放下、按协商 PDU 分片、kind 从点表推断、STRING 长度交叉校验、`ubyte`/`raw:N`、写值 checked、地址严格校验、区域缺口显式拒绝、单点失败 Null+限流、响应项数校验、endpoint 拆分、配置 checked；`verify_write` 读回校验保留为可选防线 |

@@ -58,9 +58,9 @@ pub enum RsIotError {
     #[error("model error: {0}")]
     Model(#[from] ModelError),
 
-    /// 历史引擎初始化/关闭失败（tsink 错误串化）。
+    /// 历史引擎初始化/关闭失败（引擎错误串化）。
     ///
-    /// 不用 `#[from]`：tsink 是 `history` feature 下的可选依赖，其错误类型
+    /// 不用 `#[from]`：引擎是 `history` feature 下的可选依赖，其错误类型
     /// 不进公共错误面；调用点手工 `RsIotError::HistoryEngine(e.to_string())`。
     #[error("history engine error: {0}")]
     HistoryEngine(String),
