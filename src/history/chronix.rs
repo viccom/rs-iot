@@ -593,6 +593,9 @@ fn flush(
             if outcome.other_rejected > 0 {
                 stats.record_error_rows(WriteErrorKind::Other, outcome.other_rejected as u64);
             }
+            if let Some((kind, rows)) = outcome.backfill_error {
+                stats.record_error_rows(kind, rows as u64);
+            }
         }
         Err(e) => {
             stats.record_error_rows(classify_chronix_err(&e), accepted.len() as u64);
@@ -1005,10 +1008,15 @@ pub struct InsertOutcome {
     pub accepted: usize,
     /// Chronix 逐点拒收的未来时间戳行数。
     pub ts_rejected: usize,
-    /// 窗口外回填失败、按迟到样本丢弃的行数。
+    /// 窗口外回填成功写入的行数已在 `accepted`；此字段保留为 0。
+    /// 回填整体失败不再计入这里，见 `backfill_error`。
     pub stale_ts_dropped: usize,
     /// 其余逐点拒收行数。
     pub other_rejected: usize,
+    /// 回填子集整体写入失败：错误类别 + 受影响行数。主批已成功落 WAL，
+    /// 故不作为整批 `Err` 返回；但也不能记成 `stale_ts_dropped`——那会
+    /// 把 WAL 毒化/库已关闭/磁盘满伪装成"按策略丢弃的过期数据"（R1）。
+    pub backfill_error: Option<(WriteErrorKind, usize)>,
 }
 
 impl InsertOutcome {
@@ -1082,11 +1090,17 @@ pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOu
             }
         }
         Err(error) => {
-            outcome.stale_ts_dropped += backfill.len();
+            // A failed backfill is not "stale data we chose to drop": the
+            // error can be a poisoned WAL, a closed database or a full disk,
+            // and the points were never written. Reporting them under
+            // `stale_ts_dropped` hid real storage failures behind a bucket
+            // that means "expired by policy" (review item R1). Hand the
+            // classified error back beside the main batch's real outcome.
+            outcome.backfill_error = Some((classify_chronix_err(&error), backfill.len()));
             tracing::warn!(
                 error = %error,
                 rows = backfill.len(),
-                "chronix backfill failed; stale points dropped"
+                "chronix backfill failed; points not written"
             );
         }
     }
@@ -1482,6 +1496,51 @@ mod tests {
         engine.close().expect("close");
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R1：回填失败的错误分类必须映射到存储错误桶，而不是过期数据桶。
+    ///
+    /// `insert_history_rows` 把窗口外点路由到 `backfill`；`backfill` 走的是
+    /// 与主批相同的 WAL 路径，所以它可能因 WAL 毒化、库已关闭或磁盘满而
+    /// 失败。失败时结果通过 `InsertOutcome::backfill_error` 带回真实类别，
+    /// 由 writer 按 `WriteErrorKind` 计入对应错误桶——不再记成
+    /// `stale_ts_dropped`（那会掩盖真实存储故障）。
+    #[test]
+    fn a_failed_backfill_is_classified_as_a_storage_error() {
+        // The classification the backfill path relies on, for every error a
+        // WAL-backed insert can surface.
+        assert_eq!(
+            classify_chronix_err(&DbError::PersistentOverload {
+                reason: "wal poisoned".into()
+            }),
+            WriteErrorKind::WalDisk
+        );
+        assert_eq!(
+            classify_chronix_err(&DbError::Closed),
+            WriteErrorKind::Closed
+        );
+        assert_eq!(
+            classify_chronix_err(&DbError::TransientOverload {
+                reason: "memtable full".into()
+            }),
+            WriteErrorKind::MemoryBudget
+        );
+
+        // And the outcome carries it as a distinct field: `stale_ts_dropped`
+        // stays reserved for points dropped by policy.
+        let outcome = InsertOutcome {
+            accepted: 3,
+            backfill_error: Some((WriteErrorKind::WalDisk, 2)),
+            ..InsertOutcome::default()
+        };
+        assert_eq!(outcome.stale_ts_dropped, 0);
+        assert_eq!(outcome.accepted, 3, "the main batch's outcome is preserved");
+        assert_eq!(outcome.backfill_error, Some((WriteErrorKind::WalDisk, 2)));
+        assert_eq!(
+            outcome.rejected(),
+            0,
+            "rejected() counts per-point rejections; a failed backfill is reported separately"
+        );
     }
 
     #[test]
