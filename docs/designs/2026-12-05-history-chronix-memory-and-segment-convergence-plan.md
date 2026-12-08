@@ -4080,12 +4080,15 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
   fit in a 16 KiB budget`、`execute() must refuse the scan`）；修复后 7/7。超限路径
   计 `chronix_query_memory_rejections_total{path="memtable_scan"}`。未单独测量
   profile A 的 memtable 物化占比；预检与 profile 形状无关，小 memtable 仍正常通过。
+  **这是预算闸门，不是按 bucket 惰性物化**：预算内的单查询仍会一次性物化该
+  measurement 的 memtable；要降低单查询峰值或 50 并发总量，仍需 bucket 化/全局查询预算。
 - **N7（RED→GREEN，floor 只推不截断）**：`cargo test -j 2 -p chronix --lib
   db::tests::replay_flush_advances_the_floor_to_what_it_persisted -- --exact` ——
   修复前 `left: 0 / right: 3`（15,000 行已落段但 floor 仍为 0）；修复后 1/1 通过，
   且断言 mid-replay flush 后 WAL 文件仍存在。**未做真实 SIGKILL mid-replay**；当前证据
   是确定性 floor 断言，加上 `replay_memory_bound` 1/1 与 `restart_invariants` 12/12
-  的恢复回归。
+  的恢复回归。`add_segments` 与 `set_wal_floor` 仍是两个 fsync；正好 crash 在二者
+  之间会重复该批一次，但不再重复整个回放；消除该窗口需把两者合成一个 catalog 事务。
 
 **本轮顺带纠正的自身错误（已验证）**：R3 交付的 gauge 我起名
 `oldest_unflushed_wal_age`，被 fork 自带的
