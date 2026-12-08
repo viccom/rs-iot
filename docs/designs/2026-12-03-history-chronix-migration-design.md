@@ -1031,6 +1031,26 @@ p99 426.0ms / 244,711 rows/s**，差异在噪声内且 p99 略差；投影不能
 - **允许整体停机**：为隔离测试可以停止现有 rs-iot 整体；停前后按 `docs/warden-guide.md` 汇报。
 - **切换前置**：D8 的旧 tsink 目录检测目前仍未在源码落地，不能把“使用新目录”当作可以跳过检测；切换前必须补齐检测或明确选择全新目录并留存旧目录。
 
+### 20.12 §13.3 偏差：`bench/history-100k/` 是删除而非改写（2026-12-08 用户裁决）
+
+§13.3 原计划把 `bench/history-100k/*` 的注释/README 改成 Chronix 并复用其拓扑。实际未执行：
+tsink 方案已放弃，D8/§20.11 又裁决「旧 tsink 历史数据不迁移、不复用其数据文件」，
+该目录唯一的复用路径（当迁移素材 / 当 D8 检测靶子）都不存在，遂整体删除。
+
+- 删除内容：`rs-iot/bench/`（7.3 GiB，未跟踪；其中 `bench/history-100k/data/` 的 tsink
+  引擎状态 7.3 GiB，`out/`+`logs/`+脚本仅 3.5 MiB）。命令
+  `find bench -mindepth 1 -delete`（沙箱拦 `rm -rf`）。
+- 拓扑不丢：154 series 的 profile A 形状已固化在 `scripts/history-bench/run-profile-a.sh`
+  与 `rs-iot/tests/history_chronix_profile_a_soak.rs`；100,001 series 的 profile B 形状在
+  `scripts/history-bench/run-profile-b.sh`。设计 §16 的 bench 拓扑由这两个入口复现，
+  不再依赖被删目录。
+- 结论不丢：tsink 侧对照数字保留在
+  `docs/designs/2026-12-03-history-engine-replacement-research.md` 的对照表内（历史文档，
+  按 §13.4 约定不改写，其中指向 `bench/history-100k/out/REPORT-*.md` 的路径自此不可解析）。
+- 实时文档同步：`docs/ops/history-100k-tuning.md` §六 与 `scripts/history-bench/README.md`
+  「数据与仓库卫生」已改为指向 `scripts/history-bench/` + `../chronix-test-artifacts/`。
+- §1 的 D1–D10 未改动（本项属 §13 移除清单的执行方式，不是决策）。
+
 ## 21. 下一阶段：Chronix Linux 隔离夯实任务（proposed，2026-12-04）
 
 > **状态**：proposed；未执行；不改变 §1 的 D1–D10。

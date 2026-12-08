@@ -245,4 +245,8 @@ pass 结束即回落约 79%（是活跃工作集，不是泄漏）；谷值三�
 - 迁移设计与 P0 证据：`docs/designs/2026-12-03-history-chronix-migration-design.md` §20
 - REST 契约：`docs/reference/rest-api.md` §4.18
 - POC 报告：`../tsdb-research/chronix-poc/P0-REPORT.md`
-- 压测工件（脚本+指标）：`bench/history-100k/`
+- 压测工装与可复现脚本：`scripts/history-bench/`（`just` 目标见仓库根 `justfile`）
+- 压测结果（CSV/日志/manifest）：`../chronix-test-artifacts/history-bench-runs/`（不入库）
+- 旧的 tsink 压测工装 `bench/history-100k/`（含 7.3G tsink 数据目录）已于 2026-12-08
+  随 tsink 方案一并删除；其结论保留在本文件的 Chronix 复现口径与
+  `docs/designs/2026-12-03-history-engine-replacement-research.md` 的对照表里。

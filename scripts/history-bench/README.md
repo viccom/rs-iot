@@ -161,7 +161,8 @@ just history-crash-replay
 
 - `scripts/history-bench/poc/` 只保留 POC 源码、`Cargo.toml/lock` 和小型说明；
   `target/`、`out/`、编译日志、历史 `src.bak-*` 不纳入。
-- `rs-iot/bench/` 是历史未跟踪压测产物，当前不纳入本工具包，也不由脚本修改。
+- `rs-iot/bench/`（旧 tsink 压测工装 + 7.3G tsink 数据目录）已于 2026-12-08 删除，
+  不要期待它存在；本工具包是唯一的压测入口。
 - 结果默认在 `$HOME`，不要提交 CSV/log/数据目录。
 - `run-profile-a.sh` 不自动删除数据；确认结果后才手工清理结果目录。
 
