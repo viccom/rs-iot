@@ -4055,11 +4055,11 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 |---|---|---|---|---|---|
 | N1 | 高（配额泄漏） | fork `chronix/src/db/write.rs:233`、`:480` | `check_cardinality` 在 schema 校验与 WAL 追加**之前**就把新 series 写进 `known_series` / `namespace_series` / `namespace_measurements`，后续任一步拒收批次都不回滚。字段类型冲突是常规触发路径：设备改类型后每轮重试都吞掉一个槽位，而该 series 无数据 ⇒ 预算单向涨到上限，新 series 被永久拒写到重启为止 | 预登记改 RAII 预留，**WAL 落盘即 commit**（memtable 插入失败不回滚：记录已 ACK，回滚会让 floor 越过未计数数据）；namespace 两索引同步回滚 | FIXED |
 | N2 | 高（假 ACK） | fork `chronix-engine/src/wal/writer.rs:544`、`:558`、`:808` | fsync 失败置 `poisoned` 后，只有 `append*` 拒绝；`sync()` / group-commit leader / `rotate()` / `close()` 都不查 poison，会再次 fsync。失败 fsync 可能已被内核丢弃脏页，后续成功 sync 会把「已告知失败」的记录洗成成功；poison 态下 `close()` 还返回 Ok | 在所有可上报持久性的入口（含 leader 的 flush）拒绝；恢复路径仍是 reopen 或验证后 `clear_poison` | FIXED |
-| N3 | 中高（读路径预算） | fork `chronix/src/db/stream.rs:485–511` | 每条查询先把该 measurement 的**全部**未落盘点物化成 `Vec<Point>` 再转 Arrow。这段被 `query_inflight_bytes` 计数，却不受 `per_query_memory_limit` 约束（后者只在聚合/DataFusion 折叠时生效）；`max_active_queries` 只限并发数。50 并发 × 满 memtable 的瞬时量没有闸门 | 按 bucket 惰性取 memtable（或把该分配纳入 tracker）；先测 profile A 下 memtable 物化的真实占比再决定改造范围 | OPEN |
+| N3 | 中高（读路径预算） | fork `chronix/src/db/stream.rs:485–511` | 每条查询先把该 measurement 的**全部**未落盘点物化成 `Vec<Point>` 再转 Arrow。这段被 `query_inflight_bytes` 计数，却不受 `per_query_memory_limit` 约束（后者只在聚合/DataFusion 折叠时生效）；`max_active_queries` 只限并发数。50 并发 × 满 memtable 的瞬时量没有闸门 | 采用无分配预检：`Memtable`/`FlushController`/`ShardRouter` 估算 series/measurement 物化字节，按 Vec+Arrow 峰值 2× 计入 `MemoryTracker`；超限走 `QueryMemoryExceeded`，profile A 小 memtable 不受影响 | FIXED |
 | N4 | 中（空预算） | fork `chronix/src/db/mod.rs:1011`；rs-iot `src/history/chronix.rs:129` | `segment_cache` 建了但读路径从不 `get_or_load`（`chronix/src` 内对它只有两处 `invalidate_segment`），`segment_cache_size`（内存预算的 25%）是空旋钮；缓存本身按需分配，因此不白占内存，但预算分配与实际行为不符 | 二选一：把 `read_column_block` 接进 `get_or_load`（需 sync/async 接缝 + `SegmentReader` 知道 `segment_id`），或从 rs-iot 的预算切分里移除该项并在文档写明未启用。**注意**：接上缓存会改变混跑的 RSS 形状（25% 预算变成真实驻留），必须在 profile A 上重测 | OPEN（需裁决） |
 | N5 | 中（收敛死角） | fork `chronix-engine/src/compaction/picker.rs:631`（`group.len() < 4` 直接整组返回）；`executor.rs:246` | 2–3 段的组（正是封口 shard 阈值 2 产出的形态）无法切分；若其 footprint 超 `compaction_max_input_bytes`，executor 报 `InputTooLarge` ⇒ 该组永远不合并，段数停止收敛。R4 只修了 ≥4 段的组 | 已选**保守侧**：cap 继续生效（放行等于把 OOM 风险换给内存闸门），但拒收变成**可归因**——`CompactionTask::is_splittable()`（与切分下限 `SPLIT_MIN_GROUP` 同源）+ `chronix_compaction_input_too_large_total{splittable="no"}` + 点名 measurement 的 WARN，让「抬高 cap」成为有依据的动作而不是猜测。是否改为放行由你裁决 | FIXED（可观测化；放行策略待定） |
 | N6 | 高（长期容量） | fork `chronix-engine/src/compaction/picker.rs:449`（只按 `(shard, measurement)` 分组） | 无跨 shard compaction ⇒ profile A 30 天下限约 154 × 720 = 110,880 段（每组 ~1 段，属结构性而非债）。2h 的 `max_group ≤ 7` 不能外推到 30 天；查询候选段数、retention/GC 扫描、catalog 内存与磁盘都未在该量级验证 | 三条路线需你裁决：①延长 `shard_duration`；②实现跨 shard 日/周层合并；③降低 measurement 建模放大（改数据模型） | OPEN（需裁决） |
-| N7 | 中（重复恢复） | fork `chronix/src/db/lifecycle.rs:1006`、`:1177` | 回放中途 flush 故意不推进 WAL floor（不丢数据的正确取舍），但反复 crash 会反复重写同一批段文件，段数与 IO 随崩溃次数累积 | 让回放期的 flush 在完成 catalog 登记后即刻把 floor 推到该批 seq（登记已持久化 ⇒ 安全）；需与 §DEV-17 的 catalog fsync 次数一起评估 | OPEN |
+| N7 | 中（重复恢复） | fork `chronix/src/db/lifecycle.rs:1006`、`:1177` | 回放中途 flush 故意不推进 WAL floor（不丢数据的正确取舍），但反复 crash 会反复重写同一批段文件，段数与 IO 随崩溃次数累积 | 回放 flush 完成 catalog 登记后推进 floor 到 `min(last_read_seq, min_unflushed-1)`；只写 floor、不截断 WAL；坏记录/非单调 seq/插入跳过时停止推进 | FIXED |
 
 已验证的复现证据：
 
@@ -4075,6 +4075,18 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
   compaction::` 46/46。新增的 `is_splittable` 断言与 `splittable="no"` 计数把
   「永久不收敛」变成可发现的条件；**cap 仍然生效，这是保守侧，是否改为放行待你裁决**。
 
+- **N3（RED→GREEN，无分配预检）**：`cargo test -j 2 -p chronix --test
+  query_memory_budget` —— 修复前 2 failed（`a 20 000-point memtable scan must not
+  fit in a 16 KiB budget`、`execute() must refuse the scan`）；修复后 7/7。超限路径
+  计 `chronix_query_memory_rejections_total{path="memtable_scan"}`。未单独测量
+  profile A 的 memtable 物化占比；预检与 profile 形状无关，小 memtable 仍正常通过。
+- **N7（RED→GREEN，floor 只推不截断）**：`cargo test -j 2 -p chronix --lib
+  db::tests::replay_flush_advances_the_floor_to_what_it_persisted -- --exact` ——
+  修复前 `left: 0 / right: 3`（15,000 行已落段但 floor 仍为 0）；修复后 1/1 通过，
+  且断言 mid-replay flush 后 WAL 文件仍存在。**未做真实 SIGKILL mid-replay**；当前证据
+  是确定性 floor 断言，加上 `replay_memory_bound` 1/1 与 `restart_invariants` 12/12
+  的恢复回归。
+
 **本轮顺带纠正的自身错误（已验证）**：R3 交付的 gauge 我起名
 `oldest_unflushed_wal_age`，被 fork 自带的
 `chronixd/tests/documented_metrics.rs::every_metric_name_is_prometheus_safe` 拒收
@@ -4082,15 +4094,16 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 它，等于把这条本该被告警的指标做成哑弹。已改名
 `chronix_oldest_unflushed_wal_age_seconds`（带单位后缀），§9.1 R3 行同步更正。
 
-**回归面**（N1/N2/N5 落地后复跑）：
+**回归面**（N1/N2/N5/N3/N7 落地后复跑）：
 
-- `cargo test -j 2 -p chronix-core -p chronix-engine -p chronix`：**66 个
-  `test result: ok`，0 失败**（含 150s 的并发 freeze/flush 守卫）。
+- `cargo test -j 2 -p chronix-core -p chronix-engine -p chronix`：exit 0；
+  `chronix-core` 246 passed，`chronix-engine` 382 passed / 1 ignored，
+  `chronix` lib 310 passed + 全部集成测试 0 failed（含 150s 并发 freeze/flush 守卫）。
 - `cargo test -j 2 -p chronixd --test documented_metrics`：2/2 通过。
 - `cargo clippy -j 2 -p chronix-core -p chronix-engine -p chronix --all-features
   --all-targets -- -D warnings`：通过。
 
-> 上述为 `FIXED` 级证据。N1/N2/N5 与 R1–R6 一样**尚未**跑 2h/长跑，因此都不能记
+> 上述为 `FIXED` 级证据。N1/N2/N5/N3/N7 与 R1–R6 一样**尚未**跑 2h/长跑，因此都不能记
 > `VERIFIED`；替换线上 tsink 前仍需完成 §9.2 第 4 步。
 
 #### 9.4.3 未覆盖与剩余风险
