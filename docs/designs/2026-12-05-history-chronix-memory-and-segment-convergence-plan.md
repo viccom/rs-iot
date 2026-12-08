@@ -3964,7 +3964,7 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 |---|---|---|---|---|---|---|
 | R1 | 高（丢数据） | fork `chronix/src/db/write.rs:302`；rs-iot `src/history/chronix.rs:596`、`:1084` | WAL 已追加后 `insert_admitted` 失败，`write_batch` 用 `?` 返回 `Err`；rs-iot 对任何 `Err` 记 `error_rows` 并丢弃整批，不重试、不重启。调用方被告知失败的数据其实已在 WAL，重启后会回放；真实磁盘故障时批次静默丢失而进程继续。`backfill` 失败把 `PersistentOverload` 也计为 `stale_ts_dropped` | ① fork：WAL 成功后的 memtable 插入失败不能作为"未写入"返回——插入重试，或返回"已持久化待回放"的成功结果；② rs-iot：`PersistentOverload`/`Wal`/`Io` 归类为需引擎重启，`backfill` 失败不再伪装成 stale 丢弃 | RED：构造 `insert_admitted` 失败（冻结 memtable/容量）断言当前返回 `Err` 且 WAL 中存在该记录；修复后断言调用方得到确定语义且重启后行数守恒。rs-iot 侧单测断言 `PersistentOverload` 不计入 `stale_ts_dropped` | FIXED（fork 假设证伪；adapter 已修） |
 | R2 | 高（恢复循环） | fork `chronix/src/db/mod.rs:904`、`:1096-1105` | `replay_range` 把 floor 之上全部记录物化成 `Vec` 后才插入、最后才 `flush`；注释自陈"replay bypasses the memtable cap"。512 MiB 实测 10.26 GiB；`scan_headers`（`chronix-engine/src/wal/reader.rs:303`）可只读头部算字节数但未接入 open | open 前用 `scan_headers` 求 floor 之上字节数；超阈值时按 shard/按序分批回放，每批到 flush 阈值即落盘再继续；保留"回放不拒收已 ACK 记录"语义 | RED：复用 `restart_invariants.rs:458 replay_does_not_drop_records_over_the_memtable_cap` 的子进程 abort 形态，把阈值压到远小于 WAL，断言回放期 `VmHWM` 不超过 `max_memtable_memory` 的 1.5 倍；修复后 128/512/1024 MiB 三档记录回放时长与 VmHWM | FIXED（逐记录流式；RED/GREEN 见 §9.4） |
-| R3 | 中（活性） | fork `chronix/src/maintenance.rs:140-147` | flush 线程失败只 WARN，下一轮需 `total_memory() > flush_threshold` 才重试；无基于时间的 flush，低速率数据长期只驻 WAL | flush 失败后固定退避重试（与 `flush_threshold` 无关）；新增 `oldest_unflushed_wal_age` 指标与可选时间触发 flush | RED：注入一次失败的 segment 写后恢复，断言当前需等到再次超阈值才 flush；修复后断言在退避周期内自动重试成功，且 `chronix_flush_failures_total` 可见 | FIXED（低速率 RED/GREEN；失败注入未覆盖） |
+| R3 | 中（活性） | fork `chronix/src/maintenance.rs:140-147` | flush 线程失败只 WARN，下一轮需 `total_memory() > flush_threshold` 才重试；无基于时间的 flush，低速率数据长期只驻 WAL | flush 失败后固定退避重试（与 `flush_threshold` 无关）；新增 `chronix_oldest_unflushed_wal_age_seconds` 指标与可选时间触发 flush | RED：注入一次失败的 segment 写后恢复，断言当前需等到再次超阈值才 flush；修复后断言在退避周期内自动重试成功，且 `chronix_flush_failures_total` 可见 | FIXED（低速率 RED/GREEN；失败注入未覆盖） |
 | R4 | 中（正确性边界） | fork `chronix-engine/src/compaction/picker.rs:536-580`（对照 `:517` TWCS 已切分）；`executor.rs:29`、`:254/:318/:402/:444` | size-tiered 整 tier 生成一个任务，不经 `split_by_task_footprint`；profile A 全在 Tiny 档未触发，profile B/长 retention 下单任务可超 256 MiB → `InputTooLarge` → 段数停止收敛。`DEFAULT_TASK_TIMEOUT=600s` 只在 4 个检查点判断，K 路归并循环内不检查 | size-tiered 同样按 footprint 切分；归并循环内按 chunk 检查 deadline | RED：构造同 tier 合计 footprint > cap 的组，断言当前 picker 产出单任务且 executor 报 `InputTooLarge`；修复后断言产出多个任务、全部成功、LWW 顺序不变（复用 `lww_consistency` 形态） | FIXED |
 | R5 | 低（可观测性） | fork `chronix/src/db/mod.rs:931` | 回放时 `insert_replay` 失败只 `warn!`，无计数器；rs-iot `/sysstatus` 看不到回放丢弃量 | 增加 `chronix_wal_replay_skipped_total` 并在 `wal_replayed_records` 旁暴露 skipped | 单测：注入一条无法插入的记录，断言计数器 +1；rs-iot 侧 metrics 计数测试同步 | FIXED（暴露面；注入路径当前不可达） |
 | R6 | 低（挂起时长） | fork `chronix-engine/src/wal/writer.rs:455-490`；`chronix-core/src/config.rs:274` | `group_sync` 等待者超时后成为新 leader 与旧 leader 并发 fsync（数据正确，仅语义冗余）；默认超时 30s 远大于 rs-iot `query_timeout`，磁盘卡死时写线程挂 30s | rs-iot 侧把 `group_sync_timeout_secs` 映射为可配（默认 ≤ `query_timeout_secs`）；fork 侧可选单 leader 互斥 | rs-iot 配置单测：默认值不超时 `query_timeout_secs`；fork 单测：超时后仅一个 leader（可选） | FIXED（映射；单 leader 不做） |
@@ -4007,7 +4007,11 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 - **R3：时间触发复用 `maintenance_interval`，未新增配置键。** 非零 maintenance 周期同时
   作为未 flush 数据的最长驻留时间；flush 失败固定退避 2s 重试，不再依赖下一次越过
   `flush_threshold`。`unflushed_since_ms` 使用进程单调时钟，避免系统时钟跳变误触发。
-  新增 `chronix_flush_failures_total` 与 `oldest_unflushed_wal_age`（秒）。
+  新增 `chronix_flush_failures_total` 与 `chronix_oldest_unflushed_wal_age_seconds`。
+  （首版我把它写成 `oldest_unflushed_wal_age`，被 fork 自带的
+  `documented_metrics::every_metric_name_is_prometheus_safe` 拒收：不在 `chronix_`
+  前缀下的名字，运维按前缀过滤 scrape 时根本看不到 ⇒ 这条告警会成哑弹。改名并补
+  `_seconds` 单位后缀，同时把 §9.1 R3 行的指标名一起更正。）
 - **R4：size-tiered 每个 tier 先按 segment id 排序，再走
   `split_by_task_footprint`；** 切出的 chunk 保持升序注册，LWW 顺序不变。归并输出每
   8192 行检查一次 deadline。
@@ -4052,23 +4056,42 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 | N1 | 高（配额泄漏） | fork `chronix/src/db/write.rs:233`、`:480` | `check_cardinality` 在 schema 校验与 WAL 追加**之前**就把新 series 写进 `known_series` / `namespace_series` / `namespace_measurements`，后续任一步拒收批次都不回滚。字段类型冲突是常规触发路径：设备改类型后每轮重试都吞掉一个槽位，而该 series 无数据 ⇒ 预算单向涨到上限，新 series 被永久拒写到重启为止 | 预登记改 RAII 预留，**WAL 落盘即 commit**（memtable 插入失败不回滚：记录已 ACK，回滚会让 floor 越过未计数数据）；namespace 两索引同步回滚 | FIXED |
 | N2 | 高（假 ACK） | fork `chronix-engine/src/wal/writer.rs:544`、`:558`、`:808` | fsync 失败置 `poisoned` 后，只有 `append*` 拒绝；`sync()` / group-commit leader / `rotate()` / `close()` 都不查 poison，会再次 fsync。失败 fsync 可能已被内核丢弃脏页，后续成功 sync 会把「已告知失败」的记录洗成成功；poison 态下 `close()` 还返回 Ok | 在所有可上报持久性的入口（含 leader 的 flush）拒绝；恢复路径仍是 reopen 或验证后 `clear_poison` | FIXED |
 | N3 | 中高（读路径预算） | fork `chronix/src/db/stream.rs:485–511` | 每条查询先把该 measurement 的**全部**未落盘点物化成 `Vec<Point>` 再转 Arrow。这段被 `query_inflight_bytes` 计数，却不受 `per_query_memory_limit` 约束（后者只在聚合/DataFusion 折叠时生效）；`max_active_queries` 只限并发数。50 并发 × 满 memtable 的瞬时量没有闸门 | 按 bucket 惰性取 memtable（或把该分配纳入 tracker）；先测 profile A 下 memtable 物化的真实占比再决定改造范围 | OPEN |
-| N4 | 中（空预算） | fork `chronix/src/db/mod.rs:1011`；rs-iot `src/history/chronix.rs:129` | `segment_cache` 建了但读路径从不 `get_or_load`（`chronix/src` 内对它只有两处 `invalidate_segment`），`segment_cache_size`（内存预算的 25%）是空旋钮；缓存本身按需分配，因此不白占内存，但预算分配与实际行为不符 | 二选一：把 `read_column_block` 接进 `get_or_load`（需 sync/async 接缝 + `SegmentReader` 知道 `segment_id`），或从 rs-iot 的预算切分里移除该项并在文档写明未启用 | OPEN（需裁决） |
-| N5 | 中（收敛死角） | fork `chronix-engine/src/compaction/picker.rs:631`（`group.len() < 4` 直接整组返回）；`executor.rs:246` | 2–3 段的组（正是封口 shard 阈值 2 产出的形态）无法切分；若其 footprint 超 `compaction_max_input_bytes`，executor 报 `InputTooLarge` ⇒ 该组永远不合并，段数停止收敛。R4 只修了 ≥4 段的组 | 让 picker 标记「已尽力的不可切分任务」，executor 对此类任务放行而不是拒绝（拒绝的代价是不收敛，比短时超预算更糟）；或改为纯调度上界 | OPEN（需裁决） |
+| N4 | 中（空预算） | fork `chronix/src/db/mod.rs:1011`；rs-iot `src/history/chronix.rs:129` | `segment_cache` 建了但读路径从不 `get_or_load`（`chronix/src` 内对它只有两处 `invalidate_segment`），`segment_cache_size`（内存预算的 25%）是空旋钮；缓存本身按需分配，因此不白占内存，但预算分配与实际行为不符 | 二选一：把 `read_column_block` 接进 `get_or_load`（需 sync/async 接缝 + `SegmentReader` 知道 `segment_id`），或从 rs-iot 的预算切分里移除该项并在文档写明未启用。**注意**：接上缓存会改变混跑的 RSS 形状（25% 预算变成真实驻留），必须在 profile A 上重测 | OPEN（需裁决） |
+| N5 | 中（收敛死角） | fork `chronix-engine/src/compaction/picker.rs:631`（`group.len() < 4` 直接整组返回）；`executor.rs:246` | 2–3 段的组（正是封口 shard 阈值 2 产出的形态）无法切分；若其 footprint 超 `compaction_max_input_bytes`，executor 报 `InputTooLarge` ⇒ 该组永远不合并，段数停止收敛。R4 只修了 ≥4 段的组 | 已选**保守侧**：cap 继续生效（放行等于把 OOM 风险换给内存闸门），但拒收变成**可归因**——`CompactionTask::is_splittable()`（与切分下限 `SPLIT_MIN_GROUP` 同源）+ `chronix_compaction_input_too_large_total{splittable="no"}` + 点名 measurement 的 WARN，让「抬高 cap」成为有依据的动作而不是猜测。是否改为放行由你裁决 | FIXED（可观测化；放行策略待定） |
 | N6 | 高（长期容量） | fork `chronix-engine/src/compaction/picker.rs:449`（只按 `(shard, measurement)` 分组） | 无跨 shard compaction ⇒ profile A 30 天下限约 154 × 720 = 110,880 段（每组 ~1 段，属结构性而非债）。2h 的 `max_group ≤ 7` 不能外推到 30 天；查询候选段数、retention/GC 扫描、catalog 内存与磁盘都未在该量级验证 | 三条路线需你裁决：①延长 `shard_duration`；②实现跨 shard 日/周层合并；③降低 measurement 建模放大（改数据模型） | OPEN（需裁决） |
 | N7 | 中（重复恢复） | fork `chronix/src/db/lifecycle.rs:1006`、`:1177` | 回放中途 flush 故意不推进 WAL floor（不丢数据的正确取舍），但反复 crash 会反复重写同一批段文件，段数与 IO 随崩溃次数累积 | 让回放期的 flush 在完成 catalog 登记后即刻把 floor 推到该批 seq（登记已持久化 ⇒ 安全）；需与 §DEV-17 的 catalog fsync 次数一起评估 | OPEN |
 
 已验证的复现证据：
 
-- N1（RED→GREEN）：`cargo test -j 2 -p chronix --test cardinality_accounting` ——
-  修复前 `six refused batches must not have consumed six slots`
-  （`left: 4 / right: 1`），修复后 5/5 通过，且第 5 个新 series 仍按真实用量
-  `CardinalityExceeded { current: 4, limit: 4 }` 被拒。
-- N2（RED→GREEN）：`cargo test -j 2 -p chronix-engine --lib wal::` —— 修复前
+- **N1（RED→GREEN）**：`cargo test -j 2 -p chronix --test cardinality_accounting`
+  —— 修复前 `six refused batches must not have consumed six slots`
+  （`left: 4 / right: 1`）；修复后 5/5 通过，且第 5 个新 series 仍按真实用量报
+  `CardinalityExceeded { current: 4, limit: 4 }`，`namespace_quota` 11/11 不回归。
+- **N2（RED→GREEN）**：`cargo test -j 2 -p chronix-engine --lib wal::` —— 修复前
   `poisoned_writer_rejects_sync_and_close` 报
-  `called `Result::unwrap_err()` on an `Ok` value: ()`；修复后 59/59 通过。
-- 回归面：`cargo test -j 2 -p chronix-core -p chronix-engine -p chronix` 66 个
-  `test result: ok`，0 失败；`cargo clippy -j 2 -p chronix-core -p chronix-engine
-  -p chronix --all-features --all-targets -- -D warnings` 通过。
+  `called Result::unwrap_err() on an Ok value: ()`（`sync()` 在 poison 态返回成功）；
+  修复后 `wal::` 59/59 通过。
+- **N5（RED→GREEN，钉成陷阱测试）**：`cargo test -j 2 -p chronix-engine --lib
+  compaction::` 46/46。新增的 `is_splittable` 断言与 `splittable="no"` 计数把
+  「永久不收敛」变成可发现的条件；**cap 仍然生效，这是保守侧，是否改为放行待你裁决**。
+
+**本轮顺带纠正的自身错误（已验证）**：R3 交付的 gauge 我起名
+`oldest_unflushed_wal_age`，被 fork 自带的
+`chronixd/tests/documented_metrics.rs::every_metric_name_is_prometheus_safe` 拒收
+——不在 `chronix_` 前缀下的名字 exporter 会原样保留，但运维按前缀过滤 scrape 时看不到
+它，等于把这条本该被告警的指标做成哑弹。已改名
+`chronix_oldest_unflushed_wal_age_seconds`（带单位后缀），§9.1 R3 行同步更正。
+
+**回归面**（N1/N2/N5 落地后复跑）：
+
+- `cargo test -j 2 -p chronix-core -p chronix-engine -p chronix`：**66 个
+  `test result: ok`，0 失败**（含 150s 的并发 freeze/flush 守卫）。
+- `cargo test -j 2 -p chronixd --test documented_metrics`：2/2 通过。
+- `cargo clippy -j 2 -p chronix-core -p chronix-engine -p chronix --all-features
+  --all-targets -- -D warnings`：通过。
+
+> 上述为 `FIXED` 级证据。N1/N2/N5 与 R1–R6 一样**尚未**跑 2h/长跑，因此都不能记
+> `VERIFIED`；替换线上 tsink 前仍需完成 §9.2 第 4 步。
 
 #### 9.4.3 未覆盖与剩余风险
 
