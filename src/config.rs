@@ -292,6 +292,12 @@ pub struct HistoryConfig {
     pub compaction_max_inflight_bytes: usize,
     /// Chronix WAL group-commit 最长等待毫秒（0=立即；目标档 5）。
     pub wal_group_commit_delay_ms: u64,
+    /// Chronix WAL group-sync 等待上限秒；缺省跟随 `query_timeout_secs`。
+    ///
+    /// 引擎默认 30s，远大于本服务的查询超时：磁盘卡死时写线程会挂到
+    /// 上限才自升 leader。显式值必须 >0 且不大于 `query_timeout_secs`
+    /// （后者为 0 表示不设查询超时，此时允许显式配置）。
+    pub group_sync_timeout_secs: Option<u64>,
     /// Chronix 查询超时秒（0=不设超时）。
     pub query_timeout_secs: u64,
     /// Chronix 乱序 shard 容忍数（默认 2）。
@@ -347,6 +353,7 @@ impl Default for HistoryConfig {
             compaction_max_input_bytes: 256 * 1024 * 1024,
             compaction_max_inflight_bytes: 2 * 1024 * 1024 * 1024,
             wal_group_commit_delay_ms: 0,
+            group_sync_timeout_secs: None,
             query_timeout_secs: 8,
             ooo_tolerance_shards: 2,
             query_parallelism: 2,
@@ -361,6 +368,20 @@ impl Default for HistoryConfig {
 }
 
 impl HistoryConfig {
+    /// 实际传给 Chronix 的 group-sync 超时秒。
+    ///
+    /// 未显式配置时与查询超时一致；查询超时关闭（0）时退回引擎的 30s
+    /// 保守默认，避免“无上限”变成写线程永远等待。
+    #[must_use]
+    pub fn effective_group_sync_timeout_secs(&self) -> u64 {
+        self.group_sync_timeout_secs
+            .unwrap_or(if self.query_timeout_secs == 0 {
+                30
+            } else {
+                self.query_timeout_secs
+            })
+    }
+
     /// 边界校验（H4）：enabled=true 时引擎组装前置检查，非法配置在
     /// `maybe_init` 入口走既有 init_failed Err 通道（error! + 引擎 None +
     /// /history 503 + 主程序继续），不以巨值乘法路径硬闯组装。上限取值的
@@ -473,6 +494,17 @@ impl HistoryConfig {
                 "query_timeout_secs 必须在 0..=3600，实际 {}",
                 self.query_timeout_secs
             ));
+        }
+        if let Some(timeout) = self.group_sync_timeout_secs {
+            if timeout == 0 {
+                return Err("group_sync_timeout_secs 必须 >0".to_string());
+            }
+            if self.query_timeout_secs > 0 && timeout > self.query_timeout_secs {
+                return Err(format!(
+                    "group_sync_timeout_secs ({timeout}) 不得大于 query_timeout_secs ({})",
+                    self.query_timeout_secs
+                ));
+            }
         }
         if self.ooo_tolerance_shards > 64 {
             return Err(format!(
@@ -819,6 +851,12 @@ password = "s3cret""#,
         assert_eq!(h.compaction_strategy, HistoryCompactionStrategy::Hybrid);
         assert_eq!(h.compaction_size_tier_threshold, 4);
         assert_eq!(h.wal_group_commit_delay_ms, 0);
+        assert_eq!(h.group_sync_timeout_secs, None);
+        assert_eq!(
+            h.effective_group_sync_timeout_secs(),
+            8,
+            "缺省 group-sync 上限跟随 query_timeout_secs"
+        );
         assert_eq!(h.query_timeout_secs, 8);
         assert_eq!(h.ooo_tolerance_shards, 2);
         assert_eq!(h.query_parallelism, 2);
@@ -848,6 +886,7 @@ maintenance_interval_secs = 30
 compaction_pass_budget_secs = 120
 compaction_count_trigger = 2
 wal_group_commit_delay_ms = 5
+group_sync_timeout_secs = 5
 query_timeout_secs = 12
 ooo_tolerance_shards = 3
 query_parallelism = 1
@@ -874,6 +913,7 @@ max_active_queries = 16"#,
         assert_eq!(h.compaction_pass_budget_secs, 120);
         assert_eq!(h.compaction_count_trigger, 2);
         assert_eq!(h.wal_group_commit_delay_ms, 5);
+        assert_eq!(h.group_sync_timeout_secs, Some(5));
         assert_eq!(h.query_timeout_secs, 12);
         assert_eq!(h.ooo_tolerance_shards, 3);
         assert_eq!(h.query_parallelism, 1);
@@ -1034,6 +1074,16 @@ alarm_drop_ratio = 0.05"#,
         let mut c = base.clone();
         c.writer_threads = 65;
         assert!(c.validate().is_err(), "writer_threads=65 必须拒绝");
+
+        let mut c = base.clone();
+        c.group_sync_timeout_secs = Some(0);
+        assert!(c.validate().is_err(), "group_sync_timeout_secs=0 必须拒绝");
+        let mut c = base.clone();
+        c.group_sync_timeout_secs = Some(9);
+        assert!(
+            c.validate().is_err(),
+            "group_sync_timeout_secs 不得大于 query_timeout_secs"
+        );
 
         let mut c = base.clone();
         c.compaction_count_trigger = 1;

@@ -160,6 +160,7 @@ impl ChronixEngine {
             })
             .wal_max_file_size(cfg.wal_size_limit_mb.saturating_mul(MIB))
             .wal_group_commit_delay(Duration::from_millis(cfg.wal_group_commit_delay_ms))
+            .wal_group_sync_timeout(Duration::from_secs(cfg.effective_group_sync_timeout_secs()))
             .query_timeout(Duration::from_secs(cfg.query_timeout_secs))
             .max_active_queries(cfg.max_active_queries)
             .parallelism(Parallelism::threads(cfg.query_parallelism))
