@@ -104,7 +104,7 @@
 | DEV-12 | 删除三处 `let x = x;` 冗余 self-shadow | `tests/history_chronix_profile_a_soak.rs` | `--all-features` 档 clippy `redundant_locals` 三条 error（默认档不编译该文件 ⇒ 之前从未暴露） |
 | DEV-10 | `/metrics` 指标族精确计数 27 → 平台相关 41/40 | `tests/history_chronix_app_e2e.rs`、`tests/history_chronix_full_app_e2e.rs` | 本轮新增 14 个族使旧计数过期；且 `rs_iot_history_rss_bytes` 仅 Linux 渲染 ⇒ 写死 41 会让 Windows/macOS 变红 |
 | DEV-16 | §1「50 并发 HTTP 读」端到端 e2e（含准入峰值 ≤ cap、无永久挂死） | `tests/history_chronix_full_app_e2e.rs` | 浸泡只走**进程内** `reader.select`，从未建立过一条 HTTP 连接 |
-| DEV-11 | executed 守卫统计 `passed + failed` 并匹配 `FAILED` 行 | `/tmp/run_stage5_gate.sh`（备份 `~/rsiot-chronix-gate-tools/`） | 旧正则只匹配 `test result: ok` ⇒ 把「跑了但失败」误报成「一条没跑」 |
+| DEV-11 | executed 守卫统计 `passed + failed` 并匹配 `FAILED` 行 | `/tmp/run_stage5_gate.sh`（备份 `iot-git/chronix-test-artifacts/rsiot-chronix-gate-tools/`） | 旧正则只匹配 `test result: ok` ⇒ 把「跑了但失败」误报成「一条没跑」 |
 | DEV-14 | `debt_decompose.py`：把总段数按 shard 归一，区分结构性增长与 compaction 债 | 仓库外工具脚本 + `docs/ops/history-100k-tuning.md` | 判据误用会让「shard 随时间自然增多」被读成「追赶不足」；DEV-6 原结论「无法实现」由此作废 |
 | DEV-15 | 三个门禁脚本注入 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` | `run_stage4*/` 脚本 | fork 无 `[profile.dev] debug` ⇒ 84 个 dev 测试二进制共 **72 GiB** 灌进 `rs-iot/target`（单次门禁撑到 114 GiB） |
 | S5 | `[history]` 配置键随 S3-5、S4-1 同步 | `src/config.rs`、`docs/ops/history-100k-tuning.md` | 新增的引擎配置需要在宿主可配 |
@@ -668,7 +668,9 @@ cargo clippy -j 2 --all-targets -- -D warnings
 # pass
 ```
 
-完整测试日志：`/tmp/chronix-fork-fulltest-s3-20261205.log`；Clippy 日志：`/tmp/chronix-fork-clippy-s3-20261205.log`。
+完整测试日志与 Clippy 日志曾落 `/tmp/chronix-fork-{fulltest,clippy}-s3-20261205.log`，
+**已于 2026-12-07 清理删除**（见 §6「磁盘/缓存核查与清理」）；同口径的后续复跑结果
+见 §6 stage4c/stage9 与 `scripts/history-bench/run-canonical.sh` 产出。
 
 **S3-4 修正**：`active_shard=None` 时不再把所有组误判为封口 shard；新增 `unknown_active_shard_keeps_the_configured_threshold`。rs-iot `[history]` 新增 `compaction_count_trigger`（默认 4，范围 2..=32），封口 shard 固定阈值 2。
 
@@ -1974,7 +1976,7 @@ docs/designs/2026-12-05-…-linux-stability-report.md
 ⇒ **补一个 tar 备份**，两者配合才算完整快照：
 ```
 /tmp/rsiot-dev1239-20261207-041151.patch   459 KB  已跟踪文件的 diff（可 git apply -R）
-/tmp/chronix-dev1239-20261207-041151.patch 172 KB  fork 同上
+/tmp/chronix-dev1239-20261207-041151.patch 172 KB  fork 同上（该 /tmp 快照已于 2026-12-07 清理，不存在）
 /tmp/rsiot-untracked-20261207-041151.tar.gz 106 KB 未跟踪文件（上面 5 个）
 ```
 已验证 tar 内容完整：backed-up soak 文件里 17 处新门禁标识、
@@ -1982,12 +1984,11 @@ backed-up 计划文档里 9 个 `### DEV-` 小节都在。
 fork 侧的未跟踪项只是 `out-*.log` 日志，不影响回退正确性。
 ⇒ **§5 的快照约定应按此修订**：`git diff` + `git ls-files --others` 两件套。
 
-**回滚快照（§5 约定，本轮未 commit）**
-- `/tmp/chronix-dev12-20261207-004929.patch`（148 KB，22 个文件：fork 全量工作树 diff --binary）
-- `/tmp/rsiot-dev12-20261207-004929.patch`（444 KB，rs-iot 全量工作树 diff --binary）
-- 回退方式：`git apply -R <patch>`（分别在各仓库根执行）。
-  早期快照仍在：`/tmp/chronix-pre-s3-3d-20261206-141234.patch`、
-  `/tmp/rsiot-pre-s3-3d-20261206-141234.patch`（DEV-1/DEV-2 之前）。
+**回滚快照（§5 约定，历史记录）**
+- 曾落 `/tmp/chronix-dev12-20261207-004929.patch`、`/tmp/rsiot-dev12-20261207-004929.patch`
+  与更早的 `/tmp/*-pre-s3-3d-20261206-141234.patch`；**这些 /tmp 快照已于 2026-12-07
+  清理删除，不再存在**。两仓工作树已分别提交为 `rs-iot@27e586b`、
+  `chronix-fork@25e0546`，回退改用 `git revert`，不再依赖 patch 文件。
 
 **排队执行链（自动串行，避免与浸泡争盘）**
 > （历史记录：这三步已于 2026-12-07 02:18 全部跑完并通过，结果见上面
@@ -3218,7 +3219,7 @@ stage9 [9B] 的 Python 锚点仍指向拆分前的双行条件，更新后锚点
    两次恢复后均用 `cmp` 确认与备份**逐字节相同**
    （SHA256 `2c07aae4…`），恢复后 catalog `28 passed / 0 failed`。
 3. 另有**静态**失效性审计 `/tmp/catalog_invalidation_audit.py`（备份在
-   `~/rsiot-chronix-gate-tools/`）：枚举所有触碰 `self.segments` 的函数，
+   `iot-git/chronix-test-artifacts/rsiot-chronix-gate-tools/`）：枚举所有触碰 `self.segments` 的函数，
    要求每一个都推进 `manifest_seq`；当前 5/5 通过，
    且它自身的负控（把 `soft_delete_segment` 的 `append_manifest` 删掉）
    **确实返回 rc=1**。这个审计还先抓到过我自己的两个假阳性
@@ -3948,3 +3949,106 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 5. 视 4 的结果再决定是否启动 S1-b、15k 段恢复期优化或 `RssAnon` 归因专项。
 
 一句话：**80k/s 稳态 2h 已达标；长期运行的两大真实不确定点是大 WAL 崩溃恢复与 30 天段数/容量收敛，其次是 jemalloc 是否真正进入部署路径。**
+
+## 9. 代码审查缺陷修复跟踪清单（2026-12-07）
+
+来源：对 `rs-iot@27e586b` 与 `../chronix-fork@25e0546` 的只读审查（持久化链路 →
+并发/生命周期 → 内存上界 → 查询路径）。R1–R6 **均为读源码所得结论**，除 R2 与既有
+实测（512 MiB WAL replay 峰值 10.26 GiB）一致外，其余尚未写复现测试。
+状态词：`OPEN` 未开始 / `RED` 失败测试已写、修复未完成 / `FIXED` 修复+单测通过 /
+`VERIFIED` 修复后长跑复测通过 / `ACCEPTED-RISK` 明确不修并写明理由。
+
+### 9.1 清单
+
+| ID | 级别 | 位置 | 问题 | 修复方向 | 验收（失败测试 → 修复后） | 状态 |
+|---|---|---|---|---|---|---|
+| R1 | 高（丢数据） | fork `chronix/src/db/write.rs:302`；rs-iot `src/history/chronix.rs:596`、`:1084` | WAL 已追加后 `insert_admitted` 失败，`write_batch` 用 `?` 返回 `Err`；rs-iot 对任何 `Err` 记 `error_rows` 并丢弃整批，不重试、不重启。调用方被告知失败的数据其实已在 WAL，重启后会回放；真实磁盘故障时批次静默丢失而进程继续。`backfill` 失败把 `PersistentOverload` 也计为 `stale_ts_dropped` | ① fork：WAL 成功后的 memtable 插入失败不能作为"未写入"返回——插入重试，或返回"已持久化待回放"的成功结果；② rs-iot：`PersistentOverload`/`Wal`/`Io` 归类为需引擎重启，`backfill` 失败不再伪装成 stale 丢弃 | RED：构造 `insert_admitted` 失败（冻结 memtable/容量）断言当前返回 `Err` 且 WAL 中存在该记录；修复后断言调用方得到确定语义且重启后行数守恒。rs-iot 侧单测断言 `PersistentOverload` 不计入 `stale_ts_dropped` | FIXED（fork 假设证伪；adapter 已修） |
+| R2 | 高（恢复循环） | fork `chronix/src/db/mod.rs:904`、`:1096-1105` | `replay_range` 把 floor 之上全部记录物化成 `Vec` 后才插入、最后才 `flush`；注释自陈"replay bypasses the memtable cap"。512 MiB 实测 10.26 GiB；`scan_headers`（`chronix-engine/src/wal/reader.rs:303`）可只读头部算字节数但未接入 open | open 前用 `scan_headers` 求 floor 之上字节数；超阈值时按 shard/按序分批回放，每批到 flush 阈值即落盘再继续；保留"回放不拒收已 ACK 记录"语义 | RED：复用 `restart_invariants.rs:458 replay_does_not_drop_records_over_the_memtable_cap` 的子进程 abort 形态，把阈值压到远小于 WAL，断言回放期 `VmHWM` 不超过 `max_memtable_memory` 的 1.5 倍；修复后 128/512/1024 MiB 三档记录回放时长与 VmHWM | FIXED（逐记录流式；RED/GREEN 见 §9.4） |
+| R3 | 中（活性） | fork `chronix/src/maintenance.rs:140-147` | flush 线程失败只 WARN，下一轮需 `total_memory() > flush_threshold` 才重试；无基于时间的 flush，低速率数据长期只驻 WAL | flush 失败后固定退避重试（与 `flush_threshold` 无关）；新增 `oldest_unflushed_wal_age` 指标与可选时间触发 flush | RED：注入一次失败的 segment 写后恢复，断言当前需等到再次超阈值才 flush；修复后断言在退避周期内自动重试成功，且 `chronix_flush_failures_total` 可见 | FIXED（低速率 RED/GREEN；失败注入未覆盖） |
+| R4 | 中（正确性边界） | fork `chronix-engine/src/compaction/picker.rs:536-580`（对照 `:517` TWCS 已切分）；`executor.rs:29`、`:254/:318/:402/:444` | size-tiered 整 tier 生成一个任务，不经 `split_by_task_footprint`；profile A 全在 Tiny 档未触发，profile B/长 retention 下单任务可超 256 MiB → `InputTooLarge` → 段数停止收敛。`DEFAULT_TASK_TIMEOUT=600s` 只在 4 个检查点判断，K 路归并循环内不检查 | size-tiered 同样按 footprint 切分；归并循环内按 chunk 检查 deadline | RED：构造同 tier 合计 footprint > cap 的组，断言当前 picker 产出单任务且 executor 报 `InputTooLarge`；修复后断言产出多个任务、全部成功、LWW 顺序不变（复用 `lww_consistency` 形态） | FIXED |
+| R5 | 低（可观测性） | fork `chronix/src/db/mod.rs:931` | 回放时 `insert_replay` 失败只 `warn!`，无计数器；rs-iot `/sysstatus` 看不到回放丢弃量 | 增加 `chronix_wal_replay_skipped_total` 并在 `wal_replayed_records` 旁暴露 skipped | 单测：注入一条无法插入的记录，断言计数器 +1；rs-iot 侧 metrics 计数测试同步 | FIXED（暴露面；注入路径当前不可达） |
+| R6 | 低（挂起时长） | fork `chronix-engine/src/wal/writer.rs:455-490`；`chronix-core/src/config.rs:274` | `group_sync` 等待者超时后成为新 leader 与旧 leader 并发 fsync（数据正确，仅语义冗余）；默认超时 30s 远大于 rs-iot `query_timeout`，磁盘卡死时写线程挂 30s | rs-iot 侧把 `group_sync_timeout_secs` 映射为可配（默认 ≤ `query_timeout_secs`）；fork 侧可选单 leader 互斥 | rs-iot 配置单测：默认值不超时 `query_timeout_secs`；fork 单测：超时后仅一个 leader（可选） | FIXED（映射；单 leader 不做） |
+
+### 9.2 执行顺序与停点
+
+1. **R1 → R2 先做**：二者决定"不丢数据"与"崩溃后可恢复"是否成立；任一未到 `FIXED` 前，
+   不得把 Chronix 版本列为可替换线上 tsink 的候选。
+2. R3、R4 随后；R5、R6 可并入同一轮 fork 改动。
+3. 每条按 TDD：先写 RED 测试并实跑确认失败，再改实现；修复后跑
+   `scripts/history-bench/run-canonical.sh`，R1/R2 另跑
+   `scripts/history-bench/run-crash-replay.sh`（128 MiB）与 `run-profile-a.sh --quick`。
+4. 全部 `FIXED` 后，用 `run-profile-a.sh`（默认 80k/s 2h）做一次 `VERIFIED` 复测，
+   并把 §8.4 的 profile B 2h / 6h–24h 排入后续。
+
+### 9.3 不在清单内的已知边界（保留在 §7/§8）
+
+- 30 天结构性段数与跨 shard 日/周层 compaction（§S3-4b，代码未实现）。
+- jemalloc 的 warden/systemd 注入（部署项，非代码缺陷）。
+- 15k 段高压起步读 p99 573ms（恢复期 SLA，待 R3/R4 后复测）。
+- Windows/macOS 仅编译级支持。
+
+### 9.4 实施偏差与证据（2026-12-08）
+
+本节只记录实现与 §9.1 方案不同之处；D1–D10 未改动。
+
+#### 9.4.1 实施偏差
+
+- **R1：fork 侧“frozen 竞态导致写丢”假设被证伪。** `FlushController::insert_with_wal_seq`
+  全程持有 `active.read()`，`freeze_and_swap` 取 `active.write()`；freeze 不能穿过在途
+  insert。没有加入额外 `insert_gate` 或有界重试，保留 chronix-fork 的
+  `write_after_freeze` 集成测试作为锁序不变量守卫。真实缺陷在 rs-iot
+  adapter：`backfill` 失败被记成 `stale_ts_dropped`，已改为
+  `InsertOutcome::backfill_error` 并进入对应存储错误桶。
+- **R2：未使用 `scan_headers` 预估。** 改成 `WalReader` 逐记录读取，内存中只保留当前
+  记录/当前解码点；`shards.total_memory() >= memtable_flush_threshold` 即调用
+  `flush_replayed_shards()`（注册 segment，但**不推进 WAL floor**）。回放结束仅在
+  “期间确实落过盘”或“剩余 memtable 已超过阈值”时做最后 flush，保留小 WAL 回放后仍驻
+  memtable 的旧语义。`replay_wal_in_memory` 仅供只读打开，保持不写盘。
+- **R3：时间触发复用 `maintenance_interval`，未新增配置键。** 非零 maintenance 周期同时
+  作为未 flush 数据的最长驻留时间；flush 失败固定退避 2s 重试，不再依赖下一次越过
+  `flush_threshold`。`unflushed_since_ms` 使用进程单调时钟，避免系统时钟跳变误触发。
+  新增 `chronix_flush_failures_total` 与 `oldest_unflushed_wal_age`（秒）。
+- **R4：size-tiered 每个 tier 先按 segment id 排序，再走
+  `split_by_task_footprint`；** 切出的 chunk 保持升序注册，LWW 顺序不变。归并输出每
+  8192 行检查一次 deadline。
+- **R5：skip 计数按 WAL record 计，不按 point 计。** 一条 record 中任一点
+  `insert_replay` 失败即记 1；同时导出 `chronix_wal_replay_skipped_total` 与
+  `Chronix::wal_replay_skipped_records()`。当前 `insert_replay` 只有 Frozen 类失败，
+  正常恢复路径不可达，因此测试覆盖的是暴露面与回放不丢行，未伪造不可达故障。
+- **R6：fork 增加 `wal_group_sync_timeout(Duration)` builder；** rs-iot 新增
+  `[history].group_sync_timeout_secs: Option<u64>`，缺省等于 `query_timeout_secs`
+  （查询超时为 0 时退回 30s），显式值必须 >0 且不大于查询超时。超时后双 leader 并发
+  fsync 只增加冗余 I/O，不破坏数据，单 leader 互斥列为 `ACCEPTED-RISK`，未实现。
+
+#### 9.4.2 实跑证据
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| R2 RED（旧实现） | `cargo test -j 2 -p chronix --all-features --test replay_memory_bound -- --exact --nocapture` | 失败：heap peak **72.6 MiB**、VmHWM 增量 **90.5 MiB**，均超过 48 MiB 上限 |
+| R2 GREEN（新实现） | 同上 | 通过：heap peak **18.3 MiB**、VmHWM 增量 **32.2 MiB**；30 万点行数守恒 |
+| R2 既有回归 | `cargo test -j 2 -p chronix --all-features --test restart_invariants replay_does_not_drop_records_over_the_memtable_cap -- --exact` | 通过（4000 条跨阈值回放不丢） |
+| R2 崩溃回放 | `run-crash-replay.sh --wal-mb 128` | PASS：19047 个 ACK 批、128.0 MiB WAL；`replay_open_ms=1904`，回放后 19047 批全部完整，`replayed_records=878` |
+| R1 锁序守卫 | `cargo test -j 2 -p chronix --all-features --test write_after_freeze -- --exact` | 通过：10 万点、4 writer、并发 flush；无 `Err`，重启前后行数守恒（151–158s） |
+| Profile A 冒烟 | `run-profile-a.sh --quick`（60s，80k/s，250 read QPS） | 写 68435 rows/s、读 246110 rows/s、p99 12ms、RSS 415.7MiB、errors/dropped/read_errors=0；短窗写门禁 `NOT_ASSESSED` |
+| R3 低速率 RED/GREEN | `cargo test -j 2 -p chronix --lib maintenance::tests::a_low_rate_memtable_is_flushed_on_the_maintenance_cadence` | 修复前 5s 内无 segment；修复后约 1s 落段 |
+| R4 RED/GREEN | `cargo test -j 2 -p chronix-engine --lib size_tiered_splits_a_tier_that_exceeds_the_task_cap` | 修复前单任务；修复后多任务且覆盖 4 段、无单段任务 |
+| R5 暴露面 | `cargo test -j 2 -p chronix --lib replay_skipped_records_are_exposed_to_the_host` | 通过 |
+| R6 fork builder | `cargo test -j 2 -p chronix-core --lib builder_custom_wal` | 通过（3s 保留、亚秒向上取整 1s） |
+| R6 rs-iot 配置 | `cargo test -j 2 --features history --lib config::tests::history_config` | 8/8 通过（缺省 8s、显式 5s、越界拒绝） |
+| canonical 快检 | `run-canonical.sh --quick` | `fail=0`：chronix-lib 306、engine catalog 28、rs-iot 765；clippy/fmt/docs/symbols 全绿 |
+| fork 全量单测 | `cargo test -j 2 -p chronix-core -p chronix-engine --lib` | 246 + 380 通过，1 ignored |
+| chronix 全量（all-features） | `cargo test -j 2 -p chronix --all-features --tests` | lib 326 通过/3 ignored；68 个集成测试目标全部通过 |
+| rs-iot 全量单测 | `cargo test -j 2 --features history --lib` | 765 通过，9 ignored |
+| clippy | fork `cargo clippy -j 2 -p chronix-core -p chronix-engine -p chronix --all-features --all-targets -- -D warnings`；rs-iot `cargo clippy -j 2 --features history --lib -- -D warnings` | 均通过（lux 依赖 4 条 deprecated 警告为非本次改动） |
+
+#### 9.4.3 未覆盖与剩余风险
+
+- **R3 的“失败后自动重试”没有做故障注入测试**：低速率时间触发已 RED/GREEN，但 segment
+  写失败→退避→恢复的路径只由代码审查覆盖；`chronix_flush_failures_total` 仅确认已发出，
+  未做 recorder 级断言。
+- **R2 证据是 30 万点单测 + 128 MiB 崩溃回放，不是 512 MiB/1 GiB 生产 WAL 三档复测**；
+  512 MiB 以上的 VmHWM/耗时仍需 `run-crash-replay.sh --allow-large-wal` 实测。
+- **R6 未实现单 leader 互斥**；超时后的并发 fsync 仍是冗余 I/O，不是数据正确性问题。
+- **未跑 2h `run-profile-a.sh`**；目前只有 60s 冒烟（写 68.4k/s，约为 80k 目标的 85.5%，
+  写门禁按脚本设计为 `NOT_ASSESSED`）。因此 R1–R6 只能记 `FIXED`，不能记 `VERIFIED`；
+  替换线上 tsink 前仍需完成 §9.2 第 4 步和 §8.4 的长跑。

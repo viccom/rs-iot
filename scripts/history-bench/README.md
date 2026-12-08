@@ -11,8 +11,8 @@
 6. 离线 gate 判读与结果 manifest。
 
 本目录只放源码、配置、脚本和轻量配置，**不放** CSV、日志、target、压测数据或
-编译产物。默认结果写到仓库外的 `$HOME/rsiot-history-bench-runs`，可用
-`RSIOT_HISTORY_BENCH_OUT` 覆盖。
+编译产物。默认结果写到工作区根目录的 `chronix-test-artifacts/history-bench-runs`，
+可用 `RSIOT_HISTORY_BENCH_OUT` 覆盖。
 
 > 重要：本工具包不改变 D1–D10，不替换线上 tsink，不写 `data/history` 或
 > `data/lux`。所有 profile/soak 数据目录都由脚本显式放到结果目录。
@@ -110,7 +110,7 @@ just history-crash-replay
 每次运行默认创建：
 
 ```text
-$HOME/rsiot-history-bench-runs/<ts>-<tag>/
+../chronix-test-artifacts/history-bench-runs/<ts>-<tag>/
   manifest.txt          # commit、rustc、jemalloc、CPU/内存、磁盘、命令
   logs/                 # canonical 的逐步日志
   data/                 # profile/soak 数据（只在这里，不进仓库）

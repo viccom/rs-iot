@@ -11,7 +11,9 @@ FORK_ROOT=${CHRONIX_FORK_DIR:-$IOT_ROOT/chronix-fork}
 LUX_ROOT=${LUX_DIR:-$IOT_ROOT/lux}
 POC_DIR="$HISTORY_BENCH_DIR/poc"
 TOOLS_DIR="$HISTORY_BENCH_DIR/tools"
-OUT_ROOT=${RSIOT_HISTORY_BENCH_OUT:-$HOME/rsiot-history-bench-runs}
+# Keep benchmark artifacts inside the workspace; the user's home directory is
+# not a result store.
+OUT_ROOT=${RSIOT_HISTORY_BENCH_OUT:-$IOT_ROOT/chronix-test-artifacts/history-bench-runs}
 TARGET_DIR=${CARGO_TARGET_DIR:-$RSIOT_ROOT/target}
 
 die() {

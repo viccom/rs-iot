@@ -1,8 +1,8 @@
 # 历史存储部署调参指南（Chronix，10 万点/秒量级）
 
 > 可复现测试入口：`scripts/history-bench/README.md`。环境检查、profile A/B、
-> canonical 门禁、WAL 回放和离线判读脚本已整理到仓库内；结果默认写到
-> `$HOME/rsiot-history-bench-runs`，不会污染 `data/history`/`data/lux`。
+> canonical 门禁、WAL 回放和离线判读脚本已整理到仓库内；结果默认写到工作区根目录的
+> `chronix-test-artifacts/history-bench-runs`，不会污染 `data/history`/`data/lux`。
 >
 > **状态**：活文档（2026-12-04，Chronix P5 基线）
 > 适用 `--features history` 构建；引擎为同级 `../chronix-fork`（`=0.11.0` + `sql`）。
