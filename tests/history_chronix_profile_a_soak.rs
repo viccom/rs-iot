@@ -13,7 +13,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,8 @@ use rs_iot::history::chronix::{insert_history_rows, ChronixEngine};
 use rs_iot::history::rows::HistoryRow;
 use rs_iot::history::{HistoryQuery, HistoryReader};
 use rs_iot::types::SampleValue;
+
+use chronix::prelude::AggFn;
 
 const SERIES: usize = 154;
 const WRITERS: usize = 50;
@@ -34,7 +36,15 @@ const SEED_POINTS: usize = 1_000;
 const MAX_ACTIVE_QUERIES: usize = 8;
 const DEFAULT_SECS: u64 = 7_200;
 const MIB: u64 = 1024 * 1024;
-
+/// Multi-series seed used by the `single` and `agg` read shapes.
+const MULTI_TAGS: usize = 10;
+const MULTI_DEVIDS: usize = 20;
+/// The live shape reads the newest 10 minutes of the writer frontier.
+const LIVE_WINDOW_MS: i64 = 10 * 60 * 1000;
+/// Keep the existing seed workload as the primary read stream and probe the
+/// other shapes every N queries. This preserves the historical 200k rows/s
+/// seed gate while still collecting shape-specific p99 samples.
+const SHAPE_PROBE_EVERY: u64 = 50;
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -44,6 +54,231 @@ fn now_ms() -> i64 {
 
 fn tag_name(index: usize) -> String {
     format!("tag{index:03}")
+}
+
+/// Read shapes exercised by the profile-A soak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadShape {
+    Seed,
+    Live,
+    Single,
+    Agg,
+}
+
+impl ReadShape {
+    const ALL: [Self; 4] = [Self::Seed, Self::Live, Self::Single, Self::Agg];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Seed => "seed",
+            Self::Live => "live",
+            Self::Single => "single",
+            Self::Agg => "agg",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Seed => 0,
+            Self::Live => 1,
+            Self::Single => 2,
+            Self::Agg => 3,
+        }
+    }
+}
+
+/// Parse `RSIOT_CHRONIX_SOAK_READ_SHAPES`; missing/empty means all shapes.
+///
+/// Unknown tokens are rejected instead of silently broadening the run: a typo
+/// in a benchmark shape should fail before the 30-minute clock starts.
+fn parse_read_shapes(raw: Option<&str>) -> Vec<ReadShape> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ReadShape::ALL.to_vec();
+    };
+    let mut out = Vec::new();
+    for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let shape = match token {
+            "seed" => ReadShape::Seed,
+            "live" => ReadShape::Live,
+            "single" => ReadShape::Single,
+            "agg" => ReadShape::Agg,
+            _ => panic!(
+                "unknown RSIOT_CHRONIX_SOAK_READ_SHAPES entry '{token}'; expected seed,live,single,agg"
+            ),
+        };
+        if !out.contains(&shape) {
+            out.push(shape);
+        }
+    }
+    if out.is_empty() {
+        ReadShape::ALL.to_vec()
+    } else {
+        out
+    }
+}
+
+fn shape_for_query(
+    primary_seed: bool,
+    probe_shapes: &[ReadShape],
+    selected_shapes: &[ReadShape],
+    query_index: u64,
+) -> ReadShape {
+    if primary_seed {
+        if query_index == 0 || probe_shapes.is_empty() || query_index % SHAPE_PROBE_EVERY != 0 {
+            ReadShape::Seed
+        } else {
+            let probe = ((query_index / SHAPE_PROBE_EVERY) - 1) as usize % probe_shapes.len();
+            probe_shapes[probe]
+        }
+    } else {
+        selected_shapes[query_index as usize % selected_shapes.len()]
+    }
+}
+
+/// Nearest-rank percentile over an unsorted duration sample.
+fn percentile_duration(mut values: Vec<Duration>, percentile: usize) -> Duration {
+    if values.is_empty() {
+        return Duration::ZERO;
+    }
+    values.sort_unstable();
+    let index = (values.len() * percentile / 100).min(values.len() - 1);
+    values[index]
+}
+
+/// Per-shape latency/returned-row aggregate. Latency samples are mutexed
+/// because the monitor thread reads them while reader threads append.
+#[derive(Default)]
+struct ShapeMetrics {
+    latencies: Mutex<Vec<Duration>>,
+    queries: AtomicU64,
+    rows_returned: AtomicU64,
+}
+
+impl ShapeMetrics {
+    fn record(&self, elapsed: Duration, rows: u64) {
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        self.rows_returned.fetch_add(rows, Ordering::Relaxed);
+        self.latencies
+            .lock()
+            .expect("read shape latency lock")
+            .push(elapsed);
+    }
+
+    fn percentile(&self, percentile: usize) -> Duration {
+        let values = self
+            .latencies
+            .lock()
+            .expect("read shape latency lock")
+            .clone();
+        percentile_duration(values, percentile)
+    }
+
+    fn p50(&self) -> Duration {
+        self.percentile(50)
+    }
+
+    fn p99(&self) -> Duration {
+        self.percentile(99)
+    }
+}
+
+fn shape_p99_ms(metrics: &[std::sync::Arc<ShapeMetrics>], shape: ReadShape) -> f64 {
+    metrics
+        .get(shape.index())
+        .map_or(0.0, |m| m.p99().as_secs_f64() * 1_000.0)
+}
+
+#[test]
+fn read_shape_selection_parses_and_deduplicates() {
+    assert_eq!(parse_read_shapes(None), ReadShape::ALL.to_vec());
+    assert_eq!(
+        parse_read_shapes(Some("seed, live,seed")),
+        vec![ReadShape::Seed, ReadShape::Live]
+    );
+    assert_eq!(
+        parse_read_shapes(Some("single,agg")),
+        vec![ReadShape::Single, ReadShape::Agg]
+    );
+}
+
+#[test]
+fn percentile_duration_uses_nearest_rank() {
+    let values = vec![
+        Duration::from_millis(10),
+        Duration::from_millis(30),
+        Duration::from_millis(20),
+        Duration::from_millis(40),
+        Duration::from_millis(50),
+    ];
+    assert_eq!(percentile_duration(values, 50), Duration::from_millis(30));
+    assert_eq!(percentile_duration(vec![], 99), Duration::ZERO);
+}
+
+#[test]
+fn read_shape_schedule_starts_with_seed_and_probes_deterministically() {
+    let probes = [ReadShape::Live];
+    assert_eq!(
+        shape_for_query(true, &probes, &[ReadShape::Seed, ReadShape::Live], 0),
+        ReadShape::Seed
+    );
+    assert_eq!(
+        shape_for_query(true, &probes, &[ReadShape::Seed, ReadShape::Live], 9),
+        ReadShape::Seed
+    );
+    assert_eq!(
+        shape_for_query(true, &probes, &[ReadShape::Seed, ReadShape::Live], 50),
+        ReadShape::Live
+    );
+    assert_eq!(
+        shape_for_query(false, &[], &[ReadShape::Single, ReadShape::Agg], 1),
+        ReadShape::Agg
+    );
+}
+
+#[test]
+fn aggregate_shape_finds_multi_series_measurement() {
+    let stamp = now_ms();
+    let dir = std::env::temp_dir().join(format!("chronix-read-shape-agg-{stamp}"));
+    let cfg = HistoryConfig {
+        enabled: true,
+        data_dir: dir.to_string_lossy().into_owned(),
+        memory_limit_mb: 64,
+        ..HistoryConfig::default()
+    };
+    let mut engine = ChronixEngine::open(&cfg).expect("open agg test engine");
+    let base = now_ms() - 60_000;
+    let rows: Vec<HistoryRow> = (0..20)
+        .flat_map(|dev| {
+            (0..10).map(move |point| HistoryRow {
+                devid: format!("mdev{dev:02}"),
+                hwid: "soakhw".into(),
+                tag: "tag000".into(),
+                ts_ms: base + point,
+                value: SampleValue::Float(point as f64),
+                deadband: None,
+            })
+        })
+        .collect();
+    let inserted = insert_history_rows(engine.db(), &rows).expect("insert agg rows");
+    assert_eq!(inserted.rejected(), 0);
+    engine.db().flush().expect("flush agg rows");
+
+    let plan = engine
+        .db()
+        .query()
+        .measurement("tag000")
+        .range(
+            base.saturating_mul(1_000_000),
+            (base + 10).saturating_mul(1_000_000),
+        )
+        .field("v_f64")
+        .aggregate(AggFn::Count)
+        .build()
+        .expect("build agg plan");
+    let batch = engine.db().execute(&plan).expect("execute agg plan");
+    assert!(batch.num_rows() > 0, "aggregate returned an empty batch");
+    engine.close().expect("close agg test engine");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn rss_parts() -> (u64, u64, u64) {
@@ -436,6 +671,16 @@ fn chronix_profile_a_2h_soak() {
     });
     let csv_path = std::env::var("RSIOT_CHRONIX_SOAK_CSV")
         .unwrap_or_else(|_| format!("/tmp/rsiot-chronix-profile-a-{stamp}.csv"));
+    let read_shapes = Arc::new(parse_read_shapes(
+        std::env::var("RSIOT_CHRONIX_SOAK_READ_SHAPES")
+            .ok()
+            .as_deref(),
+    ));
+    let shape_metrics: Arc<Vec<Arc<ShapeMetrics>>> = Arc::new(
+        (0..ReadShape::ALL.len())
+            .map(|_| Arc::new(ShapeMetrics::default()))
+            .collect(),
+    );
     let cfg = HistoryConfig {
         enabled: true,
         data_dir: dir.clone(),
@@ -530,7 +775,8 @@ fn chronix_profile_a_2h_soak() {
     // live write shard makes each query compete with compaction of the very
     // same segments, which is a different workload than the POC profile A.
     let seed_base = now_ms() - 4 * 3_600_000 - 60_000;
-    let mut rows = Vec::with_capacity(SERIES * SEED_POINTS);
+    let mut rows =
+        Vec::with_capacity(SERIES * SEED_POINTS + MULTI_TAGS * MULTI_DEVIDS * SEED_POINTS);
     for series in 0..SERIES {
         for offset in 0..SEED_POINTS {
             rows.push(HistoryRow {
@@ -541,6 +787,24 @@ fn chronix_profile_a_2h_soak() {
                 value: SampleValue::Float(offset as f64),
                 deadband: None,
             });
+        }
+    }
+    // A 20-devid measurement is the contrast case for the ×D read amplification:
+    // `single` asks for one of these series while `seed` has only one series per
+    // measurement. The extra rows stay in the same sealed seed shard.
+    for tag in 0..MULTI_TAGS {
+        for dev in 0..MULTI_DEVIDS {
+            let devid = format!("mdev{dev:02}");
+            for offset in 0..SEED_POINTS {
+                rows.push(HistoryRow {
+                    devid: devid.clone(),
+                    hwid: "soakhw".into(),
+                    tag: tag_name(tag),
+                    ts_ms: seed_base + offset as i64,
+                    value: SampleValue::Float(offset as f64),
+                    deadband: None,
+                });
+            }
         }
     }
     let outcome = insert_history_rows(engine.db(), &rows).expect("seed insert");
@@ -558,6 +822,8 @@ fn chronix_profile_a_2h_soak() {
     let end = started + Duration::from_secs(secs);
     let barrier = Arc::new(Barrier::new(WRITERS + READERS + 1));
     let write_base = now_ms() - 2 * 3_600_000;
+    let live_frontier = Arc::new(AtomicI64::new(write_base));
+    let agg_db = engine.db().clone();
     let monitor_csv_path = csv_path.clone();
 
     let rss_samples = Arc::new(Mutex::new(Vec::<RssSample>::new()));
@@ -565,6 +831,8 @@ fn chronix_profile_a_2h_soak() {
         let stop = Arc::clone(&stop);
         let telemetry = Arc::clone(&telemetry);
         let samples = Arc::clone(&rss_samples);
+        let read_shapes = Arc::clone(&read_shapes);
+        let shape_metrics = Arc::clone(&shape_metrics);
         std::thread::spawn(move || {
             let mut csv = OpenOptions::new()
                 .create(true)
@@ -583,7 +851,8 @@ fn chronix_profile_a_2h_soak() {
                      anon_dirty_bytes,anonymous_bytes,\
                      compaction_pending_tasks,compaction_deferred_tasks,compaction_last_duration_ms,\
                      compaction_tasks_completed_total,compaction_task_failures_total,\
-                     compaction_running,backpressure_active"
+                     compaction_running,backpressure_active,\
+                     read_shape_p99_ms_seed,read_shape_p99_ms_live,read_shape_p99_ms_single,read_shape_p99_ms_agg"
                 );
             }
             while !stop.load(Ordering::Relaxed) {
@@ -621,8 +890,7 @@ fn chronix_profile_a_2h_soak() {
                     backpressure_active: stats.compaction_backpressure_active,
                 };
                 if let Some(file) = csv.as_mut() {
-                    let _ = writeln!(
-                        file,
+                    let mut line = format!(
                         "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         sample.elapsed_s,
                         sample.rss as f64 / MIB as f64,
@@ -652,6 +920,15 @@ fn chronix_profile_a_2h_soak() {
                         u8::from(sample.compaction_running),
                         u8::from(sample.backpressure_active),
                     );
+                    for shape in ReadShape::ALL {
+                        let p99 = if read_shapes.contains(&shape) {
+                            shape_p99_ms(&shape_metrics, shape)
+                        } else {
+                            -1.0
+                        };
+                        line.push_str(&format!(",{p99:.1}"));
+                    }
+                    let _ = writeln!(file, "{line}");
                     let _ = file.flush();
                 }
                 samples.lock().expect("rss samples lock").push(sample);
@@ -668,6 +945,7 @@ fn chronix_profile_a_2h_soak() {
         let barrier = Arc::clone(&barrier);
         let write_sent = Arc::clone(&write_sent);
         let send_fail = Arc::clone(&send_fail);
+        let live_frontier = Arc::clone(&live_frontier);
         let owned: Vec<String> = (writer..SERIES).step_by(WRITERS).map(tag_name).collect();
         writer_joins.push(std::thread::spawn(move || {
             let interval_us = owned.len() as u64 * 500 * 100_000 / write_rate;
@@ -677,6 +955,7 @@ fn chronix_profile_a_2h_soak() {
             barrier.wait();
             while Instant::now() < end {
                 let ts_ms = write_base + (tick * owned.len() as u64 / 2) as i64;
+                live_frontier.fetch_max(ts_ms, Ordering::Relaxed);
                 for tag in &owned {
                     let row = HistoryRow {
                         devid: "soakdev".into(),
@@ -713,32 +992,98 @@ fn chronix_profile_a_2h_soak() {
         let barrier = Arc::clone(&barrier);
         let rows_read = Arc::clone(&rows_read);
         let read_errors = Arc::clone(&read_errors);
-        reader_joins.push(std::thread::spawn(move || -> Vec<Duration> {
-            let mut durations = Vec::new();
+        let read_shapes = Arc::clone(&read_shapes);
+        let shape_metrics = Arc::clone(&shape_metrics);
+        let live_frontier = Arc::clone(&live_frontier);
+        let agg_db = agg_db.clone();
+        reader_joins.push(std::thread::spawn(move || {
+            let primary_seed = read_shapes.contains(&ReadShape::Seed);
+            let probe_shapes: Vec<ReadShape> = read_shapes
+                .iter()
+                .copied()
+                .filter(|shape| *shape != ReadShape::Seed)
+                .collect();
             let mut series = reader_index;
+            let mut query_index = 0_u64;
             let interval = Duration::from_millis(1_000 / (read_qps / READERS as u64).max(1));
             barrier.wait();
             while Instant::now() < end {
-                let q = HistoryQuery {
-                    start_ms: seed_base,
-                    end_ms: seed_base + SEED_POINTS as i64,
-                    downsample: None,
-                    limit: READ_ROWS_PER_QUERY,
-                };
+                let shape = shape_for_query(primary_seed, &probe_shapes, &read_shapes, query_index);
                 let query_started = Instant::now();
-                match reader.select(&tag_name(series), "soakdev", &q) {
-                    Ok(points) => {
-                        rows_read.fetch_add(points.len() as u64, Ordering::Relaxed);
+                let result = match shape {
+                    ReadShape::Seed => {
+                        let q = HistoryQuery {
+                            start_ms: seed_base,
+                            end_ms: seed_base + SEED_POINTS as i64,
+                            downsample: None,
+                            limit: READ_ROWS_PER_QUERY,
+                        };
+                        reader
+                            .select(&tag_name(series), "soakdev", &q)
+                            .map(|points| points.len() as u64)
+                    }
+                    ReadShape::Live => {
+                        let end_ms = live_frontier.load(Ordering::Relaxed);
+                        let q = HistoryQuery {
+                            start_ms: end_ms.saturating_sub(LIVE_WINDOW_MS),
+                            end_ms,
+                            downsample: None,
+                            limit: READ_ROWS_PER_QUERY,
+                        };
+                        reader
+                            .select(&tag_name(series), "soakdev", &q)
+                            .map(|points| points.len() as u64)
+                    }
+                    ReadShape::Single => {
+                        let q = HistoryQuery {
+                            start_ms: seed_base,
+                            end_ms: seed_base + SEED_POINTS as i64,
+                            downsample: None,
+                            limit: READ_ROWS_PER_QUERY,
+                        };
+                        let devid = format!(
+                            "mdev{:02}",
+                            (reader_index + query_index as usize) % MULTI_DEVIDS
+                        );
+                        reader
+                            .select(&tag_name(series % MULTI_TAGS), &devid, &q)
+                            .map(|points| points.len() as u64)
+                    }
+                    ReadShape::Agg => {
+                        let plan = agg_db
+                            .query()
+                            .measurement(tag_name(series % MULTI_TAGS))
+                            .range(
+                                seed_base.saturating_mul(1_000_000),
+                                (seed_base + SEED_POINTS as i64).saturating_mul(1_000_000),
+                            )
+                            .field("v_f64")
+                            .aggregate(AggFn::Count)
+                            .build()
+                            .map_err(|error| error.to_string());
+                        plan.and_then(|plan| {
+                            agg_db
+                                .execute(&plan)
+                                .map(|batch| batch.num_rows() as u64)
+                                .map_err(|error| error.to_string())
+                        })
+                    }
+                };
+                let elapsed = query_started.elapsed();
+                match result {
+                    Ok(rows) => {
+                        rows_read.fetch_add(rows, Ordering::Relaxed);
+                        shape_metrics[shape.index()].record(elapsed, rows);
                     }
                     Err(_) => {
                         read_errors.fetch_add(1, Ordering::Relaxed);
+                        shape_metrics[shape.index()].record(elapsed, 0);
                     }
                 }
-                durations.push(query_started.elapsed());
                 series = (series + 1) % SERIES;
+                query_index += 1;
                 std::thread::sleep(interval);
             }
-            durations
         }));
     }
 
@@ -748,9 +1093,8 @@ fn chronix_profile_a_2h_soak() {
     for join in writer_joins {
         join.join().expect("writer join");
     }
-    let mut latencies = Vec::new();
     for join in reader_joins {
-        latencies.extend(join.join().expect("reader join"));
+        join.join().expect("reader join");
     }
     let read_elapsed = started.elapsed();
     // Let the writer drain through its bounded channel.
@@ -768,13 +1112,22 @@ fn chronix_profile_a_2h_soak() {
     stop.store(true, Ordering::Relaxed);
     let _ = monitor.join();
 
-    latencies.sort_unstable();
-    let p99 = latencies
-        .get((latencies.len() * 99 / 100).min(latencies.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or_default();
     let elapsed = started.elapsed();
     let read_rows = rows_read.load(Ordering::Relaxed);
+    let seed_selected = read_shapes.contains(&ReadShape::Seed);
+    let seed_rows = shape_metrics[ReadShape::Seed.index()]
+        .rows_returned
+        .load(Ordering::Relaxed);
+    let p99 = if seed_selected {
+        shape_metrics[ReadShape::Seed.index()].p99()
+    } else {
+        ReadShape::ALL
+            .iter()
+            .filter(|shape| read_shapes.contains(*shape))
+            .map(|shape| shape_metrics[shape.index()].p99())
+            .max()
+            .unwrap_or_default()
+    };
     let stats = engine.stats();
     let written = stats.written.load(Ordering::Relaxed);
     let errors = stats.errors.load(Ordering::Relaxed);
@@ -790,6 +1143,7 @@ fn chronix_profile_a_2h_soak() {
     let slope_mib_per_min = rss_slope_mib_per_min(&troughs);
     let trough_values: Vec<f64> = troughs.iter().map(|&(_, v)| v).collect();
     let rows_per_s = read_rows as f64 / read_elapsed.as_secs_f64().max(0.001);
+    let seed_rows_per_s = seed_rows as f64 / read_elapsed.as_secs_f64().max(0.001);
     let trough_lo = trough_values.iter().copied().fold(f64::INFINITY, f64::min);
     let trough_hi = trough_values
         .iter()
@@ -830,9 +1184,31 @@ fn chronix_profile_a_2h_soak() {
         Some(d) => format!("{d:.1}MiB/h"),
         None => "unmeasured".to_string(),
     };
+    for shape in ReadShape::ALL {
+        if !read_shapes.contains(&shape) {
+            continue;
+        }
+        let metrics = &shape_metrics[shape.index()];
+        let queries = metrics.queries.load(Ordering::Relaxed);
+        let returned = metrics.rows_returned.load(Ordering::Relaxed);
+        let rows_per_query = if queries == 0 {
+            0.0
+        } else {
+            returned as f64 / queries as f64
+        };
+        println!(
+            "read-shape {} queries={queries} p50={:.1}ms p99={:.1}ms returned={returned} \
+             rows/query={rows_per_query:.1} scan/returned=NOT_ASSESSED \
+             (query_inflight_bytes is a global gauge; per-execution metrics are required)",
+            shape.as_str(),
+            metrics.p50().as_secs_f64() * 1_000.0,
+            metrics.p99().as_secs_f64() * 1_000.0,
+        );
+    }
     println!(
         "profile-a result: elapsed={:.1}s written={written} sent={expected} errors={errors} \
          dropped={dropped} send_fail={failures} read_rows={read_rows} rows/s={rows_per_s:.0} \
+         seed_rows={seed_rows} seed_rows/s={seed_rows_per_s:.0} \
          write_rows/s={write_rows_per_s:.0} p99={}ms read_errors={read_errors} max_rss={:.1}MiB max_group={max_group} \
          compaction_failures={compaction_failures:?} max_deferred={max_deferred} \
          max_active_queries={max_active_queries_observed}/{MAX_ACTIVE_QUERIES} \
@@ -891,10 +1267,14 @@ fn chronix_profile_a_2h_soak() {
              (errors={errors} dropped={dropped} send_fail={failures})",
         );
     }
-    assert!(
-        rows_per_s >= 200_000.0,
-        "read rows/s {rows_per_s:.0} < 200000"
-    );
+    if seed_selected {
+        assert!(
+            seed_rows_per_s >= 200_000.0,
+            "seed read rows/s {seed_rows_per_s:.0} < 200000 (total {rows_per_s:.0})"
+        );
+    } else {
+        eprintln!("WARN: seed shape not selected; 200k seed rows/s gate NOT_ASSESSED");
+    }
     assert!(
         p99 < Duration::from_millis(500),
         "p99 {}ms >= 500ms",
