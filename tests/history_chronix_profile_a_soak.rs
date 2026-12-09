@@ -124,7 +124,10 @@ fn shape_for_query(
     query_index: u64,
 ) -> ReadShape {
     if primary_seed {
-        if query_index == 0 || probe_shapes.is_empty() || query_index % SHAPE_PROBE_EVERY != 0 {
+        if query_index == 0
+            || probe_shapes.is_empty()
+            || !query_index.is_multiple_of(SHAPE_PROBE_EVERY)
+        {
             ReadShape::Seed
         } else {
             let probe = ((query_index / SHAPE_PROBE_EVERY) - 1) as usize % probe_shapes.len();
