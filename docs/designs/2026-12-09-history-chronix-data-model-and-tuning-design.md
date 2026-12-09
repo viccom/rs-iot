@@ -342,6 +342,15 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 且没有覆盖"阈值 ≥154 MiB 但 compaction 仍追不上"的情况（如 profile B 的 1001 measurement
 ⇒ 下界 1001 MiB，超过 4 GiB 预算的 25%）。后者需要单独验证，见 §11。
 
+**公式的边界（必须一起读）**：10k/s 2h 通过跑（`max_group=6`）关闭后**同样 100% Tiny**
+（699 段）。所以"段落 Tiny 层"本身**不是**门禁失败的充分条件——低速率下 flush 间隔长
+（~880s），compaction 有充足时间在层内消化，`max_group` 不越线。
+真正决定成败的是 **flush 频率**：Tiny 空转放大的是"每次 flush 的段数不减少"这一效应，
+只在 flush 跟不上时才表现为门禁失败。
+⇒ 公式的定位是**降低 Tiny 空转风险**（减少 compaction 无效功、压低振荡幅度），
+不是"满足即不 FAIL"。§10.1 的阈值校验因此做成 **WARN**，不做硬拒绝；
+10h FAIL 的主因仍是 §6.2 的 flush 频率。
+
 ## 5. 按应用场景的设计食谱（量化版）
 
 通用步骤：① 数设备 D、点位 P、速率 R、retention R_t；② 按主导查询选布局（§2.3）；
@@ -526,6 +535,9 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 - compaction 内部切分常量：已有 `compaction_max_input_bytes`/`max_inflight_bytes` 两个上层键。
 
 ## 10. 改进路线（按依赖顺序，每项含验证）
+
+> 执行排期、批次停点、验收与退出判据见 `2026-12-09-history-chronix-optimization-plan.md`；
+本节保留每项的问题/改动/验证设计。
 
 ### 10.1 【P0】flush 时间触发解耦
 

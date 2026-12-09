@@ -3942,6 +3942,11 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 
 ### 8.4 处理顺序（按长期无人值守优先级）
 
+> **2026-12-09 更新**：下表写于 R1–R6 之前——第 1 项（大 WAL 回放）已由 R2 流式回放 +
+> N7 floor 推进处理（只差 512 MiB/1 GiB 三档实测）；第 2–4 项并入
+> `2026-12-09-history-chronix-optimization-plan.md` 的批次 E/D。**执行以该计划为准**，
+> 本表保留作当时的风险分级记录。
+
 1. **大 WAL 回放 OOM**：实现分批回放或先调小 `wal_max_file_size`，实测 512 MiB/1 GiB 回放时长与 VmHWM。
 2. **jemalloc 注入部署面**：warden/systemd 侧验证后，重跑一次 80k/s 2h 作为部署等价性证据。
 3. **跨 shard 日层 compaction**：按 §S3-4b 裁决实现日层，先小规模正确性（LWW/retention/rollup 语义），再 30 天容量核算。
