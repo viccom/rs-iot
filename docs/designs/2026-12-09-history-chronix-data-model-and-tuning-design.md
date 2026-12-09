@@ -1,11 +1,11 @@
 # Chronix 数据建模与调参设计：应用场景驱动的表设计、切分与参数约束
 
-> **状态**：partially-implemented（v3 定稿；批次 A 的 flush 解耦与首批参数外置已实施）
+> **状态**：partially-implemented（v3 定稿；批次 A/B 已实施）
 > **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照；v3 按源码逐条复核并补 compaction 层级机制）
-> **实施**：批次 A（2026-12-09；fork `480ee52`、rs-iot `b4616ae`）；批次 B–F 未开始
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；C–F 未开始
 > **代码**：现状映射 `src/history/chronix.rs`；配置面 `src/config.rs`；压测入口 `tests/history_chronix_profile_a_soak.rs`
 > **测试**：`tests/history_chronix_profile_a_soak.rs`、`scripts/history-bench/run-profile-a.sh`、`scripts/history-bench/run-profile-b.sh`
-> **遗留**：②写反压与观测补齐（§10.2）；③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④按查询模式的基准补齐（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
+> **遗留**：③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④按查询模式的基准补齐（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
 > **取代**：无（本文是 `2026-12-05-history-chronix-memory-and-segment-convergence-plan.md` 的建模层补充，不改变 D1–D10）
 
 ## 0. 摘要
@@ -226,8 +226,10 @@ S_digest ≈ compaction_concurrency / T_task × segments_per_task
   当 flush 由 5s 时间触发而非 memtable 阈值驱动时，sleep 500ms 只是让每 5s 的窗口少写一点，
   flush 照样发生、照样产生 154 段。
 - 结论：反压是"防写爆"的保险，不是"治段数"的手段。治段数必须治 flush 频率（§10.1）。
-- **观测缺口**：`chronix_compaction_backpressure_active` 由 fork 发出，但 rs-iot `/metrics` 未导出，
-  10h CSV 也没有采样；下次长跑必须加上，否则"反压是否触发、触发多久"不可知。
+- **观测缺口（批 B 已补）**：`chronix_compaction_backpressure_active` 已映射到 rs-iot
+  `/metrics` 的 `rs_iot_history_engine_compaction_backpressure_active`，soak CSV 增加
+  `backpressure_active` 列，`offline_gates.py` 报告反压采样占比（不设门禁）。实际触发率
+  仍由批次 D 长跑验证。
 
 ### 4.4 RSS 峰
 
@@ -573,6 +575,12 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
   另有一道独立保险：WAL 侧 `wal.max_unflushed_wals`（引擎默认 **4** 个文件，rs-iot 未改）
   超限即 `PersistentOverload` 拒写——它是"磁盘上未 flush 的 WAL 文件数"的硬闸，
   与本项"内存里未 flush 的时长"是两回事，不能互相替代。
+
+> **批 B 实施**：`maintenance.rs` 在 `!over_threshold` 时按
+> `backpressure_delay_ms(max_group) > 0` 跳过 aged flush；`max_unflushed_age × 10` 硬上限
+> 强制落盘。`DatabaseStatistics` 增加 `compaction_backpressure_active`，rs-iot 导出
+> `rs_iot_history_engine_compaction_backpressure_active`，soak CSV 增加
+> `backpressure_active`。验证见计划 §3 批次 B。
 
 ### 10.3 【P0】按查询模式的基准补齐
 

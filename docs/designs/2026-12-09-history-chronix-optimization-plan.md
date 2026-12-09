@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A 已完成；B–F 待执行）
+> **状态**：partially-implemented（批次 A、B 已完成；C–F 待执行）
 > **日期**：2026-12-09
-> **实施**：批次 A（2026-12-09；fork `480ee52`、rs-iot `b4616ae`）；B–F 未开始
-> **代码**：fork `chronix-fork`（`main@480ee52`）、rs-iot（`master@b4616ae`）；改动面见各批次
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；C–F 未开始
+> **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@161bf85`）；改动面见各批次
 > **测试**：每批次的验证列；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：批次 B–F（A 已完成）；本文件是执行清单，设计依据见 `2026-12-09-history-chronix-data-model-and-tuning-design.md`（下称"建模设计"）
+> **遗留**：批次 C–F（A/B 已完成）；本文件是执行清单，设计依据见 `2026-12-09-history-chronix-data-model-and-tuning-design.md`（下称"建模设计"）
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -101,6 +101,14 @@ soak CSV 未采样，10h 跑不知反压是否触发；②反压只降写速率�
 - RED 2（fork）：aged 超过 10× 上限后强制 flush。
 - rs-iot：`render_history_engine_stats_families` 计数 +1；e2e 看到指标。
 - 脚本：30min 跑 CSV 有反压列且值非全 0（在刻意制造的积压下）。
+
+**实施状态（2026-12-09）**：已落地（fork `170021b`、rs-iot `161bf85`）。
+fork 反压让位/硬上限与 `DatabaseStatistics.compaction_backpressure_active` 已通过单测；
+rs-iot `/metrics` 28 family 与 e2e 通过；soak CSV 已加 `backpressure_active` 列。
+30min drill（`20261209-batch-b-backpressure-drill`，刻意设 `max_unflushed_age_secs=2`、
+`compaction_concurrency=1`）：`backpressure_active` **172/180 采样（95.6%）**，写入
+79,442/s、读 238,729 rows/s、p99 22ms、0 错误、RSS 1,132.8 MiB；`max_group=84` 的 FAIL
+是人为积压的预期结果，不是 B 的验收结论。C–F 尚未执行。
 
 ### 批次 C：读 shape 基准补齐（P0）
 

@@ -135,7 +135,20 @@ just history-crash-replay
 - `compaction_pass_budget_secs=300`；
 - `maintenance_interval_secs=5`（只控制 compaction/retention 轮询，不再触发 flush）；
 - `max_unflushed_age_secs=60`（独立的时间触发；默认 60，0=禁用）；
+- CSV 末列 `backpressure_active`（0/1）；`offline_gates.py` 会报告反压采样占比，不设门禁；
 - `LD_PRELOAD=libjemalloc.so.2`。
+
+如果要刻意制造积压来验证反压观测链，可显式覆盖 drill 参数（仅观测，不用于验收）：
+
+```bash
+RSIOT_CHRONIX_SOAK_MAX_UNFLUSHED_AGE_SECS=2 \
+RSIOT_CHRONIX_SOAK_COMPACTION_CONCURRENCY=1 \
+RSIOT_CHRONIX_SOAK_COMPACTION_TRIGGER=2 \
+bash scripts/history-bench/run-profile-a.sh --duration 1800 --tag backpressure-drill
+```
+
+该 drill 预期 `max_group` 会超过 8 并让 offline gate 报 FAIL，但应看到
+`backpressure_active` 非全 0、写入/读取错误为 0；它不是 2h 验收运行的替代。
 
 `--allow-glibc` 只用于快速排障，不等价于已通过的 2h 结果。glibc 的历史高水位
 可到 8.1 GiB，且 compaction 单轮显著更慢。
