@@ -259,9 +259,20 @@ pub struct HistoryConfig {
     pub flush_concurrency: usize,
     /// Chronix compaction 并行度（默认 4；目标档可配 8）。
     pub compaction_concurrency: usize,
-    /// Chronix maintenance 轮询间隔秒（默认 60；单轮结束后再等待此值；
-    /// flush 周期更短的目标档建议 30）。
+    /// Chronix maintenance 轮询间隔秒（默认 60；只控制 compaction/retention
+    /// 等周期任务，不再兼作 flush 时间触发）。
     pub maintenance_interval_secs: u64,
+    /// 未 flush 数据的最长驻留秒数（默认 60；0=禁用时间触发）。
+    ///
+    /// 与 `maintenance_interval_secs` 独立：高写入档必须靠 memtable 阈值
+    /// 触发大 flush，本键只负责低速率数据的兜底落盘。
+    pub max_unflushed_age_secs: u64,
+    /// Chronix 时间分片秒数（默认随 retention 联动）。
+    ///
+    /// `None` = `retention_days` 的 1/60，夹在 1h..=1d；显式 `Some(v)` 时
+    /// 不随 retention 变化，启动会打 WARN。范围 60..=86400 且不得超过
+    /// retention。
+    pub shard_duration_secs: Option<u64>,
     /// Chronix 单轮 compaction 时间预算秒（默认 30；0=不限）。
     pub compaction_pass_budget_secs: u64,
     /// Chronix 单轮 compaction 最多任务数（0=不限；默认 0）。
@@ -345,6 +356,8 @@ impl Default for HistoryConfig {
             flush_concurrency: 4,
             compaction_concurrency: 4,
             maintenance_interval_secs: 60,
+            max_unflushed_age_secs: 60,
+            shard_duration_secs: None,
             compaction_pass_budget_secs: 30,
             compaction_max_tasks_per_pass: 0,
             compaction_count_trigger: 4,
@@ -380,6 +393,20 @@ impl HistoryConfig {
             } else {
                 self.query_timeout_secs
             })
+    }
+
+    /// 实际传给 Chronix 的 shard 长度秒数。
+    ///
+    /// 未显式配置时按 `retention_days / 60` 联动（30d→12h、1d→1h），
+    /// 并夹在 1h..=1d；显式配置值原样返回，由 [`Self::validate`] 检查边界。
+    #[must_use]
+    pub fn effective_shard_duration_secs(&self) -> u64 {
+        self.shard_duration_secs.unwrap_or_else(|| {
+            self.retention_days
+                .saturating_mul(86_400)
+                .saturating_div(60)
+                .clamp(3_600, 86_400)
+        })
     }
 
     /// 边界校验（H4）：enabled=true 时引擎组装前置检查，非法配置在
@@ -476,6 +503,25 @@ impl HistoryConfig {
                 "maintenance_interval_secs 必须在 1..=3600，实际 {}",
                 self.maintenance_interval_secs
             ));
+        }
+        if self.max_unflushed_age_secs > 3_600 {
+            return Err(format!(
+                "max_unflushed_age_secs 必须在 0..=3600（0=禁用），实际 {}",
+                self.max_unflushed_age_secs
+            ));
+        }
+        if let Some(shard_duration_secs) = self.shard_duration_secs {
+            if !(60..=86_400).contains(&shard_duration_secs) {
+                return Err(format!(
+                    "shard_duration_secs 必须在 60..=86400，实际 {shard_duration_secs}"
+                ));
+            }
+            let retention_secs = self.retention_days.saturating_mul(86_400);
+            if shard_duration_secs > retention_secs {
+                return Err(format!(
+                    "shard_duration_secs ({shard_duration_secs}) 不得大于 retention_days 对应秒数 ({retention_secs})"
+                ));
+            }
         }
         if self.compaction_pass_budget_secs > 3_600 {
             return Err(format!(
@@ -836,6 +882,9 @@ password = "s3cret""#,
         assert_eq!(h.flush_concurrency, 4);
         assert_eq!(h.compaction_concurrency, 4);
         assert_eq!(h.maintenance_interval_secs, 60);
+        assert_eq!(h.max_unflushed_age_secs, 60);
+        assert_eq!(h.shard_duration_secs, None, "默认随 retention 联动");
+        assert_eq!(h.effective_shard_duration_secs(), 12 * 3_600);
         assert_eq!(h.compaction_pass_budget_secs, 30);
         assert_eq!(h.compaction_count_trigger, 4);
         assert_eq!(
@@ -883,6 +932,8 @@ writer_threads = 4
 flush_concurrency = 8
 compaction_concurrency = 8
 maintenance_interval_secs = 30
+max_unflushed_age_secs = 45
+shard_duration_secs = 7200
 compaction_pass_budget_secs = 120
 compaction_count_trigger = 2
 wal_group_commit_delay_ms = 5
@@ -910,6 +961,8 @@ max_active_queries = 16"#,
         assert_eq!(h.flush_concurrency, 8);
         assert_eq!(h.compaction_concurrency, 8);
         assert_eq!(h.maintenance_interval_secs, 30);
+        assert_eq!(h.max_unflushed_age_secs, 45);
+        assert_eq!(h.shard_duration_secs, Some(7_200));
         assert_eq!(h.compaction_pass_budget_secs, 120);
         assert_eq!(h.compaction_count_trigger, 2);
         assert_eq!(h.wal_group_commit_delay_ms, 5);
@@ -949,6 +1002,31 @@ max_active_queries = 16"#,
         assert_eq!(h.close_timeout_secs, 15);
         // T14：writer_threads 缺省走 Default 1（单写线程，行为与现状一致）
         assert_eq!(h.writer_threads, 1);
+        assert_eq!(h.max_unflushed_age_secs, 60);
+        assert_eq!(h.shard_duration_secs, None);
+        assert_eq!(h.effective_shard_duration_secs(), 12 * 3_600);
+    }
+
+    /// 批 A：未显式配置 shard 长度时按 retention/60 联动，夹在 1h..=1d；
+    /// 显式配置后不联动，但仍须通过范围与 retention 上界校验。
+    #[test]
+    fn history_config_shard_duration_follows_retention() {
+        let mut c = HistoryConfig {
+            retention_days: 30,
+            ..HistoryConfig::default()
+        };
+        assert_eq!(c.effective_shard_duration_secs(), 12 * 3_600);
+
+        c.retention_days = 1;
+        assert_eq!(c.effective_shard_duration_secs(), 3_600, "下限 1h");
+
+        c.retention_days = 90;
+        assert_eq!(c.effective_shard_duration_secs(), 86_400, "上限 1d");
+
+        c.retention_days = 30;
+        c.shard_duration_secs = Some(60);
+        assert_eq!(c.effective_shard_duration_secs(), 60, "显式值不联动");
+        assert_eq!(c.validate(), Ok(()), "60s 在允许范围内且小于 retention");
     }
 
     /// Task B/#4：健康档位/告警阈值四键 roundtrip——显式配置覆盖默认；
@@ -1101,6 +1179,27 @@ alarm_drop_ratio = 0.05"#,
             c.validate().is_err(),
             "maintenance_interval_secs=0 必须拒绝"
         );
+
+        let mut c = base.clone();
+        c.max_unflushed_age_secs = 3_601;
+        assert!(
+            c.validate().is_err(),
+            "max_unflushed_age_secs>3600 必须拒绝"
+        );
+
+        let mut c = base.clone();
+        c.shard_duration_secs = Some(59);
+        assert!(c.validate().is_err(), "shard_duration_secs=59 必须拒绝");
+        let mut c = base.clone();
+        c.shard_duration_secs = Some(86_401);
+        assert!(c.validate().is_err(), "shard_duration_secs=86401 必须拒绝");
+        let mut c = base.clone();
+        c.retention_days = 1;
+        c.shard_duration_secs = Some(86_400 + 1);
+        assert!(
+            c.validate().is_err(),
+            "显式 shard_duration_secs 不得大于 retention"
+        );
     }
 
     /// [history] 边界校验接受（H4）：默认值、各字段上下确界与 0 哨兵语义
@@ -1121,6 +1220,8 @@ alarm_drop_ratio = 0.05"#,
             flush_threshold_percent: 30,
             compaction_count_trigger: 32,
             maintenance_interval_secs: 3_600,
+            max_unflushed_age_secs: 3_600,
+            shard_duration_secs: Some(86_400),
             compaction_pass_budget_secs: 3_600,
             // T14 上确界：writer_threads=64（最大分片数）
             writer_threads: 64,

@@ -31,6 +31,13 @@ const TS_BACKSTOP_BEFORE_MS: i64 = 7 * 24 * 3600 * 1000;
 /// 拒绝未来时间戳的容忍窗。
 const TS_BACKSTOP_AFTER_MS: i64 = 3600 * 1000;
 
+/// flush 阈值是否低于“每 measurement 一段 1 MiB”的 Tiny 层毕业线。
+///
+/// 空库（measurement_count=0）不告警；只做提示，不改变配置。
+fn flush_threshold_below_tiny_floor(threshold_bytes: usize, measurement_count: usize) -> bool {
+    measurement_count > 0 && threshold_bytes < measurement_count.saturating_mul(MIB)
+}
+
 /// Chronix 引擎骨架：持有打开后的数据库，close 幂等。
 pub struct ChronixEngine {
     db: Arc<Chronix>,
@@ -54,7 +61,8 @@ impl ChronixEngine {
     /// 按 rs-iot `[history]` 配置打开 Chronix。
     ///
     /// 资源映射：memtable 35%、flush 阈值 `flush_threshold_percent`（默认 10）、
-    /// segment cache 25%、per-query 15%、result 10%；shard 1h、maintenance 60s。
+    /// segment cache 25%、per-query 15%、result 10%；shard 默认随 retention
+    /// 联动，`max_unflushed_age_secs` 独立于 maintenance 轮询。
     ///
     /// # Errors
     ///
@@ -123,10 +131,21 @@ impl ChronixEngine {
             cfg.cardinality_limit
         };
         let retention = Duration::from_secs(cfg.retention_days.saturating_mul(SECS_PER_DAY));
+        let shard_duration_secs = cfg.effective_shard_duration_secs();
+        let max_unflushed_age = (cfg.max_unflushed_age_secs > 0)
+            .then(|| Duration::from_secs(cfg.max_unflushed_age_secs));
+        if cfg.shard_duration_secs.is_some() {
+            tracing::warn!(
+                shard_duration_secs,
+                retention_days = cfg.retention_days,
+                "[history] shard_duration_secs 为显式配置，不随 retention 联动"
+            );
+        }
+        let flush_threshold_bytes = mem.saturating_mul(cfg.flush_threshold_percent) / 100 * MIB;
         let config = ChronixConfig::builder()
             .data_dir(&cfg.data_dir)
             .max_memtable_memory(mem.saturating_mul(35) / 100 * MIB)
-            .memtable_flush_threshold(mem.saturating_mul(cfg.flush_threshold_percent) / 100 * MIB)
+            .memtable_flush_threshold(flush_threshold_bytes)
             .segment_cache_size(mem.saturating_mul(25) / 100 * MIB)
             .per_query_memory_limit(mem.saturating_mul(15) / 100 * MIB)
             .max_query_result_bytes(mem.saturating_mul(10) / 100 * MIB)
@@ -149,9 +168,10 @@ impl ChronixEngine {
             .compaction_max_input_bytes(cfg.compaction_max_input_bytes)
             .compaction_max_inflight_bytes(cfg.compaction_max_inflight_bytes)
             .maintenance_interval(Duration::from_secs(cfg.maintenance_interval_secs))
+            .max_unflushed_age(max_unflushed_age)
             .compaction_pass_budget(Duration::from_secs(cfg.compaction_pass_budget_secs))
             .compaction_max_tasks_per_pass(cfg.compaction_max_tasks_per_pass)
-            .shard_duration(Duration::from_secs(3_600))
+            .shard_duration(Duration::from_secs(shard_duration_secs))
             .retention(Some(retention))
             .wal_fsync_policy(if cfg.wal_sync_ms == 0 {
                 FsyncPolicy::PerWrite
@@ -168,6 +188,15 @@ impl ChronixEngine {
             .build()
             .map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
         let db = Chronix::open(config).map_err(|e| RsIotError::HistoryEngine(e.to_string()))?;
+        let measurement_count = db.schema_registry().measurement_count();
+        if flush_threshold_below_tiny_floor(flush_threshold_bytes, measurement_count) {
+            tracing::warn!(
+                flush_threshold_bytes,
+                tiny_floor_bytes = measurement_count.saturating_mul(MIB),
+                measurement_count,
+                "[history] memtable flush 阈值低于每 measurement 1 MiB；小 flush 会停留在 Tiny compaction 层"
+            );
+        }
         let db = Arc::new(db);
         let writer_shutdown = Arc::new(AtomicBool::new(false));
         let (handle, writer_joins) =
@@ -1842,5 +1871,12 @@ mod tests {
         );
         assert_eq!(buf.len(), 2);
         assert!(matches!(buf[1].value, SampleValue::Float(v) if v == 4.0));
+    }
+
+    #[test]
+    fn tiny_flush_floor_warning_uses_one_mib_per_measurement() {
+        assert!(flush_threshold_below_tiny_floor(26 * MIB, 154));
+        assert!(!flush_threshold_below_tiny_floor(154 * MIB, 154));
+        assert!(!flush_threshold_below_tiny_floor(1, 0));
     }
 }
