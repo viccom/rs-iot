@@ -193,6 +193,7 @@ fn rss_gate_parsing_and_slope_are_computed_correctly() {
         compaction_tasks_completed_total: 0,
         compaction_task_failures_total: 0,
         compaction_running: false,
+        backpressure_active: false,
     };
     let samples = vec![
         sample(290, 500, 1), // 在途，且早于 300s 预热窗
@@ -405,6 +406,7 @@ struct RssSample {
     compaction_tasks_completed_total: u64,
     compaction_task_failures_total: u64,
     compaction_running: bool,
+    backpressure_active: bool,
 }
 
 #[test]
@@ -490,6 +492,11 @@ fn chronix_profile_a_2h_soak() {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| (1..=3_600).contains(v))
             .unwrap_or(10),
+        max_unflushed_age_secs: std::env::var("RSIOT_CHRONIX_SOAK_MAX_UNFLUSHED_AGE_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v <= 3_600)
+            .unwrap_or(60),
         compaction_pass_budget_secs: std::env::var("RSIOT_CHRONIX_SOAK_PASS_BUDGET_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -576,7 +583,7 @@ fn chronix_profile_a_2h_soak() {
                      anon_dirty_bytes,anonymous_bytes,\
                      compaction_pending_tasks,compaction_deferred_tasks,compaction_last_duration_ms,\
                      compaction_tasks_completed_total,compaction_task_failures_total,\
-                     compaction_running"
+                     compaction_running,backpressure_active"
                 );
             }
             while !stop.load(Ordering::Relaxed) {
@@ -611,11 +618,12 @@ fn chronix_profile_a_2h_soak() {
                     compaction_tasks_completed_total: stats.compaction_tasks_completed_total,
                     compaction_task_failures_total: stats.compaction_task_failures_total,
                     compaction_running: stats.compaction_running,
+                    backpressure_active: stats.compaction_backpressure_active,
                 };
                 if let Some(file) = csv.as_mut() {
                     let _ = writeln!(
                         file,
-                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         sample.elapsed_s,
                         sample.rss as f64 / MIB as f64,
                         sample.anon as f64 / MIB as f64,
@@ -642,6 +650,7 @@ fn chronix_profile_a_2h_soak() {
                         sample.compaction_tasks_completed_total,
                         sample.compaction_task_failures_total,
                         u8::from(sample.compaction_running),
+                        u8::from(sample.backpressure_active),
                     );
                     let _ = file.flush();
                 }

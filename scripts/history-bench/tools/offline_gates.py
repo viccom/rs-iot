@@ -73,6 +73,13 @@ observed_min = max(float(r['elapsed_s']) for r in rows) / 60.0
 print(f"CSV {csv_path}")
 print(f"  samples={len(rows)}  run_window={run_min:.1f}min ({'configured' if configured_secs else 'observed, no log given'}) / {observed_min:.1f}min observed  peak_rss={peak:.1f}MiB  max_group={max_group}  max_deferred={max_def}")
 
+if 'backpressure_active' in rows[0]:
+    active = sum(int(float(r['backpressure_active'])) for r in rows)
+    ratio = active / len(rows) if rows else 0.0
+    print(f"  [OBS]   write backpressure active samples={active}/{len(rows)} ({ratio:.1%})")
+else:
+    print("  [OBS]   backpressure_active column absent -> NOT_ASSESSED")
+
 # §1 query admission
 if max_aq is None:
     print("  [§1]    active_queries column absent -> NOT_ASSESSED")

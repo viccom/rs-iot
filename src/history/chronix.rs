@@ -326,6 +326,7 @@ impl HistoryTelemetry for ChronixTelemetry {
             compaction_tasks_completed_total: s.compaction_tasks_completed_total,
             compaction_task_failures_total: s.compaction_task_failures_total,
             compaction_running: s.compaction_running,
+            compaction_backpressure_active: s.compaction_backpressure_active,
         }
     }
 }

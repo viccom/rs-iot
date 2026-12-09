@@ -78,6 +78,7 @@ impl rs_iot::history::HistoryTelemetry for FakeTelemetry {
             compaction_tasks_completed_total: 30,
             compaction_task_failures_total: 31,
             compaction_running: true,
+            compaction_backpressure_active: true,
         }
     }
 }
@@ -380,8 +381,8 @@ async fn metrics_history_governance_families() {
     assert_eq!(resp.status(), StatusCode::OK, "/metrics 免 JWT");
     let body = body_text(resp).await;
 
-    // 十四个无 label family：应用治理 3 + Chronix 统计 11。
-    let gov_families: [(&str, &str, &str); 14] = [
+    // 十五个无 label family：应用治理 3 + Chronix 统计 12。
+    let gov_families: [(&str, &str, &str); 15] = [
         (
             "rs_iot_history_archived_tags",
             "gauge",
@@ -437,6 +438,11 @@ async fn metrics_history_governance_families() {
             "rs_iot_history_engine_catalog_bytes",
             "gauge",
             "rs_iot_history_engine_catalog_bytes 17",
+        ),
+        (
+            "rs_iot_history_engine_compaction_backpressure_active",
+            "gauge",
+            "rs_iot_history_engine_compaction_backpressure_active 1",
         ),
         (
             "rs_iot_history_deadband_evaluated_total",

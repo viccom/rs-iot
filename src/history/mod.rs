@@ -172,6 +172,8 @@ pub struct HistoryEngineStats {
     pub compaction_task_failures_total: u64,
     /// 当前是否有 compaction pass 持有单轮 guard。
     pub compaction_running: bool,
+    /// 当前写路径是否处于 compaction 反压状态。
+    pub compaction_backpressure_active: bool,
 }
 
 /// 历史引擎资源水位：Chronix 统计口径。impl 藏 feature 门控的 chronix.rs，

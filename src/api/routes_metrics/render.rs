@@ -585,6 +585,11 @@ pub(crate) fn render_history(
                 u64::from(stats.compaction_running),
             ),
             (
+                "rs_iot_history_engine_compaction_backpressure_active",
+                "历史引擎写路径是否处于 compaction 反压状态",
+                u64::from(stats.compaction_backpressure_active),
+            ),
+            (
                 "rs_iot_history_compaction_pending_tasks",
                 "最近一轮 compaction 选中的任务数",
                 stats.compaction_pending_tasks,
@@ -986,7 +991,7 @@ mod tests {
             },
             1,
         );
-        let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
+        let expected_families = if cfg!(target_os = "linux") { 42 } else { 41 };
         // 应用层 family + Chronix engine/在途/RSS 扩展。
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
@@ -1052,11 +1057,12 @@ mod tests {
                     compaction_tasks_completed_total: 30,
                     compaction_task_failures_total: 31,
                     compaction_running: true,
+                    compaction_backpressure_active: true,
                 }),
             },
             1,
         );
-        let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
+        let expected_families = if cfg!(target_os = "linux") { 42 } else { 41 };
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
             expected_families,
@@ -1080,6 +1086,7 @@ mod tests {
             ("rs_iot_history_engine_max_segments_per_group", "21"),
             ("rs_iot_history_engine_frozen_memtable_bytes", "22"),
             ("rs_iot_history_active_queries", "23"),
+            ("rs_iot_history_engine_compaction_backpressure_active", "1"),
         ] {
             assert!(
                 out.contains(&format!("# TYPE {name} gauge")),
