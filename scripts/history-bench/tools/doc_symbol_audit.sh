@@ -39,9 +39,11 @@ RETIRED='estimated_decoded_bytes|decoded_bytes_of|split_by_decoded_bytes|split_b
 RETIRED_PATHS='/tmp/run_stage10_15k\.sh|/tmp/chronix-fork-(fulltest|clippy)-s3-20261205\.log|/tmp/chronix-dev1239-20261207-041151\.patch|/tmp/chronix-dev12-20261207-004929\.patch|/tmp/rsiot-dev12-20261207-004929\.patch|/tmp/chronix-pre-s3-3d-20261206-141234\.patch|/tmp/rsiot-pre-s3-3d-20261206-141234\.patch'
 RETIRED_DIRS='profile-a-1796470624109|profile-a-1796482036774|profile-a-1796485211336|profile-a-1796487023592|profile-a-1796495326097|profile-a-1796497789824|profile-a-1796500266143|profile-a-1796508288567|profile-a-1796510105305|profile-a-1796526502756|profile-a-1796534417420|profile-a-1796535721096|profile-a-1796539984979|profile-a-1796540603919|profile-a-1796559488046|profile-a-1796561311462|profile-a-1796571454140|profile-a-1796581166494|profile-a-1796582976499|profile-a-1796584786251'
 PENDING_PATHS='/tmp/s4c-rssgate\.log|/tmp/s4c-gendrift\.log|/tmp/s4c-config\.log|/tmp/s4c-rclippy\.log|/tmp/s4c-rfmt\.log|/tmp/stage4c[^ ]*|/tmp/s5-[^ ]*'
-# PENDING_SYMBOLS = metric names §9 proposes but the code does not export yet.
-# Empty after R1–R6: all three proposed metrics are now emitted.
-PENDING_SYMBOLS='__no_pending_symbols__'
+# PENDING_SYMBOLS = identifiers a design PROPOSES but the code does not have yet.
+# Citing one is honest only while the doc says "未开始" in words; drain this list
+# as the proposal lands. Current entries: the 2026-12-09 data-model design's
+# proposed [history] keys (§7.2) and one formula variable (§4.1), all unimplemented.
+PENDING_SYMBOLS='max_unflushed_age_secs|memtable_memory_percent|segment_cache_percent|per_query_memory_percent|query_result_percent|bytes_per_point'
 
 missing=0
 for D in "${@:-rs-iot/docs/designs/2026-12-05-history-chronix-memory-and-segment-convergence-plan.md}"; do

@@ -242,6 +242,9 @@ pass 结束即回落约 79%（是活跃工作集，不是泄漏）；谷值三�
 
 ## 六、相关文档
 
+- 表设计与参数约束（为什么这样配）：`docs/designs/2026-12-09-history-chronix-data-model-and-tuning-design.md`
+  ——measurement 粒度/shard/flush/compaction 的关系、段产生速率与读放大公式、
+  10h 长跑 `max_group=184` 的根因与参数外置提案
 - 迁移设计与 P0 证据：`docs/designs/2026-12-03-history-chronix-migration-design.md` §20
 - REST 契约：`docs/reference/rest-api.md` §4.18
 - POC 报告：`../tsdb-research/chronix-poc/P0-REPORT.md`

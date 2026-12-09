@@ -22,6 +22,7 @@
 | 历史时序存储（Chronix） | [迁移设计](designs/2026-12-03-history-chronix-migration-design.md)（**已实施 P0–P5**；D1–D10、§20 fork 证据） | [旧 tsink 总设计](designs/2026-08-24-history-storage-master-plan.md)（**历史文档**，引擎已由 Chronix 取代） | `src/history/chronix.rs` + `src/api/routes_history.rs` + `src/history/rows.rs` | `tests/history_*_e2e.rs` + `tests/history_chronix_*_e2e.rs` | `docs/ops/history-100k-tuning.md` |
 | 历史时序存储（Chronix） | [Linux 稳定性阶段报告](designs/2026-12-05-history-chronix-linux-stability-report.md)（**部分实施**：B0–B5 通过；后续长稳/RSS/compaction 治理见收敛计划） |  |  |  |  |
 | 历史时序存储（Chronix） | [混跑内存治理与段数收敛计划](designs/2026-12-05-history-chronix-memory-and-segment-convergence-plan.md)（**部分实施**：S0–S4 与 S1-a/S3-3/S3-4b 已实施；80k/s profile A 2h 通过；30 天/profile B/WAL 1GiB 待验证） |  |  |  |  |
+| 历史时序存储（Chronix） | [数据建模与调参设计](designs/2026-12-09-history-chronix-data-model-and-tuning-design.md)（**accepted**：表设计/切分/参数约束已定稿；参数外置与 flush 解耦待实施） |  |  |  |  |
 | 现场部署与测试 | — | — | `field-kit/` | `field-kit` e2e 脚本 | [field-e2e-windows](ops/field-e2e-windows.md) |
 
 ## guides/ — 开发与使用指南（怎么用/怎么开发）
@@ -66,6 +67,7 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
+| [2026-12-09-history-chronix-data-model-and-tuning-design.md](designs/2026-12-09-history-chronix-data-model-and-tuning-design.md) | Chronix 数据建模与调参设计：应用场景驱动的 measurement 粒度/shard/flush/compaction 设计、段产生速率与读放大等参数关系、10h 80k/s 长跑 `max_group=184` 实证与根因、`[history]` 参数外置提案 | **accepted**（表设计与约束分析定稿；参数外置、flush 解耦、按查询模式重做基准待实施） |
 | [2026-12-05-history-chronix-linux-stability-report.md](designs/2026-12-05-history-chronix-linux-stability-report.md) | Chronix Linux 稳定性阶段报告：功能迁移、隔离 staging、30min/2h 长稳、RSS/compaction 观测与遗留项 | **部分实施**（B0–B5 通过；长稳治理见收敛计划） |
 | [2026-12-05-history-chronix-memory-and-segment-convergence-plan.md](designs/2026-12-05-history-chronix-memory-and-segment-convergence-plan.md) | Chronix 混跑内存治理与段数收敛：RSS 超预算根因、全局资源治理、生产/压力双 profile、S1-b 条件触发、S3-4b 长期段数门禁；含 DEV-1…DEV-18、长期风险分级与可复现测试入口 | **部分实施**（S0–S4 已实施；80k/s 2h 通过；30 天/profile B/WAL 1GiB 待验证） |
 | [2026-12-03-history-chronix-migration-design-review.md](designs/2026-12-03-history-chronix-migration-design-review.md) | Chronix 迁移设计审查：6 个 P0 + 10 个 P1 + 事实勘误；**v2 已逐条关闭**，附复核矩阵 | **评审：已关闭** |

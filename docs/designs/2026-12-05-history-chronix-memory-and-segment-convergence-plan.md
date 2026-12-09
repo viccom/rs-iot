@@ -4109,6 +4109,14 @@ errors/dropped/send_fail=0、drift +19.0 MiB/h），以及同一代码 100k/s
 > 上述为 `FIXED` 级证据。N1/N2/N5/N3/N7 与 R1–R6 一样**尚未**跑 2h/长跑，因此都不能记
 > `VERIFIED`；替换线上 tsink 前仍需完成 §9.2 第 4 步。
 
+**2026-12-09 10h 80k/s 长跑（R3 之后的首次长跑）**：`max_group=184` **FAIL**，
+其余 12 项门禁全过（写 79,897/s、读 246,508 rows/s、p99 20ms、RSS 峰 2,733.5 MiB、
+drift +22.9 MiB/h、0 写/读错误）。根因是 R3 的 `maintenance_interval=5s` 兼作
+“未 flush 最长驻留时间”，20.5 MiB 就 flush（健康档 614 MiB），段产生速率放大 ~30 倍。
+完整分析、参数公式与修复方向见
+`docs/designs/2026-12-09-history-chronix-data-model-and-tuning-design.md` §6。
+⇒ R3 的 `FIXED` 状态不覆盖该耦合；解耦前不得把任何长跑记为 `VERIFIED`。
+
 #### 9.4.3 未覆盖与剩余风险
 
 - **R3 的“失败后自动重试”没有做故障注入测试**：低速率时间触发已 RED/GREEN，但 segment
