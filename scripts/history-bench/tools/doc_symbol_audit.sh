@@ -42,8 +42,9 @@ PENDING_PATHS='/tmp/s4c-rssgate\.log|/tmp/s4c-gendrift\.log|/tmp/s4c-config\.log
 # PENDING_SYMBOLS = identifiers a design PROPOSES but the code does not have yet.
 # Citing one is honest only while the doc says "未开始" in words; drain this list
 # as the proposal lands. Current entries: the 2026-12-09 data-model design's
-# proposed [history] keys (§7.2) and one formula variable (§4.1), all unimplemented.
-PENDING_SYMBOLS='max_unflushed_age_secs|memtable_memory_percent|segment_cache_percent|per_query_memory_percent|query_result_percent|bytes_per_point'
+# proposed [history] keys (§9.2), one proposed metric (§10.2) and one formula variable (§4.1),
+# all unimplemented.
+PENDING_SYMBOLS='max_unflushed_age_secs|memtable_memory_percent|segment_cache_percent|per_query_memory_percent|query_result_percent|compaction_backpressure_threshold|rs_iot_history_engine_compaction_backpressure_active|bytes_per_point'
 
 missing=0
 for D in "${@:-rs-iot/docs/designs/2026-12-05-history-chronix-memory-and-segment-convergence-plan.md}"; do
