@@ -1,7 +1,7 @@
 # Chronix 数据建模与调参设计：应用场景驱动的表设计、切分与参数约束
 
-> **状态**：accepted（v2：表设计/参数约束/TDengine 对照/改进路线已定稿；实施项待排期）
-> **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照后修订）
+> **状态**：accepted（v3：表设计/参数约束/TDengine 对照/改进路线已定稿；实施项待排期）
+> **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照；v3 按源码逐条复核并补 compaction 层级机制）
 > **实施**：未开始（本文件是设计定稿；实施清单见 §10，按依赖顺序排列）
 > **代码**：现状映射 `src/history/chronix.rs`；配置面 `src/config.rs`；压测入口 `tests/history_chronix_profile_a_soak.rs`
 > **测试**：`tests/history_chronix_profile_a_soak.rs`、`scripts/history-bench/run-profile-a.sh`、`scripts/history-bench/run-profile-b.sh`
@@ -31,16 +31,29 @@ measurement = 表，tag/field = 列，series = measurement + tag 值组合。
   的数据；读放大 ≈ 设备数 D。TDengine 用"采集点 = 表"消除这一点，但代价是表数 = 采集点数。
 - **Chronix 已有基于 `max_group` 的写反压**（`>4×trigger` 后每批 sleep，封顶 500ms），
   但 2026-12-09 的 10h 跑证明它**挡不住持续小 flush**：`max_group` 在第 1 小时就到 175，
-  之后 9 小时峰值稳定在 164–184（compaction 大批回收时瞬间谷值 9），从第 1 小时起
-  **没有任何采样点 ≤8**（全程 99.4% >8）。
+  之后呈 **2–3 小时周期的有界振荡**：compaction 把它压到 ~13–30，新一轮 flush 又推到 150+
+  （峰值 164–184）；从第 1 小时起**没有任何采样点 ≤8**（全程 99.4% >8）。
 - **10h 跑的根因是 R3 把 `maintenance_interval=5s` 兼作"未 flush 最长驻留时间"**，
   典型 20.5 MiB、峰 82 MiB 就 flush（健康档 614 MiB），flush 间隔从 ~112s 缩到 ~5s，
   段产生速率放大约 20 倍。
+- **`max_group` 卡在 184 的深层机制是 size-tiered 的 Tiny 层"不毕业"**（§4.7）：
+  每次 flush 每段仅 ~136 KB（<1 MiB），2 合 1 后仍在 Tiny 层；10h 关闭后 18,667 段
+  **100% Tiny**，compaction 做了 77,160 个任务却在层内空转。由此得到
+  **flush 阈值下界 `≥ M_active × 1 MiB`**（profile A ⇒ ≥154 MiB）；三次已有长跑方向吻合，
+  而**默认配置 256 MiB×10%=26 MiB 低于这个下界**。
 
 **v2 修订记录**（相对 v1）：①`bytes_per_point` 由 135 修正为 **72**（按 2h 健康档反推），
 §2.2/§4.1 的 flush 间隔与段行数随之重算；②纠正"Chronix 反压只观测不背压"的错误——反压存在
 但挡不住时间触发的小 flush（§4.3）；③新增 §1.1 剪枝四层次、§7 TDengine 对照与借鉴矩阵、
 §10 按依赖排序的改进路线；④补 §6.1 逐小时分布，说明 `max_group` 是稳态积压而非尖峰。
+
+**v3 修订记录**（逐条对照 `chronix-fork@0b6580b` 源码复核）：①新增 §4.7 size-tiered
+层毕业机制与 flush 阈值下界公式，并用三次长跑做事后检验；②修正 §1.1——series bloom 在
+rs-iot 两 tag 查询下**是启用的**，失效原因是布局让 bloom 无信息量，不是没启用；
+③§10.4 按 `last_value` 真实实现改写（LVC 只是加速、memtable 点是候选非答案、tombstone
+逐时间戳检查、tags 必须给全）；④§10.2 补 WAL `max_unflushed_wals=4` 与 aged-flush 兜底
+是两个独立维度；⑤§9.2 `wal_max_unflushed` 默认值由"引擎默认"明确为 4；⑥§11 补公式
+的检验边界与 profile B 下的预算冲突。
 
 ## 1. Chronix 存储机制速览（与本文相关的部分）
 
@@ -75,10 +88,16 @@ Point{ series_key: SeriesKey{measurement, tags}, fields, timestamp }
 | 时间范围 | catalog 的 `min/max_timestamp` | 有效（按 shard/flush 段剪） |
 | tag 倒排索引 | `TagInvertedIndex`：tag 值 → segment 集合 | **无效**：每个 segment 都含全部 devid |
 | segment 级 bloom | tag 列整段 bloom | **无效**：同上 |
+| series bloom（segment 级） | 完整 series key 的 bloom | **启用**（rs-iot 的 `WHERE devid AND hwid` 恰好覆盖 schema 全部 tag，`complete_series_key` 为 Some）；但布局 A 下每段都含全部 series ⇒ bloom 对每段都答"可能在"，**正确但无信息量** |
 | row-group bloom / 列 stats | 每 row group 的 tag bloom | **仅当单个 row group 不含全部设备**才有效；布局 A 下段内按 tag 基数排序、每 RG 仍覆盖全部 devid ⇒ 剪不掉 |
 
-结论：在"同点位多设备共段"的布局下，devid 过滤基本退化为**逐行过滤**（只能靠列 stats 做行级跳过），
+结论：在"同点位多设备共段"的布局下，devid 过滤的 segment/RG 级剪枝全部失效，
+退化为**逐行过滤**（DataFusion 在 Arrow batch 上做 `devid = …` 的行级比较），
 读放大 ≈ 该 measurement 在窗口内的全部行数 ÷ 目标 series 行数 ≈ D。
+
+> 这是源码复核后对 v2 的修正：v2 写"segment 级 tag 剪枝无效"容易被读成 bloom 没启用。
+实际是**启用且正确**，但布局让它的答案永远是"可能"。两者的修法不同：前者要修代码，
+后者只需换布局（让每段只含少量 series）。
 
 ## 2. 表设计：measurement 粒度是第一决策
 
@@ -232,6 +251,8 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 ```
 
 - 剪枝率由 §1.1 四层决定；布局 A 下 devid 过滤的剪枝率接近 0。
+- 注意：series bloom 与 RG bloom 都**在正常工作**（返回"可能在"），剪枝率接近 0 是
+  因为每段/每 RG 都含全部设备——这是布局问题，不是索引 bug；换布局（§2.1 D/C）即可恢复剪枝。
 - **10h 跑没测到这一点**：读压测窗口固定在 `seed_base = now−4h` 的 1,000 点独立 shard
   （`tests/history_chronix_profile_a_soak.rs`），p99 20ms 不代表 live shard 上 184 段组的查询延迟。
 
@@ -255,6 +276,71 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 | `max_active_queries` / `query_parallelism` | 查询并发/并行 | 0=不限/Serial；防内存过订阅 |
 | `cardinality_limit` | series 上限 | 0=自动 1,000,000（D7） |
 | `retention_days` | 保留期 | 以 shard 为单位删除 |
+
+### 4.7 size-tiered 的"层毕业"机制：为什么小 flush 会让 `max_group` 卡在稳态
+
+这是 10h 跑 `max_group=184` 的**深层机制**，v2 未写；源码与落盘段大小共同证实。
+
+**分层定义**（`compaction/picker.rs` `SizeTier::classify`，按段**压缩后字节数**）：
+`Tiny <1 MiB`、`Small 1–10 MiB`、`Medium 10–100 MiB`、`Large ≥100 MiB`。
+
+**合并规则**（`pick_size_tiered`）：每个 `(shard, measurement)` 组内按层分组，
+**同一层**段数 ≥ `compaction_size_tier_threshold` 才合并；整层作为一个任务（受
+`compaction_max_input_bytes` 切分），输出 **1 个新段**，新段按大小重新归层。
+
+**"毕业"含义**：N 个 Tiny 段合并后若输出 ≥1 MiB 就升入 Small，Tiny 层清空；
+若输出仍 <1 MiB，它留在 Tiny 层，等下一次再和新来的 Tiny 段合并。
+
+**两种 flush 尺寸下的命运完全不同**：
+
+| | 健康档（614 MiB/flush） | 10h 实测（~20 MiB/flush，时间触发） |
+|---|---|---|
+| 每 measurement 每次段大小 | 614 MiB ÷ 154 ≈ **4 MB** → 直接落在 Small | 20.5 MiB ÷ 154 ≈ **136 KB** → Tiny |
+| 首次合并 | Small 层 2 合 1 → 8 MB（Small/Medium 边界） | Tiny 层 2 合 1 → 270 KB，**仍是 Tiny** |
+| 后续 | Medium/Large 层间合并，层数自然收敛 | Tiny 层反复 2 合 1，**永不毕业** |
+| 落盘证据 | —（2h 数据目录已清理） | **18,667 段 100% Tiny**（均值 20 KB，最大 323 KB） |
+
+**10h 落盘分布**（关闭后的 `data/segments/`，每个 shard 约 451–491 段）：
+- ~200–217 段 **<10 KB**：刚 flush 的碎片，还没轮到合并；
+- ~133–136 段 **250–310 KB**：Tiny 层内多轮合并的产物（约每 measurement 1 个）；
+- 一个 measurement 在 shard 内应有 80k×3600/154 ≈ **187 万行**，合并后只到 ~300 KB
+  ⇒ 合并远未完成，Tiny 层是"进多少、合多少、但永远出不去"的稳态。
+- compaction 做了 **77,160 个任务**，单轮 **1.2–8.9s（均 3.5s）**，在途 **~1.9 GiB**
+  （接近 `compaction_max_inflight_bytes=2 GiB` 上限）⇒ **不是 compaction 不干活，
+  是它在 Tiny 层里空转**。
+
+**推论**：
+1. `max_group` 的形态是**有界振荡**（§6.1）：compaction 每轮把 Tiny 层整层合并
+   （`max_tasks_per_pass=192` 足够覆盖 154 个 measurement），单轮 1.2–8.9s，
+   所以能在 2–3 小时内把 `max_group` 从 175 压到 ~15–30；但只要 flush 仍产 Tiny 段，
+   下一轮积压立即开始。振荡上界由"flush 速率 × 一轮消化的滞后"决定，10h 为 ~184。
+   compaction 吞吐**不是**瓶颈（10h 做了 77,160 个任务、每小时 6–8k 个）；
+   瓶颈是 Tiny 层"永不毕业"——每轮合并只把 N 个 Tiny 变成 1 个仍 Tiny 的段。
+2. **治本不是加 compaction 并发**（并发再高也是 Tiny 合 Tiny），而是让每段 ≥1 MiB：
+   即 flush 阈值 ≥ `154 × 1 MiB ≈ 154 MiB`（profile A），或减少 measurement 数。
+3. 这给 `flush_threshold_percent` 一个**下界公式**：
+   `memtable_flush_threshold ≥ M_active × 1 MiB`（让 flush 段直接进 Small 层）。
+   profile A（M=154）⇒ ≥154 MiB；800 设备场景若用布局 A（M=100）⇒ ≥100 MiB；
+   若用布局 D（M=16）⇒ ≥16 MiB。
+   **当前默认配置低于这个下界**：`HistoryConfig::default()` 是 `memory_limit_mb=256` ×
+   `flush_threshold_percent=10` = **26 MiB**，而 `config.example.toml` 与现网 warden 配置
+   恰好都是 `memory_limit_mb=256` 的形状（未设 flush 阈值）。按公式，默认部署在 154 series
+   下每次 flush 每段仅 ~170 KB，全部落 Tiny 层——**默认配置本身就处于 Tiny 层空转的风险里**，
+   只是低写入速率下 compaction 跟得上、`max_group` 不会涨到门禁以上，所以此前没被注意。
+4. 另一条路：把 `SizeTier::Tiny` 的阈值做成可配（或按 measurement 数自适应），
+   让小 measurement 场景的"毕业线"下移。这是引擎改动，优先级低于调 flush 阈值。
+
+**公式的事后检验**（用已有两次长跑，非新实验）：
+
+| 运行 | M | flush 阈值 | 每段大小 | 归层 | 实测 `max_group` | 公式预测 |
+|---|---:|---:|---:|---|---:|---|
+| 10k/s 2h（通过） | 154 | 15%×4096=614 MiB | 4 MB | Small | **6** | ≥154 MiB ⇒ 不空转 ✅ |
+| 80k/s 2h（通过，R3 前） | 154 | 614 MiB | 4 MB | Small | **4** | 同上 ✅ |
+| 80k/s 10h（FAIL） | 154 | 时间触发 ~20 MiB | 136 KB | Tiny | **184** | <154 MiB ⇒ 空转 ✅ |
+
+三次运行的方向全部吻合。但这是**观察性检验**（阈值不是为检验公式而设的），
+且没有覆盖"阈值 ≥154 MiB 但 compaction 仍追不上"的情况（如 profile B 的 1001 measurement
+⇒ 下界 1001 MiB，超过 4 GiB 预算的 25%）。后者需要单独验证，见 §11。
 
 ## 5. 按应用场景的设计食谱（量化版）
 
@@ -325,6 +411,13 @@ VERDICT: FAILURES: max_group
 就处于"compaction 追不上"的稳态，期间每次 compaction 大批回收只能把它压到 ~9–60，
 下一次 flush 又拉回 150+。
 
+**更准确的形态**（按小时末取值复核）：`max_group` 是**有界振荡**而非单调积压——
+h1 175 → h2 59 → h3 46 → h4 29（compaction 在追，h4 中段甚至到 13），然后 h4 后半
+重新爬到 164，h5 129 → h6 77 → h7 47 → h8 28 → h9 又到 181。
+周期约 2–3 小时：compaction 把 Tiny 层消化到 ~15–30 后，新一轮 flush 积压又把它推到 150+。
+整点 rollover 处曲线平滑（h2/h3/h4 边界无跳变），**与 shard 边界无关**。
+门禁判定的"99.4% >8"仍然成立：振荡的下界（~13）本身就高于 8，compaction 从未真正追平。
+
 ### 6.2 根因
 
 - R3（fork `e52661c`，2026-12-08）让 flush 线程把 `maintenance_interval` 当作
@@ -342,6 +435,7 @@ VERDICT: FAILURES: max_group
 - 不是"引擎跑不了 10 小时"：0 写错误、0 读错误、RSS 峰 2.7 GiB、drift 22.9 MiB/h 全部健康。
 - 不是"measurement 太多导致 max_group"：`max_group` 是单组深度，与 measurement 总数无关。
 - 不是"反压没开"：反压已触发（见 §4.3），但它降的是写速率，挡不住时间触发的小 flush。
+- 不是"shard 整点 rollover 造成的"：整点处曲线平滑；振荡周期（2–3h）与 shard（1h）不同频。
 - 不是"读路径退化"：p99 20ms——但读的是独立 seed shard，**没有测到 184 段组的读放大**。
 
 ### 6.4 修复方向
@@ -411,7 +505,7 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 | `compression` | lz4 | lz4/zstd/none | 当前用引擎默认 LZ4；冷数据/容量敏感场景可选 zstd |
 | `zstd_level` | 3 | 1..=22 | 仅 zstd 有效 |
 | `float_encoding` | chimp | chimp/gorilla/alp/patas | 当前用引擎默认；传感器数据可 A/B |
-| `wal_max_unflushed` | 引擎默认 | 1..=1_000_000 | 稀疏场景 WAL 轮转控制 |
+| `wal_max_unflushed` | 4（引擎默认） | 1..=1_000 | 未 flush WAL 文件数硬闸（超限 `PersistentOverload` 拒写）；与 `max_unflushed_age` 是不同维度 |
 | `future_write_tolerance_secs` | 3600 | 0..=86400 | 设备时钟漂移场景 |
 | `compaction_backpressure_threshold` | 4（×trigger） | 2..=16 | 当前硬编码 4×trigger；反压起点可调 |
 
@@ -438,8 +532,12 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 - **问题**：`maintenance_interval` 兼作未 flush 最大驻留（§6.2），高负载 + 短 interval 产生小 flush 风暴。
 - **改动**：fork `maintenance.rs` 新增独立 `max_unflushed_age`（配置键），
   `maintenance_interval` 只做轮询；rs-iot 暴露 `max_unflushed_age_secs`（默认 60）。
+  同一 PR 补 **flush 阈值下界校验**（§4.7）：启动时若
+  `memtable_flush_threshold < M_active × 1 MiB`（M 用启动时的 measurement 数或上限估计），
+  打 WARN 并在 `/sysstatus` 回显"flush 段将落 Tiny 层"；不自动改值（避免静默改内存预算）。
 - **验证**：单测——`maintenance_interval=50ms`、`max_unflushed_age=0`（禁用）时，
   低速率数据不因维护周期被 flush；`max_unflushed_age=100ms` 时才触发。
+  单测——`memory_limit_mb=256`+154 measurement 时校验触发 WARN。
   长跑——全新目录重跑 10h，`max_group ≤ 8`、段数峰值 <2,000。
 - **依赖**：无。**是后续所有长跑结论的前提。**
 
@@ -457,6 +555,9 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
   长跑——CSV 能看到反压区间与 `max_group` 回落的关系。
 - **风险**：若 compaction 持续追不上、写入又不停，跳过 aged flush 会让未 flush 数据驻留更久
   （WAL 回放变长）；用 `max_unflushed_age` 的硬上限（如 10×配置值）兜底，超过后仍强制 flush。
+  另有一道独立保险：WAL 侧 `wal.max_unflushed_wals`（引擎默认 **4** 个文件，rs-iot 未改）
+  超限即 `PersistentOverload` 拒写——它是"磁盘上未 flush 的 WAL 文件数"的硬闸，
+  与本项"内存里未 flush 的时长"是两回事，不能互相替代。
 
 ### 10.3 【P0】按查询模式的基准补齐
 
@@ -473,9 +574,18 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 ### 10.4 【P1】`last_value` 接入 `HistoryReader`
 
 - **问题**：HMI"当前值"查询走 raw 全窗；Chronix LVC 已存在但未用。
-- **改动**：`HistoryReader::last_value(devid, tag) -> Option<HistoryPoint>`；Chronix 实现接
-  `enable_last_value_cache(true)` + `db.last_value()`；REST `/history?last=1` 或 `/history/last`。
-- **验证**：单测——写入后 `last_value` 返回最新点；flush 后仍正确；tombstone 后返回 None。
+- **Chronix 侧的真实语义**（`db/query.rs` `last_value`，源码复核）：
+  ① 先查 LVC（可选，`enable_last_value_cache`）；② 取 memtable 中该 series 的最新点作**候选**
+  而非答案（乱序写入可能让 memtable 点早于已落盘点）；③ 段按时间**逆序**扫描，段 `max_timestamp`
+  不能超过当前最优即停；④ 每个候选逐时间戳查 tombstone（ranged delete 不隐藏邻近点）。
+  它**不是**"仅靠 LVC"，LVC 只是加速；LVC 是进程内的，重启后冷。
+  `tags` 必须给全（部分 tag 会返回 None）。
+- **改动**：`HistoryReader::last_value(metric, devid) -> Result<Option<HistoryPoint>, String>`；
+  Chronix 实现调 `db.last_value(metric, {devid, hwid})`，并打开
+  `enable_last_value_cache(true)`（rs-iot 当前未设，默认 false）；REST `/history?last=1`。
+  rs-iot 的 `select` 已有 `hwid` 维度，`last_value` 签名与 `select` 对齐即可。
+- **验证**：单测——写入后返回最新点；flush 后仍正确；ranged delete 后返回邻近存活点而非 None
+  （与 Chronix 语义一致）；乱序写入（旧 ts 后到）时返回真正最新的点而非 memtable 点。
   e2e——`/history?last=1` 不触发 raw 扫描（看 `query_inflight_bytes`/延迟）。
 
 ### 10.5 【P2】按 tag 聚簇的引擎扩展（需 10.3 先证明收益）
@@ -506,6 +616,12 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 
 ## 11. 未验证与后续
 
+- **§4.7 的 flush 阈值下界公式只有观察性检验**：三次已有长跑方向吻合，但没有专门
+  "阈值刚好卡在 154 MiB 上下"的对照；也没覆盖 profile B（1001 measurement ⇒ 下界 1001 MiB，
+  超过 4 GiB 预算的 25%）——该场景下公式与内存预算冲突，需要减 measurement 数或调 Tiny 阈值，
+  不能只靠加阈值。
+- **Tiny 阈值不可配**：`SizeTier::classify` 的 1 MiB 是硬编码；"按 measurement 数自适应毕业线"
+  是候选引擎改动，未评估其对 profile B/大段场景的副作用。
 - **布局 B/D 未实测**：本文对读放大/段数的判断来自 schema 与排序源码推演 + 10h 的间接证据；
   需要 10.3 的 shape 基准验证。
 - **`bytes_per_point=72` 是 2h 健康档的反推值**（冻结 619 MiB ÷ 64 次 flush ÷ 80k/s），
