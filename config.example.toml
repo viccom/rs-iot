@@ -44,6 +44,10 @@ max_size_mb = 0       # 0=不限；>0 时按目录总大小删最旧
 # HistoryConfig 默认（内存 256MiB/保留 30d/WAL Periodic 500ms）。
 # 低速率落盘由 max_unflushed_age_secs 控制（默认 60，0=禁用）；shard_duration_secs
 # 省略时随 retention/60 联动（夹在 1h..=1d），显式配置则不联动。
+# ⚠ shard_duration_secs 同时决定乱序容忍的绝对窗口（= 本值 × ooo_tolerance_shards，
+# 默认 12h × 2 = ±24h）。显式配成 60s 会把窗口缩到 ±2 分钟，离线设备补传会被拒。
+# ⚠ max_unflushed_age_secs 只是下限保证：compaction 反压时 aged flush 让位，
+# 最坏 10× 本值（默认 60s ⇒ 600s）才强制落盘，期间数据仅在 WAL。
 [history]
 enabled = true
 data_dir = "./data/history"

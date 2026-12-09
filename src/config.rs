@@ -266,12 +266,21 @@ pub struct HistoryConfig {
     ///
     /// 与 `maintenance_interval_secs` 独立：高写入档必须靠 memtable 阈值
     /// 触发大 flush，本键只负责低速率数据的兜底落盘。
+    ///
+    /// 注意：compaction 反压期间 aged flush 会让位，最长达本值的 10 倍
+    /// 才强制落盘（默认 60s ⇒ 最坏 600s）。这段时间数据只在 WAL 里，
+    /// 崩溃不丢，但重启回放量随之增长。
     pub max_unflushed_age_secs: u64,
     /// Chronix 时间分片秒数（默认随 retention 联动）。
     ///
     /// `None` = `retention_days` 的 1/60，夹在 1h..=1d；显式 `Some(v)` 时
     /// 不随 retention 变化，启动会打 WARN。范围 60..=86400 且不得超过
     /// retention。
+    ///
+    /// ⚠ 本值同时决定乱序容忍的**绝对时间窗**：引擎按 shard 个数计容忍，
+    /// 窗口 = `shard_duration_secs × ooo_tolerance_shards`。默认 12h × 2
+    /// = ±24h；若显式配成 60s，窗口缩成 ±2 分钟，离线设备补传会被拒。
+    /// 缩短本值前先确认数据源的补传延迟。
     pub shard_duration_secs: Option<u64>,
     /// Chronix 单轮 compaction 时间预算秒（默认 30；0=不限）。
     pub compaction_pass_budget_secs: u64,
@@ -312,6 +321,8 @@ pub struct HistoryConfig {
     /// Chronix 查询超时秒（0=不设超时）。
     pub query_timeout_secs: u64,
     /// Chronix 乱序 shard 容忍数（默认 2）。
+    ///
+    /// 单位是 shard 不是秒：绝对窗口 = `shard_duration_secs × 本值`。
     pub ooo_tolerance_shards: u32,
     /// Chronix 单查询并行度（0/1=Serial；默认 2）。
     pub query_parallelism: usize,

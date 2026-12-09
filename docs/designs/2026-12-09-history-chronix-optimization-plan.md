@@ -265,3 +265,27 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
      `max_group` FAIL）；
   3. 或调整 D 的验收口径（不建议，且必须由你明确裁决）。
 - 在裁决前不启动批次 D，不降低 `max_group` 门禁，不切换 VictoriaMetrics。
+
+### 8.3 A/B 代码审查发现（2026-12-09，已修复）
+
+对 fork `480ee52`/`170021b` 与 rs-iot `b4616ae`/`161bf85` 做了一次逐行审查，
+实现与方案一致、无丢数据/崩溃路径，但发现三处方案未覆盖的行为，已按序修复：
+
+1. **A 改变了上游默认行为（高）**：`max_unflushed_age` 默认 `None`，此前它等价于
+   `maintenance_interval`。rs-iot 显式传 60s 不受影响，但 `chronixd` 配置层没有
+   暴露该键 ⇒ fork 内 server 部署的低速率数据会一直留在 WAL 直到撑满阈值。
+   修复：`chronixd` 新增 `max_unflushed_age_secs`（`0`=禁用，未设=引擎默认）并透传；
+   `documented_config` 新增两条 RED→GREEN 测试（可设且到达引擎 / `0` 禁用）；
+   `site/content/reference/configuration.md` 同步。
+2. **`shard_duration` 默认变更的副作用未记录（中）**：默认从固定 1h 变为
+   `retention/60`（30d ⇒ 12h），乱序容忍按 shard 个数计，绝对窗口从 ±2h 变为 ±24h；
+   反向地，显式配 60s 会把窗口缩到 ±2 分钟，离线补传被 `ShardOutOfRange` 拒绝。
+   修复：`HistoryConfig` doc 注释、`config.example.toml`、调参文档、本文件 §4.6
+   均写明「绝对窗口 = `shard_duration_secs × ooo_tolerance_shards`」。
+3. **B 的 10× 硬上限未对用户可见（中）**：默认 60s ⇒ 最坏 600s 不落盘，
+   `validate` 允许到 3600 ⇒ 最坏 10h。修复：同上三处文档写明「最坏驻留 = 10× 配置值」；
+   倍数保持常量（未改为绝对上限，避免新增配置键）。
+
+未改动的低优先级观察：B 在 flush 线程每 tick 读 catalog 的 group max，但该访问器有
+1s 限速缓存并与写路径共享，最坏扫描频次与改动前相同；30 天 11 万段时单次约 100ms，
+当前规模无感，长跑后是潜在尾延迟来源，记录备查。

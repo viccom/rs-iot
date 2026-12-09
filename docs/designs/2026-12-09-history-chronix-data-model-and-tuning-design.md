@@ -271,11 +271,11 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 
 | 参数 | 影响 | 约束/边界 |
 |---|---|---|
-| `shard_duration` | 组数、总段数下界、retention 粒度、乱序绝对窗口 | 批 A 已外置：未配置时 `retention/60`（1h..=1d）；显式 60..=86400 且 ≤ retention |
+| `shard_duration` | 组数、总段数下界、retention 粒度、乱序绝对窗口 | 批 A 已外置：未配置时 `retention/60`（1h..=1d）；显式 60..=86400 且 ≤ retention。**默认从 1h 变为 12h（30d），乱序窗口随之从 ±2h 变为 ±24h**；显式缩短会同比例收窄窗口 |
 | `memtable_flush_threshold` | flush 频率、段大小、段产生速率 | 5%–30% 内存预算；**必须 < memtable 上限**；越高段越少但峰越高 |
 | `max_memtable_memory` | 写反压硬上限（`TransientOverload`） | 必须 > flush 阈值 |
 | `maintenance_interval_secs` | 维护轮询（compaction/retention 等） | 1..=3600；批 A 后**不再触发 flush**，与 `max_unflushed_age_secs` 独立 |
-| `max_unflushed_age_secs` | 未 flush 数据最长驻留（低速率兜底） | 0..=3600；0=禁用；独立于 maintenance 轮询 |
+| `max_unflushed_age_secs` | 未 flush 数据最长驻留（低速率兜底） | 0..=3600；0=禁用；独立于 maintenance 轮询。**反压时让位，最坏驻留 = 10× 本值**（默认 ⇒ 600s） |
 | `flush_concurrency` | flush 并行度、flush 期内存峰值 | 1..=1024；measurement 多时才有意义 |
 | `compaction_concurrency` | 消化吞吐、RSS 峰 | 1..=1024；c8 是 profile A 实测折中 |
 | `compaction_count_trigger` / `size_tier_threshold` | 合并频率、稳态 `max_group`、反压阈值（4×trigger） | 2..=32；越低写放大越大 |
@@ -284,7 +284,7 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 | `compaction_pass_budget_secs` / `max_tasks_per_pass` | 单轮时长/任务数 | 防止饿死写路径；0=不限 |
 | `wal_sync_ms` / `wal_group_commit_delay_ms` | 持久性/吞吐 | 0=PerWrite；delay 聚合小批 |
 | `wal_size_limit_mb` | WAL 轮转 | 单文件上限；影响回放时长 |
-| `ooo_tolerance_shards` | 乱序容忍 | shard 单位；shard 越长绝对窗口越大 |
+| `ooo_tolerance_shards` | 乱序容忍 | shard 单位；**绝对窗口 = `shard_duration_secs × 本值`**，两个键必须一起看 |
 | `max_active_queries` / `query_parallelism` | 查询并发/并行 | 0=不限/Serial；防内存过订阅 |
 | `cardinality_limit` | series 上限 | 0=自动 1,000,000（D7） |
 | `retention_days` | 保留期 | 以 shard 为单位删除 |

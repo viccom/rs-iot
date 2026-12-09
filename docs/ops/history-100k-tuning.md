@@ -98,7 +98,11 @@ compaction_concurrency = 8      # **profile A 长跑唯一通过 2h 断言集的
                                # 峰值 ≈ 常驻 + 并发 × 每任务行数 × ~200 B，并发是线性杠杆
 maintenance_interval_secs = 5   # 只控制 compaction/retention 轮询；不再触发 flush
 max_unflushed_age_secs = 60     # 低速率兜底落盘；0=禁用；与 maintenance 解耦
+# ⚠ 反压时 aged flush 让位，最坏 10× 本值（默认 ⇒ 600s）才强制落盘
 # shard_duration_secs = 43200  # 30d retention 的联动默认值；省略即自动，显式会 WARN
+# ⚠ shard 长度同时决定乱序容忍的绝对窗口 = 本值 × ooo_tolerance_shards。
+#   默认 43200 × 2 = ±24h；若显式配 60，窗口缩到 ±2 分钟，离线补传会被拒。
+#   缩短前先核对数据源的补传延迟，或同步调大 ooo_tolerance_shards。
 compaction_pass_budget_secs = 300 # profile A 长跑；默认 30，0=不限。必须 > 单轮实际耗时，否则永远做不完
 compaction_max_tasks_per_pass = 192 # profile A 长跑；默认 0=不限。取 >= measurement 组数，避免轮转覆盖周期过长
 compaction_strategy = "size-tiered" # 默认 "hybrid"；size-tiered 避免每轮重写整组历史
@@ -122,6 +126,7 @@ wal_group_commit_delay_ms = 5   # 目标档；默认 0
 query_timeout_secs = 8
 max_active_queries = 8          # 同时持有扫描流的查询上限；0=不限
 ooo_tolerance_shards = 2
+  # 单位是 shard 不是秒：绝对窗口 = shard_duration_secs × 本值
 query_parallelism = 1           # 0/1=Serial
 ```
 
