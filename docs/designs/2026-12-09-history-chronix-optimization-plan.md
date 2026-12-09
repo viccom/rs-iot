@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A、B 已完成；C–F 待执行）
+> **状态**：partially-implemented（批次 A、B 已完成；C 读 shape 基线已采集但既有 `max_group` 门禁 FAIL；D–F 未开始）
 > **日期**：2026-12-09
-> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；C–F 未开始
-> **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@161bf85`）；改动面见各批次
-> **测试**：每批次的验证列；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：批次 C–F（A/B 已完成）；本文件是执行清单，设计依据见 `2026-12-09-history-chronix-data-model-and-tuning-design.md`（下称"建模设计"）
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`，30min 基线 `max_group=17` FAIL，D 未启动
+> **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@a5c4241`）；改动面见各批次
+> **测试**：每批次的验证列；C 基线 `chronix-test-artifacts/history-bench-runs/20261209-read-shapes-baseline/`（绝对路径见结果目录）；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
+> **遗留**：D–F 未开始；C 的读 shape 基线已落盘，但既有 `max_group` 门禁 FAIL，见 §8「实施偏差」；进入 D 前待用户裁决
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -108,7 +108,7 @@ rs-iot `/metrics` 28 family 与 e2e 通过；soak CSV 已加 `backpressure_activ
 30min drill（`20261209-batch-b-backpressure-drill`，刻意设 `max_unflushed_age_secs=2`、
 `compaction_concurrency=1`）：`backpressure_active` **172/180 采样（95.6%）**，写入
 79,442/s、读 238,729 rows/s、p99 22ms、0 错误、RSS 1,132.8 MiB；`max_group=84` 的 FAIL
-是人为积压的预期结果，不是 B 的验收结论。C–F 尚未执行。
+是人为积压的预期结果，不是 B 的验收结论。C 基线已执行（见下），D–F 尚未执行。
 
 ### 批次 C：读 shape 基准补齐（P0）
 
@@ -130,6 +130,34 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
   `chronix-test-artifacts/history-bench-runs/<ts>-read-shapes-baseline/`。
 - 预期：`single` 的"扫描行数/返回行数"≈ 20（seed 的 devid 数），`live` 的 p99 高于 `seed`。
   **这是基线，不设门禁**。
+
+**实施状态（2026-12-09）**：测试改动已落地（rs-iot `a5c4241`）。
+- soak 新增 `Seed/Live/Single/Agg` 四种 shape；`RSIOT_CHRONIX_SOAK_READ_SHAPES` 解析、去重，
+  非法 token 在计时开始前失败。
+- seed 仍是主读流；每 50 次查询（2%）轮询一个非 seed shape，避免 50 个读者全部轮流跑慢查询
+  拉低既有 `seed_rows/s ≥ 200000` 门禁。
+- 新增多 series seed：`tag000..tag009` 各 20 个 devid、每 series 1000 点，共 200,000 行；
+  与原有 154,000 行合计 354,000 行。`single` 查其中一个 devid；`agg` 对该 measurement 做
+  `count(v_f64)`。
+- 第一轮 60s 烟测（`20261209-read-shapes-smoke-4`，80k/s、250 QPS）：seed/live/single/agg
+  p99 分别 10.9 / 353.5 / 10.7 / 4.8ms；总读 244,885 rows/s、seed 241,562 rows/s；0 错误；
+  RSS 峰 1,123.6 MiB；`max_group=1`；`max_active_queries=7/8`。
+- 30min 基线（`20261209-read-shapes-baseline`，命令：
+  `RSIOT_CHRONIX_SOAK_READ_SHAPES=seed,live,single,agg bash scripts/history-bench/run-profile-a.sh
+  --duration 1800 --rate 80000 --read-qps 250 --tag read-shapes-baseline --out <abs>`）：
+  写 79,673 rows/s（目标 99.59%）、读 235,463 rows/s、seed 232,295 rows/s；
+  seed/live/single/agg p99 = 33.6 / 266.8 / 41.9 / 16.0ms；返回行数
+  418,186,000 / 2,850,000 / 2,850,000 / 2,800；0 errors/drops/read_errors；
+  RSS 峰 2,626.8 MiB；`max_group` **17（FAIL）**；`max_deferred=142`；
+  backpressure 27/179 采样（15.1%）；`max_active_queries=8/8`。
+- **结论**：读 shape 延迟基线可用；但这次 30min 运行不是干净通过——既有 `max_group ≤8`
+  门禁失败。失败不是读 shape 引入的（峰值采样点出现 `active_queries=0`，且 `single` 仍
+  p99 <100ms），而是 compaction 服务率/in-flight 预算在 80k/s + 50 读者下仍不足。
+  按 §5，D 不启动；具体待裁决见 §8.2。
+
+**扫描行数口径的限制**：`query_inflight_bytes` 是全局 gauge，不能归因到单次查询/单 shape。
+本批不输出伪造的“扫描行数/返回行数≈20”，测试结果统一打印
+`scan/returned=NOT_ASSESSED`；详见 §8.1。
 
 ### 批次 D：10h 重跑（验收点）
 
@@ -198,3 +226,42 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
   等 D/E 的段数数据后再立项（N6 仍 OPEN 需裁决）。
 - 收敛计划 §8.4 第 4 项（profile B / 6h–24h）→ E3 + 后续。
 - 建模设计 §10.1–10.6 → 本计划 A/B/C/F + 待裁决 1/2；§10.5（聚簇）→ 待裁决 3。
+
+## 8. 实施偏差（2026-12-09，批次 C）
+
+### 8.1 `scan/returned` 无法用现有指标测量
+
+- 计划原文希望用 `query_inflight_bytes` 峰值近似“单 query 扫描行数/返回行数”。
+  源码复核（`chronix-fork` `DatabaseStatistics.query_inflight_bytes`）显示它是**全库
+  所有活跃查询共享的 gauge**，由 `InflightBytesGuard` 在扫描/物化路径累加，无法拆分到
+  某个 shape 或某次查询。
+- 因此测试已删除扫描行数估算与 scan/returned 旧字段，只保留可证据化的
+  p50/p99、queries、returned rows；结果行明确写 `scan/returned=NOT_ASSESSED`。
+  这是**测量能力缺口**，不是读放大已经消失。
+- 若后续需要真实扫描放大，需给 Chronix 增加 per-execution metrics（DataFusion
+  `ExecutionPlan` metrics 或 `EXPLAIN ANALYZE` 路径），或在无并发时做串行微基准；
+  在此之前，不能用本基线证明“×D 读放大”已被消除，也不能据此单独裁决布局 D。
+
+### 8.2 30min C 基线未过既有 `max_group` 门禁
+
+- 事实：80k/s、50 写者、50 读者、250 QPS、`max_unflushed_age_secs=60`、
+  `maintenance_interval=5s`、size-tiered trigger=2、compaction concurrency=8、
+  max in-flight=2 GiB；30min 内 `max_group` 峰值 **17**（179 个采样点，均值 8.2、
+  p95 17），`max_deferred=142`，backpressure 15.1%。`max_group>8` 的采样点里
+  有 `active_queries=0` 的时刻（如 t=230s / 311s），说明读者不是唯一原因。
+- 机制证据：`compaction_inflight` 在 ~2.0–2.1 GiB 与 0 之间交替，接近
+  `compaction_max_inflight_bytes=2 GiB` 上限；每轮在途时 `compaction_pending_tasks`
+  仅 12–30，空闲时 `compaction_deferred_tasks` 100–142。即 compaction 并非失败
+  （失败计数 0），而是**每轮可接纳的任务量被 in-flight 预算/轮次预算截断**，
+  154 个 measurement 的 flush 段持续追上。
+- 与 A/B 的关系：A 已把 aged flush 从 `maintenance_interval=5s` 解耦到 60s，flush
+  窗口明显拉长（B 的 drill 也验证了反压让位）；但 C 证明这还不够——下一层瓶颈是
+  compaction 的并发/在途工作集调度，不是“读者把 compaction 拖慢”，也不是读 shape。
+- **待裁决（不自行改参数）**：
+  1. 先做 compaction 专项：提高 `compaction_max_inflight_bytes` 或调整
+     `compaction_max_tasks_per_pass` / `compaction_concurrency` / 更细的 per-group
+     调度，用同一 30min C 基线复测 `max_group`，通过后再进 D；
+  2. 或明确接受 C 仅作为读基线，D 仍用当前配置直接跑 10h（按现有证据大概率
+     `max_group` FAIL）；
+  3. 或调整 D 的验收口径（不建议，且必须由你明确裁决）。
+- 在裁决前不启动批次 D，不降低 `max_group` 门禁，不切换 VictoriaMetrics。

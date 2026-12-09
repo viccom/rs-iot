@@ -1,11 +1,11 @@
 # Chronix 数据建模与调参设计：应用场景驱动的表设计、切分与参数约束
 
-> **状态**：partially-implemented（v3 定稿；批次 A/B 已实施）
+> **状态**：partially-implemented（v3 定稿；批次 A/B 已实施；C 读 shape 基线已采集，既有 `max_group` 门禁 FAIL）
 > **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照；v3 按源码逐条复核并补 compaction 层级机制）
-> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；C–F 未开始
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`（读基线已落盘，30min `max_group=17` FAIL，D 未启动）
 > **代码**：现状映射 `src/history/chronix.rs`；配置面 `src/config.rs`；压测入口 `tests/history_chronix_profile_a_soak.rs`
 > **测试**：`tests/history_chronix_profile_a_soak.rs`、`scripts/history-bench/run-profile-a.sh`、`scripts/history-bench/run-profile-b.sh`
-> **遗留**：③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④按查询模式的基准补齐（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
+> **遗留**：③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④读 shape 基线已采集，但扫描放大未测且 max_group 门禁 FAIL（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
 > **取代**：无（本文是 `2026-12-05-history-chronix-memory-and-segment-convergence-plan.md` 的建模层补充，不改变 D1–D10）
 
 ## 0. 摘要
@@ -36,6 +36,10 @@ measurement = 表，tag/field = 列，series = measurement + tag 值组合。
 - **10h 跑的根因是 R3 把 `maintenance_interval=5s` 兼作"未 flush 最长驻留时间"**，
   典型 20.5 MiB、峰 82 MiB 就 flush（健康档 614 MiB），flush 间隔从 ~112s 缩到 ~5s，
   段产生速率放大约 20 倍。
+- **2026-12-09 的 C 基线补上了下一层事实**：A/B 后 30min、80k/s、50 写者 + 50 读者仍出现
+  `max_group=17`、backpressure 15.1%、`max_deferred=142`。A 已把 flush 窗口拉长，
+  但 compaction 的 in-flight/轮次预算在 154 个 measurement 的持续 flush 下仍不足；
+  峰值采样点存在 `active_queries=0`，不能归因于读者。详见优化计划 §8.2。
 - **`max_group` 卡在 184 的深层机制是 size-tiered 的 Tiny 层"不毕业"**（§4.7）：
   每次 flush 每段仅 ~136 KB（<1 MiB），2 合 1 后仍在 Tiny 层；10h 关闭后 18,667 段
   **100% Tiny**，compaction 做了 77,160 个任务却在层内空转。由此得到
@@ -257,6 +261,11 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
   因为每段/每 RG 都含全部设备——这是布局问题，不是索引 bug；换布局（§2.1 D/C）即可恢复剪枝。
 - **10h 跑没测到这一点**：读压测窗口固定在 `seed_base = now−4h` 的 1,000 点独立 shard
   （`tests/history_chronix_profile_a_soak.rs`），p99 20ms 不代表 live shard 上 184 段组的查询延迟。
+- **2026-12-09 C 基线（30min，80k/s）**：seed p99 33.6ms、live 266.8ms、single 41.9ms、
+  agg 16.0ms。`single` 的 measurement 含 20 个 devid、共 20,000 行，只查 1 个 devid，
+  p99 <100ms；`live` 明显高于 seed，符合“live shard 正在 flush/compaction”的预期。
+  但 `query_inflight_bytes` 是全局 gauge，无法得到单 query 扫描行数，因此
+  **不能用本基线证明 ×D 扫描放大已消失**（详见优化计划 §8.1）。
 
 ### 4.6 约束汇总表
 
@@ -594,6 +603,15 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 - **验证**：在 154 series 的 profile A 上跑 30min，得到三种 shape 的基线；
   之后任何布局/引擎改动都用同一 shape 对比。
 
+**实施状态（2026-12-09）**：soak 已加入 `seed/live/single/agg` 四种 shape（测试
+`a5c4241`）。seed 仍为主读流，每 50 次查询（2%）轮询一个非 seed shape；多 series seed
+为 `tag000..tag009` × 20 devid × 1000 点。30min 基线（`20261209-read-shapes-baseline`）
+实测 seed/live/single/agg p99 = 33.6 / 266.8 / 41.9 / 16.0ms；总读 235,463 rows/s、
+seed 232,295 rows/s、0 读错误。`single` 的 p99 <100ms，按 §10.5 的前置判据暂不支持
+布局 D；但同一次运行的既有 `max_group` 门禁为 17（FAIL），所以 D 尚未启动。
+“扫描行数/返回行数”因只有全局 `query_inflight_bytes`，本轮明确记为
+`NOT_ASSESSED`，不伪造 ≈20。
+
 ### 10.4 【P1】`last_value` 接入 `HistoryReader`
 
 - **问题**：HMI"当前值"查询走 raw 全窗；Chronix LVC 已存在但未用。
@@ -645,8 +663,9 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
   不能只靠加阈值。
 - **Tiny 阈值不可配**：`SizeTier::classify` 的 1 MiB 是硬编码；"按 measurement 数自适应毕业线"
   是候选引擎改动，未评估其对 profile B/大段场景的副作用。
-- **布局 B/D 未实测**：本文对读放大/段数的判断来自 schema 与排序源码推演 + 10h 的间接证据；
-  需要 10.3 的 shape 基准验证。
+- **布局 B/D 未实测**：本文对读放大/段数的判断仍来自 schema 与排序源码推演 + 10h 的间接证据；
+  10.3 已给出 `single` 的延迟基线（p99 41.9ms），但扫描放大因全局 gauge 未测，
+  不能把“延迟可接受”直接等同于“读放大已消除”。
 - **`bytes_per_point=72` 是 2h 健康档的反推值**（冻结 619 MiB ÷ 64 次 flush ÷ 80k/s），
   不同 series 基数/字段数下会变；引擎有 `memtable_estimate_tracks_real_allocation` 单测
   约束估算与真实分配的偏差，但本文未在不同 shape 下重新测量。
