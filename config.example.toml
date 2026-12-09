@@ -42,6 +42,8 @@ max_size_mb = 0       # 0=不限；>0 时按目录总大小删最旧
 # 历史时序存储（L2 部署期开关，2026-10-28 路线 A 启用；L1=--features history，
 # L3=per-tag TagProps.history 白名单——须逐 tag 显式开启才归档）。其余字段走
 # HistoryConfig 默认（内存 256MiB/保留 30d/WAL Periodic 500ms）。
+# 低速率落盘由 max_unflushed_age_secs 控制（默认 60，0=禁用）；shard_duration_secs
+# 省略时随 retention/60 联动（夹在 1h..=1d），显式配置则不联动。
 [history]
 enabled = true
 data_dir = "./data/history"

@@ -96,7 +96,9 @@ writer_threads = 16             # 目标档；默认 1
 flush_concurrency = 8           # 目标档；默认 4
 compaction_concurrency = 8      # **profile A 长跑唯一通过 2h 断言集的值**（16 会 RSS 峰 8.1 GiB 越线）；默认 4
                                # 峰值 ≈ 常驻 + 并发 × 每任务行数 × ~200 B，并发是线性杠杆
-maintenance_interval_secs = 5   # profile A 短跑；默认 60（单轮结束后的最小间隔）
+maintenance_interval_secs = 5   # 只控制 compaction/retention 轮询；不再触发 flush
+max_unflushed_age_secs = 60     # 低速率兜底落盘；0=禁用；与 maintenance 解耦
+# shard_duration_secs = 43200  # 30d retention 的联动默认值；省略即自动，显式会 WARN
 compaction_pass_budget_secs = 300 # profile A 长跑；默认 30，0=不限。必须 > 单轮实际耗时，否则永远做不完
 compaction_max_tasks_per_pass = 192 # profile A 长跑；默认 0=不限。取 >= measurement 组数，避免轮转覆盖周期过长
 compaction_strategy = "size-tiered" # 默认 "hybrid"；size-tiered 避免每轮重写整组历史

@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：accepted（排期已定；按批次执行，每批末停一次）
+> **状态**：partially-implemented（批次 A 已完成；B–F 待执行）
 > **日期**：2026-12-09
-> **实施**：未开始
-> **代码**：fork `chronix-fork`（`main@0b6580b`）、rs-iot（`master@5832bdb`）；改动面见各批次
+> **实施**：批次 A（2026-12-09；fork `480ee52`、rs-iot `b4616ae`）；B–F 未开始
+> **代码**：fork `chronix-fork`（`main@480ee52`）、rs-iot（`master@b4616ae`）；改动面见各批次
 > **测试**：每批次的验证列；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：全部（批次 A–F 待执行）；本文件是执行清单，设计依据见 `2026-12-09-history-chronix-data-model-and-tuning-design.md`（下称"建模设计"）
+> **遗留**：批次 B–F（A 已完成）；本文件是执行清单，设计依据见 `2026-12-09-history-chronix-data-model-and-tuning-design.md`（下称"建模设计"）
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -75,6 +75,11 @@
 
 **不做**：不改 `flush_threshold_percent` 默认值（10%）。它是内存预算的一部分，
 改默认等于改用户预算，需单独裁决（见 §6 待裁决 1）。
+
+**实施状态（2026-12-09）**：已落地（fork `480ee52`、rs-iot `b4616ae`）。
+fork 侧 RED 1/2、rs-iot 侧 RED 3 均先失败后转绿；全量测试、clippy、fmt、
+`documented_metrics` 与 rs-iot `--features history --lib` 均通过。本批未跑长跑，
+`max_group` 改善留给批次 D 的全新目录 10h 验收。
 
 ### 批次 B：反压观测与 aged-flush 让位（P0）
 

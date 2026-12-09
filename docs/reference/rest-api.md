@@ -81,6 +81,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - `[meta]` 节（P0 版本管理，2026-10-30）：`versions_ttl_secs`（版本正文 TTL 秒，默认 2592000=30 天；0 视为默认）/ `versions_cap`（每画面保留版本数上限，默认 50，钳制 1..=500；元数据超 2×cap 触发紧缩）——全键定义 `src/config.rs::MetaConfig`，语义见 §4.19
 - `[lux] password`（D-LUX-1）：`bind_host` 非 loopback（非 `127.0.0.1`/`::1`/`localhost`）时**必须**设置，否则启动即拒（错误信息指路：设密码或改回 loopback 绑定）；设置后 RESP 端口强制 AUTH。loopback 部署缺省空串，维持无密码单机信任模型
 - 响应含 `hwid` 覆盖键：空串 = 启动时按硬件自动生成；非空 = 部署期指定的网关 ID（多网关接同一平台需唯一）
+- **批 A 新增 `[history]` 键**：`max_unflushed_age_secs`（默认 60，0=禁用；独立于 maintenance 轮询，负责低速率数据兜底落盘）、`shard_duration_secs`（省略=随 `retention_days/60` 联动并夹在 1h..=1d；显式范围 60..=86400 且 ≤ retention，显式配置时启动 WARN 提示不联动）。`maintenance_interval_secs` 只控制 compaction/retention 等周期任务，不再触发 flush。
 
 ### 4.2 实例 CRUD（`routes_inst.rs`，lux Hash `instances`）
 

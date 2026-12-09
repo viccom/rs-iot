@@ -133,7 +133,8 @@ just history-crash-replay
 - `compaction_size_tier_threshold=2`；
 - `compaction_max_tasks_per_pass=192`；
 - `compaction_pass_budget_secs=300`；
-- `maintenance_interval_secs=5`；
+- `maintenance_interval_secs=5`（只控制 compaction/retention 轮询，不再触发 flush）；
+- `max_unflushed_age_secs=60`（独立的时间触发；默认 60，0=禁用）；
 - `LD_PRELOAD=libjemalloc.so.2`。
 
 `--allow-glibc` 只用于快速排障，不等价于已通过的 2h 结果。glibc 的历史高水位

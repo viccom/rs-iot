@@ -1,11 +1,11 @@
 # Chronix 数据建模与调参设计：应用场景驱动的表设计、切分与参数约束
 
-> **状态**：accepted（v3：表设计/参数约束/TDengine 对照/改进路线已定稿；实施项待排期）
+> **状态**：partially-implemented（v3 定稿；批次 A 的 flush 解耦与首批参数外置已实施）
 > **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照；v3 按源码逐条复核并补 compaction 层级机制）
-> **实施**：未开始（本文件是设计定稿；实施清单见 §10，按依赖顺序排列）
+> **实施**：批次 A（2026-12-09；fork `480ee52`、rs-iot `b4616ae`）；批次 B–F 未开始
 > **代码**：现状映射 `src/history/chronix.rs`；配置面 `src/config.rs`；压测入口 `tests/history_chronix_profile_a_soak.rs`
 > **测试**：`tests/history_chronix_profile_a_soak.rs`、`scripts/history-bench/run-profile-a.sh`、`scripts/history-bench/run-profile-b.sh`
-> **遗留**：全部实施项——①flush 时间触发解耦（§10.1）；②写反压与观测补齐（§10.2）；③`shard_duration`/内存比例/压缩编码外置（§9）；④按查询模式的基准补齐（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
+> **遗留**：②写反压与观测补齐（§10.2）；③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④按查询模式的基准补齐（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
 > **取代**：无（本文是 `2026-12-05-history-chronix-memory-and-segment-convergence-plan.md` 的建模层补充，不改变 D1–D10）
 
 ## 0. 摘要
@@ -260,10 +260,11 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 
 | 参数 | 影响 | 约束/边界 |
 |---|---|---|
-| `shard_duration` | 组数、总段数下界、retention 粒度、乱序绝对窗口 | `retention ≥ shard`；当前硬编码 1h（待外置，默认应随 retention 联动） |
+| `shard_duration` | 组数、总段数下界、retention 粒度、乱序绝对窗口 | 批 A 已外置：未配置时 `retention/60`（1h..=1d）；显式 60..=86400 且 ≤ retention |
 | `memtable_flush_threshold` | flush 频率、段大小、段产生速率 | 5%–30% 内存预算；**必须 < memtable 上限**；越高段越少但峰越高 |
 | `max_memtable_memory` | 写反压硬上限（`TransientOverload`） | 必须 > flush 阈值 |
-| `maintenance_interval_secs` | 维护轮询 **+ 未 flush 最长驻留（R3 耦合）** | 1..=3600；**当前兼作 flush 时间触发器，是 10h FAIL 根因** |
+| `maintenance_interval_secs` | 维护轮询（compaction/retention 等） | 1..=3600；批 A 后**不再触发 flush**，与 `max_unflushed_age_secs` 独立 |
+| `max_unflushed_age_secs` | 未 flush 数据最长驻留（低速率兜底） | 0..=3600；0=禁用；独立于 maintenance 轮询 |
 | `flush_concurrency` | flush 并行度、flush 期内存峰值 | 1..=1024；measurement 多时才有意义 |
 | `compaction_concurrency` | 消化吞吐、RSS 峰 | 1..=1024；c8 是 profile A 实测折中 |
 | `compaction_count_trigger` / `size_tier_threshold` | 合并频率、稳态 `max_group`、反压阈值（4×trigger） | 2..=32；越低写放大越大 |
@@ -517,6 +518,8 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 | `wal_max_unflushed` | 4（引擎默认） | 1..=1_000 | 未 flush WAL 文件数硬闸（超限 `PersistentOverload` 拒写）；与 `max_unflushed_age` 是不同维度 |
 | `future_write_tolerance_secs` | 3600 | 0..=86400 | 设备时钟漂移场景 |
 | `compaction_backpressure_threshold` | 4（×trigger） | 2..=16 | 当前硬编码 4×trigger；反压起点可调 |
+
+> 批 A 已落地前两项：`shard_duration_secs` 与 `max_unflushed_age_secs`；其余键仍为提案。
 
 ### 9.3 校验与联动
 
