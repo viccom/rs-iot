@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A、B 已完成；C 读 shape 基线已采集但既有 `max_group` 门禁 FAIL；D–F 未开始）
+> **状态**：partially-implemented（批次 A、B 已完成；C 基线 + compaction 专项 E1–E3 均 `max_group` FAIL，调参路线已证伪；D–F 未开始，待裁决方向）
 > **日期**：2026-12-09
 > **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`，30min 基线 `max_group=17` FAIL，D 未启动
 > **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@a5c4241`）；改动面见各批次
 > **测试**：每批次的验证列；C 基线 `chronix-test-artifacts/history-bench-runs/20261209-read-shapes-baseline/`（绝对路径见结果目录）；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：D–F 未开始；C 的读 shape 基线已落盘，但既有 `max_group` 门禁 FAIL，见 §8「实施偏差」；进入 D 前待用户裁决
+> **遗留**：D–F 未开始；C 基线与 compaction 专项 E1–E3 均因 `max_group=17` FAIL，三个调度参数已证伪，见 §8.2/§8.4；方向待用户裁决
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -289,3 +289,55 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
 未改动的低优先级观察：B 在 flush 线程每 tick 读 catalog 的 group max，但该访问器有
 1s 限速缓存并与写路径共享，最坏扫描频次与改动前相同；30 天 11 万段时单次约 100ms，
 当前规模无感，长跑后是潜在尾延迟来源，记录备查。
+
+### 8.4 compaction 专项：三个单变量 30min 实验全部未达标（2026-12-09）
+
+用户批准后，按"一次只动一个变量"做了三轮 30min profile A（80k/s、50 写者、
+50 读者、250 QPS、四种读 shape 全开），对照 C 基线（§8.2）：
+
+| 运行 | 改动 | `max_group` 峰 | >8 采样占比 | 首次 >8 | deferred 峰 | deferred 占比 | 反压 | RSS 峰 | 完成任务 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| C 基线 | — | 17 | 43% | 230s | 142 | 66% | 15.1% | 2,627 MiB | 6,188 |
+| E1 | `max_inflight_bytes` 2→3 GiB | 17 | 33% | 331s | 136 | 50% | 11.7% | 2,975 MiB | 7,530 |
+| E2 | `flush_threshold_percent` 15→20 | 17 | 47% | 451s | 142 | 66% | 16.2% | 2,870 MiB | 6,169 |
+| E3 | `maintenance_interval` 5→2s | 17 | 41% | 331s | 142 | 65% | 15.6% | 2,611 MiB | 6,367 |
+
+产物目录：`chronix-test-artifacts/history-bench-runs/20261209-compaction-e{1,2,3}-*/`
+（E1 `…-inflight3g`、E2 `…-flush20`、E3 `…-maint2s`）。
+
+**三轮都是 `max_group=17` FAIL，读写吞吐/p99 与基线无实质差异**（写 79.6–79.7k/s、
+总读 235.0–235.8k rows/s、seed p99 32.5–37.6ms、live p99 267–303ms）。
+
+**结论：这不是调度/预算问题，是机制问题。** 证据：
+
+- E1 把 in-flight 预算放宽 50%，deferred 占比只从 66% 降到 50%，RSS +13%，
+  峰值不变。E2 把 flush 阈值放宽 33%，首次超标推迟 221s，但总占比反升到 47%。
+  E3 把 pass 间隔缩到 2s（空窗从 ~3s 降到接近 0），占比几乎不变。
+  三个方向各自把积压"推迟一点"，没有一个把它"消除"。
+- 每轮 `pending` 24–52 个任务、`deferred` 100–142 个任务，**单轮只能处理约 1/3 的组**，
+  而 in-flight 预算（2 或 3 GiB）已贴顶。154 个 measurement 的 flush 段以固定速率产生，
+  compaction 每轮只消化 1/3，剩余 2/3 顺延到下一轮——积压是**稳态**，不是瞬时。
+- 因此 `max_group` 的峰值 17 由「每轮可处理的组数 ÷ 每轮新增的组数」决定，
+  与 pass 频率、flush 阈值、in-flight 预算的关系都很弱。
+
+**根因定位（源码级）**：`select_pass_tasks` 按 footprint 降序装填，装到 in-flight 预算即 `break`。
+单个 `(shard, measurement)` 组的任务 footprint = `rows × (columns×8+156)`。
+profile A 单组 flush 段 ~141 MiB 解码后 ≈ 1.5–2 GiB 量级，于是**一轮只装得下 1–2 个大组**，
+小组被 `break` 全部 defer。也就是说预算不是"每轮做多少个任务"，而是"每轮做几个大组"，
+放宽预算只是让"能装下的大组"多一点，无法让轮转覆盖全部 154 个组。
+
+**候选下一步（需裁决，未实施）**：
+
+1. **引擎层：让单轮选中的任务在预算内按"组数"而非"footprint"公平轮转**——
+   即预算约束的是并发执行的工作集，而不是"选进本轮的组集合"。选中后分批执行、
+   边执行边释放预算，使一轮能覆盖所有到期组。这是机制修复，改动面在
+   `db/lifecycle.rs` 的 pass 执行循环，需要重新评估 RSS 峰（在途工作集仍是硬上限）。
+2. **引擎层：按 measurement 数自适应 Tiny 毕业线**（建模设计 §11 已列为候选），
+   让小 flush 段合并后能升层，减少 Tiny 层的反复重合并。
+3. **降低目标**：接受 `max_group` 在 80k/s 下稳定在 ~17（读写吞吐、错误率、
+   RSS 均健康，仅此项超标），把门禁改为"`max_group ≤ 24` 且不单调增长"——
+   这是口径变更，必须由你明确裁决。
+4. **放弃 80k/s 档**，退到已验证全绿的更低档位。
+
+在裁决前不再做第四轮调参实验（按 §4 调试熔断：同一问题连续 3 轮未解，停止继续改参数），
+不启动批次 D，不降低门禁。
