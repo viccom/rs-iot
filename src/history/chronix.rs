@@ -1879,4 +1879,24 @@ mod tests {
         assert!(!flush_threshold_below_tiny_floor(154 * MIB, 154));
         assert!(!flush_threshold_below_tiny_floor(1, 0));
     }
+
+    #[test]
+    fn engine_receives_effective_shard_and_age_settings() {
+        let (mut engine, dir) = open_test_engine("config-wiring", |cfg| {
+            cfg.shard_duration_secs = Some(7_200);
+            cfg.max_unflushed_age_secs = 0;
+        });
+        let config = engine.db().config();
+        assert_eq!(config.shard_duration, Duration::from_secs(7_200));
+        assert_eq!(config.max_unflushed_age, None, "0 必须映射为禁用");
+        engine.close().expect("close");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (mut engine, dir) = open_test_engine("config-auto", |_| {});
+        let config = engine.db().config();
+        assert_eq!(config.shard_duration, Duration::from_secs(12 * 3_600));
+        assert_eq!(config.max_unflushed_age, Some(Duration::from_secs(60)));
+        engine.close().expect("close");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
