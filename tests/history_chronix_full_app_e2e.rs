@@ -171,11 +171,12 @@ async fn full_app_pipeline_to_rest_history() {
             .lines()
             .filter(|line| line.starts_with("# TYPE rs_iot_history_"))
             .count(),
-        // 27 at HEAD + 14 from the DEV-4..DEV-9 gates (see DEV-10).
+        // 27 at HEAD + 14 from the DEV-4..DEV-9 gates (see DEV-10)
+        // + `engine_compaction_backpressure_active` (batch B).
         // `rs_iot_history_rss_bytes` only renders on Linux, so the non-Linux
         // surface is one family smaller (same cfg! idiom as
         // `src/api/routes_metrics/render.rs`'s own family-count test).
-        if cfg!(target_os = "linux") { 41 } else { 40 }
+        if cfg!(target_os = "linux") { 42 } else { 41 }
     );
     assert!(metrics.contains("rs_iot_history_engine_segment_count"));
 

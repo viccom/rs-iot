@@ -254,12 +254,13 @@ async fn chronix_fanout_to_rest_metrics_and_sysstatus() {
         .lines()
         .filter(|line| line.starts_with("# TYPE rs_iot_history_"))
         .count();
-    // 41 = the 27 families present at HEAD (commit b0963cc) + the 14 added by
-    // the DEV-4..DEV-9 soak gates (RSS / compaction / admission / in-flight).
+    // 42 = the 27 families present at HEAD (commit b0963cc) + the 14 added by
+    // the DEV-4..DEV-9 soak gates (RSS / compaction / admission / in-flight)
+    // + `engine_compaction_backpressure_active` (batch B).
     // Kept as an exact count on purpose: it is the guard that trips if a metric
     // family is added or dropped by accident. See plan doc 6 DEV-10.
     // `rs_iot_history_rss_bytes` renders only on Linux => one family fewer there.
-    let expected_families = if cfg!(target_os = "linux") { 41 } else { 40 };
+    let expected_families = if cfg!(target_os = "linux") { 42 } else { 41 };
     assert_eq!(
         families, expected_families,
         "unexpected Chronix metric family count"
