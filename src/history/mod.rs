@@ -156,8 +156,14 @@ pub struct HistoryEngineStats {
     pub active_queries: u64,
     /// 查询扫描在途字节。
     pub query_inflight_bytes: u64,
-    /// compaction 输入在途字节。
+    /// 本轮 compaction 已提交的 footprint（pass 边界信号，非瞬时驻留）。
     pub compaction_inflight_bytes: u64,
+    /// 当前正在执行的 compaction chunk 的 footprint（≤ compaction 并发度）。
+    ///
+    /// 这才是可与内存对比的瞬时工作集；`compaction_inflight_bytes` 是整轮
+    /// 已提交量，会按 pass/chunk 的比例高估（E4 实测：已提交 3.6–23.8 GiB
+    /// 时瞬时驻留 0.17–1.24 GiB，约 19 倍）。
+    pub compaction_working_set_bytes: u64,
     /// flush 在途字节。
     pub flush_inflight_bytes: u64,
     /// 最近一轮 compaction 选中的任务数。

@@ -71,6 +71,7 @@ impl rs_iot::history::HistoryTelemetry for FakeTelemetry {
             active_queries: 23,
             query_inflight_bytes: 24,
             compaction_inflight_bytes: 25,
+            compaction_working_set_bytes: 26,
             flush_inflight_bytes: 26,
             compaction_pending_tasks: 27,
             compaction_deferred_tasks: 28,

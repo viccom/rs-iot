@@ -319,6 +319,7 @@ impl HistoryTelemetry for ChronixTelemetry {
             active_queries: s.active_queries as u64,
             query_inflight_bytes: s.query_inflight_bytes as u64,
             compaction_inflight_bytes: s.compaction_inflight_bytes as u64,
+            compaction_working_set_bytes: s.compaction_working_set_bytes as u64,
             flush_inflight_bytes: s.flush_inflight_bytes as u64,
             compaction_pending_tasks: s.compaction_pending_tasks as u64,
             compaction_deferred_tasks: s.compaction_deferred_tasks as u64,

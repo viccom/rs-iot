@@ -628,12 +628,13 @@ pub(crate) fn render_history(
         family_header(
             &mut s,
             "rs_iot_history_inflight_bytes",
-            "历史引擎在途工作集字节。三个 kind 单位不同, 不可相加: query/compaction 是解码后工作集估算, flush 是正在落盘的 frozen memtable 字节(已计入 rs_iot_history_engine_memtable_bytes)",
+            "历史引擎在途字节。各 kind 不可相加: query/compaction 是解码后 footprint 估算; compaction 是整轮已提交量(pass 边界信号, 按 pass/chunk 比例高估), compaction_working_set 才是瞬时驻留; flush 是正在落盘的 frozen memtable 字节(已计入 rs_iot_history_engine_memtable_bytes)",
             "gauge",
         );
         for (kind, val) in [
             ("query", stats.query_inflight_bytes),
             ("compaction", stats.compaction_inflight_bytes),
+            ("compaction_working_set", stats.compaction_working_set_bytes),
             ("flush", stats.flush_inflight_bytes),
         ] {
             metric_line(
@@ -1050,6 +1051,7 @@ mod tests {
                     active_queries: 23,
                     query_inflight_bytes: 24,
                     compaction_inflight_bytes: 25,
+                    compaction_working_set_bytes: 33,
                     flush_inflight_bytes: 26,
                     compaction_pending_tasks: 27,
                     compaction_deferred_tasks: 28,
@@ -1104,7 +1106,14 @@ mod tests {
         ] {
             assert!(!out.contains(legacy), "新口径不应输出 {legacy}:\n{out}");
         }
-        for (kind, val) in [("query", "24"), ("compaction", "25"), ("flush", "26")] {
+        // `compaction` 是整轮已提交量，`compaction_working_set` 才是
+        // 瞬时驻留（按 chunk 注册）；两者单位相同但含义不同，不能合并。
+        for (kind, val) in [
+            ("query", "24"),
+            ("compaction", "25"),
+            ("compaction_working_set", "33"),
+            ("flush", "26"),
+        ] {
             assert!(
                 out.contains(&format!(
                     "rs_iot_history_inflight_bytes{{kind=\"{kind}\"}} {val}"
