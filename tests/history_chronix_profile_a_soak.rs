@@ -56,6 +56,40 @@ fn tag_name(index: usize) -> String {
     format!("tag{index:03}")
 }
 
+/// Wall-clock microseconds between two batches of one writer.
+fn tick_interval_us(owned_tags: usize, write_rate: u64) -> u64 {
+    (owned_tags as u64 * 500 * 100_000 / write_rate).max(1)
+}
+
+/// Timestamp (ms) carried by every row of one writer tick.
+fn tick_timestamp_ms(write_base: i64, tick: u64, owned_tags: usize, write_rate: u64) -> i64 {
+    write_base + (tick * tick_interval_us(owned_tags, write_rate) / 1000) as i64
+}
+
+/// The synthetic clock must advance at the wall-clock rate at every write rate.
+///
+/// The tick timestamp is what makes the `live` shape's window mean "the last
+/// ten minutes": if it runs slow, the window holds more than ten minutes of
+/// data and every live latency is measured on a denser window than the
+/// configuration claims. It used to be `tick × owned_tags / 2` ms, which is
+/// the tick interval only at 100k rows/s — at 80k/s the clock ran at 0.8x.
+#[test]
+fn writer_timestamps_advance_at_the_wall_clock_rate() {
+    for (owned_tags, write_rate) in [(3_u64, 100_000_u64), (3, 80_000), (4, 80_000), (3, 10_000)] {
+        let interval_us = tick_interval_us(owned_tags as usize, write_rate);
+        let ticks = 1_000_000_u64;
+        let advanced_ms = (tick_timestamp_ms(0, ticks, owned_tags as usize, write_rate)
+            - tick_timestamp_ms(0, 0, owned_tags as usize, write_rate))
+            as u64;
+        let expected_ms = ticks * interval_us / 1000;
+        assert!(
+            advanced_ms.abs_diff(expected_ms) <= 1,
+            "owned={owned_tags} rate={write_rate}: {advanced_ms}ms advanced over {ticks} ticks, \
+             expected {expected_ms}ms"
+        );
+    }
+}
+
 /// Read shapes exercised by the profile-A soak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadShape {
@@ -432,6 +466,7 @@ fn rss_gate_parsing_and_slope_are_computed_correctly() {
         compaction_task_failures_total: 0,
         compaction_running: false,
         backpressure_active: false,
+        compaction_working_set: 0,
     };
     let samples = vec![
         sample(290, 500, 1), // 在途，且早于 300s 预热窗
@@ -627,6 +662,8 @@ struct RssSample {
     active_queries: u64,
     query_inflight: u64,
     compaction_inflight: u64,
+    /// 当前 chunk 的瞬时工作集；`compaction_inflight` 是整轮已提交量。
+    compaction_working_set: u64,
     flush_inflight: u64,
     frozen_memtable: u64,
     memtable: u64,
@@ -854,7 +891,7 @@ fn chronix_profile_a_2h_soak() {
                      anon_dirty_bytes,anonymous_bytes,\
                      compaction_pending_tasks,compaction_deferred_tasks,compaction_last_duration_ms,\
                      compaction_tasks_completed_total,compaction_task_failures_total,\
-                     compaction_running,backpressure_active,\
+                     compaction_running,backpressure_active,compaction_working_set,\
                      read_shape_p99_ms_seed,read_shape_p99_ms_live,read_shape_p99_ms_single,read_shape_p99_ms_agg"
                 );
             }
@@ -873,6 +910,7 @@ fn chronix_profile_a_2h_soak() {
                     active_queries: stats.active_queries,
                     query_inflight: stats.query_inflight_bytes,
                     compaction_inflight: stats.compaction_inflight_bytes,
+                    compaction_working_set: stats.compaction_working_set_bytes,
                     flush_inflight: stats.flush_inflight_bytes,
                     frozen_memtable: stats.frozen_memtable_bytes,
                     memtable: stats.memtable_bytes,
@@ -894,7 +932,7 @@ fn chronix_profile_a_2h_soak() {
                 };
                 if let Some(file) = csv.as_mut() {
                     let mut line = format!(
-                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         sample.elapsed_s,
                         sample.rss as f64 / MIB as f64,
                         sample.anon as f64 / MIB as f64,
@@ -922,6 +960,7 @@ fn chronix_profile_a_2h_soak() {
                         sample.compaction_task_failures_total,
                         u8::from(sample.compaction_running),
                         u8::from(sample.backpressure_active),
+                        sample.compaction_working_set,
                     );
                     for shape in ReadShape::ALL {
                         let p99 = if read_shapes.contains(&shape) {
@@ -951,13 +990,12 @@ fn chronix_profile_a_2h_soak() {
         let live_frontier = Arc::clone(&live_frontier);
         let owned: Vec<String> = (writer..SERIES).step_by(WRITERS).map(tag_name).collect();
         writer_joins.push(std::thread::spawn(move || {
-            let interval_us = owned.len() as u64 * 500 * 100_000 / write_rate;
-            let interval = Duration::from_micros(interval_us.max(1));
+            let interval = Duration::from_micros(tick_interval_us(owned.len(), write_rate));
             let mut tick = 0_u64;
             let mut next = Instant::now();
             barrier.wait();
             while Instant::now() < end {
-                let ts_ms = write_base + (tick * owned.len() as u64 / 2) as i64;
+                let ts_ms = tick_timestamp_ms(write_base, tick, owned.len(), write_rate);
                 live_frontier.fetch_max(ts_ms, Ordering::Relaxed);
                 for tag in &owned {
                     let row = HistoryRow {
@@ -1215,11 +1253,13 @@ fn chronix_profile_a_2h_soak() {
          write_rows/s={write_rows_per_s:.0} p99={}ms read_errors={read_errors} max_rss={:.1}MiB max_group={max_group} \
          compaction_failures={compaction_failures:?} max_deferred={max_deferred} \
          max_active_queries={max_active_queries_observed}/{MAX_ACTIVE_QUERIES} \
-         rss_trough_slope={slope_text} rss_gen_drift={drift_text} trough_n={} trough_range={trough_range}",
+         rss_trough_slope={slope_text} rss_gen_drift={drift_text} trough_n={} trough_range={trough_range} \
+         ts_span_s={:.1}",
         elapsed.as_secs_f64(),
         p99.as_millis(),
         max_rss as f64 / MIB as f64,
         trough_values.len(),
+        (live_frontier.load(Ordering::Relaxed) - write_base) as f64 / 1000.0,
     );
 
     assert_eq!(errors, 0, "history writer errors");
