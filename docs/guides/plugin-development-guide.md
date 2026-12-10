@@ -14,6 +14,7 @@
 - [2. 命名规范（强制）](#2-命名规范强制)
 - [3. 目录结构规范](#3-目录结构规范)
 - [4. 内置 Source 开发（南向采集）](#4-内置-source-开发南向采集)
+  - [4.13 同步 / 阻塞协议库接入规范（强制）](#413-同步--阻塞协议库接入规范强制)
 - [5. 内置 Sink 开发（北向发布）](#5-内置-sink-开发北向发布)
 - [6. Processor 开发（L2 数据转换）](#6-processor-开发l2-数据转换)
 - [7. 外部插件开发（sidecar bridge）](#7-外部插件开发sidecar-bridge)
@@ -48,6 +49,10 @@ N×M 网状耦合降维成 N+M——每个协议只对接总线，不互相适�
 | **L1 内置** | Rust trait，编进单一二进制 | `inventory` 静态注册 | 主流协议（OPC UA/Modbus/S7），零开销 |
 | **L2 外部** | 进程外任意语言，经 TCP bridge 接入 | `host_kind=external` + token | 协议 rs-iot 暂不支持、或复用既有 C/Go/Python 采集库 |
 | **L3 WASM** | wasmtime/extism 扩展（路线） | 动态加载 | v2，隔离沙箱 + 热加载 |
+
+> **同步库的接入路径**：第三方协议库若非 async，按 [§4.13](#413-同步--阻塞协议库接入规范强制)
+> 的三条路线（A 原生 async / B 拆层 + 自建 async 传输 / C `spawn_blocking` 隔离）择一，
+> **不得在 async task 里直接调用阻塞函数**。
 
 ### 1.3 双总线架构
 
@@ -347,9 +352,14 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
     };
     // 预解析 devices（见 §4.4）
     let devices = /* ... */;
+    // 启动期 tag→地址/类型索引（§4.6：HMI `{tag,value}` 写命令反查）
+    let write_index = /* ... */;
 
     let mut ticker = tokio::time::interval(Duration::from_secs(cfg.period));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // StatTracker（§4.12）：select! 第 4 分支周期 flush
+    let mut tracker = crate::plugin::stat_tracker::StatTracker::new(inst_id.clone(), ctx.lux.clone());
+    let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(&inst_id);
 
     let mut conn: Option<Connection> = None;   // 懒连接 + 断线重连
 
@@ -360,10 +370,22 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
                 break;
             }
             msg = cmd_rx.recv() => {
-                if let Some(m) = msg {
-                    if m.cmd == "write" { handle_write(&conn, &m.data).await; }
-                    else { tracing::info!("[s7Client] inst {inst_id} unknown cmd: {}", m.cmd); }
+                // 通道关闭（stop 先 unregister 再 cancel）即退出——`None` 空转会让
+                // select 立即重新 Poll 成热循环（与 modbus `Evt::Cmd(None) => break` 对齐）。
+                let Some(m) = msg else { break };
+                let result = if m.cmd == "write" {
+                    handle_write(&conn, &m.data, &m.devid, &write_index).await
+                } else {
+                    Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd))
+                };
+                if let Err(e) = &result {
+                    tracing::warn!("[s7Client] inst {inst_id} cmd {} 失败: {e}", m.cmd);
                 }
+                // F-2：业务结果回流 REST 写入口（200/422/504，见 §4.6）
+                ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
+            }
+            _ = flush_ticker.tick() => {
+                tracker.flush_if_due().await;
             }
             _ = ticker.tick() => {
                 // 1. 懒连接 / 重连
@@ -380,7 +402,8 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
 ```
 
 **关键点**：
-- **三个 select 分支**：`token.cancelled()` / `cmd_rx.recv()` / `ticker.tick()`——缺一不可
+- **四个 select 分支**：`token.cancelled()` / `cmd_rx.recv()` / `flush_ticker.tick()` /
+  `ticker.tick()`——缺一不可；`cmd_rx` 返回 `None` 必须 `break`（否则 select 空转热循环）
 - **懒连接**：首个 tick 才连接，连接失败 `continue`（下个 tick 重试），不阻塞 task
 - **断线重连**：读失败 + 连接错误 → `conn = None`，下个 tick 重连（对标 opcua `session=None`）
 - **`MissedTickBehavior::Skip`**：积压 tick 跳过，不补偿（避免catch-up 风暴）
@@ -388,30 +411,52 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
   （`fnv1a(inst_id) % period_ms`）把首 tick 散布开（对标 data_sim/modbus；`pipeline::route`
   的 devid 分片复用同算法）
 - **`tx.send(sample).await.is_err()` → break**：hub 关闭（pipeline 挂），task 退出
-- **埋点（M4）**：task 内持 `StatTracker::new(inst_id, ctx.lux.clone())`，select! 加第 4 分支 `flush_ticker.tick() → tracker.flush()`；采集成功 `tracker.tick_ok(elapsed_ms)`、失败 `tracker.tick_fail(reason)`。连接底层 IO 包 `TraceIo::new(stream, inst_id, ctx.trace_registry.clone())` 接入报文 trace（详见 [§4.12](#412-运行指标与诊断m4--p1-已落地)）
+- **埋点（M4）**：task 内持 `StatTracker::new(inst_id, ctx.lux.clone())`，select! 加第 4 分支 `flush_ticker.tick() → tracker.flush_if_due()`；采集成功 `tracker.tick_ok(elapsed_ms)`、失败 `tracker.tick_fail(reason)`。连接底层 IO 包 `TraceIo::new(stream, inst_id, ctx.trace_registry.clone())` 接入报文 trace（详见 [§4.12](#412-运行指标与诊断m4--p1-已落地)）
 
-### 4.6 写命令（`cmd_rx` + `handle_write`）
+### 4.6 写命令（`cmd_rx` + `handle_write` + 写回执）
 
 控制下行经 `CtlRegistry` 路由到实例 `cmd_rx`（channel 64，`try_send` 非阻塞）。插件在 select
-的 `cmd_rx.recv()` 分支处理：
+的 `cmd_rx.recv()` 分支处理，**处理结果必须经回执回流**（F-2，2026-11-01 协议语义审查）：
 
 ```rust
-async fn handle_write(conn: &Option<Connection>, data: &str) {
-    let c = match conn { Some(c) => c, None => { tracing::warn!("[s7Client] write ignored: not connected"); return; } };
-    let req: serde_json::Value = match serde_json::from_str(data) {
-        Ok(v) => v, Err(e) => { tracing::warn!("[s7Client] write bad json: {e}"); return; }
-    };
-    // 解析 address/value/type → 调库 typed write
-    // 失败 tracing::warn!（不 panic，不阻塞采集）
+// run() 装配成功后声明本实例支持回执（REST 据此在窗口内等待业务结果）
+ctx.ctl_registry.declare_write_ack(inst_id.as_str());
+
+// select! 的 cmd 分支
+let Some(m) = msg else { break };            // 通道关闭 = 实例停止
+let result: Result<(), String> = if m.cmd == "write" {
+    handle_write(&conn, &m.data, &m.devid, &write_index).await
+} else {
+    Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd))
+};
+if let Err(e) = &result {
+    tracing::warn!("[s7Client] inst {inst_id} cmd {} devid {} 失败: {e}", m.cmd, m.devid);
 }
+ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
 ```
 
+**载荷契约**（两种等价、原生地址形式优先；四家内置协议插件均已实现）：
+
+- 原生：`{"address":"holding:0:f32:ABCD","value":12.34}`（opcua 为 `node_id`、eip 为 CIP
+  路径、s7 另带 `kind`）
+- HMI：`{"tag":"点位显示名","value":12.34}`——按 `msg.devid` 在**启动期建立的 tag→地址索引**
+  反查（`WriteIndex`）；devid 内查不到时可全表唯一同名兜底，**重名必须报错**，不得猜
+- 写目标索引在 `run` 装配期建好（`ChildSpec.label`/`value` + 类型），采集循环内不重建
+
+**回执语义**（`src/host.rs` `WriteAcks`；REST 侧见 `src/api/routes_command.rs`）：
+
+- `finish_write(Some(request_id), Ok(()))` = 业务成功 → REST `200 {"acked":true}`
+- `finish_write(Some(id), Err(reason))` = 明确失败（坏 JSON / 无此 tag / 未连接 / 对端拒绝 /
+  超时）→ REST `422 {"status":"error","error":reason}`
+- 未在 `WRITE_ACK_TIMEOUT`（12s）内回报 → REST `504`；调用方可用 `"ack": false` 跳过等待
+- `request_id` 为 `None`（MQTT 等旁路）时回执是 no-op；实例 `unregister` 时声明自动撤销
+- **声明时机**：配置与绑定装配成功后再声明；早期 `return` 的实例不声明（避免写入口白等）
+
 **约定**：
-- `CtlMessage.cmd` 通常是 `"write"`；其他 cmd `tracing::info!` 忽略
-- `CtlMessage.data` 是 JSON 字符串，**插件自定义 schema**（opcua `{node_id,value,opc_type}` /
-  modbus `{address,value}` / s7 `{address,value,kind}`）
-- 未连接时 `warn` 丢弃（对标 opcuaClient），不排队（写命令"最新值生效"语义）
-- 写失败 `warn`，不 panic
+- `CtlMessage.cmd` 通常是 `"write"`；其他 cmd 也应以 `Err` 回流（不要只 warn 后返回成功）
+- `CtlMessage.data` 是 JSON 字符串，**插件自定义 schema**
+- 未连接时**立即 `Err("not connected")`**，不排队（写命令"最新值生效"语义）
+- 写失败不 panic、不阻塞采集；失败文本要能定位（地址 / tag / 取值 / 对端错误码）
 
 **写入口**（插件不感知，统一经 CtlRegistry）：
 - MQTT `<hwid>/command` 订阅（T8 起随默认 luaNorth 实例的 down 回调，`lua_north/compat.rs`）
@@ -501,7 +546,98 @@ inventory::submit! {
 
 **自愈（M3）**：§4.5 的懒连接 + 断线重连（`Option<Conn>` + `is_connection_error()`）是 v1 既有范式；**`Failed` 状态真实写入 + 实例 supervisor 已落地**（M3）：`InstanceManager::spawn_supervisor` 唯一 await source task join，task 异常退出（panic/配置错误早退）且 token 未 cancel → 标 `InstState::Failed` + `error!` 落盘；运维 `startinst` 重拉。统一指数退避/熔断仍未做（见场景评估 §2 后续项）。
 
-**写新插件时的实务建议**：① 按 §4.5 范式实现基础重连；② `select!` 加 flush ticker + `StatTracker`（`tick_ok`/`tick_fail`）；③ 若是裸报文协议，底层 IO 包 `TraceIo<T>` 接入报文 trace。三步对照任一内置插件（如 `data_sim`/`modbus_client`）即可。
+**写新插件时的实务建议**：① 按 §4.5 范式实现基础重连；② `select!` 加 flush ticker + `StatTracker`（`tick_ok`/`tick_fail`）；③ 若是裸报文协议，底层 IO 包 `TraceIo<T>` 接入报文 trace；④ 写路径接回执（`declare_write_ack` + `finish_write`，§4.6）。四步对照任一内置插件（如 `data_sim`/`modbus_client`）即可。
+
+### 4.13 同步 / 阻塞协议库接入规范（强制）
+
+> **适用范围**：接入**非 async** 的第三方协议库（同步 socket API、同步编解码 + 同步 IO）时。
+> 现有内置协议插件（opcua / modbus / s7 / eip）全部使用原生 async 库，**本节是首个先例**。
+> 决策背景与选型依据见 [`../designs/2026-12-10-southbound-protocol-library-selection.md`](../designs/2026-12-10-southbound-protocol-library-selection.md)。
+
+#### 4.13.1 为什么必须成文
+
+rs-iot 的全部 Source 共享同一个 tokio runtime（pipeline worker、REST、SSE 同处其上）。
+在 async task 里直接调用**阻塞**函数，会占死 worker 线程，拖垮**与该协议无关**的采集、
+管理 API 与事件推送。
+
+实测代价（8 实例 × 200ms 阻塞读；心跳 task 观测 worker 是否被占死）：
+
+| tokio worker 数 | 直接调（naive） | `spawn_blocking` 包裹 | 心跳最大间隔（naive） |
+|---:|---:|---:|---:|
+| 2 | **800 ms**（4× 劣化） | 200 ms | 800 ms（worker 被占死） |
+| 4 | **400 ms**（2× 劣化） | 200 ms | — |
+| 16 | 200 ms（持平） | 202 ms | — |
+
+**worker 越少越糟**，而多核开发机（16 核）会**掩盖**问题——在开发机上测不出劣化，
+到 2~4 核的边缘设备才暴露。故本节是**强制的**，不是建议。
+
+#### 4.13.2 三条接入路线（按优先级）
+
+| 路线 | 做法 | 适用 | 代价 |
+|---|---|---|---|
+| **A. 原生 async** | 直接用库的 async API | 库本身是 async（**现役四插件**：`tokio-modbus` / `async-opcua` / `tokio-s7` / `rust-ethernet-ip`；**候选**：`plc-comm-slmp` / `iec104`） | 无 |
+| **B. 拆层 + 自建 async 传输** | 只取库的**协议编解码/协议核**，socket 用 tokio 自建 | 库的协议层与传输层可分离（`omron-fins` 的 `command`/`header`/`response`；`dlms-cosem-kit` 的 sans-I/O `ClientSession`） | 需自写传输层（约 30~50 行/协议）+ 放弃库的连接管理/超时策略 |
+| **C. 阻塞库 + `spawn_blocking`** | 整库照用，IO 调用包 `spawn_blocking` | 库无可拆层接口，且拆层成本高于隔离成本 | 依赖库内超时；阻塞线程不可取消（见 4.13.4） |
+
+**选型顺序：A → B → C**。选 C 前必须先论证 B 为何不可行（写进插件设计文档）。
+
+#### 4.13.3 路线 B（拆层）的硬性要求
+
+拆层时**只复用库的协议层**，**不复用其传输层**：
+
+- **协议编解码必须是纯字节的**（`to_bytes()` / `from_bytes()`），不碰 socket、不含隐式 IO
+- **自建传输必须用 tokio 原生 IO**（`TcpStream` / `UdpSocket` / `tokio-serial`），
+  **不得**用 `std::net`（`std::net::TcpStream` 的 `read`/`write` 是阻塞的）
+- **裸报文协议**：底层 IO 仍要包 `TraceIo<T>` 接入报文 trace（§4.12）
+- **分帧由自己做**：流式协议（如 DLMS wrapper 的 8 字节头 + APDU）必须自己实现分帧/重组，
+  不能假设「一次 `recv` 就是一个完整帧」
+- **协议核是同步方法时，确认它不阻塞**：sans-I/O 协议核（纯计算 + 缓冲区进出）可安全在 async
+  上下文直接调用；但**必须逐个确认**——只要内部含 IO 即不可直接调用
+
+#### 4.13.4 路线 C（`spawn_blocking`）的硬性要求
+
+若最终仍走路线 C，以下四条**缺一不可**：
+
+1. **库内超时必须设小且可配**：阻塞线程**无法被 `tokio::time::timeout` 取消**——
+   外层 timeout 只能放弃 future，线程仍卡在 socket 上直到库自己超时。
+   故**库内超时是唯一的兜底**，必须显式设置（不得用库的默认值）。
+2. **外层再包一层 `tokio::time::timeout`**：与库内预算对齐（参照 `opcuaClient`
+   `src/plugin/builtin/opcua_client/mod.rs:276` 的注释——库内请求也要按同一预算放弃，
+   否则超时后旧请求仍占通道）。
+3. **限流**：`spawn_blocking` 用的是 tokio **全局阻塞池**（默认上限 512）。rs-iot 的 history
+   读路径已在用（`src/api/routes_history.rs:223`），高实例数场景会互相挤占 →
+   插件侧须**按实例限制并发中的阻塞任务数**。
+4. **取消语义**：实例停止时 `InstanceManager::stop` 只等 3s（`src/plugin/instance.rs:258`），
+   阻塞线程不会被杀掉。故插件须保证「停实例后残留线程数 ≤ 实例数」，
+   不得在 tick 循环里无限派生阻塞任务。
+
+#### 4.13.5 通用要求（路线 A/B/C 共同）
+
+- **只读框架**：插件不得直接操作 runtime 的 worker 池配置，不得新建 runtime
+  （在 async 上下文里建 runtime 会 panic：`Cannot start a runtime from within a runtime`）
+- **不得用 `std::thread::sleep` 做重试退避**：一律用 `tokio::time::sleep`
+- **阻塞调用不得出现在 `select!` 的 await 分支里**：会推迟 `token.cancelled()` 的响应
+- **状态机与 IO 分离**：协议会话状态（连接是否建立、是否需重连）与 IO 执行方式解耦——
+  路线 B 的协议核状态应放在插件 struct 内，IO 由 async 层驱动
+
+#### 4.13.6 测试要求
+
+- **路线 B 必须有「协议核 ↔ 传输层」的双向单测**：协议核产出的字节与传输层发出的字节一致；
+  收到的字节经协议核解析后语义正确（分帧逻辑单独测）
+- **必须有分帧/重组的边界单测**：半个帧、粘包（两帧合一）、超长帧
+- **路线 C 必须有超时行为单测**：模拟库内超时触发，确认插件降级（warn + 下拍重试）而非 panic
+- **e2e 必须证明「不阻塞 worker」**：同一 runtime 内起一个探针 task（如周期打点），
+  断言其最大间隔未被同步 IO 拖长（参照选型调研的量化方法）
+
+#### 4.13.7 文档要求
+
+插件设计文档须写明：
+
+- 选定的路线（A/B/C）与**理由**（选 C 时必须论证 B 不可行）
+- 若为路线 B：列出**复用了库的哪些类型**、**自建了哪些部分**、以及**放弃了库的哪些能力**
+  （连接管理 / socket 复用 / 超时策略等，需自行补齐的部分要逐条列出）
+- 若为路线 C：库内超时值、外层 timeout 值、并发上限
+- 该协议**未能验证**的能力（真机 / 对端不支持的命令等）
 
 ---
 
@@ -646,12 +782,23 @@ struct Sample {
     timestamp: i64,                           // Unix 秒
 }
 #[serde(untagged)]
-enum SampleValue { Float(f64), Int(i64), Bool(bool), Str(String) }
+enum SampleValue {
+    Float(f64), Int(i64), UInt(u64), Bool(bool), Str(String),
+    /// 本拍无有效值（坏质量 / 读失败 / 未就绪）：rtdata 跳过该 field（保留上次有效值与
+    /// 时间戳），历史归档跳过该行。
+    Null,
+}
 ```
 
-- `values` 是一设备一时刻的多变量 map（不是逐 tag 拆 Sample）
+- `values` 是一设备一时刻的多变量 map（不是逐 tag 拆 Sample）；**空 `values` 不要投递**
+  （F-9：lux `HSET` 0 field 会报 `ERR wrong number of arguments`，把"本拍无有效值"
+  伪装成存储失败）
 - `SampleValue` untagged JSON（数值/布尔/字符串直接序列化）
-- 协议值映射：`f32`/`f64` → `Float`，`i16..i64`/`u16..u64` → `Int`，`bool` → `Bool`，字符串 → `Str`
+- 协议值映射：`f32`/`f64` → `Float`；`i8..i64` → `Int`；`u8..u64` → `Int`（≤ `i64::MAX`）
+  或 `UInt`（超出时，F-5 不静默符号翻转）；`bool` → `Bool`；字符串 → `Str`
+- **坏值语义（F-3/F-4）**：单点读失败 / 质量位为坏 / 非有限浮点（NaN、±Inf）→
+  `SampleValue::Null`（或跳过该点），**不要**用旧值、`0`、`"NaN"` 冒充新鲜数据；
+  rtdata 跳过 `Null` field（保留上次有效值，`ts` 不前进即可判陈旧），历史侧同样跳过
 
 ### 8.2 CtlMessage（`src/types.rs`）
 
@@ -661,8 +808,12 @@ struct CtlMessage {
     devid: String,
     cmd: String,        // 通常 "write"
     data: String,       // JSON，插件自定义 schema
+    request_id: Option<String>,  // 写回执关联 ID（F-2）；None = 无回执通道（MQTT 等）
 }
 ```
+
+- `request_id` 由 REST 写入口生成；插件处理完必须 `finish_write(m.request_id.as_deref(), result)`
+- `devid` 是业务校验用（tag 反查的目标设备），**不参与命令路由**（路由 key 是 `instance`）
 
 ### 8.3 lux rtdata 布局
 
@@ -674,7 +825,9 @@ struct CtlMessage {
 
 - `CtlRegistry`：`instId → mpsc::Sender<CtlMessage>`（DashMap）
 - `send(inst, msg)`：`try_send` 非阻塞，channel 满丢弃，实例未注册返回 `false`
-- 框架在 `start_source`/`stop` 自动 register/unregister，**插件不直接操作**
+- 框架在 `start_source`/`stop` 自动 register/unregister（`unregister` 同时撤销回执声明）
+- **写回执**（插件直接调用）：`declare_write_ack(inst)`（装配成功后声明）/
+  `finish_write(request_id, Result)`（每次写回报）——语义见 §4.6
 
 ---
 
@@ -718,14 +871,35 @@ AGENTS.md 规则 7。
 
 ## 10. 验证与质量门槛
 
-改 `src/` 任意代码，**四项全绿才算完成**（与 CI `.github/workflows/ci.yml` 一致）：
+改 `src/` 任意代码，**本机 `just check` 全绿才算完成**。它由六档组成（`justfile`）：
 
 ```bash
-cargo fmt --all --check                    # 格式
-cargo clippy --all-targets -- -D warnings  # lint（零 warning）
-cargo test --all-targets --all-features    # 全量测试
-RUSTFLAGS="-D warnings" cargo doc --no-deps # 文档（missing_docs 基线，零 warning）
+just check
+# = fmt + docs + layers + lint + test + check-s7-eip
 ```
+
+- **fmt**：`cargo fmt --all --check`
+- **docs**：`python3 scripts/check_docs.py`（文档体系：状态块/实施块/索引/链接）
+- **layers**：`python3 scripts/check_layers.py`（生产段模块图无环、不越层）
+- **lint**：clippy 四档——默认档 / `--workspace` / 最小裁剪档（`--no-default-features
+  --features lua`）/ `--all-features`（依赖同级 `../chronix-fork`，缺失时显式跳过并提示，
+  不是静默通过）；均带 `-- -D warnings`
+- **test**：`cargo test --lib` + `cargo test --tests --no-default-features --features lua
+  -- --test-threads=4`（e2e 目标串行——部分用例依赖进程级 `OnceLock` 单例）
+- **check-s7-eip**：非默认 feature 的显式档（`--features "s7,eip"` 跑三个 e2e）
+
+**CI 矩阵**（`.github/workflows/ci.yml`，与本地门禁的分工见 `justfile` 头注）：
+
+- clippy 三档（全开 / 默认 / 最小裁剪），均 `-- -D warnings`
+- test：`cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform"`
+  ——**显式排除 `history`**：`../chronix-fork` 尚无 GitHub 远端，history 档由本地
+  `just lint` 的 all-features 档覆盖
+- doc：`cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform"`
+  ——**不要加全局 `RUSTFLAGS="-D warnings"`**：它会让 path 依赖（`../lux`）的 deprecated
+  告警一起变错（CI 头注有明确说明；本仓自身告警严格化由 clippy 的 `-- -D warnings` 承担）
+
+**文档零 warning 基线**：本仓代码的 doc 目标为零 warning（`missing_docs`）；若 `../lux`
+等 path 依赖出现告警，**不得**用全局 RUSTFLAGS 升格为错误，应在依赖侧修复或登记为已知项。
 
 - **`missing_docs`**：库公开项（`pub`）必须有 `///`/`//!`；模块、struct、字段、函数都要
 - **`#[expect(...)]` 而非 `#[allow(...)]`**：lint 不再触发时编译器提示移除，杜绝永久豁免
@@ -745,7 +919,7 @@ Rust 模块系统对 `foo.rs` vs `foo/mod.rs` 透明，迁移**零代码改动**
 1. `xxx.rs` → `xxx/mod.rs`（tracked 用 `git mv` 保历史，untracked 普通 `mv`）
 2. `builtin/mod.rs` 的 `pub mod xxx;` **不变**
 3. `registry.rs` / import 路径 / lux 持久化数据 **全不变**
-4. 跑四项质量门确认零回归（76 测试是硬凭证）
+4. 跑 `just check` 确认零回归（76 测试是硬凭证）
 
 `modbus_client` 已进一步拆子模块（config/address/codec/merge/transport + mod.rs，见 [§3.1](#31-子目录结构目标态)）。
 拆分是机械重构（`pub(super)` 可见性 + sibling `use`），逻辑体与测试断言字节级不变。
@@ -776,25 +950,45 @@ Rust 模块系统对 `foo.rs` vs `foo/mod.rs` 透明，迁移**零代码改动**
 - [ ] 注册名 lowerCamelCase（如 `s7Client`），目录名 snake_case（`s7_client/`），struct UpperCamelCase（`S7Client`）
 - [ ] `name()` / `inventory::submit!` name / `app_code` 三者一致
 - [ ] 协议插件挂 feature 门四步全做（§3.4：optional dep / `[features]` / `#[cfg]` / 文件级门测试）
-- [ ] `Source::run` 三分支 select（token / cmd_rx / ticker）；`tx` 用 `SampleSender` 语义（§4.1，勿缓存裸 Sender）
+- [ ] `Source::run` 四分支 select（token / cmd_rx / flush_ticker / ticker）；`cmd_rx` 返回 `None` 必须 `break`；`tx` 用 `SampleSender` 语义（§4.1，勿缓存裸 Sender）
 - [ ] 配置 `parse_cfg` 容错（必填报错 + 可选缺省 + 边界 clamp；`period` 单位=秒且 `.max(1)`）
 - [ ] 预解析 `devices`（`expand_to_specs`），采集循环不重复 parse；绑定不可展开 → startinst 404（§4.4）
 - [ ] ticker 错峰（`src/ticker.rs` FNV-1a 相位，§4.5）
 - [ ] 连接懒连 + 断线重连（`Option<Conn>` + `is_connection_error()`）
-- [ ] 写命令 `handle_write`（cmd_rx 分支 + JSON data + 未连接 warn 丢弃）
+- [ ] **若接入非 async 协议库**：按 [§4.13](#413-同步--阻塞协议库接入规范强制) 选定路线（A/B/C）并写进设计文档；路线 B 须列清「复用/自建/放弃」三段清单；路线 C 须给出库内超时、外层 timeout、并发上限
+- [ ] 写命令 `handle_write`（cmd_rx 分支 + JSON data + 未连接立即 `Err`，不排队）
+- [ ] **写回执（F-2）**：装配成功后 `ctx.ctl_registry.declare_write_ack(inst_id)`；每次写（含未知 cmd）都 `finish_write(m.request_id.as_deref(), result)`；成功/失败对应 REST 200/422（§4.6）
+- [ ] **写载荷双契约**：原生地址形式 + HMI `{tag,value}`（启动期 `WriteIndex` 反查；重名报错不猜）
+- [ ] 坏值投 `SampleValue::Null`（不静默跳过、不用旧值冒充），按需累计 `point_bad_count`（§8.1）
+- [ ] 空 `values` 的 Sample 不投递（F-9）
 - [ ] 错误 `tracing::warn!` 降级，绝不 panic
 - [ ] 日志 `[pluginName]` 前缀
 - [ ] 接入 `StatTracker`（`tick_ok`/`tick_fail` + flush ticker，对标 `instrumentation-conventions.md`，见 [§4.12](#412-运行指标与诊断m4--p1-已落地)）
 - [ ] 裸报文协议插件：底层 IO 包 `TraceIo<T>` 接入报文 trace（见 [§4.12](#412-运行指标与诊断m4--p1-已落地)）
 - [ ] `pub` 项有 `///` doc 注释（中文）
 - [ ] 单测覆盖纯函数（解析/编解码/类型映射）
-- [ ] 四项质量门全绿（fmt / clippy -D warnings / test / doc -D warnings）
+- [ ] 本机 `just check` 全绿（fmt / docs / layers / clippy 四档 / test / check-s7-eip，见 §10）
 - [ ] **运行时自检**：`GET /api/v1/plugins` 出现新注册名；带 feature 门的插件在默认构建与 `--features` 构建下各验证一次（默认构建下应优雅报 plugin not found）
 - [ ] `README.md` 插件清单 + 里程碑更新
 - [ ] `AGENTS.md` 模块表 + 验证规则段更新
 
-新增外部插件（sidecar）：无需写 rs-iot 代码，按 [`external-plugin-protocol.md`](../reference/external-plugin-protocol.md)
+新增外部插件（sidecar）：无需写 rs-iot 代码，按 [`external-plugin-dev-guide.md`](../guides/external-plugin-dev-guide.md)
 实现外部进程 + 经 REST 建实例（`host_kind=external`）。
+
+### 同步 / 阻塞库插件专项清单（§4.13）
+
+仅当接入的协议库**非 async** 时逐项确认：
+
+- [ ] 设计文档写明选定路线（A / B / C）与理由；选 C 须论证 B 不可行
+- [ ] 路线 B：协议编解码确认是纯字节（不碰 socket、不含隐式 IO）
+- [ ] 路线 B：自建传输用 tokio 原生 IO（`TcpStream` / `UdpSocket` / `tokio-serial`），**未用 `std::net`**
+- [ ] 路线 B：分帧/重组自己实现，并覆盖「半帧 / 粘包 / 超长帧」边界单测
+- [ ] 路线 B：裸报文协议的底层 IO 已包 `TraceIo<T>`
+- [ ] 路线 C：库内超时显式设置且可配（不用库默认值）+ 外层 `tokio::time::timeout` 对齐
+- [ ] 路线 C：并发中的阻塞任务数已限流（不与 history 读路径争全局阻塞池）
+- [ ] 路线 C：停止实例后残留阻塞线程数 ≤ 实例数（`InstanceManager::stop` 只等 3s）
+- [ ] 未在 async 上下文新建 runtime（会 panic）；未用 `std::thread::sleep` 做退避
+- [ ] e2e 有「不阻塞 worker」断言（探针 task 的最大间隔未被拖长）
 
 ---
 
