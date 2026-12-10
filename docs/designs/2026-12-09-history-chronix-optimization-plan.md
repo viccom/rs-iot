@@ -1,6 +1,6 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A、B 已完成；C 基线 + compaction 专项 E1–E4 均 `max_group` FAIL，调参与"扩大每轮覆盖"两条路线已证伪；soak 时钟已修正，live 基线待重建；D–F 未开始）
+> **状态**：partially-implemented（批次 A、B 已完成；`max_group` 门禁 2026-12-10 由 8 放宽到 32，C 基线据此 PASS；E4 已回退；soak 时钟已修正并重建基线；D–F 未开始）
 > **日期**：2026-12-09
 > **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`，30min 基线 `max_group=17` FAIL，D 未启动
 > **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@a5c4241`）；改动面见各批次
@@ -164,7 +164,7 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
 - 前置：A、B、C 全部合入；**全新数据目录**（10h 旧目录段状态已污染）。
 - 命令：`run-profile-a.sh --duration 36000 --rate 80000 --read-qps 250 --tag 10h-rerun`
   （systemd timer 夜间启动，同 12-09 的做法）。
-- 门禁：原有 13 项 + 期望 `max_group ≤ 8`、段数峰值 <2,000、`maintenance_interval=5s` 不再
+- 门禁：原有 13 项（`max_group ≤ 32`，2026-12-10 由 8 放宽，见 §8.7）+ 段数峰值 <2,000、`maintenance_interval=5s` 不再
   触发小 flush（CSV 的 flush 窗口数应从 ~920 降到 ~320，即每 112s 一次）。
 - **PASS** ⇒ 进入 E；**FAIL** ⇒ 停下，用 CSV 的反压列、flush 窗口、`max_group` 曲线定位，
   不进入 E，不自行改参数重跑。
@@ -338,6 +338,7 @@ profile A 单组 flush 段 ~141 MiB 解码后 ≈ 1.5–2 GiB 量级，于是**�
 3. **降低目标**：接受 `max_group` 在 80k/s 下稳定在 ~17（读写吞吐、错误率、
    RSS 均健康，仅此项超标），把门禁改为"`max_group ≤ 24` 且不单调增长"——
    这是口径变更，必须由你明确裁决。
+   **（2026-12-10 已裁决：放宽到 32，见 §8.7。）**
 4. **放弃 80k/s 档**，退到已验证全绿的更低档位。
 
 在裁决前不再做第四轮调参实验（按 §4 调试熔断：同一问题连续 3 轮未解，停止继续改参数），
@@ -391,3 +392,46 @@ profile A 单组 flush 段 ~141 MiB 解码后 ≈ 1.5–2 GiB 量级，于是**�
   （真实数据约 1 B/点时，Tiny 层毕业约快 8 倍）。因此**段数、`max_group`、读放大的
   绝对值不能直接外推到生产**；吞吐、错误率、RSS 不依赖值的熵，仍然有效。
 - **未做（待裁决）**：提高合成值的熵会改变所有历史基线的可比性，属口径变更。
+
+### 8.7 `max_group` 门禁由 8 放宽到 32（2026-12-10，用户裁决）
+
+- **改动**：soak 断言（`MAX_SEGMENTS_PER_GROUP`）与 `offline_gates.py` 同步改为 32。
+  不在 D1–D10 内（迁移设计与评审关闭矩阵均未定义该阈值）；其余门禁（p99 < 500ms、
+  读 ≥ 200k rows/s、写 ≥ 99%、四类错误 = 0、RSS ≤ 6 GiB、compaction 0 失败）不变。
+- **依据**：8 是写反压拐点而非 SLA；80k/s 实测峰 17，32 约为其 2 倍。判读规则见
+  `docs/ops/history-100k-tuning.md`「`max_group` 门禁」。
+- **校准**：峰 17 的 C 基线 `ALL ASSESSED GATES PASS`；峰 184 的 10h 运行仍
+  `FAILURES: max_group`。
+- **回退后重建的 30min 基线**（`chronix-test-artifacts/history-bench-runs/20261210-post-fix-baseline/`，
+  时钟已 1:1：`ts_span_s=1797.4` / `elapsed=1801.0s`）：
+
+  | 指标 | C 基线（0.8× 时钟） | E4（已回退） | 回退 + 时钟修正 |
+  |---|---:|---:|---:|
+  | `max_group` 峰 | 17 | 17 | 17 |
+  | >8 / >16 的采样数 | 78 / 27 | 51 / 10 | 97 / 27 |
+  | deferred 峰 | 142 | 0 | 142 |
+  | 单轮时长 中位 / 后半程峰 | 2,340 / 3,107ms | 12,237 / 23,462ms | 2,343 / 4,196ms |
+  | 单轮已提交 峰 | 2,048 MiB | 25,474 MiB | 2,046 MiB |
+  | 瞬时驻留 中位 / 峰 | — | 780 / 1,359 MiB | 727 / 1,282 MiB |
+  | 反压采样占比 | 15.1% | 5.6% | 15.1% |
+  | RSS 峰 | 2,627 MiB | 2,811 MiB | 2,368 MiB |
+  | compaction 完成任务 | 6,213 | 12,474 | 6,064 |
+  | 写 | 79,673/s | 79,865/s | 79,691/s |
+  | 读 总 / seed | 235,463 / 232,295 | 244,114 / 240,835 | 235,457 / 232,289 |
+  | live p50 / p99 | 76.4 / 266.8ms | 80.6 / 276.6ms | 63.3 / 225.8ms |
+  | seed p99 / single p99 | 33.6 / 41.9ms | 37.6 / 35.1ms | 34.6 / 30.3ms |
+
+  - 回退后与 C 基线逐项重合（单轮时长、已提交量、deferred、反压、任务数），
+    E4 引入的无界增长已消除。
+  - **live p99 267→226ms 不是引擎变快**：时钟修正后"最近 10 分钟"从 12.5 分钟的数据
+    变回 10 分钟，密度降 20%。此后 live 的对照基线是本表第三列。
+  - RSS 峰 2,368 MiB（C 基线 2,627），在噪声范围内。
+  - `rss_gen_drift` 三次 30min 分别为 142 / −370 / 491 MiB/h，离散度远超阈值 400，
+    印证 30min 窗口**不可用于**判断增长；该门禁只在 ≥2h 生效，本次 `NOT_ASSESSED`。
+- **带新阈值的端到端验证**（`chronix-test-artifacts/history-bench-runs/20261210-gate32-verify/`，
+  重编后的二进制，30min）：`test result: ok. 1 passed`、`test_rc=0 gate_rc=0`、
+  `VERDICT: ALL ASSESSED GATES PASS`。`max_group` 峰 17（>16 的采样 15%）、
+  deferred 峰 141、反压 15.0%、RSS 峰 2,708 MiB、写 79,452/s（99.31%）、
+  读 242,363 rows/s、seed p99 16.2ms、live p99 215.5ms、`ts_span_s=1798.8`。
+  这是 30min 档第一次二进制断言与离线门禁同时通过。
+  **仍未覆盖**：≥2h 的 RSS 增长门禁（本窗口 `NOT_ASSESSED`）与 10h 长跑（批次 D 未做）。

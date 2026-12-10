@@ -57,6 +57,9 @@ max_group = max(int(float(r['max_group'])) for r in rows)
 comp_fail = max(int(float(r['compaction_task_failures_total'])) for r in rows)
 max_aq = max(int(float(r['active_queries'])) for r in rows) if 'active_queries' in rows[0] else None
 MAX_ACTIVE_QUERIES = 8
+# 2026-12-10 用户裁决：由 8 放宽到 32。与 soak 二进制的
+# MAX_SEGMENTS_PER_GROUP 保持一致（8 是写反压拐点，不是读写 SLA）。
+MAX_SEGMENTS_PER_GROUP = 32
 max_def = max(int(float(r['compaction_deferred_tasks'])) for r in rows)
 # Prefer the CONFIGURED duration from the log over the last sample timestamp.
 # The last sample lands within ~10s of the nominal 120min boundary for a 2h run,
@@ -94,9 +97,9 @@ print(f"  [DEV-6] compaction_task_failures_total max = {comp_fail} -> {'PASS' if
 if comp_fail:
     fails.append("compaction failures")
 
-# max_group gate (§1: <= 8)
-print(f"  [§1]    max_segments_per_group {max_group} <= 8 -> {'PASS' if max_group <= 8 else 'FAIL'}")
-if max_group > 8:
+# max_group gate (<= 32 since 2026-12-10; was 8)
+print(f"  [§1]    max_segments_per_group {max_group} <= {MAX_SEGMENTS_PER_GROUP} -> {'PASS' if max_group <= MAX_SEGMENTS_PER_GROUP else 'FAIL'}")
+if max_group > MAX_SEGMENTS_PER_GROUP:
     fails.append("max_group")
 
 # peak RSS gate (§1: <= 6 GiB)

@@ -34,6 +34,14 @@ const SEED_POINTS: usize = 1_000;
 /// 同时执行的 SQL 扫描数上限（§1「查询并发」行）。
 /// 定义处与门禁共用同一个常量，避免改了配置忘了改判据。
 const MAX_ACTIVE_QUERIES: usize = 8;
+/// 门禁：单个 `(shard, measurement)` 组内的最大活动段数。
+///
+/// 2026-12-10 用户裁决由 8 放宽到 32。8 是写反压的拐点
+/// （`backpressure_delay_ms` 在 `4 × count_trigger` 之后开始 sleep），不是
+/// 读写 SLA；17 时实测 live p99 约 270–340ms。SLA 由 p99/吞吐/错误/RSS
+/// 门禁守，本项是「compaction 是否追得上」的领先指标：32 对 80k/s 的
+/// 实测峰 17 留约 2 倍余量，逼近 32 时 p99 门禁应先红。
+const MAX_SEGMENTS_PER_GROUP: u64 = 32;
 const DEFAULT_SECS: u64 = 7_200;
 const MIB: u64 = 1024 * 1024;
 /// Multi-series seed used by the `single` and `agg` read shapes.
@@ -1328,7 +1336,10 @@ fn chronix_profile_a_2h_soak() {
         "max RSS {:.1} MiB > 6 GiB",
         max_rss as f64 / MIB as f64
     );
-    assert!(max_group <= 8, "max_segments_per_group {max_group} > 8");
+    assert!(
+        max_group <= MAX_SEGMENTS_PER_GROUP,
+        "max_segments_per_group {max_group} > {MAX_SEGMENTS_PER_GROUP}"
+    );
     // §1「2h 混跑：RSS 无持续单调增长」。
     //
     // 口径 = 跨 shard 代际的**最低常驻水位**漂移（MiB/h），见

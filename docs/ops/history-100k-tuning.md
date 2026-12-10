@@ -214,7 +214,8 @@ pass 结束即回落约 79%（是活跃工作集，不是泄漏）；谷值三�
   （4 shard × 154 series = 616 是结构地板），**每 shard 恒定 ~155 段**，
   同时 `max_segments_per_group` 峰值只有 4 —— 完全收敛。
   反过来，`max_segments_per_group` 才是「同一 (shard, measurement) 内段深」的
-  债信号：涨 = compaction 追不上，阈值按 §1 取 8。
+  债信号：涨 = compaction 追不上。门禁阈值 **32**（2026-12-10 用户裁决，原 8；
+  见下文「`max_group` 门禁」）。
   归一化判据脚本：`/tmp/debt_decompose.py <data_dir> [--csv run.csv]`。
 - `compaction_pending_tasks` **不能**用来判积压深度：它只有 `0` 和 `154`
   两个取值（154 = series 数），是整轮待办的批处理快照，与深度无关。
@@ -222,6 +223,23 @@ pass 结束即回落约 79%（是活跃工作集，不是泄漏）；谷值三�
   `ts_rejected`/`stale_ts_dropped`（时间窗与乱序）。
 - **读侧**：REST `history query timeout` 503 与 `query_timeout_secs` 对照；
   `query_parallelism` 过高会与 batch×Auto 过订阅 CPU。
+
+### `max_group` 门禁（2026-12-10 调整）
+
+- **判据**：`max_segments_per_group ≤ 32`（soak 断言与 `offline_gates.py` 同值）。
+  原 8，由用户裁决放宽。
+- **为什么 8 不是 SLA**：8 是写反压拐点（`backpressure_delay_ms` 在
+  `4 × count_trigger` 之后每批 sleep 10ms/段，封顶 500ms）。超过它表示「开始降速换稳定」，
+  不表示读写已不达标。
+- **SLA 由其余门禁守，未放宽**：读 p99 < 500ms、读 ≥ 200k rows/s、写 ≥ 目标 99%、
+  `errors/dropped/send_fail/read_errors = 0`、RSS 峰 ≤ 6 GiB、compaction 0 失败。
+- **32 的依据**：80k/s profile A 的 30min 实测峰 17（>16 的采样约 15%），对应 live p99
+  约 230–340ms；32 约为实测峰的 2 倍。**逼近 32 时 p99 门禁应先红**——若 `max_group`
+  持续上行而 p99 仍绿，先怀疑读压测没覆盖到受影响的 shard，不要继续放宽。
+- **本项是领先指标**：它回答「compaction 追不追得上」，不回答「稳不稳定」。
+  两者都看，不能只看它绿。
+- **校准点**：峰 17 的运行在新旧阈值下分别是 PASS / FAIL；峰 184（10h，R3 事故）在
+  新阈值下仍 FAIL——放宽没有放过去真正的失败。
 
 ## 四、容量数学
 

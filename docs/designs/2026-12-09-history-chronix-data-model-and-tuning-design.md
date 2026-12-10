@@ -564,7 +564,7 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 - **验证**：单测——`maintenance_interval=50ms`、`max_unflushed_age=0`（禁用）时，
   低速率数据不因维护周期被 flush；`max_unflushed_age=100ms` 时才触发。
   单测——`memory_limit_mb=256`+154 measurement 时校验触发 WARN。
-  长跑——全新目录重跑 10h，`max_group ≤ 8`、段数峰值 <2,000。
+  长跑——全新目录重跑 10h，`max_group ≤ 32`（原 8，2026-12-10 用户裁决放宽，见优化计划 §8.7）、段数峰值 <2,000。
 - **依赖**：无。**是后续所有长跑结论的前提。**
 
 ### 10.2 【P0】反压与观测补齐
