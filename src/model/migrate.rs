@@ -19,7 +19,16 @@ use serde::Deserialize;
 
 /// value=协议地址的插件（children[].value 原样进模板 addr；其余视为纯软设备：
 /// value=tag 名、addr=None——dataSim/lua 等）。
-const ADDR_VALUE_APPS: [&str; 4] = ["modbusClient", "opcuaClient", "s7Client", "eipClient"];
+const ADDR_VALUE_APPS: [&str; 8] = [
+    "modbusClient",
+    "opcuaClient",
+    "s7Client",
+    "eipClient",
+    "iec104Client",
+    "melsecClient",
+    "dlmsClient",
+    "finsClient",
+];
 
 /// legacy 实例宽松形态（只解析迁移需要的字段；旧 lux instances JSON）。
 #[derive(Debug, Deserialize)]
@@ -255,6 +264,30 @@ mod tests {
             value: value.into(),
             r#type: typ.into(),
             props: None,
+        }
+    }
+
+    /// C-7：新协议插件必须登记为「地址类插件」，否则旧配置迁移与 e2e 的
+    /// `register_devices_as_models` 都会把 children.value 当 tag 名、addr 置 None。
+    #[test]
+    fn new_protocol_plugins_keep_child_value_as_addr() {
+        for app in ["iec104Client", "melsecClient", "dlmsClient", "finsClient"] {
+            let mut legacy = legacy_inst("x", app);
+            legacy.devices.push(LegacyDevice {
+                value: "d1".into(),
+                children: vec![child("t", "SOME:ADDR", "f32")],
+                slave_id: None,
+            });
+            let out = convert(&legacy);
+            assert_eq!(
+                out.models[0].tags[0].addr.as_deref(),
+                Some("SOME:ADDR"),
+                "{app}: children.value 必须原样进模板 addr"
+            );
+            assert_eq!(
+                out.models[0].tags[0].name, "t",
+                "{app}: 地址类插件 tag 名取 label"
+            );
         }
     }
 
