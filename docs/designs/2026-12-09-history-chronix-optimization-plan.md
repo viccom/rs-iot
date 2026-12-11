@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A、B、C 已完成；`max_group` 门禁 2026-12-10 由 8 放宽到 32；E4/E5 已回退；D 的 10h 验收已跑未通过——`max_group` 190、compaction 失败 2,934，见 §8.9/§8.10；E2/E3、F 未开始）
+> **状态**：partially-implemented（批次 A、B、C、F 已完成；`max_group` 门禁 2026-12-10 由 8 放宽到 32；E4/E5 已回退；D 的 10h 验收已跑未通过——`max_group` 190、compaction 失败 2,934，见 §8.9/§8.10；E2/E3 未执行；F 的 LVC 根因修复见 §8.11）
 > **日期**：2026-12-09
-> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`；D 的 10h 跑 `chronix-test-artifacts/history-bench-runs/20261210-2300-10h-80k/`（rs-iot `e5db2fa`、fork `61ebcf0`，2026-12-11 判读）
-> **代码**：fork `chronix-fork`（`main@61ebcf0`）、rs-iot（`master@e5db2fa`）；改动面见各批次
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`；D 的 10h 跑 `chronix-test-artifacts/history-bench-runs/20261210-2300-10h-80k/`（rs-iot `e5db2fa`、fork `61ebcf0`，2026-12-11 判读）；批次 F（fork `284d38f`、rs-iot `1e3a395`，2026-12-11）
+> **代码**：fork `chronix-fork`（`main@284d38f`）、rs-iot（`master@1e3a395`）；改动面见各批次
 > **测试**：每批次的验证列；C 基线 `chronix-test-artifacts/history-bench-runs/20261209-read-shapes-baseline/`（绝对路径见结果目录）；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：D 未通过（`max_group` 190、compaction 失败 2,934；根因见 §8.10），修复计划 `2026-12-11-history-chronix-compaction-convergence-plan.md` 已批准（S+C+A，待实施）；E2/E3、F 未开始；C 基线与 E1–E4 的 `max_group=17` FAIL 记录见 §8.2/§8.4/§8.5
+> **遗留**：D 未通过（`max_group` 190、compaction 失败 2,934；根因见 §8.10），修复计划 `2026-12-11-history-chronix-compaction-convergence-plan.md` 已批准（S+C+A，T0–T5-C 已完成，T7 待跑）；E2/E3 未执行；C 基线与 E1–E4 的 `max_group=17` FAIL 记录见 §8.2/§8.4/§8.5
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -186,6 +186,10 @@ p99 20ms 不代表 live shard 上 184 段组的查询延迟，也没测"多设�
   `ChronixReader` 实现（`enable_last_value_cache(true)`）；REST `/history?last=1`。
 - 验证：单测覆盖 flush 后/ranged delete/乱序三种；e2e 看 `last=1` 不触发 raw 扫描。
 - 收益：HMI"当前值"查询不走全窗；对稀疏 IoT 场景（建模设计 §5.2）价值最大。
+
+**实施状态（2026-12-11）**：已落地。`HistoryReader::last_value`、`ChronixReader`
+实现、REST `last=1`（与 start/end/agg/interval/limit 互斥）与 LVC 根因修复完成；
+四个 last_value 单测与 REST e2e 通过。LVC 冷启动乱序问题与修复见 §8.11。
 
 ## 4. 门禁与回归（每批次通用）
 
@@ -635,3 +639,35 @@ C 改为 picker 直接判定“相邻两段超限即终态”，另加拒绝备�
 
 - 上游 v0.12.0（`5ef301e`）未改 `picker.rs`/`executor.rs`；`db/lifecycle.rs` 有 547 行变更，后续同步需手工合并。
 - `detect_segment_overlaps` 在复现时报告同层时间重叠（`tag023` 的 216517/216518），未定位。
+
+### 8.11 批次 F 实施偏差：LVC 在“冷启动 + 乱序旧点”下返回过期值（2026-12-11，已修复）
+
+- **事实（已验证）**：新增单测
+  `history::chronix::tests::last_value_reads_flushed_data_cold_and_ignores_a_late_memtable_candidate`
+  先写入 `t+2s` 并 flush，关闭再重开引擎（LVC 冷），随后写入 `t+1s` 的乱序旧点。
+  `enable_last_value_cache(true)` 时 `last_value` 返回 **`t+1s`（旧值）**；
+  关闭 LVC 后返回 **`t+2s`（正确值）**。
+- **根因（源码）**：`chronix-fork/crates/chronix/src/db/query.rs` 的 LVC 命中路径
+  直接返回缓存点，不校验落盘段是否已有更新点；`db/write.rs` 对每次 insert
+  无条件 `lvc.update(point)`。冷启动缓存为空时，先到的乱序旧点会成为该 series 的
+  首条缓存并被直接信任。现有 fork 单测只覆盖“同进程先写新点、后写旧点”
+  （`older_does_not_overwrite`），未覆盖“重启后缓存为空、先写旧点”。
+- **影响**：`last=1` 在进程重启后首次查询、且该 series 先收到离线/乱序旧点时，
+  会返回过期当前值。这是正确性问题，不是性能问题。
+- **修复（A，用户裁决 2026-12-11）**：
+  1. fork 写路径改用 `LastValueCache::update_if_present`：**写不创建缓存条目**，
+     冷启动后先到的乱序旧点不会再成为首条缓存。
+  2. `last_value` 先取 memtable 候选与 bloom 过滤后的段快照，缓存命中必须同时
+     满足“memtable 无更新点”和“所有可能含该 series 的段上界不更新”；验证后再
+     读一次缓存，避免并发写刷新与本次快照交错时返回旧值。完整扫描结束后把最优
+     点回填缓存，后续查询恢复快路径。
+  3. rs-iot 重新开启 `enable_last_value_cache(true)`。
+- **回归（已验证）**：
+  - fork `chronix-engine` LVC 单测 **16/16**（新增 `update_if_present` 不建条目、
+    只保留更新点两条）。
+  - fork `chronix` 集成测试 **3/3**，新增
+    `last_value_ignores_an_out_of_order_point_after_restart_with_lvc`：重启后先写
+    旧点，返回已落盘新点；扫描后缓存命中仍正确；后续新写能刷新缓存。
+  - rs-iot `cargo test --features history --lib last_value` **3/3**（LVC 开启）。
+- **语义边界**：缓存条目由读路径创建，因此重启后某 series 的第一次
+  `last_value` 可能执行一次完整扫描；这是有意取舍，避免写路径在冷缓存上落错答案。

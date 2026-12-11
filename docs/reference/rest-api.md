@@ -478,6 +478,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | `agg` | 否 | `min`/`max`/`avg`/`sum`/`count`/`last` 六值；与 `interval` **成对出现**（单出其一 → 400） |
 | `interval` | 否 | 降采样桶宽（秒，>0）；仅与 `agg` 同现；**桶数 `(end-start)/interval` 上限 100000**（超限 400——downsample 全窗聚合的读放大护栏，raw 路径有 limit 分页早停不受限；`end-start` 差值本身溢出 i64（如两端取 i64 极值）同样 400"窗口跨度过大"——审查修复 2026-08-26，此前 debug 档可被单请求 panic） |
 | `limit` | 否 | 缺省 10000、上限 100000——**取时间升序最旧 n 个**（非最新；raw 路径分页下推免全窗物化，聚合路径取前 n 桶） |
+| `last` | 否 | `1`/`true` = 只取该 series 最新一点（无窗口，不要求 start/end）。与 `start`/`end`/`agg`/`interval`/`limit` **互斥**；`0`/`false` 等价于未设置。走 Chronix `last_value` 路径，不触发 raw 全窗扫描 |
 
 **响应**（200）——`value` **类型保真**（写路径四型直映：Float/Int → JSON number、Bool → boolean、Str → string）；空窗/不存在 series → 200 `points:[]`（历史引擎语义，非错误）：
 
@@ -501,7 +502,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | L2 `[history].enabled=false` | `history_disabled` |
 | 引擎初始化失败 | `init_failed` |
 
-**400 矩阵**：① 解析层（纯文本 body）——缺 `dev_id`/`tag`/`start`/`end` 任一；`start >= end`；`agg` 无 `interval` 或 `interval` 无 `agg`；`agg` 不在六值集合；`interval=0`；`interval` 域外/秒→ms 换算溢出；降采样桶数 `(end-start)/interval > 100000`；`limit > 100000`。② 引擎参数类错误映射（JSON body `{"error":…}`；Chronix schema/类型/非法聚合等）——**Bool/String series 上数值聚合（`avg`/`sum`）→ 400**。其余引擎错误 → 500（JSON `{"error":…}`）。**注意两种 400 的 body 形态不同**（①纯文本 / ②JSON），客户端按 Content-Type 区分。
+**400 矩阵**：① 解析层（纯文本 body）——缺 `dev_id`/`tag`/`start`/`end` 任一（`last=1` 时 start/end 可省略）；`start >= end`；`agg` 无 `interval` 或 `interval` 无 `agg`；`agg` 不在六值集合；`interval=0`；`interval` 域外/秒→ms 换算溢出；降采样桶数 `(end-start)/interval > 100000`；`limit > 100000`；`last` 非法值；`last=1` 与 start/end/agg/interval/limit 任一组合。② 引擎参数类错误映射（JSON body `{"error":…}`；Chronix schema/类型/非法聚合等）——**Bool/String series 上数值聚合（`avg`/`sum`）→ 400**。其余引擎错误 → 500（JSON `{"error":…}`）。**注意两种 400 的 body 形态不同**（①纯文本 / ②JSON），客户端按 Content-Type 区分。
 
 **downsample 桶语义三要点**（契约冻结）：
 
@@ -526,6 +527,10 @@ curl -s -H "Authorization: $TOKEN" \
 curl -s -H "Authorization: $TOKEN" \
   "http://localhost:8790/api/v1/history?dev_id=devA&tag=temp&start=1756080000&end=1756166400&agg=avg&interval=300"
 # → {"dev_id":"devA","tag":"temp","points":[{"ts":1756080000,"value":23.4},{"ts":1756080300,"value":23.6}...],"count":288}
+# last：当前值（无窗口；不触发 raw 全窗扫描）
+curl -s -H "Authorization: $TOKEN" \
+  "http://localhost:8790/api/v1/history?dev_id=devA&tag=temp&last=1"
+# → {"dev_id":"devA","tag":"temp","points":[{"ts":1756166400,"value":23.7}],"count":1}
 ```
 
 #### 4.18.2 BI 大屏端点（`routes_history.rs`，2026-10-29 P1）

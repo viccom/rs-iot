@@ -1,11 +1,11 @@
 # Chronix 数据建模与调参设计：应用场景驱动的表设计、切分与参数约束
 
-> **状态**：partially-implemented（v3 定稿；批次 A/B 已实施；C 读 shape 基线已采集，既有 `max_group` 门禁 FAIL）
+> **状态**：partially-implemented（v3 定稿；批次 A/B 已实施；C 读 shape 基线已采集；F `last_value` 已实施（2026-12-11）；既有 `max_group` 门禁记录见优化计划）
 > **日期**：2026-12-09（v1 同日定稿；v2 吸收 TDengine 对照；v3 按源码逐条复核并补 compaction 层级机制）
-> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`（读基线已落盘，30min `max_group=17` FAIL，D 未启动）
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`（读基线已落盘，30min `max_group=17` FAIL，D 未启动）；批次 F（fork `284d38f`、rs-iot `1e3a395`，2026-12-11）
 > **代码**：现状映射 `src/history/chronix.rs`；配置面 `src/config.rs`；压测入口 `tests/history_chronix_profile_a_soak.rs`
 > **测试**：`tests/history_chronix_profile_a_soak.rs`、`scripts/history-bench/run-profile-a.sh`、`scripts/history-bench/run-profile-b.sh`
-> **遗留**：③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④读 shape 基线已采集，但扫描放大未测且 max_group 门禁 FAIL（§10.3）；⑤last_value 接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
+> **遗留**：③内存比例/压缩编码外置（§9；`shard_duration` 已在批 A 落地）；④读 shape 基线已采集，但扫描放大未测（§10.3）；⑤已关闭——`last_value` 已接入（§10.4）；⑥按 tag 聚簇的引擎扩展（§10.5，需先由 ④ 证明收益）
 > **取代**：无（本文是 `2026-12-05-history-chronix-memory-and-segment-convergence-plan.md` 的建模层补充，不改变 D1–D10）
 
 ## 0. 摘要
@@ -487,7 +487,7 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 | **采集点 = 表**（按设备×点位聚簇） | 单点查询零读放大；一个点的历史物理连续 | 布局 A 把所有设备同点位放一起，×D 读放大；段内排序按 tag 基数升序，不按设备聚簇 | 短期：布局 D（按设备分组）；中期：引擎"段内按指定 tag 聚簇"（§10.5） | ★★★ |
 | **标签上提到表元数据** | 行更窄、标签过滤是元数据操作而非数据扫描 | `series_tags` 已 per-series 共享（不是每行一份）；段内 tag 列字典编码 ⇒ 存储侧已接近；**差距在剪枝**（§1.1） | 不需要改存储；改剪枝（同上） | ★★☆ |
 | **STT 堆积显式背压**（`3×trigger` 阻塞 commit） | 未合并文件数有硬上限 | 已有反压（`4×trigger` 后 sleep，封顶 500ms）但只降写速率 | 让反压也能**推迟时间触发 flush** / 或把反压阈值与 `max_unflushed_age` 联动（§10.2） | ★★☆ |
-| **`last/last_row` 缓存** | 当前值查询不扫盘 | Chronix 有 `last_value()` + LVC，**rs-iot 未接入** | `HistoryReader::last_value` + REST `last=1`（§10.4） | ★★☆ |
+| **`last/last_row` 缓存** | 当前值查询不扫盘 | Chronix 有 `last_value()` + LVC，**rs-iot 已接入**（2026-12-11） | `HistoryReader::last_value` + REST `last=1`（§10.4） | ★★☆ |
 | **`keep ≥ 3×duration`，文件组数 10~100** | shard 长度有公式，不拍脑袋 | `shard_duration` 硬编码 1h，30 天 → 720 组远超建议 | 外置并随 retention 联动（§3.1、§9） | ★★☆ |
 | **块级预计算 sma + 两级压缩** | 聚合免读原始块；压缩率可选 | 每列 stats 已有；`compression`/`float_encoding` 硬编码 | 外置（§9） | ★☆☆ |
 | **`sttTrigger=1` 直写 data** | 少表高频少一次合并 | `size-tiered(2)` + 大 flush 阈值思路等价 | 不需要 | — |
@@ -634,6 +634,17 @@ seed 232,295 rows/s、0 读错误。`single` 的 p99 <100ms，按 §10.5 的前�
 - **验证**：单测——写入后返回最新点；flush 后仍正确；ranged delete 后返回邻近存活点而非 None
   （与 Chronix 语义一致）；乱序写入（旧 ts 后到）时返回真正最新的点而非 memtable 点。
   e2e——`/history?last=1` 不触发 raw 扫描（看 `query_inflight_bytes`/延迟）。
+
+**实施状态（2026-12-11）**：已落地。`HistoryReader::last_value(metric, devid)`、
+`ChronixReader` 实现、REST `GET /api/v1/history?dev_id=&tag=&last=1`（无窗口；
+与 start/end/agg/interval/limit 互斥）均完成；`enable_last_value_cache(true)` 已开启。
+
+实施中发现并修复了 LVC 的一个正确性缺陷：冷启动缓存为空时，先到的乱序旧点会成为
+首条缓存，`last_value` 直接返回而不看已落盘的新点。修复采用用户裁决的 A：
+fork 写路径改为 `update_if_present`（写不创建条目）、`last_value` 命中时校验
+memtable/bloom 过滤后的段上界并在完整扫描后回填缓存；详见优化计划 §8.11。
+验证：fork LVC 单测 16/16、fork `last_value` 集成测试 3/3、rs-iot last_value
+单测 3/3（LVC 开启），REST e2e 通过。
 
 ### 10.5 【P2】按 tag 聚簇的引擎扩展（需 10.3 先证明收益）
 
