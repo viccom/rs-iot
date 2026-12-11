@@ -1,11 +1,11 @@
 # rs-iot + Chronix 优化方案与实施计划
 
-> **状态**：partially-implemented（批次 A、B 已完成；`max_group` 门禁 2026-12-10 由 8 放宽到 32，C 基线据此 PASS；E4 已回退；soak 时钟已修正并重建基线；D–F 未开始）
+> **状态**：partially-implemented（批次 A、B、C 已完成；`max_group` 门禁 2026-12-10 由 8 放宽到 32；E4/E5 已回退；D 的 10h 验收已跑未通过——`max_group` 190、compaction 失败 2,934，见 §8.9/§8.10；E2/E3、F 未开始）
 > **日期**：2026-12-09
-> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`，30min 基线 `max_group=17` FAIL，D 未启动
-> **代码**：fork `chronix-fork`（`main@170021b`）、rs-iot（`master@a5c4241`）；改动面见各批次
+> **实施**：批次 A（fork `480ee52`、rs-iot `b4616ae`）；批次 B（fork `170021b`、rs-iot `161bf85`）；批次 C 测试 `a5c4241`；D 的 10h 跑 `chronix-test-artifacts/history-bench-runs/20261210-2300-10h-80k/`（rs-iot `e5db2fa`、fork `61ebcf0`，2026-12-11 判读）
+> **代码**：fork `chronix-fork`（`main@61ebcf0`）、rs-iot（`master@e5db2fa`）；改动面见各批次
 > **测试**：每批次的验证列；C 基线 `chronix-test-artifacts/history-bench-runs/20261209-read-shapes-baseline/`（绝对路径见结果目录）；长跑用 `scripts/history-bench/run-profile-a.sh` 与 `run-crash-replay.sh`
-> **遗留**：D–F 未开始；C 基线与 E1–E4 均因 `max_group=17` FAIL，根因更新为重写放大，见 §8.2/§8.4/§8.5；soak 时钟修正后 live 基线待重建（§8.6）；方向待用户裁决
+> **遗留**：D 未通过（`max_group` 190、compaction 失败 2,934；根因见 §8.10），修复计划 `2026-12-11-history-chronix-compaction-convergence-plan.md` 已批准（S+C+A，待实施）；E2/E3、F 未开始；C 基线与 E1–E4 的 `max_group=17` FAIL 记录见 §8.2/§8.4/§8.5
 > **取代**：收敛计划 `2026-12-05-…-convergence-plan.md` §8.4 的处理顺序（该表写于 R1–R6 之前，大 WAL 回放一项已由 R2/N7 处理，其余项并入本计划批次 D/E）
 
 ## 0. 本计划回答什么
@@ -527,3 +527,111 @@ catalog，**总 I/O 与元数据操作暴增**，单轮被拉长，compaction �
 **结论边界**：30min 内峰值可到 31；**10h 会到多少没有证据**（10h 的 184 是 flush 风暴，
 批次 A 已修，修完后的 10h 峰值从未测过）。§8.8.3 的"每轮组数衰减"确实带来了更多反压
 （15%→28%），但未导致门禁失败。
+
+### 8.9 10h 80k 验收（2026-12-11）：数据零丢失，两项门禁失败，失败根因已定位
+
+批次 D 的长跑于 2026-12-10 23:00 由用户级 systemd 定时器启动、2026-12-11 09:00 结束
+（`elapsed=36003.4s`）。代码 `rs-iot e5db2fa` / `chronix-fork 61ebcf0`；
+配置为 profile A（154 series、50 写、50 读、250 read QPS），
+`size-tiered/threshold=2/并发 8/触发 4/每轮 192 任务/单轮预算 300s/max_input 256MiB`。
+结果目录 `chronix-test-artifacts/history-bench-runs/20261210-2300-10h-80k/`。
+
+#### 8.9.1 主链路与读延迟：全部达标（已验证）
+
+| 指标 | 实测 | 门禁 |
+|---|---|---|
+| 写入/送达 | 2,876,048,772 / 2,876,048,772 行 | — |
+| `errors` / `dropped` / `send_fail` / `read_errors` | 0 / 0 / 0 / 0 | PASS |
+| 写吞吐 | 79,883 行/s（目标 99.85%） | PASS（≥99%） |
+| 读吞吐 | 244,633 行/s | PASS（≥200k） |
+| p99（写入口） | 11ms | PASS（<500ms） |
+| RSS 峰 | 3,385.5 MiB | PASS（≤6GiB） |
+| RSS 增长漂移 | +63.0 MiB/h | PASS（≤400） |
+
+读 shape（每 50 次 seed 探测一次）：seed 8,688,574 次 p50 1.7ms / p99 12.0ms；
+live 59,105 次 p50 48.2ms / p99 **130.7ms**；single 59,096 次 p50 4.1ms / p99 15.7ms；
+agg 59,086 次 p50 1.6ms / p99 9.6ms。live 的 p99 比 30min 基线（226ms）更低。
+
+#### 8.9.2 两项失败：`max_group` 190、compaction 任务失败 2,934（已验证）
+
+- `max_group`：p50 **68**、p95 **154**、峰 **190**；69.5% 采样点 >32。小时级形态
+  18→90→104→146→157→**110**→189→150，**会回落但平台在 100–190**，不是单调发散。
+- 写反压：**93.2%** 采样点处于反压（30min 基线 15–28%）。
+- `compaction_task_failures_total`：**2,934**，首次出现在 t=4.32h，之后几乎每秒 +1/+2
+  （1,828 个采样秒有增量），直到结束。
+
+#### 8.9.3 失败根因：2 段组超过 256MiB 且按设计不可再拆（已验证）
+
+soak 默认不初始化 tracing，CSV 只有计数没有原因。用最终数据目录的副本单开一次
+引擎（同一配置、`RUST_LOG=chronix=warn,chronix_engine=warn`）复现，90s 内 19 次失败，
+真实日志：
+
+```
+WARN chronix::db::lifecycle: Compaction task failed shard=shard-41595 \
+  error=Compaction input too large: 302604455 bytes exceeds 268435456 byte limit
+WARN chronix_engine::compaction::executor: compaction input exceeds the cap and this \
+  group cannot be split smaller: it stays unmerged until compaction_max_input_bytes \
+  is raised shard=shard-41595 measurement=tag146 inputs=2 \
+  loaded_bytes=270555536 limit_bytes=268435456
+```
+
+机制链条：
+
+1. executor 的预算是**解码后 Arrow 字节**（`get_array_memory_size()`），不是磁盘压缩字节
+   （最终语料 5,946 个段全部 ≤0.93MB 压缩，但两段解码后可达 270–300MB）。
+2. `CompactionTask::is_splittable()` 定义为 `inputs >= SPLIT_MIN_GROUP`，而
+   `SPLIT_MIN_GROUP = 4`（`picker.rs`）。**2 段组永远不被再拆**。
+3. 于是 picker 每轮照旧吐出这对段 → executor 每轮拒绝（`InputTooLarge`）→
+   计数器 +1/+2 → 那两段永远不合并。每秒重复，正是观测到的失败节律。
+
+复现中另见一条独立告警：`overlapping segments detected at same level
+measurement="tag023" segment_a=216517 segment_b=216518`（同层时间重叠），未定位，
+记入遗留。
+
+#### 8.9.4 处置选项（未裁决，不自行改方案）
+
+| 选项 | 做法 | 代价/风险 |
+|---|---|---|
+| A | 限制 compaction **输出**段大小（解码字节上限），使任意两段之和不会越过 256MiB | 需要输出侧切分逻辑；段数会多一档 |
+| B | 允许 2 段组拆成"单段重写"任务 | 单段任务不减段数，只重编码，收益存疑 |
+| C | 把"不可拆且超预算"的组标记为 settled，picker 不再重选，同时单独出指标 | 不动数据布局，止住失败风暴与空转 I/O；两段永久共存 |
+| D | 提高 `compaction_max_input_bytes` | 并发 8 × 上限直接吃内存；且只是把阈值推到更大的段 |
+
+无论选哪个，`max_group` 190 与 93% 反压是**另一个问题**（compaction 有效吞吐 < 写入），
+不会因修掉失败计数而消失。
+
+#### 8.9.5 可观测性缺口（待修）
+
+soak 只有 `RSIOT_CHRONIX_SOAK_TRACE=1` 时才装 tracing subscriber，否则所有
+`Compaction task failed` 的 `warn!` 全部丢弃——本次只能靠事后离线复现拿到原因。
+建议：失败计数首次非零时至少打一条带 `error` 的日志（或把 error kind 写进 CSV 列）。
+### 8.10 根因再定位：尺寸混档让 compaction 做无效重活（2026-12-11，已验证）
+
+§8.9 把失败归到“2 段组超过 256 MiB 且不可再拆”，并给出 A–D 四个处置选项；你裁决为 C+A。
+出计划前按源码把 picker 的候选任务在 10h 跑的**末态数据**上重放了一遍，结论是：卡死对只是症状，
+真正让 `max_group` 到 190、反压 93% 的是 compaction 在反复重写大段。**只做字面 C+A 不够。**
+
+**证据（可复核，材料在 `20261210-2300-10h-80k/analysis/`）**
+
+| # | 事实 | 来源 |
+|---|---|---|
+| E1 | 末态 5,946 段 100% 在 Tiny 层；154 个组**每个**都有两段之和 >256 MiB | 只读探针，调用真实 picker 与 `select_pass_tasks` |
+| E2 | 候选 601 个任务中 308 个是“大段 + 1 个小跟班”，占候选内存足迹的 **97.6%**（432 GiB 中的 422 GiB） | 同上 |
+| E3 | 单轮只放行 4 个任务（1 个组）；每轮任务数 16→8→4→2，吞吐 2.52→0.21 个/s；轮间隔 p50 10 s | `profile-a.csv`，3,393 个采样 |
+| E4 | 失败原文 `Compaction input too large: 302604455 bytes exceeds 268435456 byte limit`，`inputs=2` | 数据副本离线复现 |
+
+**因果链（代码行号见收敛性计划 §1.3）**：同层混尺寸（`SizeTier` 按压缩字节分档，Tiny 把 0.4 MiB 与
+166 MiB 的段放在一起）→ 切块规则“当前块不足 2 个输入就不切”使每个大段恰好拖一个小段 →
+这种任务的内存足迹约 1.3 GiB，2 GiB 的单轮预算一轮只装得下 1 个组 → 大段每轮被重写、段数不降 →
+两个大段在 id 序上相邻后必然超限 → 被拒的任务下一轮原样再选。
+
+**对 §8.9.4 的修正**：四个选项都只处理最后一环（卡死对）。用策略模型把字面 C+A 跑 10 小时：
+失败归零，但 `max_group` 逐小时 9→…→66 不收敛，重写量 78 GiB/h 是各方案最高（现行 58）。
+因此把 C+A 扩成 **S+C+A**（S = 只合并 id 相邻且尺寸相近的段；A 的输出上限移到 picker 侧实现；
+C 改为 picker 直接判定“相邻两段超限即终态”，另加拒绝备忘兜底）。完整设计、测试清单与停点见
+[`2026-12-11-history-chronix-compaction-convergence-plan.md`](2026-12-11-history-chronix-compaction-convergence-plan.md)。模型只用于比较规则，**不含每个任务的 I/O 开销**，结论须由满速实测确认。
+
+**范围外的两个发现**（记录，不在本计划处理）：
+
+- 上游 v0.12.0（`5ef301e`）未改 `picker.rs`/`executor.rs`；`db/lifecycle.rs` 有 547 行变更，后续同步需手工合并。
+- `detect_segment_overlaps` 在复现时报告同层时间重叠（`tag023` 的 216517/216518），未定位。
