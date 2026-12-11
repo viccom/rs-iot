@@ -363,6 +363,12 @@ RSS_peak ≈ RSS_trough + k × compaction_concurrency × 单任务工作集
 不是"满足即不 FAIL"。§10.1 的阈值校验因此做成 **WARN**，不做硬拒绝；
 10h FAIL 的主因仍是 §6.2 的 flush 频率。
 
+> **2026-12-11 更正（见优化计划 §8.10）**：本节把 10h 失败归因于“Tiny 层不毕业”，方向对但不完整。
+> 批次 A 之后 flush 段已到约 19.5k 行，10h 复测仍失败（`max_group` 190、compaction 失败 2,934）。
+> 真正的放大点在**层内**：Tiny 层把解码后 0.4 MiB 与 166 MiB 的段一起排进候选，切块规则又让每个大段
+> 恰好拖一个小段，于是每轮重写大段而段数不降。下面第 4 条“把 Tiny 阈值做成可配”因此不是解法——
+> 按压缩字节的“毕业线”换到哪一档都会重现。对应修复见 [`2026-12-11-history-chronix-compaction-convergence-plan.md`](2026-12-11-history-chronix-compaction-convergence-plan.md)。
+
 ## 5. 按应用场景的设计食谱（量化版）
 
 通用步骤：① 数设备 D、点位 P、速率 R、retention R_t；② 按主导查询选布局（§2.3）；
