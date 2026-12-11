@@ -3,7 +3,7 @@
 //! 本模块是 `history` feature 的唯一引擎实现：负责 `Chronix::open`、资源预算
 //! 映射、writer/reader/telemetry 接线与幂等 close。旧引擎分支已移除。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -150,6 +150,7 @@ impl ChronixEngine {
             .per_query_memory_limit(mem.saturating_mul(15) / 100 * MIB)
             .max_query_result_bytes(mem.saturating_mul(10) / 100 * MIB)
             .max_series_cardinality(cardinality)
+            .enable_last_value_cache(true)
             .flush_concurrency(cfg.flush_concurrency)
             .compaction_concurrency(cfg.compaction_concurrency)
             .compaction_count_trigger(cfg.compaction_count_trigger)
@@ -362,6 +363,58 @@ impl HistoryReader for ChronixReader {
             ),
             Some(_) => select_downsample_rows(&self.db, &self.hwid, metric, devid, q),
         }
+    }
+
+    fn last_value(&self, metric: &str, devid: &str) -> Result<Option<HistoryPoint>, String> {
+        if metric.contains('\0') {
+            return Err("bad request: metric contains NUL".to_string());
+        }
+        if devid.contains('\0') {
+            return Err("bad request: dev_id contains NUL".to_string());
+        }
+        if self.hwid.contains('\0') {
+            return Err("bad request: hwid contains NUL".to_string());
+        }
+        // Series identity is metric + the complete label set. `last_value`
+        // takes a plain map, so every label the write path uses must be here;
+        // a partial set would address a different (empty) series.
+        let tags = BTreeMap::from([
+            ("devid".to_string(), devid.to_string()),
+            ("hwid".to_string(), self.hwid.clone()),
+        ]);
+        self.db
+            .last_value(metric, &tags)
+            .map_err(query_error)?
+            .map(|point| point_to_history(&point))
+            .transpose()
+    }
+}
+
+/// Convert one Chronix point from `last_value` into the REST-facing type.
+///
+/// rs-iot writes exactly one `v_*` field per point, so the first value field is
+/// the sample. `_start` is filtered by `value_fields()` and is never a sample.
+fn point_to_history(point: &Point) -> Result<HistoryPoint, String> {
+    let Some((field, value)) = point.value_fields().next() else {
+        return Err("history engine: last_value returned a point without value fields".to_string());
+    };
+    Ok(HistoryPoint {
+        ts_ms: point.timestamp() / 1_000_000,
+        value: field_value_to_sample(field, value)?,
+    })
+}
+
+fn field_value_to_sample(field: &str, value: &FieldValue) -> Result<SampleValue, String> {
+    match value {
+        FieldValue::F64(v) => Ok(SampleValue::Float(*v)),
+        FieldValue::I64(v) => Ok(SampleValue::Int(*v)),
+        FieldValue::U64(v) => Ok(SampleValue::UInt(*v)),
+        FieldValue::Bool(v) => Ok(SampleValue::Bool(*v)),
+        FieldValue::String(v) => Ok(SampleValue::Str(v.clone())),
+        other => Err(format!(
+            "history engine: unsupported last_value field '{field}' type {}",
+            other.type_name()
+        )),
     }
 }
 
@@ -1170,10 +1223,7 @@ fn is_legacy_tsink_marker(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn open_test_engine(
-        label: &str,
-        configure: impl FnOnce(&mut HistoryConfig),
-    ) -> (ChronixEngine, std::path::PathBuf) {
+    fn test_config(label: &str) -> (HistoryConfig, std::path::PathBuf) {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock before epoch")
@@ -1182,12 +1232,20 @@ mod tests {
             "rsiot-chronix-{label}-{}-{stamp}",
             std::process::id()
         ));
-        let mut cfg = HistoryConfig {
+        let cfg = HistoryConfig {
             enabled: true,
             data_dir: dir.to_string_lossy().into_owned(),
             memory_limit_mb: 64,
             ..HistoryConfig::default()
         };
+        (cfg, dir)
+    }
+
+    fn open_test_engine(
+        label: &str,
+        configure: impl FnOnce(&mut HistoryConfig),
+    ) -> (ChronixEngine, std::path::PathBuf) {
+        let (mut cfg, dir) = test_config(label);
         configure(&mut cfg);
         let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         (engine, dir)
@@ -1263,6 +1321,134 @@ mod tests {
         assert_eq!(limited.len(), 2);
         assert_eq!(limited[0].ts_ms, base);
         assert_eq!(limited[1].ts_ms, base + 1_000);
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_value_reads_flushed_data_cold_and_ignores_a_late_memtable_candidate() {
+        let (cfg, dir) = test_config("last-value-cold");
+        let base = now_ms() - 20_000;
+        {
+            let mut engine = ChronixEngine::open(&cfg).expect("open writer engine");
+            insert_history_rows(
+                engine.db(),
+                &[
+                    sample("dev1", "lv_cold", base, SampleValue::Float(1.0)),
+                    sample("dev1", "lv_cold", base + 2_000, SampleValue::Float(3.0)),
+                ],
+            )
+            .expect("insert flushed points");
+            engine.db().flush().expect("flush to segment");
+            engine.close().expect("close writer engine");
+        }
+
+        let mut engine = ChronixEngine::open(&cfg).expect("reopen cold engine");
+        // The late point is older than the already-flushed newest point. A
+        // memtable candidate alone is not the answer; the segment scan must win.
+        insert_history_rows(
+            engine.db(),
+            &[sample(
+                "dev1",
+                "lv_cold",
+                base + 1_000,
+                SampleValue::Float(2.0),
+            )],
+        )
+        .expect("insert late memtable point");
+        let last = engine
+            .reader("hw1")
+            .last_value("lv_cold", "dev1")
+            .expect("last_value")
+            .expect("series exists");
+        assert_eq!(last.ts_ms, base + 2_000);
+        assert!(matches!(last.value, SampleValue::Float(v) if v == 3.0));
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_value_after_ranged_delete_returns_the_surviving_neighbour() {
+        let (mut engine, dir) = open_test_engine("last-value-delete", |_| {});
+        let base = now_ms() - 20_000;
+        for i in 0..4 {
+            insert_history_rows(
+                engine.db(),
+                &[sample(
+                    "dev1",
+                    "lv_delete",
+                    base + i * 1_000,
+                    SampleValue::Float(i as f64),
+                )],
+            )
+            .expect("insert delete fixture");
+        }
+        engine.db().flush().expect("flush fixture");
+
+        // Delete the two newest points. `last_value` must fall back to the
+        // surviving older neighbour, not report None because the newest point
+        // was tombstoned.
+        let ns = |ms: i64| ms.checked_mul(1_000_000).expect("test ts fits ns");
+        let req = engine
+            .db()
+            .delete_builder()
+            .measurement("lv_delete")
+            .tag("devid", "dev1")
+            .tag("hwid", "hw1")
+            .range(ns(base + 2_000), ns(base + 3_000))
+            .build()
+            .expect("build ranged delete");
+        engine
+            .db()
+            .execute_delete(&req)
+            .expect("execute ranged delete");
+
+        let last = engine
+            .reader("hw1")
+            .last_value("lv_delete", "dev1")
+            .expect("last_value after delete")
+            .expect("an older point survives");
+        assert_eq!(last.ts_ms, base + 1_000);
+        assert!(matches!(last.value, SampleValue::Float(v) if v == 1.0));
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_value_preserves_every_value_type() {
+        let (mut engine, dir) = open_test_engine("last-value-types", |_| {});
+        let base = now_ms() - 10_000;
+        let cases = [
+            ("lv_f", SampleValue::Float(1.25)),
+            ("lv_i", SampleValue::Int(-7)),
+            ("lv_u", SampleValue::UInt(9)),
+            ("lv_b", SampleValue::Bool(true)),
+            ("lv_s", SampleValue::Str("x".into())),
+        ];
+        for (metric, value) in &cases {
+            insert_history_rows(engine.db(), &[sample("dev1", metric, base, value.clone())])
+                .expect("insert typed point");
+        }
+
+        let reader = engine.reader("hw1");
+        for (metric, want) in &cases {
+            let got = reader
+                .last_value(metric, "dev1")
+                .expect("last_value typed")
+                .expect("typed point exists");
+            assert_eq!(got.ts_ms, base);
+            assert_eq!(&got.value, want, "metric {metric}");
+        }
+        assert!(reader
+            .last_value("lv_missing", "dev1")
+            .expect("missing series is not an error")
+            .is_none());
 
         engine.close().expect("close");
         drop(engine);
@@ -1470,6 +1656,14 @@ mod tests {
             )
             .expect_err("NUL must be a bad request");
         assert!(nul.starts_with("bad request: "), "unexpected error: {nul}");
+        let nul_last = engine
+            .reader("hw1")
+            .last_value("metric\0x", "dev1")
+            .expect_err("last_value NUL must be a bad request");
+        assert!(
+            nul_last.starts_with("bad request: "),
+            "unexpected error: {nul_last}"
+        );
 
         engine.close().expect("close");
         drop(engine);

@@ -88,6 +88,17 @@ impl HistoryReader for ScriptedReader {
             })
             .collect())
     }
+
+    fn last_value(&self, metric: &str, devid: &str) -> Result<Option<HistoryPoint>, String> {
+        Ok(self
+            .points
+            .get(&format!("{devid}|{metric}"))
+            .and_then(|points| points.last())
+            .map(|(ts, value)| HistoryPoint {
+                ts_ms: *ts,
+                value: SampleValue::Float(*value),
+            }))
+    }
 }
 
 async fn test_app(
@@ -235,6 +246,13 @@ async fn stats_marks_truncation_at_raw_read_limit() {
                     value: SampleValue::Float(i as f64),
                 })
                 .collect())
+        }
+
+        fn last_value(&self, _metric: &str, _devid: &str) -> Result<Option<HistoryPoint>, String> {
+            Ok((self.n > 0).then(|| HistoryPoint {
+                ts_ms: 1000 + self.n as i64 - 1,
+                value: SampleValue::Float(self.n as f64 - 1.0),
+            }))
         }
     }
 

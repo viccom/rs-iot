@@ -112,6 +112,14 @@ pub trait HistoryReader: Send + Sync {
         devid: &str,
         q: &HistoryQuery,
     ) -> Result<Vec<HistoryPoint>, String>;
+
+    /// 返回单 series 的最新一点（不存在返回 `Ok(None)`）。
+    ///
+    /// 与 `select` 不同，本方法没有时间窗：由引擎自己的 last-value 路径
+    /// 处理 memtable 候选、落盘段逆序扫描与 tombstone（ranged delete 不回退
+    /// 到更旧点或 `None`）。Chronix 实现在进程内启用 LVC 加速，但 LVC 只是
+    /// 缓存，重启后仍会冷启动并回落到段扫描。
+    fn last_value(&self, metric: &str, devid: &str) -> Result<Option<HistoryPoint>, String>;
 }
 
 /// 引擎级统计快照（§9 最终口径）。

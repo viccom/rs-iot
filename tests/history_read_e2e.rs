@@ -53,6 +53,11 @@ impl HistoryReader for FakeReader {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(vec![])
     }
+
+    fn last_value(&self, _metric: &str, _devid: &str) -> Result<Option<HistoryPoint>, String> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(None)
+    }
 }
 
 /// 构造注入指定 history reader 测试态的 axum app（其余照
@@ -180,7 +185,7 @@ async fn history_400_param_matrix() {
     let (app, handle) = test_app(Some(reader.clone()), Arc::from("ok")).await;
     let token = login_token(&app).await;
 
-    let cases: [(&str, &str); 14] = [
+    let cases: [(&str, &str); 18] = [
         ("缺 dev_id", "/api/v1/history?tag=t&start=0&end=1"),
         ("缺 tag", "/api/v1/history?dev_id=d&start=0&end=1"),
         ("缺 start", "/api/v1/history?dev_id=d&tag=t&end=1"),
@@ -219,6 +224,16 @@ async fn history_400_param_matrix() {
             "limit 超上限",
             "/api/v1/history?dev_id=d&tag=t&start=0&end=1&limit=200000",
         ),
+        ("last 非法值", "/api/v1/history?dev_id=d&tag=t&last=yes"),
+        (
+            "last 与窗口组合",
+            "/api/v1/history?dev_id=d&tag=t&start=0&end=1&last=1",
+        ),
+        (
+            "last 与 agg 组合",
+            "/api/v1/history?dev_id=d&tag=t&last=1&agg=avg&interval=5",
+        ),
+        ("last 缺 tag", "/api/v1/history?dev_id=d&last=1"),
     ];
     for (name, uri) in cases {
         let resp = get_history(&app, &token, uri).await;
@@ -249,6 +264,63 @@ async fn history_ok_shape_empty() {
     assert_eq!(json["count"], 0);
 
     common::stop_lux(handle).await;
+}
+
+/// `last=1`：无窗口取最新一点。铺两段数据 + 一个落在 memtable 的乱序旧点，
+/// 断言返回已落盘的最新点（不是 memtable 候选），且 start/end 可省略。
+#[tokio::test]
+async fn history_last_returns_newest_point_without_window() {
+    let (mut engine, dir) = test_engine("last");
+    let t0 = now_secs();
+    seed(
+        &engine,
+        &[
+            history_row("last_m", "dev-last", t0 * 1000, SampleValue::Float(1.0)),
+            history_row(
+                "last_m",
+                "dev-last",
+                (t0 + 2) * 1000,
+                SampleValue::Float(3.0),
+            ),
+        ],
+    );
+    engine.db().flush().expect("flush newest point");
+    // 乱序旧点：memtable 候选不能覆盖已落盘的更新点。
+    seed(
+        &engine,
+        &[history_row(
+            "last_m",
+            "dev-last",
+            (t0 + 1) * 1000,
+            SampleValue::Float(2.0),
+        )],
+    );
+
+    let (app, handle) = test_app(Some(engine.reader(HWID)), Arc::from("ok")).await;
+    let token = login_token(&app).await;
+    let resp = get_history(
+        &app,
+        &token,
+        "/api/v1/history?dev_id=dev-last&tag=last_m&last=1",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["count"], 1);
+    assert_eq!(json["points"][0]["ts"], t0 + 2);
+    assert_eq!(json["points"][0]["value"], 3.0);
+
+    // `true` 是同一语义的别名，便于非数字客户端。
+    let resp = get_history(
+        &app,
+        &token,
+        "/api/v1/history?dev_id=dev-last&tag=last_m&last=true",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["count"], 1);
+
+    teardown(&mut engine, handle, &dir).await;
 }
 
 // ---------- Task 2 红：raw select 读路径（真引擎——maybe_init 临时目录，
@@ -740,6 +812,13 @@ impl HistoryReader for StuckReader {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(vec![])
+    }
+
+    fn last_value(&self, _metric: &str, _devid: &str) -> Result<Option<HistoryPoint>, String> {
+        while !self.release.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(None)
     }
 }
 

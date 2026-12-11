@@ -24,7 +24,7 @@
 //!   （阻塞线程仍会被引擎归还，但客户端能立刻看到"读超时"而不是白屏）。
 
 use crate::api::AppState;
-use crate::history::{HistoryAgg, HistoryQuery};
+use crate::history::{HistoryAgg, HistoryPoint, HistoryQuery};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -68,6 +68,9 @@ pub struct HistoryParams {
     pub interval: Option<u64>,
     /// 返回点数上限（缺省 10000，上限 100000，取最旧 n）。
     pub limit: Option<usize>,
+    /// 仅取最新一点（`1`/`true`）。与 start/end/agg/interval/limit 互斥：
+    /// 当前值查询不需要窗口，也不应触发 raw 全窗扫描。
+    pub last: Option<String>,
 }
 
 /// `limit` 缺省值（P3）。
@@ -122,9 +125,27 @@ fn bad_request(msg: &str) -> Response {
 /// 单 series 历史读（raw 或降采样）。
 pub async fn history(State(st): State<AppState>, Query(q): Query<HistoryParams>) -> Response {
     // ---- 参数校验（P3/P12；全在解析层拦截，不打到 reader） ----
-    // 1) 必填四项
-    let (Some(dev_id), Some(tag), Some(start), Some(end)) = (&q.dev_id, &q.tag, q.start, q.end)
-    else {
+    // 1) dev_id/tag 必填；last=1 时窗口可省略
+    let (Some(dev_id), Some(tag)) = (&q.dev_id, &q.tag) else {
+        return bad_request("dev_id, tag 均为必填");
+    };
+    let last = match q.last.as_deref() {
+        None | Some("0" | "false") => false,
+        Some("1" | "true") => true,
+        Some(_) => return bad_request("last 须为 1/0（或 true/false）"),
+    };
+    if last {
+        if q.start.is_some()
+            || q.end.is_some()
+            || q.agg.is_some()
+            || q.interval.is_some()
+            || q.limit.is_some()
+        {
+            return bad_request("last=1 仅接受 dev_id、tag 与 last");
+        }
+        return history_last(&st, dev_id, tag).await;
+    }
+    let (Some(start), Some(end)) = (q.start, q.end) else {
         return bad_request("dev_id, tag, start, end 均为必填");
     };
     // 2) 半开窗：start < end
@@ -178,14 +199,7 @@ pub async fn history(State(st): State<AppState>, Query(q): Query<HistoryParams>)
 
     // ---- 503 矩阵（P5）：reader 未注入 → 按 engine_state 区分 reason ----
     let Some(reader) = st.history_reader.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "history unavailable",
-                "reason": history_reason(&st.history_engine_state),
-            })),
-        )
-            .into_response();
+        return history_unavailable(&st);
     };
 
     // ---- 读路径（P2 秒↔ms；P6 spawn_blocking；参数序 metric, devid, q） ----
@@ -229,6 +243,48 @@ pub async fn history(State(st): State<AppState>, Query(q): Query<HistoryParams>)
         Ok(Err(e)) => Err(format!("select blocking 任务失败: {e}")),
     };
 
+    history_points_response(dev_id, tag, result)
+}
+
+/// `last=1`：单 series 直接走引擎 last-value 路径，不构造窗口、不扫 raw 全窗。
+async fn history_last(st: &AppState, dev_id: &str, tag: &str) -> Response {
+    let Some(reader) = st.history_reader.clone() else {
+        return history_unavailable(st);
+    };
+    let metric = tag.to_string();
+    let devid = dev_id.to_string();
+    let result = match tokio::time::timeout(
+        history_read_timeout(),
+        tokio::task::spawn_blocking(move || reader.last_value(&metric, &devid)),
+    )
+    .await
+    {
+        Err(_) => Err("history query timeout".to_string()),
+        Ok(Ok(inner)) => inner.map(|point| point.into_iter().collect()),
+        Ok(Err(e)) => Err(format!("last_value blocking 任务失败: {e}")),
+    };
+    history_points_response(dev_id, tag, result)
+}
+
+/// 503 矩阵（P5）：reader 未注入时按 engine_state 映射 reason。
+fn history_unavailable(st: &AppState) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "history unavailable",
+            "reason": history_reason(&st.history_engine_state),
+        })),
+    )
+        .into_response()
+}
+
+/// 历史读结果 → REST 响应。raw/downsample/last 三个入口共用同一套
+/// 200/400/500/503 语义，避免错误映射漂移。
+fn history_points_response(
+    dev_id: &str,
+    tag: &str,
+    result: Result<Vec<HistoryPoint>, String>,
+) -> Response {
     match result {
         Err(msg) if msg == "history query timeout" => (
             StatusCode::SERVICE_UNAVAILABLE,
