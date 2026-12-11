@@ -13,7 +13,7 @@ use crate::plugin::sample_sender::SampleSender;
 use crate::types::{CtlMessage, InstConfig, Sample};
 use dashmap::DashMap;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -49,6 +49,15 @@ pub struct InstanceManager {
     /// stop 已"成功"（僵尸）。stop 取消此令牌，start 在插入前检查并放弃注册。
     /// 回归锁：`tests/instance_failed_e2e::stop_during_start_never_leaves_zombie`。
     starting: Arc<DashMap<String, CancellationToken>>,
+    /// 生命周期闸门：把 start 的“claim / 发布 Running+handle”与 stop 的“摘牌”
+    /// 串行化。三段临界区都**不含 await**（join 一律在锁外），所以用同步锁足够。
+    ///
+    /// 为什么必须有：2026-12-11 Windows CI 实测 stop 整段插在 start 的
+    /// `is_cancelled()` 检查与 `handles.insert()` 之间——stop 看不到 handle 却
+    /// 报了成功，start 随后发布 Running，留下“stop 已成功但实例照跑”的僵尸。
+    /// 同一窗口也存在于 claim（置 Starting）与 `starting.insert` 之间。
+    /// 回归锁：`tests/instance_failed_e2e::stop_during_start_never_leaves_zombie`。
+    lifecycle: Arc<Mutex<()>>,
     /// 所有 Source 输出汇聚点（pipeline 消费 `hub_rx`）。
     hub_tx: mpsc::Sender<Sample>,
 }
@@ -85,6 +94,7 @@ impl InstanceManager {
             handles: Arc::new(DashMap::new()),
             configs: Arc::new(DashMap::new()),
             starting: Arc::new(DashMap::new()),
+            lifecycle: Arc::new(Mutex::new(())),
             hub_tx,
         }
     }
@@ -113,12 +123,18 @@ impl InstanceManager {
         // → 拒绝。此前裸 insert 顶替注册表条目，旧任务无人 cancel 成"幽灵任务"
         // （双份采样/CPU 且 instance_info 单行不可见）。Stopped/Failed 放行——
         // stop 后可重启（ed76dc2 语义）。entry 持锁作用域不跨 await。
-        claim_starting(&self.states, &id_key)?;
+        // claim 与 stop 的摘牌互斥（见 `lifecycle`）：否则 stop 可能在
+        // “states=Starting”与“starting 令牌可见”之间整段穿过，取消不到任何
+        // 令牌就报成功，start 随后照常发布 Running。
         let starting_token = CancellationToken::new();
-        self.starting.insert(id_key.clone(), starting_token.clone());
-        self.configs.insert(id_key.clone(), inst.clone());
-        self.ctx.ctl_registry.register(&id_key, cmd_tx);
-        self.emit_state(&id_key, InstState::Starting);
+        {
+            let _gate = self.lock_lifecycle();
+            claim_starting(&self.states, &id_key)?;
+            self.starting.insert(id_key.clone(), starting_token.clone());
+            self.configs.insert(id_key.clone(), inst.clone());
+            self.ctx.ctl_registry.register(&id_key, cmd_tx);
+            self.emit_state(&id_key, InstState::Starting);
+        }
 
         let ctx = self.ctx.clone();
         // D-OWN-2 启动预登记：绑定 devices[].devid 在首条数据前就入册 dev2inst——
@@ -161,22 +177,35 @@ impl InstanceManager {
 
         // stop 在 await 窗口内抢占：取消令牌已置 → 放弃注册（supervisor 因 token 已
         // cancel 不会标 Failed；stop 已置 Stopping/Stopped 并清理）。
-        if starting_token.is_cancelled() {
-            token.cancel();
+        // 发布 tail 与 stop 的摘牌互斥（见 `lifecycle`）：闸门内不 await，
+        // 成功路径直接返回（guard 随 return 释放）。
+        {
+            let _gate = self.lock_lifecycle();
+            if !starting_token.is_cancelled() {
+                self.starting.remove(&id_key);
+                self.states.insert(id_key.clone(), InstState::Running);
+                self.emit_state(&id_key, InstState::Running);
+                self.handles.insert(
+                    id_key,
+                    InstanceHandle {
+                        token,
+                        join: sup_join,
+                    },
+                );
+                return Ok(());
+            }
             self.starting.remove(&id_key);
-            return Err(RsIotError::InstanceAlreadyRunning(id_key));
         }
-        self.starting.remove(&id_key);
-        self.states.insert(id_key.clone(), InstState::Running);
-        self.emit_state(&id_key, InstState::Running);
-        self.handles.insert(
-            id_key,
-            InstanceHandle {
-                token,
-                join: sup_join,
-            },
-        );
-        Ok(())
+        // stop 已认领（它在锁内取消令牌），但当时看不到 handle、无法 join；
+        // 这里替它等 source 退出，语义与 stop 的 3s join 一致，保证
+        // “stop 报成功 ⇒ 不再出数”。
+        token.cancel();
+        match tokio::time::timeout(Duration::from_secs(3), sup_join).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("[instance] {id_key} abandoned start join error: {e}"),
+            Err(_) => tracing::warn!("[instance] {id_key} abandoned start stop timeout (3s)"),
+        }
+        Err(RsIotError::InstanceAlreadyRunning(id_key))
     }
 
     /// 启动北向 Sink 实例。
@@ -198,12 +227,18 @@ impl InstanceManager {
 
         // 唯一启动守卫（同 start_source，见其注释）。在飞令牌让 stop 可取消尚未
         // 完成注册的启动（见 starting 字段注释）。
-        claim_starting(&self.states, &id_key)?;
+        // claim 与 stop 的摘牌互斥（见 `lifecycle`）：否则 stop 可能在
+        // “states=Starting”与“starting 令牌可见”之间整段穿过，取消不到任何
+        // 令牌就报成功，start 随后照常发布 Running。
         let starting_token = CancellationToken::new();
-        self.starting.insert(id_key.clone(), starting_token.clone());
-        self.configs.insert(id_key.clone(), inst.clone());
-        self.ctx.ctl_registry.register(&id_key, cmd_tx);
-        self.emit_state(&id_key, InstState::Starting);
+        {
+            let _gate = self.lock_lifecycle();
+            claim_starting(&self.states, &id_key)?;
+            self.starting.insert(id_key.clone(), starting_token.clone());
+            self.configs.insert(id_key.clone(), inst.clone());
+            self.ctx.ctl_registry.register(&id_key, cmd_tx);
+            self.emit_state(&id_key, InstState::Starting);
+        }
 
         let ctx = self.ctx.clone();
         let token_run = token.clone();
@@ -218,22 +253,35 @@ impl InstanceManager {
 
         let sup_join = self.spawn_supervisor(id_key.clone(), token.clone(), sink_join);
 
-        if starting_token.is_cancelled() {
-            token.cancel();
+        // 发布 tail 与 stop 的摘牌互斥（见 `lifecycle`）：闸门内不 await，
+        // 成功路径直接返回（guard 随 return 释放）。
+        {
+            let _gate = self.lock_lifecycle();
+            if !starting_token.is_cancelled() {
+                self.starting.remove(&id_key);
+                self.states.insert(id_key.clone(), InstState::Running);
+                self.emit_state(&id_key, InstState::Running);
+                self.handles.insert(
+                    id_key,
+                    InstanceHandle {
+                        token,
+                        join: sup_join,
+                    },
+                );
+                return Ok(());
+            }
             self.starting.remove(&id_key);
-            return Err(RsIotError::InstanceAlreadyRunning(id_key));
         }
-        self.starting.remove(&id_key);
-        self.states.insert(id_key.clone(), InstState::Running);
-        self.emit_state(&id_key, InstState::Running);
-        self.handles.insert(
-            id_key,
-            InstanceHandle {
-                token,
-                join: sup_join,
-            },
-        );
-        Ok(())
+        // stop 已认领（它在锁内取消令牌），但当时看不到 handle、无法 join；
+        // 这里替它等 source 退出，语义与 stop 的 3s join 一致，保证
+        // “stop 报成功 ⇒ 不再出数”。
+        token.cancel();
+        match tokio::time::timeout(Duration::from_secs(3), sup_join).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("[instance] {id_key} abandoned start join error: {e}"),
+            Err(_) => tracing::warn!("[instance] {id_key} abandoned start stop timeout (3s)"),
+        }
+        Err(RsIotError::InstanceAlreadyRunning(id_key))
     }
 
     /// 停止指定实例：cancel 其 token 并等 join（3s 超时）。
@@ -242,18 +290,24 @@ impl InstanceManager {
         // 防御：实例从未注册（未启动或已删除）时 stop 是无操作——**不**往 states 插入
         // Stopping/Stopped。否则对已删除实例调 stop 会留下永久状态条目，/inst/stats
         // 持续显示已删除实例（删除级联的次生 bug：cascade_delete 对未启动实例也调 stop）。
-        if !self.handles.contains_key(inst_id) && !self.states.contains_key(inst_id) {
-            return Ok(());
-        }
-        self.states.insert(inst_id.to_string(), InstState::Stopping);
-        self.emit_state(inst_id, InstState::Stopping);
-        self.ctx.ctl_registry.unregister(inst_id);
-        // 在飞启动取消：start 尚未 insert handle（await 窗口内），此时 handles.remove
-        // 是空的——取消令牌让 start 在插入前自我放弃，否则实例照跑而 stop 已返回成功。
-        if let Some((_, t)) = self.starting.remove(inst_id) {
-            t.cancel();
-        }
-        if let Some((_, h)) = self.handles.remove(inst_id) {
+        // 摘牌段与 start 的 claim / 发布 tail 互斥（见 `lifecycle`）。闸门内
+        // 不 await：取出的 handle 在锁外 cancel+join，避免 3s 等待堵住生命周期表。
+        let handle = {
+            let _gate = self.lock_lifecycle();
+            if !self.handles.contains_key(inst_id) && !self.states.contains_key(inst_id) {
+                return Ok(());
+            }
+            self.states.insert(inst_id.to_string(), InstState::Stopping);
+            self.emit_state(inst_id, InstState::Stopping);
+            self.ctx.ctl_registry.unregister(inst_id);
+            // 在飞启动取消：start 尚未 insert handle（await 窗口内），此时
+            // handles.remove 是空的——取消令牌让 start 在锁内看到并放弃发布。
+            if let Some((_, t)) = self.starting.remove(inst_id) {
+                t.cancel();
+            }
+            self.handles.remove(inst_id)
+        };
+        if let Some((_, h)) = handle {
             h.token.cancel();
             match tokio::time::timeout(Duration::from_secs(3), h.join).await {
                 Ok(Ok(())) => {}
@@ -302,6 +356,15 @@ impl InstanceManager {
         for id in ids {
             let _ = self.stop(&id).await;
         }
+    }
+
+    /// 取生命周期闸门。临界区只有 DashMap 操作与事件发布（非阻塞、无 await），
+    /// 不含可能 panic 的用户代码；即使真 poisoned，继续用内层 guard 也比让所有
+    /// 实例操作连锁 panic 更稳。
+    fn lock_lifecycle(&self) -> MutexGuard<'_, ()> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// spawn supervisor（M3 自愈可信）：唯一 await inner task join。
