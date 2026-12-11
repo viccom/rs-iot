@@ -12,12 +12,17 @@ env:
 
 # ── 私有 path 依赖与检出布局（2026-11-25 方案①）──────────────────────────────
 # rs-iot 依赖同级 ../lux（必需；lux-db/lux 0.37.1 + 本地补丁，私有）。
-# history feature 依赖同级 ../chronix-fork（本地 fork，目前尚无 GitHub 远端）；
-# 因此本 CI 的 all-features 档显式排除 history，history 由本机 `just lint` 的
-# all-features 档覆盖。fork 推送后应恢复 CI history 档。
+# history feature 依赖同级 ../chronix-fork（fork 仓库 viccom/chronix-fork，公开）。
+# **即使 history 未开，Cargo 也必须能读到 ../chronix-fork/crates/chronix/Cargo.toml
+# 才能解析 workspace**——缺该检出时所有 Rust job 在 cargo 第一步就以
+# "failed to load manifest for dependency `chronix`" 失败（2026-12-11 实测：自
+# a1d44bc 引入该 path 依赖起，fmt/clippy/test/minimal/doc 全红）。
+# 因此每个用到 cargo 的 job 都要检出 lux + chronix-fork。
+# feature 档仍显式排除 history（Chronix 拉 DataFusion，全量编入会把单 job 拉到
+# 十几分钟）；history 档由本机 `just lint` 与 profile A soak 覆盖。
 #
 # 布局：actions/checkout 不允许检出到工作区之外，所以用到 Rust 的 job 一律是
-#   $GITHUB_WORKSPACE/{rs-iot, lux}
+#   $GITHUB_WORKSPACE/{rs-iot, lux, chronix-fork}
 # ——本仓检出到子目录 rs-iot/，lux 检出到它的同级；各 job 以
 # defaults.run.working-directory 进 rs-iot/ 执行 cargo。
 # （2026-11-25 之前 lux 写成 path: ../lux，被 checkout 以
@@ -55,6 +60,12 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -76,6 +87,12 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -115,6 +132,12 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
@@ -141,6 +164,12 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
@@ -173,6 +202,12 @@ jobs:
           ref: main
           path: lux
           ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
@@ -238,7 +273,8 @@ jobs:
             --ignore RUSTSEC-2026-0104 \
             --ignore RUSTSEC-2026-0382 \
             --ignore RUSTSEC-2023-0071 \
-            --ignore RUSTSEC-2026-0387
+            --ignore RUSTSEC-2026-0387 \
+            --ignore RUSTSEC-2026-0620
 
   # ── ignore 清单的理由与解除条件 ──────────────────────────────────────────
   # B 类 —— rustls-webpki 0.102.x（rumqttc 0.25.1 锁死该线，已停更）：
@@ -255,3 +291,12 @@ jobs:
   #   RUSTSEC-2026-0387（crypto-bigint 0.5 → ≥0.7.6）：经 lux 的 p256/JWT
   #     ECDSA 链；常时运算时序变异需同机高精度测量才有实际意义。
   #     解除：RustCrypto 生态新 major（随 lux 上游升级）。
+#   RUSTSEC-2026-0620（curve25519-dalek 4.1.3 → ≥5.1.0）：**仅 AVX-512 后端**的
+#     标量乘算错误，而该后端在此版本被 nightly 门控——`build.rs` 只在
+#     `Channel::Nightly` 时输出 `rustc-cfg=nightly`，AVX-512 分支是
+#     `#[cfg(all(curve25519_dalek_backend = "simd", nightly))]`（`src/backend/mod.rs`）。
+#     本仓 `rust-toolchain.toml` 为 `channel = "stable"`，CI 与现场都 stable →
+#     该代码路径编译期即被排除。经 ed25519-dalek 2.2 传递（lua stdlib sync 验签）。
+#     解除：ed25519-dalek 2 → 3（带 curve25519-dalek ^5.0.0，已发布 5.1.0）。
+#     登记于 2026-12-11：同批 serde_json 三条（0649/0650/0659）已用 Cargo.lock 升到
+#     1.0.157 真清掉，不走 ignore。
