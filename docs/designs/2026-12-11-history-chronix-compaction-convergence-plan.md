@@ -1,12 +1,12 @@
 # Chronix compaction 收敛性修复计划（相似尺寸合并 + 终态规则 + 输出上限）
 
-> **状态**：accepted（S+C+A 与 R=4 于 2026-12-11 经用户批准）；**T0 已完成**（观察装置：soak 日志/阈值透传、catalog 快照导出、Rust 策略模型；无引擎行为变更），S0 待确认后进入 T1；T1–T8 按序执行，每个停点停下汇报
+> **状态**：accepted（S+C+A 与 R=4 于 2026-12-11 经用户批准）；**T0–T4 已完成**（观察装置、S+C+A planner、终态指标与拒绝备忘、rs-iot 透传），S2 待确认；T5–T8 按序执行，每个停点停下汇报
 > **日期**：2026-12-11
 > **依据**：优化计划 §8.9/§8.10；`chronix-fork` `main@61ebcf0` 源码；10h 跑末态 catalog 探针与策略模型（§2、§11）
 > **范围**：`chronix-fork` 的 `compaction/picker.rs` 与 compaction 生命周期的选中/统计；rs-iot 的指标透传、soak 装置、配置注释。**不改**段文件格式、catalog 格式、读路径、flush 路径、shard 语义
 > **前置**：优化计划批次 A/B/C 已落地；D 的 10h 验收未通过（§8.9）
 > **规范**：fork `FORK.md`；建模设计 `2026-12-09-history-chronix-data-model-and-tuning-design.md`；本仓 `docs/conventions/documentation.md`
-> **遗留**：T1–T8 待实施；§11 的模型数字来自已停用的 Python 原型，已由 T0 的 Rust 模型复核，只可作规则相对比较（见“实施偏差”）
+> **遗留**：T5–T8 待实施；§11 的模型数字来自已停用的 Python 原型，已由 T0/T1 的 Rust 模型复核，只可作规则相对比较（见“实施偏差”）
 
 ## 实施偏差
 
@@ -15,6 +15,9 @@
 | DEV-T0-1 | T0 Step 1/3 | 10k/s、90s、默认 60s age flush，只把 `compaction_max_input_bytes` 压到 4 KiB，预期 DEV-6 FAIL 并复现“失败无原因日志” | 90s 内只有 60s 的一次 age flush，154 组各 1 段（`max_group=1`），compaction 0 任务、DEV-6 PASS，**无法复现失败** | 10k/s 的 memtable 远未达到 15% 内存阈值；60s 年龄触发在 90s 窗口只够一次。计划的预期误判了触发条件 | drill 额外设 `RSIOT_CHRONIX_SOAK_MAX_UNFLUSHED_AGE_SECS=10`（60s→10s），其余参数不变；该跑触发 2,306 次失败，日志仍 0 条原因，RED 成立。只改观测参数，不改日志链路 |
 | DEV-T0-2 | T0 Step 1 | 命令用 `--read-qps 50`，但门禁固定按 `read rows/s >= 200000` 判定 | 50 QPS × 1,000 rows/query = 49,870 rows/s，读门禁必然 FAIL；与 compaction 无关 | 200k 阈值按默认 250 QPS 标定，50 QPS 在 90s 内数学上达不到 | T0 的 RED/GREEN 统一改用 250 QPS 隔离读门禁；不为短 smoke 调整门禁公式（不在 T0 范围） |
 | DEV-T0-3 | T0 Step 5 | 计划未定义策略模型的维护轮间隔；模型按脚本里的 5s 轮询间隔建模 | 首跑 10h：tasks=38,818、fails=1,780、rewritten=1,623.9 GiB、max_group=25；相对 §11 “现行”行 18,020/510/580/62 高 1.6–2.8 倍 | E2 实测轮间隔 p50=10s（5s 轮询 + 单轮执行耗时）；只按 5s 轮询会过度 compaction | 模型默认 `--maintenance-secs=10`（可显式覆盖）。10s 结果 19,707 任务、687 失败、840 GiB、max_group 45；11s 结果 17,895/580/770/49。绝对值仍差 1.2–1.5 倍（模型不含每任务 I/O、反压、flush 抖动），按 §2 只用于规则相对比较，不作验收数字 |
+| DEV-T3-1 | T3 Step 1/4 | 命令写 `cargo test -j 2 -p chronix --lib refused memoized unmergeable` | cargo 只接受一个 TESTNAME，报 `unexpected argument 'memoized'` | 三个过滤词不能同时传给 cargo；libtest 需要 `--` 后的参数 | 改用模块过滤 `cargo test -j 2 -p chronix --lib refusal_tests`，3 条全过 |
+| DEV-T3-2 | T3 Step 5 | 全量门禁写 `cargo test -j 2 -p chronix --test documented_metrics` | `no test target named documented_metrics in chronix package`；目标实际在 `chronixd` | 包名写错，测试文件位于 `crates/chronixd/tests/` | 改跑 `cargo test -j 2 -p chronixd --test documented_metrics`，2 条全过；其余门禁命令未变 |
+| DEV-T4-1 | T4 验证 | smoke 命令用 `--read-qps 50`，门禁固定按 `read rows/s >= 200000` 判定 | 50 QPS × 1,000 rows/query = 50k rows/s，读门禁必然 FAIL；与 T4 要验证的透传/CSV 无关 | 同 DEV-T0-2：200k 阈值按 250 QPS 标定 | T4 smoke 改用 250 QPS，其余参数不变；T4 结论只看 CSV 两列与 `refused_pending` |
 
 ## 0. 一页结论
 

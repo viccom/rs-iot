@@ -472,6 +472,8 @@ fn rss_gate_parsing_and_slope_are_computed_correctly() {
         compaction_last_duration_ms: 0,
         compaction_tasks_completed_total: 0,
         compaction_task_failures_total: 0,
+        compaction_unmergeable_pairs: 0,
+        compaction_refused_tasks_pending: 0,
         compaction_running: false,
         backpressure_active: false,
         compaction_working_set: 0,
@@ -688,6 +690,8 @@ struct RssSample {
     compaction_last_duration_ms: u64,
     compaction_tasks_completed_total: u64,
     compaction_task_failures_total: u64,
+    compaction_unmergeable_pairs: u64,
+    compaction_refused_tasks_pending: u64,
     compaction_running: bool,
     backpressure_active: bool,
 }
@@ -899,6 +903,7 @@ fn chronix_profile_a_2h_soak() {
                      anon_dirty_bytes,anonymous_bytes,\
                      compaction_pending_tasks,compaction_deferred_tasks,compaction_last_duration_ms,\
                      compaction_tasks_completed_total,compaction_task_failures_total,\
+                     compaction_unmergeable_pairs,compaction_refused_tasks_pending,\
                      compaction_running,backpressure_active,compaction_working_set,\
                      read_shape_p99_ms_seed,read_shape_p99_ms_live,read_shape_p99_ms_single,read_shape_p99_ms_agg"
                 );
@@ -935,12 +940,14 @@ fn chronix_profile_a_2h_soak() {
                     compaction_last_duration_ms: stats.compaction_last_duration_ms,
                     compaction_tasks_completed_total: stats.compaction_tasks_completed_total,
                     compaction_task_failures_total: stats.compaction_task_failures_total,
+                    compaction_unmergeable_pairs: stats.compaction_unmergeable_pairs,
+                    compaction_refused_tasks_pending: stats.compaction_refused_tasks_pending,
                     compaction_running: stats.compaction_running,
                     backpressure_active: stats.compaction_backpressure_active,
                 };
                 if let Some(file) = csv.as_mut() {
                     let mut line = format!(
-                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        "{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                         sample.elapsed_s,
                         sample.rss as f64 / MIB as f64,
                         sample.anon as f64 / MIB as f64,
@@ -966,6 +973,8 @@ fn chronix_profile_a_2h_soak() {
                         sample.compaction_last_duration_ms,
                         sample.compaction_tasks_completed_total,
                         sample.compaction_task_failures_total,
+                        sample.compaction_unmergeable_pairs,
+                        sample.compaction_refused_tasks_pending,
                         u8::from(sample.compaction_running),
                         u8::from(sample.backpressure_active),
                         sample.compaction_working_set,
@@ -1227,6 +1236,16 @@ fn chronix_profile_a_2h_soak() {
         .iter()
         .map(|s| s.compaction_task_failures_total)
         .max();
+    let max_unmergeable_pairs = samples
+        .iter()
+        .map(|s| s.compaction_unmergeable_pairs)
+        .max()
+        .unwrap_or(0);
+    let max_refused_pending = samples
+        .iter()
+        .map(|s| s.compaction_refused_tasks_pending)
+        .max()
+        .unwrap_or(0);
     let write_rows_per_s = written as f64 / elapsed.as_secs_f64().max(0.001);
     let drift_mib_per_hour = generation_drift_mib_per_hour(&troughs);
     let drift_text = match drift_mib_per_hour {
@@ -1259,7 +1278,8 @@ fn chronix_profile_a_2h_soak() {
          dropped={dropped} send_fail={failures} read_rows={read_rows} rows/s={rows_per_s:.0} \
          seed_rows={seed_rows} seed_rows/s={seed_rows_per_s:.0} \
          write_rows/s={write_rows_per_s:.0} p99={}ms read_errors={read_errors} max_rss={:.1}MiB max_group={max_group} \
-         compaction_failures={compaction_failures:?} max_deferred={max_deferred} \
+         compaction_failures={compaction_failures:?} unmergeable_pairs_max={max_unmergeable_pairs} \
+         refused_pending_max={max_refused_pending} max_deferred={max_deferred} \
          max_active_queries={max_active_queries_observed}/{MAX_ACTIVE_QUERIES} \
          rss_trough_slope={slope_text} rss_gen_drift={drift_text} trough_n={} trough_range={trough_range} \
          ts_span_s={:.1}",

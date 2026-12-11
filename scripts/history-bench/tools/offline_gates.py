@@ -83,6 +83,13 @@ if 'backpressure_active' in rows[0]:
 else:
     print("  [OBS]   backpressure_active column absent -> NOT_ASSESSED")
 
+for column in ("compaction_unmergeable_pairs", "compaction_refused_tasks_pending"):
+    if column in rows[0]:
+        value = max(int(float(r[column])) for r in rows)
+        print(f"  [OBS]   {column} max={value}")
+    else:
+        print(f"  [OBS]   {column} column absent -> NOT_ASSESSED")
+
 # §1 query admission
 if max_aq is None:
     print("  [§1]    active_queries column absent -> NOT_ASSESSED")

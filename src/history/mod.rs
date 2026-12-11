@@ -176,6 +176,10 @@ pub struct HistoryEngineStats {
     pub compaction_tasks_completed_total: u64,
     /// 进程启动以来失败的 compaction 任务数。
     pub compaction_task_failures_total: u64,
+    /// 最近一轮 picker 判定的终态相邻段对数（不是失败）。
+    pub compaction_unmergeable_pairs: u64,
+    /// 已备忘的 `InputTooLarge` 输入集数量（健康为 0）。
+    pub compaction_refused_tasks_pending: u64,
     /// 当前是否有 compaction pass 持有单轮 guard。
     pub compaction_running: bool,
     /// 当前写路径是否处于 compaction 反压状态。

@@ -297,9 +297,12 @@ pub struct HistoryConfig {
     pub compaction_strategy: HistoryCompactionStrategy,
     /// 同一尺寸层触发 compaction 的段数（默认 4，范围 2..=32）。
     pub compaction_size_tier_threshold: usize,
-    /// 单个 compaction 任务的输入字节上限（引擎默认 256 MiB；0=不限）。
+    /// 单个 compaction 任务的**解码后输入**硬上限（默认 256 MiB；0=不限）。
     ///
-    /// 超限时 picker 把整组切成多个子任务，避免单个任务把整组历史读进堆。
+    /// picker 以它的一半为切块软目标，且不会发出解码估计超过该值的任务；
+    /// 相邻两段之和超限时判为终态、不再选中，由
+    /// `compaction_unmergeable_pairs` 观测。executor 仍按实际解码字节复核，
+    /// 估计失真时以 `InputTooLarge` 备忘兜底。
     pub compaction_max_input_bytes: usize,
     /// 单轮 compaction 的在途输入字节上限（引擎默认 2 GiB；0=不限）。
     ///

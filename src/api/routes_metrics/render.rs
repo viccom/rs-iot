@@ -604,6 +604,16 @@ pub(crate) fn render_history(
                 "最近一轮 compaction 墙钟耗时（毫秒）",
                 stats.compaction_last_duration_ms,
             ),
+            (
+                "rs_iot_history_compaction_unmergeable_pairs",
+                "最近一轮 compaction 判定的终态相邻段对数（不是失败）",
+                stats.compaction_unmergeable_pairs,
+            ),
+            (
+                "rs_iot_history_compaction_refused_tasks_pending",
+                "已备忘的 InputTooLarge 输入集数量（健康为 0）",
+                stats.compaction_refused_tasks_pending,
+            ),
         ] {
             family_header(&mut s, name, help, "gauge");
             metric_line(&mut s, name, "", &val.to_string());
@@ -992,7 +1002,7 @@ mod tests {
             },
             1,
         );
-        let expected_families = if cfg!(target_os = "linux") { 42 } else { 41 };
+        let expected_families = if cfg!(target_os = "linux") { 44 } else { 43 };
         // 应用层 family + Chronix engine/在途/RSS 扩展。
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
@@ -1058,13 +1068,15 @@ mod tests {
                     compaction_last_duration_ms: 29,
                     compaction_tasks_completed_total: 30,
                     compaction_task_failures_total: 31,
+                    compaction_unmergeable_pairs: 34,
+                    compaction_refused_tasks_pending: 35,
                     compaction_running: true,
                     compaction_backpressure_active: true,
                 }),
             },
             1,
         );
-        let expected_families = if cfg!(target_os = "linux") { 42 } else { 41 };
+        let expected_families = if cfg!(target_os = "linux") { 44 } else { 43 };
         assert_eq!(
             out.lines().filter(|l| l.starts_with("# TYPE ")).count(),
             expected_families,
@@ -1089,6 +1101,8 @@ mod tests {
             ("rs_iot_history_engine_frozen_memtable_bytes", "22"),
             ("rs_iot_history_active_queries", "23"),
             ("rs_iot_history_engine_compaction_backpressure_active", "1"),
+            ("rs_iot_history_compaction_unmergeable_pairs", "34"),
+            ("rs_iot_history_compaction_refused_tasks_pending", "35"),
         ] {
             assert!(
                 out.contains(&format!("# TYPE {name} gauge")),
