@@ -898,7 +898,7 @@ impl rmcp::ServerHandler for RsiotMcpServer {
             return Ok(blocked.into());
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        Self::tool_router().call(tcc).await.map(Into::into)
+        Self::tool_router().call(tcc).await
     }
 }
 
