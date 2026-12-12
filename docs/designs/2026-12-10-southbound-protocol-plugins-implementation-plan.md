@@ -1,12 +1,12 @@
 # 南向四协议采集插件（iec104 / melsec / dlms / fins）实施计划
 
 > 日期：2026-12-10
-> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；代码未提交，位于 2026-12-12 工作树）
+> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，MELSEC/FINS 六类型矩阵测试随本文档提交）
 > **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）；T0 Step 3–4 与 T1–T13 —— 2026-12-12（四依赖 + 五 feature / 四协议插件实现 + simulator e2e / iec104 总召·读投递·写回执·重关联 / 不阻塞 worker 探针 / 文档·justfile·CI 收尾）。
 > **测试策略修订** —— 2026-12-12（§4.1）：取消手写协议 mock，simulator 为协议层唯一权威对端
 > **代码**：已落地——`src/model/migrate.rs`、`Cargo.toml`、`tests/common/mod.rs`（helper）、`src/plugin/builtin/{melsec,fins,dlms,iec104}_client/`、`tests/plugin_nonblocking_probe.rs`
-> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 24 单测；`tests/melsec_client_sim_e2e.rs` 7 + `tests/fins_client_sim_e2e.rs` 9 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 7 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
-> **遗留**：真机未验——正向 ActCon 的对端语义（simulator 只回负确认）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。代码未提交。
+> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 24 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 7 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
+> **遗留**：真机未验——正向 ActCon 的对端语义（simulator 只回负确认）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
 
 > **2026-12-12 补充约束（用户，强制）**：
 > 1. 插件开发/测试的编译面**关闭 chronix**——不启用 `history` feature，命令统一
@@ -1241,8 +1241,8 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
   - 默认档 `/api/v1/plugins` = dataSim/luaClient/luaTransform/selfMonitor/sidecarClient/modbusClient/opcuaClient；
     `startinst` melsecClient → `config error: source plugin not found: melsecClient`
   - `lua,proto-extra` 档 sources 含 iec104Client/melsecClient/dlmsClient/finsClient；`startinst` → `{"status":"ok"}`
-- simulator 四协议 e2e 汇总（审查修复后）：6+9+7+7 = **29 passed; 0 failed**。
-- 说明：计划状态改为 `implemented` 指任务全部执行完毕；**代码尚未提交**（工作树）。
+- simulator 四协议 e2e 汇总（六类型矩阵补齐后）：6+10+7+8 = **31 passed; 0 failed**。
+- 说明：计划状态改为 `implemented` 指任务全部执行完毕；主体实现提交 `35fcce3`，MELSEC/FINS 六类型矩阵测试随本文档提交。
 
 ---
 
@@ -1384,7 +1384,7 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 | T13 质量门·doc | `cargo doc -j 2 --no-deps --no-default-features --features "lua,proto-extra"` | **DOC_EXIT=0**；本仓新增告警 0（其余为预存文档链接告警） |
 | T13 运行时自检·默认档 | 临时端口启动默认构建，登录后 `GET /api/v1/plugins` + `POST /api/v1/startinst` | 新插件不在列表；`startinst` → `source plugin not found: melsecClient` |
 | T13 运行时自检·插件档 | 同上，`lua,proto-extra` 构建 | sources 含四插件；`startinst` → `{"status":"ok"}` |
-| T13 simulator 四协议汇总 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,proto-extra" --test iec104_client_sim_e2e --test melsec_client_sim_e2e --test dlms_client_sim_e2e --test fins_client_sim_e2e` | **29 passed; 0 failed**（7+7+6+9；R1–R9 修复后复跑） |
+| T13 simulator 四协议汇总 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,proto-extra" --test iec104_client_sim_e2e --test melsec_client_sim_e2e --test dlms_client_sim_e2e --test fins_client_sim_e2e` | **31 passed; 0 failed**（7+8+6+10；R1–R10 修复 + MELSEC/FINS 六类型矩阵后复跑） |
 | T13 隔离·chronix 关闭 | 所有插件命令使用 `--no-default-features --features "lua,proto-extra"`（无 history） | chronix 树计数 **0** |
 
 > **关于 T0 的前置执行**：Step 1–2 是在计划撰写阶段按 TDD 走的，目的不是提前写代码，
@@ -1413,7 +1413,8 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 **回归结果（全部为实际执行）**：
 
 - 四插件单测：IEC104 24 / MELSEC 35 / DLMS 16 / FINS 26，全绿。
-- simulator e2e：IEC104 7 / MELSEC 7 / DLMS 6 / FINS 9 = **29 passed, 0 failed**。
+- simulator e2e：IEC104 7 / MELSEC 8 / DLMS 6 / FINS 10 = **31 passed, 0 failed**。
+- T14 六类型矩阵：MELSEC/FINS 各新增一条真实 simulator e2e，覆盖 u16/i16/u32/i32/f32/bool 的读点 + 可写点；每条类型写后同时校验 simulator REST 生效和插件下一轮 rtdata 回读。覆盖点表见两个 e2e 文件中的 `sim_config_matrix`。
 - 不阻塞 worker 探针：4 passed。
 - `cargo test -j 2 --lib --no-default-features --features "lua,proto-extra"`：**738 passed, 0 failed, 5 ignored**。
 - `cargo test -j 2 --all-targets --no-default-features --features "lua,proto-extra"`：全部测试 binary 通过（history 系列因未启用 feature 为 0 测试）。

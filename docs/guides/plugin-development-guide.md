@@ -125,9 +125,9 @@ UpperCamelCase（首字母大写）。
 | `luaTransform` | `lua_transform/` | `LuaTransform` | lua（默认开） | ✓（Source 订阅型，非 Processor） |
 | `luaNorth` | `lua_north/` | `LuaNorth` | lua（默认开） | ✓（唯一 Sink；旧 mqttPub 已删，见 §5） |
 | `iec104Client` | `iec104_client/` | `Iec104Client` | iec104（默认关） | ✓（总召/自发/写回执/生命周期/停机中断写；simulator e2e 7 例） |
-| `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 7 例） |
+| `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + 六类型读写矩阵 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 8 例） |
 | `dlmsClient` | `dlms_client/` | `DlmsClient` | dlms（默认关） | ✓（关联/with-list/写/重关联/GBT 重组/secret 引用；simulator e2e 6 例） |
-| `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/双字序/可配置合并空洞/停机；simulator e2e 9 例） |
+| `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/六类型读写矩阵/双字序/可配置合并空洞/停机；simulator e2e 10 例） |
 
 新增插件必须从注册名严格派生目录名与 struct 名（存量偏差 `EipClientPlugin` 不作为先例）。
 

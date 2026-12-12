@@ -1,6 +1,6 @@
 #![cfg(feature = "fins")]
 //! finsClient 端到端：对 **`../simulator` 真实 FINS UDP/TCP server** 跑读 / 写 / 回读 /
-//! 坏值四条路径（开发计划 §4.1 真对端档）。
+//! 坏值，以及 u16/i16/u32/i32/f32/bool 六类型读写矩阵（开发计划 §4.1 真对端档）。
 //!
 //! 对端不可用时 SKIP（`spawn_simulator` 打印原因）。
 
@@ -30,6 +30,8 @@ const ORDER_HIGH: (u16, u16) = (24969, 24971);
 const STOP_TCP: (u16, u16) = (24972, 24974);
 const STOP_UDP: (u16, u16) = (24973, 24975);
 const STOP_WRITE: (u16, u16) = (24976, 24978);
+/// 六类型读写矩阵专用 (FINS UDP, REST)。
+const MATRIX: (u16, u16) = (24977, 24979);
 
 /// simulator 点表：DM100 u16 / DM110 f32 / DM120 u32 / CIO0.5 bool / DM200 可写 u16。
 fn sim_config(udp: Option<u16>, tcp: Option<u16>, rest: u16) -> String {
@@ -76,6 +78,72 @@ fins:
     - {{ point: count, area: DM, address: 120, type: u32 }}
     - {{ point: pump, area: CIO, address: 0, bit: 5, type: bool }}
     - {{ point: setp, area: DM, address: 200, type: u16 }}
+"#
+    )
+}
+
+/// 六类型读写矩阵点表：每种类型一个只读点、一个可写点（无 source = 可写）。
+fn sim_config_matrix(udp: u16, rest: u16) -> String {
+    format!(
+        r#"
+modbus:
+  bind: "off"
+opcua:
+  endpoint: "off"
+rest:
+  bind: "127.0.0.1:{rest}"
+iec104:
+  bind: "off"
+update_ms: 100
+points:
+  - name: temp1
+    data_type: u16
+    source: {{constant: {{value: 4660}}}}
+  - name: read_i16
+    data_type: i16
+    source: {{constant: {{value: -1234}}}}
+  - name: read_i32
+    data_type: i32
+    source: {{constant: {{value: -123456789}}}}
+  - name: wave
+    data_type: f32
+    source: {{constant: {{value: 1.5}}}}
+  - name: pump
+    data_type: bool
+    source: {{constant: {{value: 1}}}}
+  - name: count
+    data_type: u32
+    source: {{constant: {{value: 305419896}}}}
+  - name: w_u16
+    data_type: u16
+  - name: w_i16
+    data_type: i16
+  - name: w_u32
+    data_type: u32
+  - name: w_i32
+    data_type: i32
+  - name: w_f32
+    data_type: f32
+  - name: w_bool
+    data_type: bool
+fins:
+  udp_bind: "127.0.0.1:{udp}"
+  tcp_bind: "off"
+  node: 1
+  word_order: low_high
+  points:
+    - {{ point: temp1,    area: DM,  address: 100, type: u16 }}
+    - {{ point: read_i16, area: DM,  address: 102, type: i16 }}
+    - {{ point: read_i32, area: DM,  address: 106, type: i32 }}
+    - {{ point: wave,     area: DM,  address: 110, type: f32 }}
+    - {{ point: count,    area: DM,  address: 120, type: u32 }}
+    - {{ point: w_u16,    area: DM,  address: 200, type: u16 }}
+    - {{ point: w_i16,    area: DM,  address: 202, type: i16 }}
+    - {{ point: w_u32,    area: DM,  address: 204, type: u32 }}
+    - {{ point: w_i32,    area: DM,  address: 206, type: i32 }}
+    - {{ point: w_f32,    area: DM,  address: 208, type: f32 }}
+    - {{ point: pump,     area: CIO, address: 0, bit: 5, type: bool }}
+    - {{ point: w_bool,   area: CIO, address: 0, bit: 6, type: bool }}
 "#
     )
 }
@@ -276,6 +344,124 @@ async fn wait_sim_point(rest: u16, name: &str, want: f64, timeout: Duration) -> 
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+async fn wait_sim_bool(rest: u16, name: &str, want: bool, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let url = format!("http://127.0.0.1:{rest}/api/points/{name}");
+    loop {
+        if let Ok(resp) = reqwest::get(&url).await {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                // simulator REST 的 value 统一是 f64（bool 存为 1.0/0.0）。
+                let got = v
+                    .get("value")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|x| x != 0.0);
+                if got == Some(want) {
+                    return want;
+                }
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            panic!("对端 bool 点位 {name} 未在期限内变为 {want}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 六类型读写矩阵：每种类型读一个只读点、写一个可写点，写后同时校验
+/// simulator REST 生效与插件下一轮 rtdata 回读。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fins_six_type_read_write_matrix() {
+    let (port, rest) = MATRIX;
+    let Some(_sim) =
+        common::spawn_simulator("fins-matrix", &sim_config_matrix(port, rest), rest).await
+    else {
+        return;
+    };
+    let child = |label: &str, addr: &str, ty: &str| ChildSpec {
+        label: label.into(),
+        value: addr.into(),
+        r#type: ty.into(),
+        props: None,
+    };
+    let env = setup_with(
+        "fmatrix",
+        port,
+        "udp",
+        vec![
+            child("read_i16", "fins:DM:102:i16", "i16"),
+            child("read_i32", "fins:DM:106:i32", "i32"),
+            child("w_u16", "fins:DM:200:u16", "u16"),
+            child("w_i16", "fins:DM:202:i16", "i16"),
+            child("w_u32", "fins:DM:204:u32", "u32"),
+            child("w_i32", "fins:DM:206:i32", "i32"),
+            child("w_f32", "fins:DM:208:f32", "f32"),
+            child("w_bool", "fins:CIO:0.6:bool", "bool"),
+        ],
+    )
+    .await;
+
+    for (tag, want) in [
+        ("temp", 4660.0),
+        ("read_i16", -1234.0),
+        ("read_i32", -123_456_789.0),
+        ("wave", 1.5),
+        ("count", 305_419_896.0),
+    ] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if common::rtdata_f64(&env.client, "devF", tag).await == Some(want) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "读类型 {tag} 未在 8s 内变为 {want}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert_eq!(
+        common::rtdata_bool(&env.client, "devF", "pump").await,
+        Some(true),
+        "bool 读类型必须为 true"
+    );
+
+    for (tag, value, want) in [
+        ("w_u16", json!(4321), 4321.0),
+        ("w_i16", json!(-4321), -4321.0),
+        ("w_u32", json!(305_419_896), 305_419_896.0),
+        ("w_i32", json!(-987_654_321), -987_654_321.0),
+        ("w_f32", json!(-12.75), -12.75),
+    ] {
+        write_and_ack(&env, "devF", json!({"tag": tag, "value": value}))
+            .await
+            .unwrap_or_else(|e| panic!("写 {tag} 失败: {e}"));
+        wait_sim_point(rest, tag, want, Duration::from_secs(5)).await;
+        common::wait_hget_contains(
+            &env.client,
+            "rtdata:devF",
+            &format!("devF.{tag}"),
+            &format!("{want}"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("写后回读 {tag} 失败: {e}"));
+    }
+    write_and_ack(&env, "devF", json!({"tag": "w_bool", "value": true}))
+        .await
+        .expect("写 bool 类型应成功");
+    wait_sim_bool(rest, "w_bool", true, Duration::from_secs(5)).await;
+    common::wait_hget_contains(
+        &env.client,
+        "rtdata:devF",
+        "devF.w_bool",
+        "true",
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("写 bool 后插件应回读 true");
+    teardown(env).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
