@@ -123,6 +123,20 @@ tokio-s7 = { version = "0.1", optional = true }
 # MIT；纯 TCP 无特殊驱动，跨平台；真实 PLC 硬件验证见 crate 1.2.0 validation docs）。
 rust-ethernet-ip = { version = "1.2", optional = true }
 
+# IEC 60870-5-104 南向插件（iec104Client）：MIT，tokio 原生，零 FFI/OpenSSL；
+# TLS 为可选 feature，本仓不用（默认不开）。
+iec104 = { version = "0.6", default-features = false, optional = true }
+
+# 三菱 MELSEC MC 3E/4E 南向插件（melsecClient）：MIT，tokio 原生。
+plc-comm-slmp = { version = "5.2", default-features = false, optional = true }
+
+# DLMS/COSEM 南向插件（dlmsClient）：只取 sans-I/O 协议核 + TCP wrapper，
+# 自建 tokio 传输（开发指南 §4.13 路线 B）；不开 server/hdlc/p1/sn。
+dlms-cosem-kit = { version = "0.4", default-features = false, features = ["std", "client", "wrapper", "suite0"], optional = true }
+
+# 欧姆龙 FINS 南向插件（finsClient）：只取纯字节编解码类型，自建 UDP/TCP 传输（路线 B）。
+omron-fins = { version = "0.6", default-features = false, optional = true }
+
 # 外部插件 bridge（sidecarClient）：token hmac 校验 + 高熵 token 生成 + 长度前缀帧
 hmac = "0.12"
 rand = "0.8"
@@ -180,6 +194,16 @@ opcua = ["dep:async-opcua"]
 modbus = ["dep:tokio-modbus"]
 s7 = ["dep:tokio-s7"]
 eip = ["dep:rust-ethernet-ip"]
+# 四协议扩容（2026-12-12）：独立开关，均不进 default。关闭某开关 → 该 app_code 建实例
+# 报 "source plugin not found"（find_source 优雅降级），/api/v1/plugins 不列出。
+# 开发/测试期用 `--no-default-features --features "lua,<plugin>"`：不启用 history
+# → 不编译 chronix（Cargo 仍需解析 ../chronix-fork 清单，但不编译其代码）。
+iec104 = ["dep:iec104"]
+melsec = ["dep:plc-comm-slmp"]
+dlms = ["dep:dlms-cosem-kit"]
+fins = ["dep:omron-fins"]
+# 四插件合并开关（联调/CI 便捷；仍不进 default）。
+proto-extra = ["iec104", "melsec", "dlms", "fins"]
 # 历史时序存储写路径：旁路 fan-out → 有界 channel → N 写线程 → Chronix。
 # L1 编译期开关（L2=[history].enabled、L3=TagProps.history）；不进 default，
 # 默认/裁剪构建不拉 Chronix。见 docs/designs/2026-12-03-history-chronix-migration-design.md。

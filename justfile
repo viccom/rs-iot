@@ -10,9 +10,9 @@ set shell := ["bash", "-c"]
 default:
     @just check
 
-# 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip 显式档
+# 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip 与四协议显式档
 [group('quality')]
-check: fmt docs layers lint test check-s7-eip
+check: fmt docs layers lint test check-s7-eip check-protocols
     @echo "✅ rs-iot 本地门禁全过"
 
 # 全 workspace 门禁（含 crates/rsiot-mcp 与 crates/rsiot-gateway）
@@ -63,6 +63,12 @@ test:
 [group('quality')]
 check-s7-eip:
     cargo test --features "s7,eip" --test s7_e2e --test eip_client_e2e --test feature_gate_e2e
+
+# 四协议插件显式启用档（iec104/melsec/dlms/fins；不含 history/chronix）
+# simulator e2e 在 SIMULATOR_BIN 可用时真跑，否则各用例显式 SKIP。
+[group('quality')]
+check-protocols:
+    cargo test --no-default-features --features "lua,proto-extra"
 
 # ── Chronix 历史引擎可复现测试（脚本与轻量 POC 在 scripts/history-bench/）──────
 # 首次运行会编译 release 测试/POC；结果默认写到 $HOME/rsiot-history-bench-runs。

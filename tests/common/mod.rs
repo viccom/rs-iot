@@ -11,7 +11,10 @@
 
 use rs_iot::config::{AppConfig, LuxConfig};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
 
 /// 进程内唯一序号：`SystemTime` 分辨率不足时（同微秒内并发调用）仍保证目录名不撞。
 /// 曾致 `events_e2e` 偶发 `Resource temporarily unavailable`（同 binary 内多测试
@@ -105,4 +108,208 @@ pub async fn register_devices_as_models(
             .expect("set_device");
     }
     outcome.bindings
+}
+
+/// 轮询等待 lux Hash field 的值包含 `needle`；超时返回 Err（带最后一次读到的值）。
+pub async fn wait_hget_contains(
+    client: &lux::EmbeddedClient,
+    key: &str,
+    field: &str,
+    needle: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let last = hget_cell(client, key, field).await;
+        if last.contains(needle) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "wait_hget_contains 超时：{key}.{field} 未包含 {needle:?}（最后值 {last:?}）"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 读 `rtdata:<devid>` 的 `<devid>.<tag>`，返回 `[ts, localTime, value]` 的第三个元素。
+///
+/// 注意：rtdata 把值存为**字符串**（`db/rtdata.rs` 的 `val_str`），所以返回值通常是
+/// `Value::String`；数值/布尔断言请用 [`rtdata_f64`] / [`rtdata_bool`]。
+pub async fn rtdata_value(
+    client: &lux::EmbeddedClient,
+    devid: &str,
+    tag: &str,
+) -> Option<serde_json::Value> {
+    let cell = hget_cell(
+        client,
+        &format!("rtdata:{devid}"),
+        &format!("{devid}.{tag}"),
+    )
+    .await;
+    if cell.is_empty() {
+        return None;
+    }
+    let arr: serde_json::Value = serde_json::from_str(&cell).ok()?;
+    arr.get(2).cloned()
+}
+
+/// 读 `rtdata:<devid>.<tag>` 的时间戳（cell 的第一个元素，Unix 秒）。
+pub async fn rtdata_ts(client: &lux::EmbeddedClient, devid: &str, tag: &str) -> Option<i64> {
+    let cell = hget_cell(
+        client,
+        &format!("rtdata:{devid}"),
+        &format!("{devid}.{tag}"),
+    )
+    .await;
+    if cell.is_empty() {
+        return None;
+    }
+    let arr: serde_json::Value = serde_json::from_str(&cell).ok()?;
+    arr.get(0)?.as_i64()
+}
+
+/// 读 rtdata 并解析为 f64（值不存在/非数值 → None）。
+pub async fn rtdata_f64(client: &lux::EmbeddedClient, devid: &str, tag: &str) -> Option<f64> {
+    rtdata_value(client, devid, tag)
+        .await?
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+/// 读 rtdata 并解析为 bool（值不存在/非布尔 → None）。
+pub async fn rtdata_bool(client: &lux::EmbeddedClient, devid: &str, tag: &str) -> Option<bool> {
+    rtdata_value(client, devid, tag)
+        .await?
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+pub async fn hget_cell(client: &lux::EmbeddedClient, key: &str, field: &str) -> String {
+    use lux::EmbeddedValue;
+    match client.execute_value("HGET", &[key, field]).await {
+        Ok(EmbeddedValue::Bulk(b)) => String::from_utf8_lossy(&b).to_string(),
+        Ok(EmbeddedValue::Simple(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// simulator 子进程守卫：Drop 时杀进程并清理临时目录（含 panic 路径）。
+pub struct SimGuard {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl SimGuard {
+    /// 子进程 pid（排障日志用）。
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// 主动杀掉对端并等其退出（重连类用例：确保端口真正释放）。
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// 冻结对端进程（SIGSTOP）：模拟"TCP 仍连着但对端不响应"的最坏情况。
+    /// 仅用于 Unix 测试机（本仓库 e2e 已依赖 `/proc/net/tcp`）。
+    pub fn pause(&self) {
+        self.signal("STOP");
+        // kill 只保证信号已发送，不保证进程已经停住；不等状态变 T 会有竞态：
+        // 插件可能在冻结生效前拿到响应（曾使"停机中断写"用例回执 Ok）。
+        let pid = self.child.id();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            if status
+                .lines()
+                .any(|l| l.starts_with("State:") && l.contains("T ("))
+            {
+                return;
+            }
+            if Instant::now() > deadline {
+                panic!("2s 内未等到 simulator pid={pid} 进入 stopped 状态");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 恢复被 [`Self::pause`] 冻结的进程。
+    pub fn resume(&self) {
+        self.signal("CONT");
+    }
+
+    fn signal(&self, sig: &str) {
+        let pid = self.child.id().to_string();
+        let status = Command::new("kill")
+            .arg(format!("-{sig}"))
+            .arg(&pid)
+            .status()
+            .unwrap_or_else(|e| panic!("kill -{sig} {pid}: {e}"));
+        assert!(status.success(), "kill -{sig} {pid} 失败: {status}");
+    }
+}
+
+impl Drop for SimGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// 起 `../simulator` 子进程并等 TCP 端口就绪；二进制缺失 → 打印 SKIP 并返回 None。
+///
+/// 二进制查找顺序：环境变量 `SIMULATOR_BIN` → `../simulator/target/release/simulator`。
+/// 配置写入独立临时目录，stderr 落同目录 `sim.log`（端口超时时随 panic 打印尾部）。
+pub async fn spawn_simulator(name: &str, config_yaml: &str, ready_port: u16) -> Option<SimGuard> {
+    let bin = std::env::var("SIMULATOR_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator/target/release/simulator")
+        });
+    if !bin.is_file() {
+        eprintln!(
+            "SKIP: simulator 不可用（{bin:?} 不存在；设置 SIMULATOR_BIN 或先构建 ../simulator）"
+        );
+        return None;
+    }
+
+    let dir = test_data_dir(&format!("sim-{name}"));
+    std::fs::create_dir_all(&dir).expect("create simulator temp dir");
+    let cfg_path = dir.join("config.yaml");
+    std::fs::write(&cfg_path, config_yaml).expect("write simulator config");
+    let log_path = dir.join("sim.log");
+    let log = std::fs::File::create(&log_path).expect("create simulator log");
+
+    let child = match Command::new(&bin)
+        .arg(&cfg_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => panic!("spawn simulator {bin:?}: {e}"),
+    };
+    let guard = SimGuard { child, dir };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if TcpStream::connect(("127.0.0.1", ready_port)).await.is_ok() {
+            return Some(guard);
+        }
+        if Instant::now() >= deadline {
+            let tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let tail: String = tail.lines().rev().take(8).collect::<Vec<_>>().join("\n");
+            panic!(
+                "simulator {name} 端口 {ready_port} 5s 内未就绪（配置 {cfg_path:?}）\n--- sim.log 尾部 ---\n{tail}"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

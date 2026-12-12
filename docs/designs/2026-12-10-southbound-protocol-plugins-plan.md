@@ -1,6 +1,7 @@
 # 南向工业协议采集插件开发计划（2026-12-10）
 
-> **状态**：accepted（方向已确认；逐协议的实施计划见 [`2026-12-10-southbound-protocol-plugins-implementation-plan.md`](2026-12-10-southbound-protocol-plugins-implementation-plan.md)）
+> **状态**：implemented（2026-12-12 四协议（iec104/melsec/dlms/fins）全部落地；逐协议实施明细见 [`2026-12-10-southbound-protocol-plugins-implementation-plan.md`](2026-12-10-southbound-protocol-plugins-implementation-plan.md)）
+> **实施**：2026-12-12 四协议全部落地（工作树未提交；明细见实施计划 §七）。
 > **日期**：2026-12-10
 > **依据**：`../simulator` 2026-12-04 协议服务端扩容（commit `599709d`/`a152711`/`dfdef26`/`881bd53`/`e90815b`/`4450ac4`/`f376c69`）
 > **规范**：`../docs/guides/plugin-development-guide.md`（权威规范，新增插件前必读）

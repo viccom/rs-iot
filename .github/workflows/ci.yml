@@ -104,7 +104,7 @@ jobs:
           sudo apt-get install -y libudev-dev
       # 全开档
       - name: clippy (all features)
-        run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform" -- -D warnings
+        run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra" -- -D warnings
       # 默认档（现场默认编译面 = lua,lua-http,opcua,modbus）
       - name: clippy (default features)
         run: cargo clippy --all-targets -- -D warnings
@@ -144,7 +144,7 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y libudev-dev
-      - run: cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform"
+      - run: cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra"
 
   minimal:
     # 验证裁剪组合可编译：关掉三协议，覆盖最小现场部署（lua 脚本采集）。
@@ -185,6 +185,9 @@ jobs:
       # 此前 ci.yml 中并不存在——审查 P1 补齐）。
       - name: s7/eip 裁剪档 e2e
         run: cargo test --features "s7,eip" --test s7_e2e --test eip_client_e2e --test feature_gate_e2e
+      # 四协议合并开关（不含 history）：lib 单测 + feature 关档编译面。
+      - name: four-protocol plugins (proto-extra)
+        run: cargo test --no-default-features --features "lua,proto-extra" --lib
 
   doc:
     runs-on: ubuntu-latest
@@ -214,7 +217,7 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y libudev-dev
-      - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform"
+      - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra"
 
   frontend:
     # 前端类型 + 单测 + 构建门禁（审查 P1：rust-embed 产物此前零 CI 覆盖）。

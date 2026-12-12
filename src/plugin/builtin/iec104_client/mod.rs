@@ -1,0 +1,1043 @@
+//! IEC 60870-5-104 南向采集插件（`iec104Client`）。
+//!
+//! 事件推送型：库的接收 task 回调 → `Bridge` → 主 task；总召用 `Asdu` 直构
+//! （库无 `send_interrogation` 且 `Asdu::parse` 不适用于无 IOA 的系统命令）。
+
+mod asdu;
+mod points;
+mod write;
+
+use crate::host::HostContext;
+use crate::plugin::sample_sender::SampleSender;
+use crate::plugin::traits::Source;
+use crate::types::{CtlMessage, Sample, SampleValue};
+use async_trait::async_trait;
+use iec104::asdu::Asdu;
+use iec104::client::{Client, ClientCallback};
+use iec104::config::{ClientConfig, ProtocolConfig};
+use points::{CommandAck, Event, PointType};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+/// 采集插件（注册名 `iec104Client`）。
+#[derive(Debug)]
+pub struct Iec104Client;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Iec104Cfg {
+    host: String,
+    port: u16,
+    ca: u16,
+    originator: u8,
+    period_secs: u64,
+    timeout_ms: u64,
+    t0_secs: u64,
+    t1_secs: u64,
+    t2_secs: u64,
+    t3_secs: u64,
+    k: u16,
+    w: u16,
+    gi_on_start: bool,
+    gi_interval_secs: u64,
+}
+
+impl Iec104Cfg {
+    fn io_timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
+    }
+}
+
+pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<Iec104Cfg, String> {
+    let endpoint = app
+        .get("endpoint")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "app_config.endpoint missing".to_string())?;
+    let (host, port) = parse_endpoint(endpoint, 2404)?;
+    let ca = app
+        .get("ca")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    if ca > u64::from(u16::MAX) {
+        return Err(format!("ca={ca} 超出 u16"));
+    }
+    let originator = app
+        .get("originator_address")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    if originator > 255 {
+        return Err(format!("originator_address={originator} 超出 u8"));
+    }
+    let period_secs = app
+        .get("period")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(2)
+        .max(1);
+    let timeout_ms = app
+        .get("timeout_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(3000)
+        .clamp(100, 120_000);
+    let t0_secs = json_secs(app, "t0", 10)?;
+    let t1_secs = json_secs(app, "t1", 15)?;
+    let t2_secs = json_secs(app, "t2", 10)?;
+    let t3_secs = json_secs(app, "t3", 20)?;
+    if !(t2_secs < t1_secs && t1_secs < t3_secs) {
+        return Err(format!(
+            "IEC104 时间参数必须 t2 < t1 < t3（当前 {t2_secs}/{t1_secs}/{t3_secs}）"
+        ));
+    }
+    let k = app
+        .get("k")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(12);
+    let w = app
+        .get("w")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(8);
+    if !(1..=u64::from(u16::MAX)).contains(&k) || !(1..=u64::from(u16::MAX)).contains(&w) {
+        return Err(format!("IEC104 k/w 必须在 1..=65535（当前 {k}/{w}）"));
+    }
+    if w > (k * 2) / 3 {
+        return Err(format!("IEC104 w={w} 超过规范上限 ⌊2k/3⌋={}", (k * 2) / 3));
+    }
+    let gi_on_start = app
+        .get("gi_on_start")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let gi_interval_secs = app
+        .get("gi_interval_secs")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    Ok(Iec104Cfg {
+        host,
+        port,
+        ca: ca as u16,
+        originator: originator as u8,
+        period_secs,
+        timeout_ms,
+        t0_secs,
+        t1_secs,
+        t2_secs,
+        t3_secs,
+        k: k as u16,
+        w: w as u16,
+        gi_on_start,
+        gi_interval_secs,
+    })
+}
+
+fn json_secs(app: &serde_json::Value, key: &str, default: u64) -> Result<u64, String> {
+    let Some(raw) = app.get(key) else {
+        return Ok(default);
+    };
+    let n = raw
+        .as_u64()
+        .ok_or_else(|| format!("app_config.{key} 必须是整数秒"))?;
+    if !(1..=86_400).contains(&n) {
+        return Err(format!("app_config.{key}={n} 超出 1..=86400 秒"));
+    }
+    Ok(n)
+}
+
+fn parse_endpoint(raw: &str, default_port: u16) -> Result<(String, u16), String> {
+    match raw.trim().rsplit_once(':') {
+        Some((host, port)) => {
+            let host = host.trim();
+            if host.is_empty() {
+                return Err(format!("endpoint 主机名为空（{raw:?}）"));
+            }
+            let port: u16 = port
+                .parse()
+                .map_err(|_| format!("端口 '{port}' 非法（{raw:?}）"))?;
+            if port == 0 {
+                return Err(format!("端口不得为 0（{raw:?}）"));
+            }
+            Ok((host.to_string(), port))
+        }
+        None => {
+            let host = raw.trim();
+            if host.is_empty() {
+                return Err("endpoint 为空".to_string());
+            }
+            Ok((host.to_string(), default_port))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PointSpec {
+    field: String,
+    ca: u16,
+    ioa: u32,
+    kind: PointType,
+}
+
+struct DevPoints {
+    devid: String,
+    points: Vec<PointSpec>,
+}
+
+fn build_devices(expanded: &[crate::types::DeviceSpec], inst_id: &str) -> Vec<DevPoints> {
+    let mut out = Vec::with_capacity(expanded.len());
+    for dev in expanded {
+        let mut points = Vec::with_capacity(dev.children.len());
+        for c in &dev.children {
+            let field = if c.label.is_empty() {
+                c.value.clone()
+            } else {
+                c.label.clone()
+            };
+            match points::parse(&c.value) {
+                Ok(p) => points.push(PointSpec {
+                    field,
+                    ca: p.ca,
+                    ioa: p.ioa,
+                    kind: p.kind,
+                }),
+                Err(e) => tracing::warn!(
+                    "[iec104Client] inst {inst_id} dev {} 点位 '{field}' 地址 '{}' 非法，跳过: {e}",
+                    dev.value,
+                    c.value
+                ),
+            }
+        }
+        out.push(DevPoints {
+            devid: dev.value.clone(),
+            points,
+        });
+    }
+    out
+}
+
+/// `(ca, ioa, type_id)` → [(devid, field)]：入站事件按点表索引落到设备。
+#[derive(Debug, Default)]
+struct PointIndex {
+    map: HashMap<(u16, u32, u8), Vec<(String, String)>>,
+}
+
+impl PointIndex {
+    fn build(devices: &[DevPoints]) -> Self {
+        let mut idx = Self::default();
+        for dev in devices {
+            for p in &dev.points {
+                idx.map
+                    .entry((p.ca, p.ioa, p.kind.type_id() as u8))
+                    .or_default()
+                    .push((dev.devid.clone(), p.field.clone()));
+            }
+        }
+        idx
+    }
+
+    fn hits(&self, p: &points::PointUpdate) -> Option<&[(String, String)]> {
+        self.map.get(&(p.ca, p.ioa, p.tid as u8)).map(Vec::as_slice)
+    }
+}
+
+/// 库回调 → 插件主 task 的非阻塞桥。
+///
+/// **L-1**：`on_new_objects` 在库接收循环内被 `.await`，只能 `try_send`；
+/// 队满/关闭计数丢弃，绝不能用 `send().await` 反压接收循环。
+#[derive(Clone)]
+pub(crate) struct Bridge {
+    tx: mpsc::Sender<Event>,
+    ack_tx: Option<mpsc::Sender<CommandAck>>,
+    hits: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    started: watch::Sender<bool>,
+    stopped: watch::Sender<bool>,
+}
+
+impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn new(tx: mpsc::Sender<Event>) -> Self {
+        Self::build(tx, None)
+    }
+
+    pub(crate) fn with_ack(tx: mpsc::Sender<Event>, ack_tx: mpsc::Sender<CommandAck>) -> Self {
+        Self::build(tx, Some(ack_tx))
+    }
+
+    fn build(tx: mpsc::Sender<Event>, ack_tx: Option<mpsc::Sender<CommandAck>>) -> Self {
+        let (started, _) = watch::channel(false);
+        let (stopped, _) = watch::channel(false);
+        Self {
+            tx,
+            ack_tx,
+            hits: Arc::new(AtomicU64::new(0)),
+            dropped: Arc::new(AtomicU64::new(0)),
+            started,
+            stopped,
+        }
+    }
+
+    pub(crate) fn hits(&self) -> u64 {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    fn started_subscribe(&self) -> watch::Receiver<bool> {
+        self.started.subscribe()
+    }
+
+    pub(crate) async fn on_asdu(&self, asdu: &Asdu) {
+        for ev in points::to_updates(asdu) {
+            match ev {
+                Event::Point(p) => match self.tx.try_send(Event::Point(p)) {
+                    Ok(()) => {
+                        self.hits.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+                Event::CommandAck(ack) => {
+                    if let Some(tx) = &self.ack_tx {
+                        if tx.try_send(ack).is_err() {
+                            self.dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn wait_started(&self, timeout: Duration) -> bool {
+        let mut rx = self.started.subscribe();
+        let res = tokio::time::timeout(timeout, rx.wait_for(|v| *v)).await;
+        let ok = matches!(&res, Ok(Ok(_)));
+        drop(res);
+        ok
+    }
+
+    pub(crate) async fn wait_stopped(&self, timeout: Duration) -> bool {
+        let mut rx = self.stopped.subscribe();
+        let res = tokio::time::timeout(timeout, rx.wait_for(|v| *v)).await;
+        let ok = matches!(&res, Ok(Ok(_)));
+        drop(res);
+        ok
+    }
+}
+
+#[async_trait]
+impl ClientCallback for Bridge {
+    async fn on_new_objects(&self, asdu: Asdu) {
+        self.on_asdu(&asdu).await;
+    }
+
+    async fn on_connection_started(&self) {
+        self.started.send_replace(true);
+        tracing::info!("[iec104Client] connection started");
+    }
+
+    async fn on_connection_stopped(&self) {
+        self.stopped.send_replace(true);
+        tracing::info!("[iec104Client] connection stopped");
+    }
+
+    async fn on_reconnecting(&self) {
+        tracing::warn!("[iec104Client] reconnecting");
+    }
+
+    async fn on_error(&self, error: iec104::error::Error) {
+        tracing::warn!("[iec104Client] library error: {error}");
+    }
+}
+
+fn json_to_sample(v: &serde_json::Value) -> SampleValue {
+    match v {
+        serde_json::Value::Bool(b) => SampleValue::Bool(*b),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(SampleValue::Int)
+            .or_else(|| n.as_f64().map(SampleValue::Float))
+            .unwrap_or(SampleValue::Null),
+        _ => SampleValue::Null,
+    }
+}
+
+async fn send_device_sample(
+    tx: &SampleSender,
+    hwid: &crate::types::Hwid,
+    devid: &str,
+    values: BTreeMap<String, SampleValue>,
+) -> bool {
+    if values.is_empty() {
+        return true;
+    }
+    let sample = Sample {
+        hwid: hwid.clone(),
+        devid: devid.to_string(),
+        values,
+        timestamp: chrono::Local::now().timestamp(),
+    };
+    tx.send(sample).await.is_ok()
+}
+
+/// 消费一批事件并按设备聚合投递；返回 false 表示 hub 已关闭。
+async fn process_events(
+    batch: Vec<Event>,
+    index: &PointIndex,
+    tx: &SampleSender,
+    hwid: &crate::types::Hwid,
+    unknown: &mut u64,
+) -> bool {
+    let mut pending: BTreeMap<String, BTreeMap<String, SampleValue>> = BTreeMap::new();
+    for ev in batch {
+        let Event::Point(p) = ev else { continue };
+        let Some(hits) = index.hits(&p) else {
+            *unknown = unknown.saturating_add(1);
+            continue;
+        };
+        // R4：质量位 IV=1 的值不可信，投 Null（框架 F-3：显式标记"本拍没有可信值"，
+        // rtdata 跳过该 field 保留上次有效值），绝不把坏质量数据当正常值入库。
+        let value = if p.invalid {
+            SampleValue::Null
+        } else {
+            json_to_sample(&p.value)
+        };
+        for (devid, field) in hits {
+            pending
+                .entry(devid.clone())
+                .or_default()
+                .insert(field.clone(), value.clone());
+        }
+    }
+    for (devid, values) in pending {
+        if !send_device_sample(tx, hwid, &devid, values).await {
+            return false;
+        }
+    }
+    true
+}
+
+async fn send_gi(client: &Client<Bridge>, cfg: &Iec104Cfg) -> bool {
+    let mut a = asdu::interrogation_asdu(cfg.ca);
+    a.originator_address = cfg.originator;
+    match client.send_asdu(a).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("[iec104Client] 总召发送失败: {e}");
+            false
+        }
+    }
+}
+
+/// 写命令链路失败后的接收恢复。
+///
+/// **R1**：`stop_receiving()` 让库状态机回到 `WaitingForStart`，此后必须再
+/// `start_receiving()` 才会重新收帧——只 stop 不 start 会让实例永久停采
+/// （库会自己重连 TCP 并回调 `on_connection_started`，但接收循环不会重启，
+/// 表现为"日志像在跑、数据不再更新"）。这里固定为完整序列：
+/// 停 → 等 stopped → 重启 → 等 started。
+///
+/// 未连接/正在重连时库会拒绝 stop，此时无需恢复（接收循环尚未启动），
+/// 返回 `Ok(false)` 表示"无需处理"，由调用方依赖库自身的重连。
+async fn restart_receiving(
+    client: &mut Client<Bridge>,
+    bridge: &Bridge,
+    timeout: Duration,
+) -> Result<bool, String> {
+    match client.stop_receiving().await {
+        Ok(()) => {}
+        Err(e) => {
+            // 库在 Reconnecting / 未连接时拒绝 stop：接收循环本来就不在跑，无需恢复。
+            let msg = e.to_string();
+            if msg.contains("reconnecting") || msg.contains("not connected") {
+                return Ok(false);
+            }
+            return Err(format!("stop_receiving 失败: {e}"));
+        }
+    }
+    if !bridge.wait_stopped(timeout).await {
+        return Err("stop_receiving 后未等到 connection stopped".to_string());
+    }
+    tokio::time::timeout(timeout, client.start_receiving())
+        .await
+        .map_err(|_| format!("start_receiving 超时（{timeout:?}）"))?
+        .map_err(|e| format!("start_receiving 失败: {e}"))?;
+    if !bridge.wait_started(timeout).await {
+        return Err("start_receiving 后未等到 connection started".to_string());
+    }
+    Ok(true)
+}
+
+/// 写目标索引（§4.6）：启动期建好；设备内重名或全表多义都拒绝。
+#[derive(Debug, Default)]
+struct WriteIndex {
+    entries: Vec<WriteEntry>,
+    by_tag: HashMap<String, Vec<usize>>,
+    by_addr: HashMap<(u16, u32, PointType), Vec<usize>>,
+}
+
+#[derive(Debug, Clone)]
+struct WriteEntry {
+    devid: String,
+    field: String,
+    ca: u16,
+    ioa: u32,
+    kind: PointType,
+}
+
+impl WriteIndex {
+    fn build(devices: &[DevPoints]) -> Self {
+        let mut idx = Self::default();
+        for dev in devices {
+            for p in &dev.points {
+                let i = idx.entries.len();
+                idx.entries.push(WriteEntry {
+                    devid: dev.devid.clone(),
+                    field: p.field.clone(),
+                    ca: p.ca,
+                    ioa: p.ioa,
+                    kind: p.kind,
+                });
+                idx.by_tag.entry(p.field.clone()).or_default().push(i);
+                idx.by_addr
+                    .entry((p.ca, p.ioa, p.kind))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        idx
+    }
+
+    fn resolve_tag(&self, devid: &str, tag: &str) -> Result<WriteEntry, String> {
+        let hits = self.by_tag.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+        if hits.is_empty() {
+            return Err(format!(
+                "写命令 tag '{tag}' 在设备 {devid} 与全表均无此点位"
+            ));
+        }
+        let local: Vec<usize> = hits
+            .iter()
+            .copied()
+            .filter(|&i| self.entries[i].devid == devid)
+            .collect();
+        let pick = match local.as_slice() {
+            [i] => *i,
+            [] => match hits {
+                [i] => *i,
+                _ => {
+                    return Err(format!(
+                        "写命令 tag '{tag}' 在设备 {devid} 不存在，且全表有 {} 处同名点位，无法确定目标",
+                        hits.len()
+                    ))
+                }
+            },
+            _ => {
+                return Err(format!(
+                    "写命令 tag '{tag}' 在设备 {devid} 有 {} 处重名点位，无法确定目标",
+                    local.len()
+                ))
+            }
+        };
+        Ok(self.entries[pick].clone())
+    }
+
+    fn resolve_addr(&self, addr: points::PointAddr) -> Result<WriteEntry, String> {
+        match self
+            .by_addr
+            .get(&(addr.ca, addr.ioa, addr.kind))
+            .map(Vec::as_slice)
+        {
+            None | Some([]) => Err(format!(
+                "写命令地址 ca={} ioa={} 不在点表中（未配置为采集点，拒绝写）",
+                addr.ca, addr.ioa
+            )),
+            Some([i]) => Ok(self.entries[*i].clone()),
+            Some(hits) => Err(format!(
+                "写命令地址 ca={} ioa={} 在点表中重复 {} 处，无法确定目标",
+                addr.ca,
+                addr.ioa,
+                hits.len()
+            )),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct WriteErr {
+    msg: String,
+    drop_conn: bool,
+}
+
+impl WriteErr {
+    fn biz(msg: String) -> Self {
+        Self {
+            msg,
+            drop_conn: false,
+        }
+    }
+}
+
+fn resolve_target(
+    req: &serde_json::Value,
+    devid: &str,
+    index: &WriteIndex,
+) -> Result<WriteEntry, WriteErr> {
+    if let Some(raw) = req.get("address").and_then(|v| v.as_str()) {
+        let addr = points::parse(raw)
+            .map_err(|e| WriteErr::biz(format!("写命令 address '{raw}' 非法: {e}")))?;
+        return index.resolve_addr(addr).map_err(WriteErr::biz);
+    }
+    let tag = req.get("tag").and_then(|v| v.as_str()).ok_or_else(|| {
+        WriteErr::biz(
+            "写命令缺少 address/tag（HMI 发 tag=点位显示名，原生客户端发 address）".to_string(),
+        )
+    })?;
+    index.resolve_tag(devid, tag).map_err(WriteErr::biz)
+}
+
+fn json_bool(v: &serde_json::Value) -> Result<bool, String> {
+    if let Some(b) = v.as_bool() {
+        return Ok(b);
+    }
+    if let Some(i) = v.as_i64() {
+        return match i {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!("写值 {other} 不能写入 bool 点位（只接受 0/1）")),
+        };
+    }
+    Err(format!(
+        "写值 {v} 不能写入 bool 点位（只接受 true/false 或 0/1）"
+    ))
+}
+
+/// 处理 write 命令并回报业务成败（F-2）。返回 `(结果, 是否丢链路)`。
+async fn handle_write(
+    client: &Client<Bridge>,
+    ack_rx: &mut mpsc::Receiver<CommandAck>,
+    data: &str,
+    devid: &str,
+    index: &WriteIndex,
+    cfg: &Iec104Cfg,
+) -> (Result<(), String>, bool) {
+    let req: serde_json::Value = match serde_json::from_str(data) {
+        Ok(v) => v,
+        Err(e) => return (Err(format!("写命令 data 非 JSON: {e}")), false),
+    };
+    let target = match resolve_target(&req, devid, index) {
+        Ok(t) => t,
+        Err(e) => return (Err(e.msg), e.drop_conn),
+    };
+    let value = match req.get("value") {
+        Some(v) => v,
+        None => return (Err("写命令缺少 value".to_string()), false),
+    };
+    let mut command = match target.kind {
+        PointType::Sp => {
+            let on = match json_bool(value) {
+                Ok(v) => v,
+                Err(e) => return (Err(e), false),
+            };
+            asdu::single_command_asdu(target.ca, target.ioa, on)
+        }
+        PointType::Nc => {
+            let f = match value.as_f64() {
+                Some(f) if f.is_finite() => f as f32,
+                Some(f) => {
+                    return (
+                        Err(format!("写值 {f} 不能写入 f32 设定值（非有限浮点）")),
+                        false,
+                    )
+                }
+                None => {
+                    return (
+                        Err(format!("写值 {value} 不能写入 f32 设定值（需数值）")),
+                        false,
+                    )
+                }
+            };
+            asdu::setpoint_asdu(target.ca, target.ioa, f)
+        }
+        other => {
+            return (
+                Err(format!(
+                    "IEC104 写命令首版仅支持 sp/nc 点位（目标 {} 为 {:?}）",
+                    target.field, other
+                )),
+                false,
+            )
+        }
+    };
+    command.originator_address = cfg.originator;
+    if let Err(e) = client.send_asdu(command).await {
+        return (
+            Err(format!(
+                "IEC104 命令发送失败（ca={} ioa={}）: {e}",
+                target.ca, target.ioa
+            )),
+            true,
+        );
+    }
+    match write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await {
+        Ok(()) => (Ok(()), false),
+        Err(e) => (Err(e), false),
+    }
+}
+
+#[async_trait]
+impl Source for Iec104Client {
+    fn name(&self) -> &'static str {
+        "iec104Client"
+    }
+
+    async fn run(
+        &self,
+        ctx: HostContext,
+        inst: crate::types::InstConfig,
+        tx: SampleSender,
+        mut cmd_rx: mpsc::Receiver<CtlMessage>,
+        token: CancellationToken,
+    ) {
+        let inst_id = inst.inst_id.clone();
+        let cfg = match parse_cfg(&inst.app_config) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("[iec104Client] inst {inst_id} bad config: {e}");
+                return;
+            }
+        };
+        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::error!("[iec104Client] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
+                return;
+            }
+        };
+        let devices = build_devices(&expanded, inst_id.as_str());
+        let index = PointIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices);
+        ctx.ctl_registry.declare_write_ack(inst_id.as_str());
+
+        let (event_tx, mut event_rx) = mpsc::channel::<Event>(1024);
+        let (ack_tx, mut ack_rx) = mpsc::channel::<CommandAck>(32);
+        let bridge = Bridge::with_ack(event_tx, ack_tx);
+        let mut started_rx = bridge.started_subscribe();
+        let client_cfg = ClientConfig {
+            address: cfg.host.clone(),
+            port: cfg.port,
+            protocol: ProtocolConfig {
+                t0: Duration::from_secs(cfg.t0_secs),
+                t1: Duration::from_secs(cfg.t1_secs),
+                t2: Duration::from_secs(cfg.t2_secs),
+                t3: Duration::from_secs(cfg.t3_secs),
+                k: cfg.k,
+                w: cfg.w,
+                max_pending_outgoing_asdu: 1024,
+                originator_address: cfg.originator,
+            },
+            tls: None,
+        };
+        let mut client = Client::new(client_cfg, bridge.clone());
+        let connect_timeout = cfg.io_timeout();
+        match tokio::time::timeout(connect_timeout, client.connect()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!("[iec104Client] inst {inst_id} connect failed: {e}");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("[iec104Client] inst {inst_id} connect 超时（{connect_timeout:?}）");
+                return;
+            }
+        }
+        match tokio::time::timeout(connect_timeout, client.start_receiving()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!("[iec104Client] inst {inst_id} start_receiving failed: {e}");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[iec104Client] inst {inst_id} start_receiving 超时（{connect_timeout:?}）"
+                );
+                return;
+            }
+        }
+
+        let mut tracker =
+            crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
+        let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        tracker.flush().await;
+
+        let mut gi_count: u64 = 0;
+        let mut unknown_updates: u64 = 0;
+        if bridge.wait_started(cfg.io_timeout()).await {
+            if cfg.gi_on_start && send_gi(&client, &cfg).await {
+                gi_count += 1;
+            }
+        } else {
+            tracing::warn!("[iec104Client] inst {inst_id} STARTDT 未在期限内就绪（等待重连）");
+        }
+
+        let mut status_ticker = tokio::time::interval(Duration::from_secs(cfg.period_secs));
+        status_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let gi_period = Duration::from_secs(cfg.gi_interval_secs.max(1));
+        let mut gi_ticker =
+            tokio::time::interval_at(tokio::time::Instant::now() + gi_period, gi_period);
+
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => {
+                    tracing::info!("[iec104Client] inst {inst_id} stopping");
+                    break;
+                }
+                msg = cmd_rx.recv() => {
+                    let Some(m) = msg else { break };
+                    let (result, drop_conn) = if m.cmd == "write" {
+                        let write = handle_write(
+                            &client,
+                            &mut ack_rx,
+                            &m.data,
+                            &m.devid,
+                            &write_index,
+                            &cfg,
+                        );
+                        tokio::pin!(write);
+                        tokio::select! {
+                            r = &mut write => r,
+                            _ = token.cancelled() => {
+                                tracing::warn!(
+                                    "[iec104Client] inst {inst_id} 停机中断写命令 request_id={:?}",
+                                    m.request_id
+                                );
+                                ctx.ctl_registry.finish_write(
+                                    m.request_id.as_deref(),
+                                    Err("实例停止，写命令已中断（结果未知）".to_string()),
+                                );
+                                break;
+                            }
+                        }
+                    } else {
+                        (Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd)), false)
+                    };
+                    if let Err(e) = &result {
+                        tracing::warn!(
+                            "[iec104Client] inst {inst_id} cmd {} devid {} 失败: {e}",
+                            m.cmd, m.devid
+                        );
+                    }
+                    if drop_conn {
+                        tracing::warn!("[iec104Client] inst {inst_id} 写命令链路异常，恢复接收");
+                        match restart_receiving(&mut client, &bridge, Duration::from_secs(2)).await {
+                            Ok(true) => tracing::info!(
+                                "[iec104Client] inst {inst_id} 接收已恢复（重发总召）"
+                            ),
+                            Ok(false) => {}
+                            Err(e) => tracing::warn!(
+                                "[iec104Client] inst {inst_id} 恢复接收失败: {e}（依赖库重连）"
+                            ),
+                        }
+                    }
+                    ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
+                }
+                ev = event_rx.recv() => {
+                    let Some(first) = ev else { break };
+                    let mut batch = vec![first];
+                    while let Ok(e) = event_rx.try_recv() {
+                        batch.push(e);
+                        if batch.len() >= 256 {
+                            break;
+                        }
+                    }
+                    if !process_events(batch, &index, &tx, &ctx.hwid, &mut unknown_updates).await {
+                        break;
+                    }
+                    tracker.tick_ok(0);
+                }
+                changed = started_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if *started_rx.borrow() && cfg.gi_on_start && send_gi(&client, &cfg).await {
+                        gi_count += 1;
+                    }
+                }
+                _ = gi_ticker.tick(), if cfg.gi_interval_secs > 0 => {
+                    if send_gi(&client, &cfg).await {
+                        gi_count += 1;
+                    }
+                }
+                _ = status_ticker.tick() => {
+                    tracing::debug!(
+                        "[iec104Client] inst {inst_id} gi={gi_count} hits={} dropped={} unknown={unknown_updates}",
+                        bridge.hits(), bridge.dropped()
+                    );
+                }
+                _ = flush_ticker.tick() => {
+                    tracker.extra_insert("gi_count", serde_json::json!(gi_count));
+                    tracker.extra_insert("bridge_dropped", serde_json::json!(bridge.dropped()));
+                    tracker.extra_insert("unknown_updates", serde_json::json!(unknown_updates));
+                    tracker.flush_if_due().await;
+                }
+            }
+        }
+
+        // L-2/L-3：库无 Drop，必须显式 stop_receiving 并等 on_connection_stopped。
+        if let Err(e) = tokio::time::timeout(Duration::from_secs(2), client.stop_receiving()).await
+        {
+            tracing::warn!("[iec104Client] inst {inst_id} stop_receiving 超时: {e}");
+        }
+        if !bridge.wait_stopped(Duration::from_secs(2)).await {
+            tracing::warn!(
+                "[iec104Client] inst {inst_id} 未等到 connection stopped（接收任务可能残留）"
+            );
+        }
+        drop(client);
+        tracker.set_status("stopped");
+        tracker.extra_insert("gi_count", serde_json::json!(gi_count));
+        tracker.extra_insert("bridge_dropped", serde_json::json!(bridge.dropped()));
+        tracker.extra_insert("unknown_updates", serde_json::json!(unknown_updates));
+        tracker.flush().await;
+        tracing::info!("[iec104Client] inst {inst_id} exited");
+    }
+}
+
+inventory::submit! {
+    crate::plugin::registry::SourceEntry {
+        name: "iec104Client",
+        create: || Box::new(Iec104Client),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn bridge_callback_returns_promptly_even_when_consumer_is_slow() {
+        let (tx, _rx) = mpsc::channel(4);
+        let bridge = Bridge::new(tx);
+        let push = async {
+            for i in 0..100u32 {
+                let a = i.to_le_bytes();
+                let raw = vec![1, 0x01, 0x03, 0x00, 0x01, 0x00, a[0], a[1], a[2], 0x01];
+                let asdu = Asdu::parse(&raw).unwrap();
+                bridge.on_asdu(&asdu).await;
+            }
+        };
+        let t0 = Instant::now();
+        tokio::time::timeout(Duration::from_millis(500), push)
+            .await
+            .expect("回调必须 try_send 立即返回，不得 await 阻塞");
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "回调耗时 {:?}",
+            t0.elapsed()
+        );
+        assert!(bridge.dropped() > 0, "队满必须计数丢弃，而非静默");
+    }
+
+    #[test]
+    fn parse_cfg_defaults_and_validates_timing() {
+        let c = parse_cfg(&serde_json::json!({"endpoint": "127.0.0.1"})).unwrap();
+        assert_eq!((c.host.as_str(), c.port), ("127.0.0.1", 2404));
+        assert_eq!((c.ca, c.originator), (1, 1));
+        assert_eq!(
+            (c.t0_secs, c.t1_secs, c.t2_secs, c.t3_secs),
+            (10, 15, 10, 20)
+        );
+        assert_eq!((c.k, c.w), (12, 8));
+        assert!(c.gi_on_start);
+        assert_eq!(c.gi_interval_secs, 0);
+
+        assert!(parse_cfg(&serde_json::json!({})).is_err());
+        assert!(
+            parse_cfg(&serde_json::json!({"endpoint": "h", "originator_address": 256})).is_err()
+        );
+        assert!(
+            parse_cfg(&serde_json::json!({"endpoint": "h", "t1": 2, "t2": 3, "t3": 20})).is_err(),
+            "t2 < t1 < t3 必须校验"
+        );
+        assert!(
+            parse_cfg(&serde_json::json!({"endpoint": "h", "k": 4, "w": 4})).is_err(),
+            "w <= 2k/3 必须校验"
+        );
+    }
+
+    #[test]
+    fn json_values_map_to_sample_values() {
+        assert_eq!(
+            json_to_sample(&serde_json::json!(true)),
+            SampleValue::Bool(true)
+        );
+        assert_eq!(json_to_sample(&serde_json::json!(7)), SampleValue::Int(7));
+        assert_eq!(
+            json_to_sample(&serde_json::json!(1.5)),
+            SampleValue::Float(1.5)
+        );
+        assert_eq!(json_to_sample(&serde_json::json!("bad")), SampleValue::Null);
+    }
+
+    #[test]
+    fn write_index_resolves_tag_and_addr() {
+        let idx = WriteIndex::build(&[DevPoints {
+            devid: "devI".into(),
+            points: vec![PointSpec {
+                field: "sw".into(),
+                ca: 1,
+                ioa: 7,
+                kind: PointType::Sp,
+            }],
+        }]);
+        assert_eq!(idx.resolve_tag("devI", "sw").unwrap().ioa, 7);
+        assert_eq!(
+            idx.resolve_addr(points::PointAddr {
+                ca: 1,
+                ioa: 7,
+                kind: PointType::Sp,
+            })
+            .unwrap()
+            .field,
+            "sw"
+        );
+        assert!(idx.resolve_tag("devI", "nope").is_err());
+    }
+
+    /// R1 回归（形状）：未连接时恢复序列必须判为「无需恢复」——
+    /// 不 panic、不误发 Stop、不把实例推进失败态。
+    ///
+    /// 正向恢复（停 → 等 stopped → 重启 → 等 started → 回调恢复）由 simulator e2e
+    /// `iec104_recovers_after_receive_stop` 用真实从站覆盖；这里不写假从站。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_receiving_on_disconnected_is_noop() {
+        let (tx, _rx) = mpsc::channel(4);
+        let bridge = Bridge::new(tx);
+        let mut client = Client::new(
+            ClientConfig {
+                address: "127.0.0.1".into(),
+                port: 1,
+                protocol: ProtocolConfig::default(),
+                tls: None,
+            },
+            bridge.clone(),
+        );
+        let resumed = restart_receiving(&mut client, &bridge, Duration::from_millis(200))
+            .await
+            .expect("未连接不得视为错误");
+        assert!(!resumed, "未连接时没有接收循环可恢复");
+    }
+
+    #[test]
+    fn registered_when_feature_enabled() {
+        const WANT: &str = "iec104Client";
+        let names = crate::plugin::registry::source_names();
+        assert!(
+            names.contains(&WANT),
+            "带 iec104 feature 构建应注册 {WANT}，实际: {names:?}"
+        );
+    }
+}

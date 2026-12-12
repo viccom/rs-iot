@@ -46,7 +46,7 @@ N×M 网状耦合降维成 N+M——每个协议只对接总线，不互相适�
 
 | 层 | 形态 | 注册方式 | 适用 |
 |---|---|---|---|
-| **L1 内置** | Rust trait，编进单一二进制 | `inventory` 静态注册 | 主流协议（OPC UA/Modbus/S7），零开销 |
+| **L1 内置** | Rust trait，编进单一二进制 | `inventory` 静态注册 | 主流协议（OPC UA/Modbus/S7/EtherNet-IP/IEC 104/MELSEC/FINS/DLMS），零开销 |
 | **L2 外部** | 进程外任意语言，经 TCP bridge 接入 | `host_kind=external` + token | 协议 rs-iot 暂不支持、或复用既有 C/Go/Python 采集库 |
 | **L3 WASM** | wasmtime/extism 扩展（路线） | 动态加载 | v2，隔离沙箱 + 热加载 |
 
@@ -110,7 +110,7 @@ UpperCamelCase（首字母大写）。
 
 如果必须改，只能新增别名映射（`find_source` 兼容老名），不得直接 rename。
 
-### 2.3 现状清单与偏差（10 个，2026-10-31）
+### 2.3 现状清单与偏差（14 个，2026-12-12）
 
 | 注册名 | 目录名 | struct | feature | 状态 |
 |---|---|---|---|---|
@@ -124,6 +124,10 @@ UpperCamelCase（首字母大写）。
 | `luaClient` | `lua_client/` | `LuaClient` | lua（默认开） | ✓ |
 | `luaTransform` | `lua_transform/` | `LuaTransform` | lua（默认开） | ✓（Source 订阅型，非 Processor） |
 | `luaNorth` | `lua_north/` | `LuaNorth` | lua（默认开） | ✓（唯一 Sink；旧 mqttPub 已删，见 §5） |
+| `iec104Client` | `iec104_client/` | `Iec104Client` | iec104（默认关） | ✓（总召/自发/写回执/生命周期/停机中断写；simulator e2e 7 例） |
+| `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 7 例） |
+| `dlmsClient` | `dlms_client/` | `DlmsClient` | dlms（默认关） | ✓（关联/with-list/写/重关联/GBT 重组/secret 引用；simulator e2e 6 例） |
+| `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/双字序/可配置合并空洞/停机；simulator e2e 9 例） |
 
 新增插件必须从注册名严格派生目录名与 struct 名（存量偏差 `EipClientPlugin` 不作为先例）。
 
@@ -140,10 +144,14 @@ src/plugin/builtin/
 ├── self_monitor/           # —
 ├── sidecar_client/         # —（或拆 acceptor.rs / codec.rs / frame.rs）
 │   └── mod.rs
+├── dlms_client/            # #[cfg(feature = "dlms")]
 ├── eip_client/             # #[cfg(feature = "eip")]
+├── fins_client/            # #[cfg(feature = "fins")]
+├── iec104_client/          # #[cfg(feature = "iec104")]
 ├── lua_client/             # #[cfg(feature = "lua")]
 ├── lua_north/              # #[cfg(feature = "lua")]（唯一 Sink + compat 默认北向实例）
 ├── lua_transform/          # #[cfg(feature = "lua")]
+├── melsec_client/          # #[cfg(feature = "melsec")]
 ├── modbus_client/          # #[cfg(feature = "modbus")]；大插件：拆子模块（原 1733 行 → 6 文件）
 │   ├── mod.rs              # Source impl + handle_write + Evt + inventory + tests（~960 行）
 │   ├── config.rs           # Transport / ModbusCfg / parse_cfg
@@ -198,6 +206,18 @@ src/plugin/builtin/
 `source plugin not found: <app_code>`（`instance.rs`），实例无法拉起但主程序照常运行。
 **排障提示**：实例报 plugin not found / `/api/v1/plugins` 列表里没有某插件 → 先确认构建带了
 对应 feature（`cargo build --features s7,eip`），再查注册名拼写。
+
+**插件开发期编译面（2026-12-12 起，强制）**：协议插件开发/测试**不启用 `history`**
+（不编译 chronix），命令统一为：
+
+- 单插件：`cargo test -j 2 --no-default-features --features "lua,<plugin>" ...`
+- 四插件：`cargo test -j 2 --no-default-features --features "lua,proto-extra" ...`
+- **禁用** `--all-features` 与 `just lint` 的 all-features 档（会编译 chronix）
+
+`chronix` 是 optional **path 依赖**：即使不启用 `history`，Cargo 仍需解析
+`../chronix-fork/crates/chronix/Cargo.toml`（否则 workspace 解析失败）——这是**清单解析**，
+不是编译；判定不编译的依据是 `cargo tree --no-default-features --features "lua,<plugin>"
+| grep -c chronix` 为 0。
 
 dataSim / selfMonitor / sidecarClient 无条件编译（不挂门——自监控与外部接入是系统能力，非可选协议）。
 
@@ -290,6 +310,10 @@ fn parse_cfg(app: &serde_json::Value) -> Result<S7Cfg, String> {
 - **返回 `Result<_, String>`**：插件内部用 String 错误（对标 opcua/modbus/s7），不进 `RsIotError`
   （见 [§4.7](#47-错误处理)）
 - 解析失败：`tracing::warn!` + `return`（task 退出，实例标记 Failed）
+- **连接凭证支持 `secret:<ref>`**：`password` 等敏感字段先原样保留，在 `run()` 装配期
+  用 `db::secrets::resolve_ref(Some(&raw), &ctx.lux)` 解析成明文后再连接；明文**不得**
+  写入日志、错误文本或指标。引用已配置但 lux secrets 无值、且协议要求认证时，必须
+  拒绝启动（不得静默退回匿名连接）。
 
 ### 4.4 设备/变量模型
 
@@ -374,7 +398,20 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
                 // select 立即重新 Poll 成热循环（与 modbus `Evt::Cmd(None) => break` 对齐）。
                 let Some(m) = msg else { break };
                 let result = if m.cmd == "write" {
-                    handle_write(&conn, &m.data, &m.devid, &write_index).await
+                    // 写命令必须与 token 竞速：对端无响应时 io_timeout 可长达数秒，
+                    // 不能让它拖住实例停机（§4.9）。
+                    let write = handle_write(&conn, &m.data, &m.devid, &write_index);
+                    tokio::pin!(write);
+                    tokio::select! {
+                        r = &mut write => r,
+                        _ = token.cancelled() => {
+                            ctx.ctl_registry.finish_write(
+                                m.request_id.as_deref(),
+                                Err("实例停止，写命令已中断（结果未知）".to_string()),
+                            );
+                            break;
+                        }
+                    }
                 } else {
                     Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd))
                 };
@@ -389,7 +426,19 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
             }
             _ = ticker.tick() => {
                 // 1. 懒连接 / 重连
-                if conn.is_none() { match connect(&cfg).await { Ok(c) => conn = Some(c), Err(e) => { tracing::warn!(...); continue; } } }
+                if conn.is_none() {
+                    // 建连/握手必须有界，且同样与 token 竞速（DNS/TCP/握手都可能挂住）。
+                    let connect = tokio::time::timeout(cfg.io_timeout(), connect(&cfg));
+                    tokio::pin!(connect);
+                    match tokio::select! {
+                        r = &mut connect => r,
+                        _ = token.cancelled() => break,
+                    } {
+                        Ok(Ok(c)) => conn = Some(c),
+                        Ok(Err(e)) => { tracing::warn!(...); continue; }
+                        Err(_) => { tracing::warn!("connect timeout"); continue; }
+                    }
+                }
                 // 2. 逐设备采集 → 组装 Sample → tx.send
                 // 3. 读失败且为连接错误 → conn = None（下个 tick 重连）
             }
@@ -406,6 +455,8 @@ async fn run(&self, ctx, inst, tx, mut cmd_rx, token) {
   `ticker.tick()`——缺一不可；`cmd_rx` 返回 `None` 必须 `break`（否则 select 空转热循环）
 - **懒连接**：首个 tick 才连接，连接失败 `continue`（下个 tick 重试），不阻塞 task
 - **断线重连**：读失败 + 连接错误 → `conn = None`，下个 tick 重连（对标 opcua `session=None`）
+- **建连/握手时限**：`connect`（含 TCP/UDP 建连与协议握手）必须包 `tokio::time::timeout`，
+  并与 `token.cancelled()` 竞速；不允许裸 `connect().await` 直接出现在 select 分支
 - **`MissedTickBehavior::Skip`**：积压 tick 跳过，不补偿（避免catch-up 风暴）
 - **ticker 错峰**：多实例整点同步触发会形成脉冲——用 `src/ticker.rs` 的 FNV-1a 确定性相位
   （`fnv1a(inst_id) % period_ms`）把首 tick 散布开（对标 data_sim/modbus；`pipeline::route`
@@ -457,6 +508,9 @@ ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
 - `CtlMessage.data` 是 JSON 字符串，**插件自定义 schema**
 - 未连接时**立即 `Err("not connected")`**，不排队（写命令"最新值生效"语义）
 - 写失败不 panic、不阻塞采集；失败文本要能定位（地址 / tag / 取值 / 对端错误码）
+- **停机可中断**：`handle_write` 的 await 必须与 `token.cancelled()` 竞速；停机分支先
+  `finish_write(..., Err("实例停止，写命令已中断（结果未知）"))` 再 `break`，既不让
+  REST 写入口等满 12s，也不让 `io_timeout` 拖住 `InstanceManager::stop` 的 3s 上限
 
 **写入口**（插件不感知，统一经 CtlRegistry）：
 - MQTT `<hwid>/command` 订阅（T8 起随默认 luaNorth 实例的 down 回调，`lua_north/compat.rs`）
@@ -494,6 +548,10 @@ pipeline/mqtt/opcua/modbus/s7 既有约定）。panic 会拖垮整个 task 甚�
   不跨 task 共享；写命令经 `cmd_rx` 投递到该 task 内执行（避免 Arc/Mutex）
 - **`connect(&mut self)` 适配**：若库的 connect 需可变借用，task 内 `Option<Conn>` 模式天然满足
   （构造时 connect 后 `Some`，重连时 take + 重新 connect）
+- **所有外部等待都要有预算**：建连/握手/关联/单次交换/写确认都必须有显式超时；
+  超时值来自 `timeout_ms` 等配置项（有下限/上限 clamp），不得依赖库默认值
+- **停机路径不叠加等待**：`token.cancelled()` 后不得再进入长达 `io_timeout` 的写/握手；
+  库自身的停收/关闭预算（如 `stop_receiving`）应单独受控并记录在插件文档
 - **`try_send` 非阻塞**：CtlRegistry 投递写命令用 `try_send`（channel 满丢弃），**勿改阻塞**
   （对标 Go 版 default 语义；阻塞会让写入口拖垮采集 task）
 
@@ -551,7 +609,8 @@ inventory::submit! {
 ### 4.13 同步 / 阻塞协议库接入规范（强制）
 
 > **适用范围**：接入**非 async** 的第三方协议库（同步 socket API、同步编解码 + 同步 IO）时。
-> 现有内置协议插件（opcua / modbus / s7 / eip）全部使用原生 async 库，**本节是首个先例**。
+> 现役插件中，opcua / modbus / s7 / eip / melsec / iec104 使用原生 async 库（路线 A）；
+> FINS（`omron-fins`）与 DLMS（`dlms-cosem-kit`）走路线 B（2026-12-12 落地）。
 > 决策背景与选型依据见 [`../designs/2026-12-10-southbound-protocol-library-selection.md`](../designs/2026-12-10-southbound-protocol-library-selection.md)。
 
 #### 4.13.1 为什么必须成文
@@ -575,7 +634,7 @@ rs-iot 的全部 Source 共享同一个 tokio runtime（pipeline worker、REST�
 
 | 路线 | 做法 | 适用 | 代价 |
 |---|---|---|---|
-| **A. 原生 async** | 直接用库的 async API | 库本身是 async（**现役四插件**：`tokio-modbus` / `async-opcua` / `tokio-s7` / `rust-ethernet-ip`；**候选**：`plc-comm-slmp` / `iec104`） | 无 |
+| **A. 原生 async** | 直接用库的 async API | 库本身是 async（现役：`tokio-modbus` / `async-opcua` / `tokio-s7` / `rust-ethernet-ip` / `plc-comm-slmp` / `iec104`） | 无 |
 | **B. 拆层 + 自建 async 传输** | 只取库的**协议编解码/协议核**，socket 用 tokio 自建 | 库的协议层与传输层可分离（`omron-fins` 的 `command`/`header`/`response`；`dlms-cosem-kit` 的 sans-I/O `ClientSession`） | 需自写传输层（约 30~50 行/协议）+ 放弃库的连接管理/超时策略 |
 | **C. 阻塞库 + `spawn_blocking`** | 整库照用，IO 调用包 `spawn_blocking` | 库无可拆层接口，且拆层成本高于隔离成本 | 依赖库内超时；阻塞线程不可取消（见 4.13.4） |
 
@@ -593,6 +652,11 @@ rs-iot 的全部 Source 共享同一个 tokio runtime（pipeline worker、REST�
   不能假设「一次 `recv` 就是一个完整帧」
 - **协议核是同步方法时，确认它不阻塞**：sans-I/O 协议核（纯计算 + 缓冲区进出）可安全在 async
   上下文直接调用；但**必须逐个确认**——只要内部含 IO 即不可直接调用
+- **自建传输必须补齐库原有的预算**：TCP/UDP 建连、协议握手/关联、单次交换、写确认
+  都要有显式超时；流式会话的**一次交换**应是总预算（deadline），不能每次 `read`
+  重置成新的 `timeout`，否则慢速对端可无限续命
+- **停机可取消**：自建传输里的写/握手/关联等待必须能随 `token.cancelled()` 立即放弃；
+  丢弃 mid-frame 连接时直接关闭 socket，并在插件侧记录"结果未知"
 
 #### 4.13.4 路线 C（`spawn_blocking`）的硬性要求
 
@@ -625,9 +689,13 @@ rs-iot 的全部 Source 共享同一个 tokio runtime（pipeline worker、REST�
 - **路线 B 必须有「协议核 ↔ 传输层」的双向单测**：协议核产出的字节与传输层发出的字节一致；
   收到的字节经协议核解析后语义正确（分帧逻辑单独测）
 - **必须有分帧/重组的边界单测**：半个帧、粘包（两帧合一）、超长帧
+- **必须有静默对端超时单测**：TCP 能连上但对端不回握手/AARE 时，建连/关联应在预算内
+  返回错误，而不是挂住
 - **路线 C 必须有超时行为单测**：模拟库内超时触发，确认插件降级（warn + 下拍重试）而非 panic
 - **e2e 必须证明「不阻塞 worker」**：同一 runtime 内起一个探针 task（如周期打点），
   断言其最大间隔未被同步 IO 拖长（参照选型调研的量化方法）
+- **e2e 必须证明「停机不被写等待拖住」**：对端 TCP 仍连着但不响应（如测试中 SIGSTOP），
+  发一条写命令后立刻停实例，断言 `stop` 在上限内返回且写回执是"实例停止"错误
 
 #### 4.13.7 文档要求
 
@@ -892,14 +960,18 @@ just check
 
 - clippy 三档（全开 / 默认 / 最小裁剪），均 `-- -D warnings`
 - test：`cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform"`
-  ——**显式排除 `history`**：`../chronix-fork` 尚无 GitHub 远端，history 档由本地
-  `just lint` 的 all-features 档覆盖
+  ——**显式排除 `history`**：Chronix 会拉 DataFusion，全量编入会把单 job 拉到十几分钟；
+  history 档由本地 `just lint` / profile A soak 覆盖。注意 CI 仍会检出 `../chronix-fork`
+  （公开仓）——那是 path 依赖的**清单解析**，不是编译
 - doc：`cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform"`
   ——**不要加全局 `RUSTFLAGS="-D warnings"`**：它会让 path 依赖（`../lux`）的 deprecated
   告警一起变错（CI 头注有明确说明；本仓自身告警严格化由 clippy 的 `-- -D warnings` 承担）
 
 **文档零 warning 基线**：本仓代码的 doc 目标为零 warning（`missing_docs`）；若 `../lux`
 等 path 依赖出现告警，**不得**用全局 RUSTFLAGS 升格为错误，应在依赖侧修复或登记为已知项。
+
+**插件开发期**：按 §3.4 的编译面执行（`--no-default-features --features "lua,<plugin>"`，
+不启用 `history`）；`--all-features` 会编译 chronix，插件任务禁用。
 
 - **`missing_docs`**：库公开项（`pub`）必须有 `///`/`//!`；模块、struct、字段、函数都要
 - **`#[expect(...)]` 而非 `#[allow(...)]`**：lint 不再触发时编译器提示移除，杜绝永久豁免

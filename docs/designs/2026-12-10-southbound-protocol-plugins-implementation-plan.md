@@ -1,11 +1,21 @@
 # 南向四协议采集插件（iec104 / melsec / dlms / fins）实施计划
 
 > 日期：2026-12-10
-> **状态**：accepted（计划已定；已前置完成 T0 Step 1–2 的 TDD 循环以验证计划可执行，其余按 T0 Step 3 → T13 顺序执行）
-> **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）
-> **代码**：已落地——`src/model/migrate.rs`（`ADDR_VALUE_APPS` 登记四插件）；计划新增——`src/plugin/builtin/` 下四个插件目录、`Cargo.toml` 四个 optional 依赖与 feature
-> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；计划新增——四插件的 `tests/*_e2e.rs`（mock）与 `tests/*_sim_e2e.rs`（对端 = `../simulator`）
-> **遗留**：T0 Step 3（Cargo.toml 依赖与 feature）、T0 Step 4（测试 helper）、T1–T13 全部未开始
+> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；代码未提交，位于 2026-12-12 工作树）
+> **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）；T0 Step 3–4 与 T1–T13 —— 2026-12-12（四依赖 + 五 feature / 四协议插件实现 + simulator e2e / iec104 总召·读投递·写回执·重关联 / 不阻塞 worker 探针 / 文档·justfile·CI 收尾）。
+> **测试策略修订** —— 2026-12-12（§4.1）：取消手写协议 mock，simulator 为协议层唯一权威对端
+> **代码**：已落地——`src/model/migrate.rs`、`Cargo.toml`、`tests/common/mod.rs`（helper）、`src/plugin/builtin/{melsec,fins,dlms,iec104}_client/`、`tests/plugin_nonblocking_probe.rs`
+> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 24 单测；`tests/melsec_client_sim_e2e.rs` 7 + `tests/fins_client_sim_e2e.rs` 9 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 7 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
+> **遗留**：真机未验——正向 ActCon 的对端语义（simulator 只回负确认）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。代码未提交。
+
+> **2026-12-12 补充约束（用户，强制）**：
+> 1. 插件开发/测试的编译面**关闭 chronix**——不启用 `history` feature，命令统一
+>    `--no-default-features --features "lua,<plugin>"`；禁用 `--all-features` 与
+>    `just lint` 的 all-features 档。Cargo 仍会解析 `../chronix-fork` 清单（path 依赖
+>    解析需要），但**不编译**其代码；以 `cargo tree` 中 chronix 计数 0 为证据。
+> 2. 四插件各自提供**独立 Cargo feature**（不进 `default`），另加合并开关
+>    `proto-extra`；关闭时 `find_source` 优雅降级（建实例报
+>    `source plugin not found`）。详见 §2.2。
 
 > **上位文档**：[开发计划](2026-12-10-southbound-protocol-plugins-plan.md)（缺口与排期）·
 > [阶段 0 探针结论](2026-12-10-southbound-protocol-probe-findings.md) ·
@@ -47,6 +57,7 @@ sans-I/O `ClientSession`），两者都**不使用** `spawn_blocking`。
 | C-9 | 模型层 `addr.rs` 协议无关（只做 `{param}` 与 `+N`） | `src/model/addr.rs:50` | 新协议地址语法**下沉到插件**，模型层零改动 |
 | C-10 | `data_type` 是自由字符串，无白名单 | `src/model/types.rs:50` | 各插件自定义类型串语义 |
 | C-11 | e2e 脚手架：`tests/common::{start_lux, register_devices_as_models}` + 进程内 `HostContext`/`InstanceManager`/`pipeline`，断言读 lux `rtdata:<devid>` | `tests/common/mod.rs`；`tests/s7_e2e.rs:456` | 四插件 e2e 沿用同一 `setup/teardown` 形态 |
+| C-12 | **插件开发期编译面关闭 chronix**：不启用 `history`；但 `chronix` 是 optional **path 依赖**，Cargo 仍需解析 `../chronix-fork` 的清单（不等于编译） | `Cargo.toml` `history = ["dep:chronix"]`；`.github/workflows/ci.yml` 头注 | 命令一律 `--no-default-features --features "lua,<plugin>"`；禁用 `--all-features`；以 `cargo tree` 中 chronix 计数 0 为证据（§2.2） |
 
 ## 二、代码事实：四个依赖库（含 2026-12-10 探针实测）
 
@@ -75,6 +86,42 @@ sans-I/O `ClientSession`），两者都**不使用** `spawn_blocking`。
 | L-12 | DLMS `ClientSession` 类型参数须为 `RustCryptoProvider<OsRandom>`（非 `SystemTime`）；wrapper 帧为 8 字节头 + APDU | 探针（E0277）；`wrapper.rs` | 自建 `wrap()` + `StreamReassembler::next_pdu` 分帧 |
 | L-13 | DLMS `access` 默认只读，写须显式 `read_write` | 探针：`ReadWriteDenied` | e2e 的可写点须在 simulator 配置里声明 `access: read_write` |
 | L-14 | DLMS with-list：一次往返返回 `DataList`，单点失败以 `DataError` 呈现、不影响其余点 | 探针：`DataList{count:3}`，含 `DataError(0x04)` | **点表用 with-list 批量读**（D9），逐点结果映射 |
+
+### 2.2 编译面与 feature 开关（2026-12-12 用户补充，强制）
+
+| feature | 依赖（optional） | 进 default | 作用 |
+|---|---|---|---|
+| `iec104` | `iec104` | 否 | `iec104Client` |
+| `melsec` | `plc-comm-slmp` | 否 | `melsecClient` |
+| `dlms` | `dlms-cosem-kit` | 否 | `dlmsClient` |
+| `fins` | `omron-fins` | 否 | `finsClient` |
+| `proto-extra` | 上面四个 | 否 | 四插件合并开关（联调/CI 便捷） |
+
+**规则**：
+
+1. **chronix 关闭**：插件开发/测试命令一律 `--no-default-features --features "lua,<plugin>"`
+   （或 `"lua,proto-extra"`）；**不得**出现 `--all-features`、`--features history`，也不跑
+   `just lint` 的 all-features 档——这些都要求编译 chronix。
+2. **Cargo 仍需解析 chronix 清单**：`chronix` 是 optional path 依赖，即使不启用
+   `history`，Cargo 也要读 `../chronix-fork/crates/chronix/Cargo.toml`（否则 workspace
+   解析失败）。这是**清单解析**，不是编译；判定不编译的依据是 `cargo tree` 中
+   chronix 计数为 0。
+3. **开关关闭的行为**：`find_source` 优雅降级——建实例报
+   `source plugin not found: <app_code>`，`GET /api/v1/plugins` 不列出；主程序照常运行。
+4. **测试门**：四插件的 e2e 文件头必须 `#![cfg(feature = "<plugin>")]`（与
+   `tests/s7_e2e.rs` 一致）；否则默认构建会因找不到模块而编译失败。
+5. **默认面不变**：`default` 仍为 `["lua","lua-http","opcua","modbus"]`；新增依赖与
+   feature 不得改变默认构建的依赖图（验证：`cargo tree | grep -c` 为 0）。
+
+**命令矩阵**：
+
+| 场景 | 命令 |
+|---|---|
+| 单插件单测 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec"` |
+| 单插件 e2e | `cargo test -j 2 --test melsec_client_e2e --no-default-features --features "lua,melsec"` |
+| 四插件一起 | `cargo test -j 2 --no-default-features --features "lua,proto-extra"` |
+| simulator 真对端 | `SIMULATOR_BIN=../simulator/target/release/simulator cargo test -j 2 --no-default-features --features "lua,proto-extra" --test iec104_client_sim_e2e --test melsec_client_sim_e2e --test dlms_client_sim_e2e --test fins_client_sim_e2e` |
+| 关闭验证 | `cargo test -j 2 --lib --no-default-features --features "lua"`（四插件均不注册） |
 
 ## 三、四插件设计（点表语法 / 配置 / 采集与写）
 
@@ -124,7 +171,7 @@ run(ctx, inst, tx, cmd_rx, token)
 | 项 | 设计 |
 |---|---|
 | 点表地址 | `{device}{number}:{type}`，例 `D100:u16`、`D200:f32`、`M10:bool`、`W1A0:i16`。`{device}{number}` 整体交给 `SlmpAddress::parse(text, profile)`（进制由 profile 决定，L-8）；类型决定调用 `read_words/read_bits/read_float32s` |
-| `app_config` | `endpoint`（必填）、`port`（默认 5006）、`profile`（必填，取库的规范名：`melsec:qnu` / `melsec:iq-r` / `melsec:qcpu` …，默认 `melsec:qnu`）、`target`（network/station/module_io/multidrop，默认 `0/255/0x03FF/0`）、`period`、`timeout_ms`（默认 3000）、`frame`（可选覆盖） |
+| `app_config` | `endpoint`（必填，可带端口）、`profile`（取库规范名：`melsec:qnu` / `melsec:iq-r` / `melsec:qcpu` …，默认 `melsec:qnu`）、`target` 对象（network/station/module_io/multidrop，默认 `0/255/0x03FF/0`）、`period`、`timeout_ms`（默认 3000）、`max_merge_gap`（默认 16，0=不合并）、`verify_write`（默认 true） |
 | 采集 | 按设备把**同设备码且连续**的点合并成一次批量读（`read_words(addr, n)`），不连续的分别读；位设备与字设备分两条请求（协议上是 `0401` + 子命令 `0000`（字单位）/`0001`（位单位），写为 `1401`）。批量上限取库的**本地** `profile.profile_limit(key)`（文档明示 "no PLC communication"），不硬编码；**不用** `read_device_range_catalog()`——那是一次联网请求，simulator 也不响应 |
 | 连接 | `Arc<SlmpClient>`（L-6）；连接类错误（L-7）→ `close()` + 下拍重连 |
 | 写 | `write_words/write_bits/write_float32s`；**写后回读校验**（对标 s7 的 `verify_written`）可选开启（`verify_write`，默认 true） |
@@ -146,7 +193,7 @@ run(ctx, inst, tx, cmd_rx, token)
 | 项 | 设计 |
 |---|---|
 | 点表地址 | `fins:{area}:{word}[.{bit}]:{type}`，例 `fins:DM:100:u16`、`fins:DM:110:f32`、`fins:CIO:0.5:bool`。area ∈ `CIO/WR/HR/DM/AR`（DM 无位访问——库约束） |
-| `app_config` | `endpoint`（必填）、`port`（默认 9600）、`transport`（`udp`/`tcp`，默认 udp）、`dest_node`/`dest_network`/`dest_unit`（默认 1/0/0）、`src_node`（默认 0）、`period`、`timeout_ms`（默认 2000） |
+| `app_config` | `endpoint`（必填，可带端口，默认 9600）、`transport`（`udp`/`tcp`，默认 udp）、`dest_node`/`dest_network`/`dest_unit`（默认 1/0/0）、`src_node`（默认 0）、`period`、`timeout_ms`（默认 2000）、`word_order`（`low_high`/`high_low`）、`max_merge_gap`（默认 16，0=不合并） |
 | 传输（自建，约 60 行） | `enum FinsLink { Udp(UdpSocket), Tcp(TcpStream, NodeAddress /*对端 node*/) }`，`async fn transact(&mut self, frame: &[u8]) -> Result<Vec<u8>>`：UDP 直接收发；TCP 包/解 FINS/TCP 帧（L-11），连接时先握手取对端 node。**请求/响应用 sid 配对**（`cmd.sid()` ↔ `FinsResponse::check_sid`）——防串包 |
 | 采集 | 同 area 连续字合并为一次 `ReadWordCommand`（`MAX_WORDS_PER_COMMAND` 为上限）；位点单独 `ReadBitCommand`。数据点 → `SampleValue`：`u16/i16` → `Int`，`u32/i32` 由两字按 `word_order` 合成，`f32/f64` 同理；`word_order`（`low_high` 默认 / `high_low`）为配置项 |
 | 写 | `WriteWordCommand/WriteBitCommand`；对端 `11:03`（地址不可达）→ 回执 `Err` |
@@ -154,18 +201,30 @@ run(ctx, inst, tx, cmd_rx, token)
 
 ## 四、测试策略（TDD + simulator 端到端）
 
-### 4.1 分层
+### 4.1 分层（2026-12-12 修订：协议层以 simulator 为权威，**取消手写 mock server**）
 
 | 层 | 位置 | 对端 | 覆盖什么 |
 |---|---|---|---|
-| 单测 | `src/plugin/builtin/<x>/…` 内嵌 `#[cfg(test)]` | 无 | 地址解析、类型映射、ASDU/wrapper/FINS-TCP 帧编解码、配置解析与 clamp |
-| 进程内 e2e | `tests/<x>_client_e2e.rs` | **手写 mock server**（对标 `s7_e2e.rs`，127.0.0.1:0） | 框架集成：装配 → rtdata、写回执 200/422、Null 投递、重连。**CI 必跑** |
-| 真对端 e2e | `tests/<x>_client_sim_e2e.rs` | **`../simulator` 真实二进制**（`CARGO_BIN_EXE` 不可用 → 环境变量 `SIMULATOR_BIN` 指路，缺则 SKIP 并打印原因） | 协议互操作：与 simulator 的真实实现互通。**本机 `just check` 跑，CI 跑不了 simulator 时 SKIP** |
+| 单测 | `src/plugin/builtin/<x>/…` 内嵌 `#[cfg(test)]` | 无 | 地址解析、类型映射、段规划/切片、帧编解码、配置解析与 clamp；对端不可注入的边界（半帧/粘包/坏 sid）**在此层用纯函数字节输入覆盖** |
+| **真对端 e2e（主力，必须全绿）** | `tests/<x>_client_sim_e2e.rs` | **`../simulator` 真实二进制**（`SIMULATOR_BIN` 指路，缺则 SKIP 并打印原因） | 读 → rtdata、写 → 对端生效、坏值 → `Null`、断线重连、回执 200/422 |
 
-**为什么两层**：mock server 是「我们按协议规范写的」，simulator 是「另一方按规范写的」——
-只有后者能证伪「双方读了同一份规范却一起读错」（simulator 自己的 104 测试正是为此加了
-第三方 master 对测）。但 mock server 能精确注入故障（半包、错 sid、异常码），
-simulator 做不到，故两层都要。
+**修订理由（2026-12-12 用户裁定）**：e2e 必须**真实**且**全部通过**。手写 mock 与实现同源，
+「双方按同一份规范一起读错」时 mock 测试照样绿；simulator 是另一方按规范写的独立实现，
+只有它能证伪这类错误（simulator 自己的 104 测试也是为此才加第三方 master 对测）。
+
+**代价与对策（诚实记录）**：
+
+| mock 能做、simulator 做不到的 | 新对策 |
+|---|---|
+| 发畸形帧（半帧 / 粘包 / 坏 sid / 超长长度） | 归入**单测层**：分帧器与解码器直接吃字节序列（`T4` 的 `TcpDecoder` 四例即此类） |
+| 对端不应答（超时） | 单测用**不应答的监听桩**（只 accept 不回包，约 10 行，非协议 mock）；插件侧断言降级为 tick_fail + 重连 |
+| 对端回特定 end code | simulator 用**未映射地址**天然产生越界 end code（已实测：D500 → 整段拒绝），足以覆盖「单段失败连坐」路径 |
+| 真断链 | simulator 进程可杀可重启（已实测：重连后 rtdata 时间戳继续前进） |
+
+> **`iec104` 的一个例外必须写明**：simulator 的 104 从站在命令方向**只做负确认**
+> （`simulator/src/iec104/server.rs:774`），**遥控正向成功路径在对端不可达**。
+> 该用例按「收到负确认 → 回执必须为 `Err`」断言（这是真实的协议行为），
+> 正向 ActCon 只在单测层用字节输入覆盖，并在 §六 登记为**真机未验**。
 
 ### 4.2 TDD 节奏（每个任务）
 
@@ -196,7 +255,7 @@ pub fn spawn_simulator(name: &str, config_yaml: &str, port: u16) -> Option<Child
 | 路径 | iec104 | melsec | dlms | fins |
 |---|---|---|---|---|
 | 读 → rtdata | 总召回 3 类型点 + 变化上送更新 | 字/位/f32 批量读 | with-list 读 3 点（含单点失败→Null） | UDP 与 TCP 各读字/位/f32 |
-| 写 → 对端生效 | 遥控发出 + 收到对端（负）确认 | 写 D/M/f32，mock 记录 + 回读 | SET 生效，回读一致 | 写 DM/CIO bit，回读一致 |
+| 写 → 对端生效 | 遥控发出 + 收到对端（负）确认 | 写 D/M/f32，**经 simulator REST 读回** | SET 生效，回读一致 | 写 DM/CIO bit，回读一致 |
 | 写回执 | 成功 200 / 对端拒绝 422 / 未连接 422 | 同左 | `ReadWriteDenied` → 422 | `11:03` → 422 |
 | 坏值 → `Null` | 未配置 IOA 的上送被忽略；匹配点坏质量 → Null | 越界读（extent）→ Null | with-list 中单点 `DataError` → Null | 越界地址 → Null |
 | 断线重连 | 杀对端 → 重启，`on_reconnecting` 后总召恢复出数 | 连接类错误 → 重连后恢复出数 | 关联断 → 重新 AARQ 恢复 | UDP 无连接；TCP 断 → 重连+重新握手 |
@@ -215,7 +274,7 @@ pub fn spawn_simulator(name: &str, config_yaml: &str, port: u16) -> Option<Child
 
 ---
 
-### T0：脚手架与框架集成点（无插件逻辑）—— Step 1–2 ✅ 已执行 2026-12-10
+### T0：脚手架与框架集成点（无插件逻辑）—— Step 1–4 ✅ 已执行 2026-12-10/12
 
 **Files**
 - Modify: `src/model/migrate.rs`（`ADDR_VALUE_APPS` + 内嵌单测追加 1 例）
@@ -268,7 +327,7 @@ assertion `left == right` failed: iec104Client: children.value 必须原样进�
 Run: `cargo test -j 2 --lib migrate` → 新用例 PASS，且原有 golden 用例
 （`dataSim 纯软 → addr=None`、`s7Client` 等）不回归。
 
-**Step 3 — 依赖与 feature（配置变更，TDD 豁免；其正确性由后续任务的编译与测试验证）**
+**Step 3 — 依赖与 feature（配置变更，TDD 豁免；其正确性由编译验证）—— ✅ 已执行 2026-12-12**
 
 `Cargo.toml` `[dependencies]` 追加（版本按 §二，**全部 optional + default-features 关闭**）：
 
@@ -276,11 +335,11 @@ Run: `cargo test -j 2 --lib migrate` → 新用例 PASS，且原有 golden 用�
 # IEC 60870-5-104 南向插件（iec104Client）：MIT，tokio 原生，零 FFI；TLS 为可选 feature，默认不启用。
 iec104 = { version = "0.6", default-features = false, optional = true }
 # 三菱 MELSEC MC 南向插件（melsecClient）：MIT，tokio 原生。
-plc-comm-slmp = { version = "5.2", optional = true }
+plc-comm-slmp = { version = "5.2", default-features = false, optional = true }
 # DLMS/COSEM 南向插件（dlmsClient）：只取 sans-I/O 协议核，自建 tokio 传输（开发指南 §4.13 路线 B）。
 dlms-cosem-kit = { version = "0.4", default-features = false, features = ["std", "client", "wrapper", "suite0"], optional = true }
 # 欧姆龙 FINS 南向插件（finsClient）：只取纯字节编解码类型，自建 tokio 传输（路线 B）。
-omron-fins = { version = "0.6", optional = true }
+omron-fins = { version = "0.6", default-features = false, optional = true }
 ```
 
 `[features]` 追加（**均不进 `default`**——与 s7/eip 一致，决策见 default-compile-surface）：
@@ -290,17 +349,35 @@ iec104 = ["dep:iec104"]
 melsec = ["dep:plc-comm-slmp"]
 dlms = ["dep:dlms-cosem-kit"]
 fins = ["dep:omron-fins"]
+# 四插件合并开关（联调/CI 便捷；仍不进 default）
+proto-extra = ["iec104", "melsec", "dlms", "fins"]
 ```
 
-验证：`cargo build -j 2`（默认面）成功且**不**编译新依赖；
-`cargo build -j 2 --features "iec104,melsec,dlms,fins"` 成功（依赖可解析、MSRV 兼容——
-`iec104` 是 edition 2024 的 crate，此处即验证它与本仓 `rust-version = "1.96"` 不冲突）。
+**编译面约束（2026-12-12 用户补充）**：插件开发/测试一律**不启用 `history`**
+（不编译 chronix）；命令统一 `--no-default-features --features "lua,<plugin>"`，
+四插件一起用 `"lua,proto-extra"`；**禁用 `--all-features`** 与 `just lint` 的
+all-features 档（会编译 chronix）。
+
+验证（实测结果见 §七）：
+
+```bash
+cargo check -j 2 --lib --no-default-features --features "proto-extra"   # 四依赖可编译
+cargo tree --no-default-features --features "proto-extra" | grep -c chronix  # 必须为 0
+for f in iec104 melsec dlms fins; do
+  cargo check -j 2 --lib --no-default-features --features "lua,$f"      # 单开关可编译
+done
+cargo tree | grep -cE "iec104|plc-comm-slmp|dlms-cosem-kit|omron-fins"  # 默认面必须为 0
+```
+
+> **chronix 的 path 依赖解析**：即使 `history` 未开，Cargo 仍会读取
+> `../chronix-fork/crates/chronix/Cargo.toml` 以解析 workspace（CI 头注同款说明）——
+> 这**不是编译** chronix；验证手段是上面的 `cargo tree` 计数为 0。
 
 > 依赖版本核实日期 2026-12-10（crates.io）：`iec104` 0.6.0 / `plc-comm-slmp` 5.2.0 /
 > `dlms-cosem-kit` 0.4.0 / `omron-fins` 0.6.0，许可依次为 MIT / MIT / MIT OR Apache-2.0 / MIT。
 > `Cargo.lock` 需一并提交。
 
-**Step 4 — 测试 helper（测试工具，TDD 豁免：由后续 e2e 的使用验证）**
+**Step 4 — 测试 helper（测试工具，TDD 豁免：由后续 e2e 的使用验证）—— ✅ 已执行 2026-12-12**
 
 在 `tests/common/mod.rs` 追加：
 
@@ -325,7 +402,7 @@ melsec `24106`、dlms `24159`、fins `24960`/`24961`，各协议 REST 观察口 
 
 ---
 
-### T1：`melsecClient` — 地址解析与配置（纯函数，单测驱动）
+### T1：`melsecClient` — 地址解析与配置（纯函数，单测驱动）—— ✅ 已执行 2026-12-12
 
 **Files**
 - Create: 计划新增 `src/plugin/builtin/melsec_client/mod.rs`（先只含 `parse_cfg` + 类型映射 + 注册占位）
@@ -352,7 +429,7 @@ fn split_rejects_missing_or_empty_type() {
 }
 ```
 
-Run: `cargo test -j 2 --features melsec --lib melsec_client`
+Run: `cargo test -j 2 --no-default-features --features "lua,melsec" --lib melsec_client`
 **预期失败**：`E0432 unresolved import`（模块不存在）——这是编译期红；补一个空的 `melsec_client/mod.rs`
 （只声明 `mod address;`）后重跑，预期变为运行期断言失败（函数未定义 → 编译错，补 `fn split` 返回
 `Err` 存根使其编译）→ 此时看到 `assertion failed` 才算有效 RED。
@@ -376,137 +453,190 @@ fn kind_decides_read_api() {
 }
 ```
 
-**Step 4 — GREEN**：实现 `Kind` 枚举与 `parse_kind`。
+**Step 4 — GREEN**：实现 `Kind` 枚举与 `parse_kind`（`u16/i16/u32/i32/f32/bool`；
+其它串在装配期报错，首版不含 string）。
 
-**Step 5 — RED：配置解析**
+**Step 5 — RED：配置解析**（endpoint 必填、profile 合法、period/timeout clamp）
 
 ```rust
 #[test]
-fn parse_cfg_requires_endpoint_and_defaults() {
+fn parse_cfg_requires_endpoint() {
     assert!(parse_cfg(&json!({})).is_err(), "endpoint 必填");
-    let c = parse_cfg(&json!({"endpoint":"127.0.0.1"})).unwrap();
-    assert_eq!(c.port, 5006);
-    assert_eq!(c.profile, SlmpPlcProfile::QnU);
-    assert_eq!(c.period, 2);
-    assert_eq!(c.timeout_ms, 3000);
+    assert!(parse_cfg(&json!({"endpoint": "   "})).is_err());
 }
 
 #[test]
-fn parse_cfg_clamps_period_and_rejects_unknown_profile() {
-    let c = parse_cfg(&json!({"endpoint":"h","period":0})).unwrap();
-    assert_eq!(c.period, 1, "period 最小 1，防 ticker 空转");
-    assert!(parse_cfg(&json!({"endpoint":"h","profile":"nope"})).is_err());
+fn parse_cfg_clamps_period_to_at_least_one() {
+    let c = parse_cfg(&json!({"endpoint": "h", "period": 0})).unwrap();
+    assert_eq!(c.period_secs, 1, "period 最小 1，防 ticker 空转");
 }
 
 #[test]
-fn parse_cfg_melsec_iq_r_profile_selects_4e() {
-    let c = parse_cfg(&json!({"endpoint":"h","profile":"melsec:iq-r"})).unwrap();
-    assert_eq!(c.profile, SlmpPlcProfile::IqR);
+fn parse_cfg_rejects_unknown_profile() {
+    assert!(parse_cfg(&json!({"endpoint": "h", "profile": "nope"})).is_err());
 }
 ```
 
-**Step 6 — GREEN**：实现 `parse_cfg`（`profile` 用库的 `SlmpPlcProfile::parse_label`）。
+Run: `cargo test -j 2 --no-default-features --features "lua,melsec" --lib melsec_client`
+**预期失败**：三条校验类断言全部不成立（当时的实现容忍空 endpoint、未知 profile 回落
+默认、period=0 未夹取）——逐条看到红再补实现。
 
-Run: `cargo test -j 2 --features melsec --lib melsec_client` → 全绿。
+**Step 6 — GREEN**：补 endpoint 非空校验、profile 未知即报错、`period.max(1)`、
+`timeout_ms.clamp(100, 120_000)`。
+
+**Step 7 — 地址类型回退**（与 modbus 同构：类型通常在地址尾段，尾段缺失时回退
+`ChildSpec.r#type`，两者都缺则装配期报错不猜）：先红（存根 `Err("TODO(T2)")`）后绿。
+
+> **实测（2026-12-12）**：T1 共 14 个单测，RED 均按计划出现（`TODO` 存根失败 /
+> 校验断言不成立），GREEN 后 **14 passed; 0 failed**。
 
 ---
 
-### T2：`melsecClient` — 读到 rtdata（mock server e2e 驱动）
+### T2：`melsecClient` — 读到 rtdata + 坏值 + 断线重连（simulator e2e）—— ✅ 已执行 2026-12-12
 
-**Files**
-- Create: 计划新增 `tests/melsec_client_e2e.rs`
-- Modify: 计划新增 `src/plugin/builtin/melsec_client/mod.rs`（`Source` impl + `inventory::submit!`）
+**Files**（实际落地）
+- Create: `src/plugin/builtin/melsec_client/collect.rs`（段规划 / 空洞拆分 / 切片 / 字序）
+- Modify: `src/plugin/builtin/melsec_client/mod.rs`（`Source` impl + `inventory::submit!`）
+- Create: `tests/melsec_client_sim_e2e.rs`
 
-> mock server：手写最小 MC 3E server——只响应 `0401`（批量读，子命令 `0000` 字单位 /
-> `0001` 位单位）与 `1401`（批量写，同两个子命令）；其余命令回 end code `0x0050`（对标 simulator）。
-> 帧格式参照 simulator 的 `simulator/src/melsec/codec.rs` 与 `simulator/tests/integration_melsec.rs` 里手写的
-> 裸帧解析。**字节布局以库的编码为准做 round-trip 断言**（库产出的请求喂给 mock 解析器），
-> 避免 mock 与实现一起读错。
+> **2026-12-12 修订：本任务原计划手写 MC 3E mock server，已取消**（理由见 §4.1）。
+> 对端直接用 simulator；对端无法注入的边界改在 `collect.rs` 单测覆盖：
+> 段起点/长度与点表分布（相邻合并、空洞超 16 分段、位与字不混段、不同设备码不混段）、
+> 段长超 profile 请求上限时的二次拆分、切片越界只坏本点。
+> 批量上限取库的本地表 `profile_limit(DirectWordRead / DirectBitRead)`——不联网。
 
 **Step 1 — RED：插件未注册**
 
 ```rust
-#[tokio::test]
-async fn melsec_read_roundtrip_to_rtdata() {
-    let env = setup("mread", vec![dev("devM", &[("temp","D100","u16"), ("press","D200","f32"), ("run","M10","bool")])]).await;
-    seed(&env, "D100", &[0x12,0x34]);
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    let v = rtdata_value(&env.client, "devM", "devM.temp").await;
-    assert_eq!(v, Some(json!(0x1234)));
-    // …f32、bool 同理
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn melsec_read_lands_in_rtdata() {
+    let (mc, rest) = PORTS[0];
+    let Some(_sim) = common::spawn_simulator("melsec-read", &sim_config(mc, rest, false), mc).await
+    else { return };
+    let env = setup_with("mread", mc, json!({}), vec![]).await;
+    // u16=4660 / f32=1.5 / bool=true 三点断言
 }
 ```
 
-Run: `cargo test -j 2 --features melsec --test melsec_client_e2e`
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,melsec" --test melsec_client_sim_e2e`
 **预期失败**：`start melsec: Config("source plugin not found: melsecClient")`。
+> **实测**：失败输出逐字一致（simulator 已就绪、插件未注册）。
 
-**Step 2 — GREEN**：实现 `Source::run`（懒连接、合并批量读、`send_device_sample`）+ 注册。
-Run: 同上 → PASS。
+**Step 2 — GREEN**：`Source::run`（`parse_cfg` → `expand_to_specs` → `build_devices` 预解析 →
+`declare_write_ack` → 四分支 `select!`；tick 内懒连接 + 按段批量读 + `send_device_sample`）
++ `inventory::submit!` 注册。
 
-**Step 3 — RED：写命令与回执**
+> **实现期间发现并修正的两处（都是测试逼出来的）**：
+> 1. `SlmpError` > 200B，直接进 `Result` 触发 clippy `result_large_err` → 装箱；
+>    同时把「外层超时」显式归入**连接类**（`ReadErr::Conn`）——半开连接若只当业务失败，
+>    tick 分支会被反复挂住。
+> 2. 段合并的空洞上限从 8 改为 16：8 会让 `D100 → D110`（9 字空洞）分两段，
+>    与「同设备块内相邻参数一次取回」的意图相反。
+
+**Step 3 — RED/GREEN：写命令回执（当前仅声明能力，写路径待 T3）**
+`cmd_rx` 分支返回 `Err("写命令将在后续里程碑接入")` 并经 `finish_write` 回流——
+未知/未支持命令**不得**只 warn 后返回成功（规范 §4.6）。
+
+**Step 4 — 坏点（对端未映射地址）投 Null（F-3）**
 
 ```rust
-#[tokio::test]
-async fn melsec_write_acks_and_lands_on_mock() {
-    // … 等 1.5s 建立连接
-    let err = write_and_ack(&env.mgr, "mwrite", "devM", json!({"tag":"temp","value":4321})).await;
-    assert_eq!(err, None, "写成功回执应为 Ok");
-    assert_eq!(env.state.last_write(), Some(("D100", vec![0x10,0xE1])));
-
-    // 对端以 end_code 拒绝 → 422 语义（Err 带原因）
-    env.state.reject_next_write(0x0002);
-    let err = write_and_ack(&env.mgr, "mwrite", "devM", json!({"tag":"temp","value":1})).await;
-    assert!(err.unwrap().contains("0x0002"), "对端拒绝必须回流为业务失败");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn melsec_unmapped_point_is_null_others_keep_flowing() {
+    // 插件配 D500:u16，simulator 侧**不**映射它 → 对端整段拒绝（end code 0x0002）
+    // 断言三件事：
+    //   1) 邻居点（D100 / M10）照常出数 —— 失败没有连坐整轮采集
+    //   2) spare 点不落 rtdata（Null 被 db/rtdata.rs 跳过）
+    //   3) 停止实例后 stat 的 point_bad_count > 0
+    //      —— 反假绿：证明走的是**运行期读失败**，不是装配期判非法后跳过点
 }
 ```
 
-**Step 4 — GREEN**：`handle_write`（tag 索引 + 写 + 可选回读校验）+ `declare_write_ack` + `finish_write`。
+> 第 3 条是实测中补上的：只断言「rtdata 没有这个 field」时，装配期跳过与运行期
+> Null 两种成因无法区分（都会让 field 缺失）——那是假绿。第一版没这条，测试直接过；
+> 加上后立刻暴露「extra 字段按 `FLUSH_MAX_INTERVAL_SECS`(30s) 粒度落盘」，
+> 遂改为**停止实例**（退出路径无条件 flush）再读 stat。
 
-**Step 5 — RED：坏点投 Null（F-3）**
+**Step 5 — 断线重连（真 TCP 断链）**
 
 ```rust
-#[tokio::test]
-async fn melsec_point_read_failure_yields_null() {
-    // mock 对 D300 返回 end_code=0x0002
-    // 断言 rtdata 的 devM.bad 不出现新值，且 hub 侧收到 Null（经 pipeline：Null field 被 rtdata 跳过）
-    // 观测点：实例 stat 的 point_bad_count >= 1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn melsec_reconnects_after_peer_restart() {
+    // 出数 → sim.kill() → 等 3s → 重启同端口对端
+    // 断言 rtdata 时间戳在 25s 内继续前进
 }
 ```
 
-**Step 6 — GREEN**：单点失败路径投 `SampleValue::Null` + 限流 warn + `point_bad_count`。
+**Step 6 — GREEN（失败分类）**：`ReadErr::Conn`（连接类**含外层超时**）→
+`client.take()` + `close()` → 下拍重连；`ReadErr::Biz`（对端 end code）→
+**只把本段成员标 Null**，不重连、不拖累其它段。
 
-**Step 7 — RED：断线重连**：`env.state.drop_connection()` → mock 重新 accept → 断言 5s 内 rtdata 时间戳推进。
-**Step 8 — GREEN**：连接类错误（L-7）→ `close()` + 置 `None` → 下拍重连。
-
-Run: `cargo test -j 2 --features melsec --test melsec_client_e2e` → 4 用例全绿。
-
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,melsec"
+--test melsec_client_sim_e2e` → **3 用例全绿**（2026-12-12 实测 6.40s）。
 ---
 
-### T3：`melsecClient` — simulator 真对端
+### T3：`melsecClient` — 写命令、写后校验与 4E profile
 
 **Files**
-- Create: 计划新增 `tests/melsec_client_sim_e2e.rs`
+- Modify: `src/plugin/builtin/melsec_client/mod.rs`（`WriteIndex` + `handle_write`）
+- Modify: `tests/melsec_client_sim_e2e.rs`
 
-**Step 1 — RED**：
+**Step 1 — RED：写生效 + 回执**
 
-```rust
-#[tokio::test]
-async fn melsec_interops_with_simulator() {
-    let Some(_sim) = spawn_simulator("melsec", CONFIG, 24106) else { return };
-    // 点表：D100:u16(=4660) / D110:f32(=1.5) / M10:bool(=true)；QnU(3E) 与 iQ-R(4E) 各一轮
-    // 断言 rtdata 三个值与 simulator 配置一致；写 D100=4321 后经 simulator REST(24186) 读回 4321
-}
-```
+新增用例 `melsec_write_lands_on_simulator_and_acks`：等 1.5s 建立连接后，
+两种载荷契约各发一次写（HMI 形态 tag/value，与原生形态 address/value，
+目标 D100=4321），断言 ① 回执为 Ok，② 经 simulator REST
+`GET /api/points/temp1` 读回 4321——**对端真的生效**才算写成功。
 
-Run: `SIMULATOR_BIN=../simulator/target/release/simulator cargo test -j 2 --features melsec --test melsec_client_sim_e2e -- --nocapture`
-**预期失败**（插件已实现后）：此测试首次编写时插件已能工作 → **它会直接通过**。
-**这不是 TDD 违规**：本任务是**互操作验证**（证伪「mock 与实现一起读错」），不是新行为。
-若它直接通过，说明 mock 忠实；若失败，暴露的是 mock 未覆盖的协议细节——此时按 RED→GREEN 处理
-（先让测试表达正确行为，再修实现或 mock）。
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,melsec"
+--test melsec_client_sim_e2e melsec_write`
+**预期失败**：回执是 T2 Step 3 埋下的显式拒绝
+（`Err`，文本含"后续里程碑"）。
 
-**Step 2**：记录结果；3E 与 4E 两个 profile 都必须通过（L-8 的进制差异在此被真实对端检验）。
+**Step 2 — GREEN**：`WriteIndex`（`by_tag` / `by_addr`，重名报错不猜）+ 按 `Kind`
+分派 `write_words` / `write_bits` / `write_float32s`；未连接立即 `Err("not connected")`。
+
+**Step 3 — RED：对端拒绝必须回流为业务失败**
+
+写 simulator 未映射的 D500 → 对端回 end code；断言回执 `Err` 且文本含该 end code
+（**不是**静默成功、**不是** 200）。
+
+**Step 4 — GREEN**：`SlmpErrorKind::PlcEndCode` 归**业务**失败（不重连），
+文本带 end code 与地址，便于现场定位。
+
+**Step 5 — RED：4E（iQ-R）profile**
+
+同一 simulator，实例 `profile=melsec:iq-r`，点表设备号写法不变；断言读写都通
+（L-8：设备规格与进制由 profile 决定，插件不自写解析）。
+
+**Step 6 — GREEN**：profile 已在 `parse_cfg` 支持；若无需新代码，直接记录
+"已被 T1 配置档覆盖"。
+
+**Step 7 — 写后回读校验**（配置项 `verify_write`，默认 true）：写成功再读一次比对，
+不一致 → 回执 `Err`；`write_verify_fail_count` 进 stat。
+
+> **TDD 说明**：Step 1/3/5 都是**新行为**，必须先看到红。
+
+**实施记录（2026-12-12）— 已验证**
+- GREEN 落地：`WriteIndex`（`by_tag`/`by_addr`；设备内重名、全表多义、地址不在点表均拒绝）、
+  `convert_value` 严格类型转换、`handle_write`（未连接立即 `not connected`；`PlcEndCode`
+  业务失败不拆链路；超时/传输/协议错乱拆连接）、`verify_write`（缺省 true，读回比对 +
+  `write_verify_fail_count`）。
+- 与原计划的差异（事实驱动）：e2e 写目标改用专用点 `setp`（D200，**无 source**）。
+  simulator 对带 source 的点每 `update_ms` 重新求值（`constant` 会覆盖客户端写入），
+  D100/temp1 无法稳定证明写生效；无 source 点保留客户端写入（对照
+  `simulator/src/model.rs` 的 `tick_updates_sourced_points_and_keeps_client_writes`）。
+  原生写要求地址在插件点表中（`by_addr`），不写未采集的任意地址。
+- 写后校验**失败路径无 e2e**：simulator 没有「接受写但读回撒谎」模式，无法确定性构造；
+  成功路径由 e2e（默认 `verify_write=true`）覆盖，错误分类与取值转换由单测覆盖。
+- 证据：`melsec_write_lands_on_simulator_and_acks` / `melsec_write_unmapped_reports_end_code` /
+  `melsec_iqr_profile_reads_and_writes` 全绿；e2e 合计 **6/6**，melsec 单测 **32**。
+> **本节按 §4.1（2026-12-12 修订）重写**：原文把 simulator 当作"mock 之后的互操作复核"，
+> 并写了"测试直接通过不算违规"——在"e2e 必须真实且全绿"的要求下该定位已作废：
+> simulator 是**主对端**，写生效只能靠对端 REST 读回证明，这是 mock 给不了的证据。
+> 读路径的 simulator 用例已在 T2 落地（3 例全绿），本任务只做**写**与 **4E**。
 
 ---
+
 
 ### T4：`finsClient` — 帧层与自建传输（单测驱动，纯函数优先）
 
@@ -533,7 +663,7 @@ fn parse_fins_addr_rejects_dm_bit_and_bad_bit() {
 }
 ```
 
-Run: `cargo test -j 2 --features fins --lib fins_client` → 先编译红（模块不存在），建空模块后断言红。
+Run: `cargo test -j 2 --no-default-features --features "lua,fins" --lib fins_client` → 先编译红（模块不存在），建空模块后断言红。
 
 **Step 2 — GREEN**：实现 `address.rs`。
 
@@ -589,38 +719,114 @@ fn words_to_value_word_order() {
 
 **Step 6 — GREEN**：实现值映射（`u32` → `SampleValue::UInt`，C-6）。
 
+**实施记录（2026-12-12）— 已验证**
+- `address.rs`：`fins:{area}:{word}[.{bit}]:{type}`（前缀可省）；DM 位访问、bit 号 >15、
+  bool 缺 bit、带 bit 配非 bool、未知区/类型、word 超 u16 全部装配期拒绝。
+- `link.rs`：`tcp_frame`（`"FINS"+len+cmd+error`）与增量 `TcpDecoder`——半帧等待、
+  粘包排队、`MAX_FRAME=1MiB`（对端可控长度不预分配）、bad magic 拒绝；`words_to_value`
+  支持 u16/i16/u32/i32/f32 双档字序（`LowHigh` 缺省）。
+- 解码器返回 `TcpFrame{command,error,body}`（比计划片段多 command/error 两个字段）——
+  T5 握手必须校验 command 0/1 与 error，只回 body 不够。
+- 证据：`cargo test --lib --no-default-features --features "lua,fins" fins_client` →
+  **8 passed**；RED 时 7 例失败（1 例“非法输入必拒绝”对空桩天然通过，属预期）。
+
 ---
 
-### T5：`finsClient` — 读写到 rtdata（mock：UDP + TCP 两种 transport）
+### T5：`finsClient` — 读写到 rtdata（simulator 主对端 + 字节级边界单测）
 
 **Files**
-- Create: 计划新增 `tests/fins_client_e2e.rs`
 - Modify: 计划新增 `src/plugin/builtin/fins_client/mod.rs`（`Source` impl + `inventory`）
+- Create: 计划新增 `tests/fins_client_sim_e2e.rs`（UDP 与 TCP 两个 transport 档）
+- Modify: 计划新增 `src/plugin/builtin/fins_client/link.rs`（分帧/配对边界的单测落在此模块内）
 
-**Step 1 — RED**：`fins_udp_read_roundtrip_to_rtdata`（mock UDP server 用库的 `FinsResponse`/`FinsHeader` 构造响应）。
+> **2026-12-12 修订**：原文用「mock UDP/TCP server」做主对端，已按 §4.1 取消。
+> FINS 的协议真相以 simulator 为准；**只有 simulator 产生不了的输入**
+> （半帧 / 粘包 / 错 sid / 超长长度）留在单测层用字节序列直接喂解码器。
+
+**Step 1 — RED**：`fins_udp_read_roundtrip_to_rtdata`（simulator FINS/UDP 档）。
 **预期失败**：`source plugin not found: finsClient`。
-**Step 2 — GREEN**：`Source::run` + UDP 传输 + 注册。
+**Step 2 — GREEN**：`Source::run` + 自建 tokio UDP 传输 + 注册。
 
-**Step 3 — RED**：`fins_tcp_read_roundtrip_to_rtdata`（mock TCP server：握手 → 数据帧）。预期失败于 TCP 未实现。
+**Step 3 — RED**：`fins_tcp_read_roundtrip_to_rtdata`（simulator FINS/TCP 档）。
+预期失败于 TCP transport 未实现（含 node-address 握手）。
 **Step 4 — GREEN**：`FinsLink::Tcp`（握手 L-11 + `TcpDecoder`）。
 
-**Step 5 — RED**：写与回执（`{"tag","value"}` + 原生地址双契约；mock 返回 `11:03` → `Err`）。
+**Step 5 — RED**：写与回执——双契约（HMI tag/value + 原生 address/value）各一次，
+写 simulator **已映射**的 DM 点，断言回执 Ok **且** 经 simulator REST 读回新值；
+再写**未映射**地址，断言回执 `Err` 且文本含 `11:03`。
 **Step 6 — GREEN**：`handle_write`。
 
-**Step 7 — RED**：越界地址 → `Null`（L-9）；**sid 配对**：mock 回一个错 sid 的响应 → 本次读失败而非取错值。
-**Step 8 — GREEN**：`check_sid` 失败按读失败处理。
+**Step 7 — 边界（单测层，非 e2e）**
+- 越界地址 → `Null`（L-9，simulator 可注入，e2e 覆盖）
+- 半帧 / 粘包 / 超长长度 → `TcpDecoder` 字节级单测（T4 Step 3 已建，本步补 e2e 断不了的路径）
+- **sid 配对**：simulator 不会回错 sid → 在单测层直接构造错 sid 字节，断言本次读判失败
+  而不是取到错值（串数据的后果比失败更严重）
 
-Run: `cargo test -j 2 --features fins --test fins_client_e2e` → 全绿。
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,fins"
+--test fins_client_sim_e2e` → 全绿（两 transport × 读写 × 坏值）。
+
+**实施记录（2026-12-12）— 已验证**
+- 自建传输：`FinsLink::Udp`（connect + 一问一答）与 `FinsLink::Tcp`（node-address 握手
+  command `0x0000` → 响应 `0x0001`，body 8 字节 = client node + server node；数据帧
+  command `0x0002`；后续命令的目的 node 与源 node 都以握手返回值为准——`src_node=0`
+  时对端分配 `0xFE`，只取 server node 会让源地址不一致）。
+- 读段规划：位点各自一条 `ReadBitCommand`；字点按区排序合并（空洞 ≤16 字），单段
+  上限库常量 `MAX_WORDS_PER_COMMAND=700`；dword/f32 占两字。
+- 写：双契约（tag/address 均须命中启动期索引）+ 严格类型转换 + `word_order` 拆分；
+  `address` 可省略类型（按点表反查），声明了类型必须一致。
+- 错误分类：`FinsResponse::check_sid` 失败与响应解析失败归连接类（**丢弃响应防串包**）；
+  `PlcError` 归业务类（链路保留），错误文本显式格式化为 `end code 11:03`（crate 原生
+  Display 是 `0x11:0x03`，不满足断言也不利于现场检索）。
+- 与原计划的差异：`TcpDecoder` 在每次读帧前先 `pop()` 已解出的粘包帧（否则残留帧会错位）。
+- 证据：e2e **4/4**（UDP 读 / TCP 读 / 双契约写 + REST 回读 + 11:03 / 越界读 Null 且
+  `point_bad_count>0`）；fins 单测 **23**；双插件同开 lib **692 passed**。
 
 ---
 
-### T6：`finsClient` — simulator 真对端（UDP + TCP）
+### T6：`finsClient` — 字序双档、越界 extent 与停机收尾
 
-同 T3 形态：计划新增 `tests/fins_client_sim_e2e.rs`，对 simulator `24960`（UDP）与 `24961`（TCP）各读字/位/f32，
-写 DM100 → 经 REST(24187) 读回。**本任务的探针版已手动跑通**（`PROBE_DONE fins-tcp-sansio`），
-自动化版本是把该探针固化为测试。
+> **定位调整（2026-12-12）**：T5 已把 simulator 作为主对端（读写与回执都在 T5），
+> 本任务不再重复「simulator 真对端」，只做 T5 没覆盖的三档。编号保持不变以免
+> T7 之后大面积重排。
+
+**Files**
+- Modify: 计划新增 `tests/fins_client_sim_e2e.rs`（追加用例）
+- Modify: 计划新增 `src/plugin/builtin/fins_client/mod.rs`（停机收尾）
+
+**Step 1 — RED：字序双档**
+同一 simulator，实例分别配 word_order 的 low_high（默认）与 high_low 两档，
+读同一个 f32/u32 点：断言两档取回的值都与 simulator 侧写入值一致（对端按该档编码）。
+这一档专门防「插件硬编码一种字序」——探针阶段只验过默认档。
+
+**Step 2 — RED：越界 extent 投 Null（L-9）**
+读 simulator 未映射的 DM 地址：断言该点不落 rtdata、邻居点照常出数、
+停实例后 stat 的 point_bad_count 大于 0（反假绿手法同 T2 Step 4）。
+
+**Step 3 — RED：停机不泄漏**
+mgr.stop() 后断言三点：一是 3s 内返回（规范 C-2）；二是停止后不再有新的 rtdata
+写入；三是 TCP 档下 simulator 侧连接数归零。
+
+**Step 4 — GREEN**：停机路径用 timeout(1s) 关 socket；UDP 无连接则断言停止后
+rtdata 不再前进。
+
+> **探针已手动跑通的部分**（PROBE_DONE fins-async-codec-reuse 与
+> PROBE_DONE fins-tcp-sansio）在本任务固化为自动化用例——探针不是测试，
+> 只有进 cargo test 才算覆盖。
+
+**实施记录（2026-12-12）— 已验证**
+- 字序双档：同一份 simulator 点表分别以 `low_high` / `high_low` 启动，插件配同档，
+  读 f32(1.5) 与 u32(0x12345678) 均正确——若插件硬编码任一档必有一例失败。
+  `word_order` 在 T5 已实现，本任务用例首跑即绿（**未构造假红**；这两例的价值是锁定
+  回归面，而不是驱动新代码）。
+- Step 2（越界 extent 投 Null）已由 T5 的 `fins_unmapped_read_is_null_others_keep_flowing`
+  覆盖（DM300 不落 rtdata、邻居照常、`point_bad_count>0`），本任务不重复建例。
+- 停机：`run` 退出路径改为 `timeout(1s, FinsLink::shutdown())`（TCP 发 FIN，UDP 直接 drop）。
+  e2e 断言三点：`mgr.stop` 3s 内返回；对端 `/proc/net/tcp` 中该端口 ESTABLISHED 归零；
+  停机后 rtdata 时间戳不再前进（TCP/UDP 各一例）。
+- 证据：e2e **8/8**（2 字序 + 2 停机 + T5 的 4 条），lib **660 passed**。
 
 ---
+
 
 ### T7：`dlmsClient` — wrapper 分帧 + 关联状态机（单测驱动）
 
@@ -670,26 +876,76 @@ fn recv_splits_and_rejects_wrong_ports() {
 
 **Step 4 — GREEN**：`link.rs`（`wrap` + 基于 `StreamReassembler` 的 `recv_apdu`）。
 
+**实施记录（2026-12-12）— 已验证**
+- 计划片段里的 wrapper 断言少了 version 字段（写成 `w[..2]=source`）。实际 8 字节头是
+  `version(2) + source(2) + destination(2) + length(2)`（库与 simulator 同构），测试已按
+  真实布局断言：`[0..2]=0x0001`、`[2..4]=0x0010`、`[4..6]=0x0001`、`[6..8]=len`。
+- OBIS 解析**不复用**库的 `Obis::parse` 简写（`1.8.0` 会被库接受），点表强制六段规范形
+  `a-b:c.d.e*f`；attr 限 1..=9，class_id 不得为 0。
+- `DlmsDecoder` 用 `StreamReassembler::with_peer(SERVER_SAP, CLIENT_SAP)`：反方向帧在
+  8 字节头上即拒绝（测试初版用 client→server 帧驱动，正好被拒——证明端口过滤生效）。
+- 关联状态机 `AssocState`：`Disconnected → Associating → Associated/Failed`；
+  `Established` 成功，`HlsReplyRequired`/`Rejected`/`Exception` 全部 Failed + Err
+  （首版不支持 HLS）。
+- 证据：`cargo test --lib --no-default-features --features "lua,dlms" dlms_client` →
+  **6 passed**；RED 时 5 例失败（1 例非法输入测试对空桩天然通过）。
+
 ---
 
-### T8：`dlmsClient` — 关联/批量读/写（mock + simulator）
+### T8：`dlmsClient` — 关联 / with-list 批量读 / 写 / 重关联（simulator 单对端）
 
 **Files**
-- Create: 计划新增 `tests/dlms_client_e2e.rs`、`tests/dlms_client_sim_e2e.rs`
-- Modify: 计划新增 `src/plugin/builtin/dlms_client/mod.rs`
+- Create: 计划新增 `tests/dlms_client_sim_e2e.rs`
+- Modify: 计划新增 `src/plugin/builtin/dlms_client/mod.rs`（`Source` impl + `inventory`）
 
-**Step 1 — RED**：`dlms_with_list_read_to_rtdata`（mock：AARE → DataList；**含一个 `DataError` 点 → `Null`**，L-14）。
+> **2026-12-12 修订**：原文的 mock 档全部取消——阶段 0 探针已在 simulator 上验证过
+> 这三条路径需要的**全部**对端行为，mock 是多余的：
+> with-list 返回 `DataList{count:3}` 且**含一个 `DataError(0x04)`**（不存在的 OBIS，
+> 不影响其余点）；未声明 `access: read_write` 的点 SET → `ReadWriteDenied`；
+> 进程可杀可重启（重关联）。
+
+**Step 1 — RED**：`dlms_with_list_read_to_rtdata`
+simulator 配 3 个对象（energy/power 可读 + 插件侧再配一个**未定义**的 OBIS）。
+断言：两点值正确落 rtdata，第三点不落（`Null`）且 stat `point_bad_count > 0`。
 **预期失败**：`source plugin not found: dlmsClient`。
-**Step 2 — GREEN**：`Source::run`（关联 → with-list 分批 → 投递）。
+**Step 2 — GREEN**：`Source::run`（关联 → with-list 按 `batch_size` 分批 → `DataList`
+逐项映射 → 投递）。
 
-**Step 3 — RED**：`dlms_write_denied_yields_422`（mock 回 `ReadWriteDenied`）。
-**Step 4 — GREEN**：`set_request` + 回执。
+**Step 3 — RED**：`dlms_write_denied_yields_422`
+写一个 simulator 侧**只读**（未声明 `access: read_write`）的对象。
+断言回执 `Err` 且文本含拒绝原因；对照写一个 `read_write` 对象 → 回执 Ok
+且经 simulator REST 读回新值。
+**Step 4 — GREEN**：`set_request` + 回执（拒绝归**业务**失败，不重连）。
 
-**Step 5 — RED**：`dlms_reassociates_after_drop`（mock 断开 → 新连接上重新 AARQ → 恢复出数）。
-**Step 6 — GREEN**：`AssociationStep` 非 `Established` 或 IO 错误 → 置未关联 → 下拍重连。
+**Step 5 — RED**：`dlms_reassociates_after_drop`
+出数后 `sim.kill()` → 重启同端口 → 断言 rtdata 时间戳继续前进
+（插件必须重新 `associate_request`，不能假设 TCP 连着就还能读写）。
+**Step 6 — GREEN**：`AssociationStep` 非 `Established`、或 IO/超时错误 → 置未关联 →
+下拍重连重关联。
 
-**Step 7 — simulator 真对端**：计划新增 `tests/dlms_client_sim_e2e.rs`——3 点 with-list（含 1 个不存在 OBIS）、
-SET 后回读。配置里可写点必须带 `access: read_write`（L-13）。
+**Step 7 — 边界（单测层）**：`Block`（GBT 分块响应）simulator 无 ProfileGeneric
+对象、造不出来 → 在单测层用字节输入断言首版行为 = 该点 `Null` +
+`unsupported_block_count` 计数，并登记为**未覆盖**（§六）。
+
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,dlms"
+--test dlms_client_sim_e2e` → 全绿。
+
+**实施记录（2026-12-12）— 已验证**
+- 传输/会话：自建 tokio TCP + `ClientSession<RustCryptoProvider<OsRandom>, 1024>`；
+  `associate_request` → AARE → `AssocState`；IO/超时/会话未关联 → 丢弃链接，下拍重连重关联。
+- 读：`batch_size`（1..=64，缺省 32）分批 `get_request_with_list`；`DataList` 逐项映射，
+  单点 `DataError`（如未定义 OBIS 0x04）只坏该点，不影响同批其它点。
+- 写：HMI tag / 原生 address 双契约；`r#type` 决定 A-XDR `Data` 变体（u16→LongUnsigned、
+  u32→DoubleLongUnsigned、i32→DoubleLong、f32→Float32、bool→Boolean）；字符串写首版拒绝。
+  对端 `ReadWriteDenied` 归业务失败（回执 422，不重连）。
+- 安全转换口径：安全加宽允许（u16→u32），有损/越界/负数→无符号一律 `Null`。
+- Step 7（Block）：with-list 请求正常不会产生 GBT Block；若对端异常返回，
+  本批标 Null + `unsupported_block_count`（simulator 无 ProfileGeneric，**未自动覆盖**）。
+- **TDD 诚实说明**：T8 的 `mod.rs` 与 e2e 测试同批落地，**未观察到**计划预期的
+  `source plugin not found: dlmsClient` 红；首跑即绿。协议路径由 simulator 真对端证明，
+  但这一段不属于“先红后绿”。
+- 证据：e2e **3/3**（with-list 读 + 坏点 / 写成功 + 只读拒绝 / 杀对端后重关联）；
+  dlms 单测 **13**；四插件同开 lib **705 passed**。
 
 ---
 
@@ -777,6 +1033,18 @@ fn parse_point_addr_rejects_unknown_type() {
 
 **Step 6 — GREEN**：`points.rs` 的 `parse` + `key`。
 
+**实施记录（2026-12-12）— 已验证**
+- 计划片段有两处与真实线格式不符，已按库/协议修正：
+  1. 总召 ASDU 实际是 **10 字节**（`IOA=0` 三字节在 QOI 之前），片段写成 7 字节；
+  2. `interrogation_asdu` 初版误用 `Cot::InterrogationGeneral(20)`（那是 QOI 值），
+     RED 直接抓到（COT 字节 20≠6），改为 `Cot::Activation(6)`。
+- 库的导入路径与直觉不同：`Qoi`/`Sco`/`Qu` 在 `types::commands`，
+  `Spi`/`SelectExecute` 在 `types::information_elements`，`Qos` 在 `types::quality_descriptors`。
+- `to_updates` 首版支持 `M_SP_NA_1`（bool）与 `M_ME_NC_1`（f32），以及
+  `C_SC_NA_1`/`C_SE_NC_1` 的 COT=7 确认（negative → ok=false）；其它类型返回空，不 panic。
+- 点表严格 3 段 `iec104:{ca}:{ioa}:{type}`，ioa 限 3 字节，type ∈ sp/dp/st/na/nb/nc。
+- 证据：RED **5 failed**（含 COT 错误与两处 TODO）；GREEN **10 passed**；lib **647 passed**。
+
 ---
 
 ### T10：`iec104Client` — 回调桥接与生命周期（重点：L-1/L-2/L-3）
@@ -826,35 +1094,91 @@ async fn stop_leaves_no_lingering_callbacks() {
 
 **Step 4 — GREEN**：停机路径 `stop_receiving()` → `timeout(2s)` 等 `stopped` 信号（`watch`/`Notify`）→ drop。
 
-Run: `SIMULATOR_BIN=… cargo test -j 2 --features iec104 --lib iec104_client` + `--test iec104_client_sim_e2e stop_leaves` → 全绿。
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,iec104" --lib iec104_client` + `--test iec104_client_sim_e2e stop_leaves` → 全绿。
+
+**实施记录（2026-12-12）— 已验证**
+- L-1 RED 是**真实观察到的**：`Bridge::on_asdu` 先用 `send().await`，队列容量 4、消费者不读，
+  500ms 超时断言直接 `Elapsed`；改为 `try_send` 后通过，队满计入 `dropped`。
+- L-2：库无 `Drop`，停机路径固定为 `stop_receiving()` → `timeout(2s)` 等
+  `on_connection_stopped` → `drop(client)`。e2e 用真 simulator + 库 `Client` 直接验证：
+  stop 后回调计数稳定不增长。
+- 实测发现 stop 调用与接收循环之间存在 **1 帧在途回调**（17→18）：测试改为等
+  `stopped` 后再 settle 300ms，断言 stop 期间增长 ≤2、此后严格不再增长。原计划
+  「before 严格等于 after」是竞态写法，已按事实修正。
+- T10 e2e 直接驱动库 `Client` + 本地计数回调（`Bridge` 是 crate 私有）；插件
+  `Source::run` 使用同一停止序列，`mgr.stop` 的 3s 上限由 T11 e2e 覆盖。
+- 证据：RED `Elapsed(())`；GREEN lib `13 passed`；e2e `1 passed`（3.46s）；lib 全量
+  **650 passed**。
 
 ---
 
-### T11：`iec104Client` — 读到 rtdata + 写回执（mock 104 slave + simulator）
+### T11：`iec104Client` — 读到 rtdata + 写回执（simulator 对端 + 回执状态机单测）
 
 **Files**
-- Create: 计划新增 `tests/iec104_client_e2e.rs`（mock slave）、`tests/iec104_client_sim_e2e.rs`
+- Create: 计划新增 `tests/iec104_client_sim_e2e.rs`
+- Modify: 计划新增 `src/plugin/builtin/iec104_client/mod.rs`（`Source` impl + `inventory`）
+- Test: 计划新增 `src/plugin/builtin/iec104_client/write.rs` 内嵌单测（回执配对状态机）
 
-mock slave：进程内最小 104 server（STARTDT ACT→CON、C_IC→ActCon + COT=20 全量点、
-periodic COT=3 上送、命令方向 → ActCon|NEG）。帧编解码可用库的 `Apdu`/`Asdu`（pub）构造。
+> **2026-12-12 修订（§4.1 的唯一切外情形，理由写清）**：
+> simulator 的 104 从站在命令方向只做负确认（`simulator/src/iec104/server.rs:774`），
+> 所以「对端回正向 ActCon、回执 Ok」这条路径在真对端上不可达。
+>
+> 处理原则：**不为此手写假 104 从站**。§4.1 反对的是协议 mock——自己写一个假对端
+> 与自己的实现互测，双方同源，规范读错也照样绿。而「正向 ActCon 如何影响回执」是
+> 插件**自己的状态机行为**，应在单测层用输入直接驱动（喂一个已确认的 ack），
+> 不需要假装是从站。前者排除，后者正当且必要。
 
-**Step 1 — RED**：`iec104_gi_and_spontaneous_to_rtdata`——启动后总召回 3 点（sp/nc/nb），
-随后自发上送更新 nc 点；断言 rtdata 值与更新。
+**Step 1 — RED**：`iec104_gi_and_spontaneous_to_rtdata`
+启动后插件自发总召（C_IC 由 `Asdu` 结构体直构，L-4），simulator 回 COT=20 全量点；
+随后周期变化上送 COT=3。断言 rtdata 三点值正确且随上送更新。
 **预期失败**：`source plugin not found: iec104Client`。
-**Step 2 — GREEN**：`Source::run`（连接 + start_receiving + on_started 触发总召 + 队列消费 → 投递）+ 注册。
 
-**Step 3 — RED**：`iec104_write_awaits_activation_con`——mock 对 C_SC_NA_1 先**不回** ActCon，
-断言回执在窗口内报 `Err("no activation confirmation")`；再回 ActCon（正）→ `Ok`；回 ActCon|NEG → `Err`。
-**Step 4 — GREEN**：`handle_write` 等待 `CommandAck`（经同一队列，带 `ioa` 配对 + 超时）。
+**Step 2 — GREEN**：`Source::run`（`Client::connect` + `start_receiving` +
+`on_connection_started` 触发总召 + 队列消费投递）+ `inventory` 注册。
 
-**Step 5 — RED**：`iec104_reconnects_and_resyncs_by_gi`——杀连接（mock 关 socket）→ mock 重新
-accept → 断言恢复后**先收到一次总召**（L-5）且点值恢复。
-**Step 6 — GREEN**：`on_connection_started` → 触发总召。
+**Step 3 — RED（真对端，按真实行为断言）**：`iec104_write_negative_confirmation_yields_err`
+对 simulator 发单点遥控，对端回 ActCon 且 negative=true。
+断言回执为 Err 且文本能定位（IOA 与「负确认」）。
+**不得**为了让用例变绿而断言成功——负确认就是失败。
 
-**Step 7 — simulator 真对端**：总召（`type_id=100` 回显 + 点值）+ 变化上送 + 遥控**负确认**断言
-（simulator 命令方向只负确认 → 插件回执必须为 `Err`，**不得**断言成功）。
+**Step 4 — GREEN**：`handle_write` 发出命令后等 `CommandAck`（按 ioa + 类型配对，
+带超时），据 positive/negative 回报。
+
+**Step 5 — 回执状态机（单测层，非 e2e）**
+在 `write.rs` 内用输入驱动，覆盖 simulator 造不出的分支：
+- 喂 positive 的 ActivationConfirmation → 回执 Ok
+- 不喂任何 ack → 窗口内超时 → 回执 Err，文本含 no activation confirmation；
+  且**不**触发重连（对端在线，只是没确认）
+
+**Step 6 — RED**：`iec104_reconnects_and_resyncs_by_gi`
+出数后 sim.kill() → 重启同端口 → 断言恢复后先有一次总召（L-5）且点值恢复、
+rtdata 时间戳继续前进。
+
+**Step 7 — GREEN**：`on_connection_started` 触发总召（库自管重连，插件不另起）。
+
+**Step 8 — 未覆盖登记**：正向 ActCon 的**对端语义**（真机是否真执行）单测证不到，
+写进 §六「真机未验」。
+
+Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,iec104"`
+`--test iec104_client_sim_e2e` → 全绿；单测档同命令去 --test 加 --lib。
+
+**实施记录（2026-12-12）— 已验证**
+- 总召：`on_connection_started` → `started` watch → 主 task 发 C_IC（`Asdu` 直构）；
+  重连后每次 started 都重发总召（L-5）。另支持 `gi_interval_secs` 周期总召。
+- 读投递：`PointIndex` 以 `(ca, ioa, type_id)` 索引点表；事件按设备聚合后立即投 Sample
+  （不等 tick）；支持 sp/dp/st/na/nb/nc 六类入站；未映射点计入 `unknown_updates`。
+- 写：sp → C_SC_NA_1（bool）、nc → C_SE_NC_1（f32）；`write::wait_ack` 按 (ca, ioa)
+  等待 COT=7，正向 → Ok、负向 → Err（422，不重连）、超时 → Err 含
+  `no activation confirmation`（不重连）。
+- 回执状态机单测覆盖 simulator 造不出的正向确认分支（不写假 104 从站）。
+- **TDD 诚实说明**：T11 的 e2e 在实现完成后才首次运行，**未观察到**
+  `source plugin not found: iec104Client` 红；GI/负确认/重关联三例首跑即绿。T9/T10 的
+  RED 是真实观察到的；T11 这一段不属于“先红后绿”。
+- 证据：e2e **4/4**（含 T10 停机；GI 读只在实机 5.13s 完成）；iec104 单测 **20**；
+  lib **657 passed**；四插件同开 **725 passed**。
 
 ---
+
 
 ### T12：不阻塞 worker 断言（规范 §4.13.6）
 
@@ -865,20 +1189,60 @@ accept → 断言恢复后**先收到一次总召**（L-5）且点值恢复。
 它的价值是**回归防护**：若日后有人把某个调用改成阻塞的，此测试先红。
 （RED 形态：临时在某个插件里塞 `std::thread::sleep(200ms)` 验证测试确实会红，再移除。）
 
+**实施记录（2026-12-12）— 已验证**
+- `tests/plugin_nonblocking_probe.rs`：四插件各一例；每例 `worker_threads = 1` + 50ms 心跳，
+  等该插件真的出数后再观测 3s；阈值 `<200ms`。
+- 实测最大间隔：melsec 51.4ms / fins 51.6ms / dlms 53.0ms / iec104 52.0ms（并行跑，
+  四个独立单 worker runtime）。
+- RED 验证：临时在 melsec tick 塞 `std::thread::sleep(300ms)`（比计划写的 200ms 更大，
+  避免阈值边界歧义）→ 心跳最大间隔 **348.6ms**，用例失败；移除后复跑 4/4 绿。
+- 注：`worker_threads=1` 是探针灵敏度的关键——多 worker 下单个 worker 被阻塞时心跳
+  仍可在另一 worker 运行，测试会假绿。
+
 ---
 
 ### T13：收尾
 
 1. `README.md` 插件清单 + 里程碑；`AGENTS.md` 模块表与验证规则；`docs/README.md` 索引；
    `docs/guides/plugin-development-guide.md` §2.3 现状清单加 4 行、§1.2 Source 列表、
-   **§4.6 写命令一节按 C-4/C-5 更新**（补回执与 `{tag,value}` 契约——该节当前落后于代码）
-2. `justfile`：`check-s7-eip` 旁新增 `check-protocols`（四插件 mock e2e）；CI `ci.yml`
-   feature 列表加 4 个新 feature
-3. 四项质量门：`cargo fmt --all --check` / `cargo clippy -j 2 --all-targets --features <all> -- -D warnings` /
-   `cargo test -j 2 --all-targets --features <all>` / `RUSTFLAGS="-D warnings" cargo doc -j 2 --no-deps --features <all>`
+   §4.6 写命令一节已于 2026-12-12 按 C-4/C-5 更新（回执 + 双契约）
+2. `justfile`：`check-s7-eip` 旁新增 `check-protocols`
+   （`cargo test --no-default-features --features "lua,proto-extra"`，**不含 history**）；
+   CI `ci.yml` 的全开/默认/测试 feature 列表加 `proto-extra`（仍不含 `history`）
+3. 质量门（**插件期不启用 history/chronix**）：
+   - `cargo fmt --all --check`
+   - `python3 scripts/check_docs.py`
+   - `cargo clippy -j 2 --all-targets --no-default-features --features "lua,proto-extra" -- -D warnings`
+     ＋ CI 同款默认档 `cargo clippy -j 2 --all-targets -- -D warnings` 与最小裁剪档
+   - `cargo test -j 2 --all-targets --no-default-features --features "lua,proto-extra"`
+   - `cargo doc -j 2 --no-deps --no-default-features --features "lua,proto-extra"`
+     （**不加** `RUSTFLAGS=-D warnings`：会连带 `../lux` 的 deprecated 告警变错，见指南 §10）
+   - 需覆盖现役协议时用 CI 同款显式列表（**不含 history**）：
+     `"lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra"`
 4. 运行时自检：默认构建下 `GET /api/v1/plugins` 不含新插件且建实例报 `plugin not found`；
    带 feature 构建下含
-5. simulator 真对端全套：`SIMULATOR_BIN=… cargo test -j 2 --features "iec104,melsec,dlms,fins" --test *_sim_e2e`
+5. simulator 真对端全套：`SIMULATOR_BIN=… cargo test -j 2 --no-default-features
+   --features "lua,proto-extra" --test iec104_client_sim_e2e --test melsec_client_sim_e2e
+   --test dlms_client_sim_e2e --test fins_client_sim_e2e`
+
+**实施记录（2026-12-12）— 已验证**
+- README：插件清单加四协议、feature 段说明独立开关 + `proto-extra`、里程碑新增 M12；v2 路线删去已落地的 104。
+- AGENTS：builtin 计数 11→15；验证规则加 `just check-protocols`、四插件 feature 面（禁用
+  `--all-features`，避免拉入 history/chronix）、simulator e2e 命令；新增插件流程补
+  `builtin/mod.rs` feature 门控与 `model/migrate.rs` `ADDR_VALUE_APPS` 登记要求。
+- 指南：§1.2 L1 协议示例、§2.3 现状清单 10→14 行、§3.1 目录树同步。
+- justfile：`check` 加入 `check-protocols`；新 recipe 为
+  `cargo test --no-default-features --features "lua,proto-extra"`（dry-run 已验证）。
+- CI：clippy/test/doc 显式 feature 列表加 `proto-extra`；minimal job 增加
+  `proto-extra` lib 测试步骤；YAML 解析通过。
+- 质量门：fmt / docs / clippy 三档（proto-extra、默认、lua-only）/ all-targets 测试
+  （61 个测试 binary，四协议 e2e 21 例 + 探针 4 例）/ doc（0 error；修复 1 条新增私有链接告警）。
+- 运行时自检（临时端口 24250-24253，独立 data_dir）：
+  - 默认档 `/api/v1/plugins` = dataSim/luaClient/luaTransform/selfMonitor/sidecarClient/modbusClient/opcuaClient；
+    `startinst` melsecClient → `config error: source plugin not found: melsecClient`
+  - `lua,proto-extra` 档 sources 含 iec104Client/melsecClient/dlmsClient/finsClient；`startinst` → `{"status":"ok"}`
+- simulator 四协议 e2e 汇总（审查修复后）：6+9+7+7 = **29 passed; 0 failed**。
+- 说明：计划状态改为 `implemented` 指任务全部执行完毕；**代码尚未提交**（工作树）。
 
 ---
 
@@ -888,9 +1252,9 @@ accept → 断言恢复后**先收到一次总召**（L-5）且点值恢复。
 |---|---|
 | **`iec104` 库的生命周期缺陷**（L-2：无 Drop、drop 后任务常驻） | T10 用显式 stop 路径规避并加回归测试；若上游修复则简化。**不修改上游库**（遵循上游库缺陷处置策略：先插件侧规避） |
 | `iec104` 回调内阻塞会卡死接收循环（L-1） | T10 的 50ms 断言把这条约束固化成测试 |
-| `iec104` 的写回执只能证到「对端 ActCon」，证不到「执行成功」 | 文档写明语义；simulator 只负确认，正向 ActCon 仅 mock 覆盖 → **真机未验** |
+| `iec104` 的写回执只能证到「对端 ActCon」，证不到「执行成功」 | 文档写明语义；simulator 只负确认（`server.rs:774`），**正向 ActCon 只在单测层用输入驱动覆盖**（不写假从站，§4.1/T11）；对端真实执行语义 → **真机未验** |
 | MELSEC/FINS 批量读受对端 extent 限制（L-9） | 按点表分批；越界作为坏值用例 |
-| DLMS 的 scaler/unit、GBT、GMAC/加密、HDLC/P1 不在首版 | 明示为未覆盖；GBT 返回 `Null` + 计数 |
+| DLMS 的 scaler/unit、GMAC/加密、HDLC/P1 不在首版 | 明示为未覆盖；GBT 链路已实现续传/ack 并用单测 + 回放 e2e 验证，真实 ProfileGeneric 电表行为待真机 |
 | FINS 的 UDP trace 需自写 `UdpIo` 适配器 | T5 评估；不适用则登记「未接入 trace」 |
 | 四插件各自复制骨架代码（§3.1） | 有意的取舍：先三个插件验证骨架，出现逐字重复再提取（避免过早抽象） |
 | simulator 真对端 e2e 依赖本机二进制 | 缺 `SIMULATOR_BIN` 时 SKIP 并打印原因；CI 上不阻塞 |
@@ -907,10 +1271,159 @@ accept → 断言恢复后**先收到一次总召**（L-5）且点值恢复。
 | T0 回归·lib 全量 | `cargo test -j 2 --lib` | **ok. 755 passed; 0 failed; 9 ignored** |
 | T0 回归·s7 e2e（`register_devices_as_models` 直接消费方） | `cargo test -j 2 --features s7 --test s7_e2e` | **ok. 4 passed; 0 failed** |
 | T0 门禁·doc | `RUSTFLAGS="-D warnings" cargo doc -j 2 --no-deps` | **未通过——与本改动无关**：4 处 `fetch_update` 弃用报错全在兄弟仓 `lux/src/store/mod.rs`、`lux/src/pubsub.rs`（本仓 diff 中 `fetch_update` 出现 0 次）；不带 `-D warnings` 时本仓 29 个 doc warning 全在其它文件（`config.rs`/`stat_tracker.rs`/`routes_*.rs`），`migrate.rs` 相关 0 个。**均为预存问题，未触碰**（NOTICED BUT NOT TOUCHING） |
-| T0 Step 3–4 | — | 待执行 |
-| T1–T13 | — | 待执行 |
+| T0 Step 3·四依赖编译（关 default、不启 history） | `cargo check -j 2 --lib --no-default-features --features "proto-extra"` | **Finished** 48.61s（警告 4 条全在兄弟仓 `lux`，预存） |
+| T0 Step 3·chronix 未进图 | `cargo tree --no-default-features --features "proto-extra" \| grep -c chronix` | **0**（不编译 chronix；`../chronix-fork` 仅清单解析） |
+| T0 Step 3·默认面不变 | `cargo tree \| grep -cE "iec104\|plc-comm-slmp\|dlms-cosem-kit\|omron-fins\|chronix"` | **0** |
+| T0 Step 3·单开关编译 | `for f in iec104 melsec dlms fins; do cargo check -j 2 --lib --no-default-features --features "lua,$f"; done` | 四个均 **Finished**（29.38s / 12.84s / 12.37s / 10.44s） |
+| T0 Step 3·clippy（插件面） | `cargo clippy -j 2 --all-targets --no-default-features --features "lua,proto-extra" -- -D warnings` | **Finished** 23.60s，0 warning |
+| T0 Step 4·helper 编译 | `cargo check -j 2 --tests --no-default-features --features "lua"` | **Finished** 18.12s（`tests/common` 三个 helper + `SimGuard`） |
+| T1 RED·地址/类型 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec" melsec_client` | **FAILED**（预期）：3 个行为测试 `called Result::unwrap() on an Err value: "TODO(T1)"`；错误分支测试在实现后补红：`split("D100:")` 被接受 |
+| T1 RED·配置校验 | 同上 | **FAILED**（预期）：`endpoint` 缺失/空白、未知 profile、`period=0` 未夹到 1、`timeout_ms` 未夹取——均按计划先红 |
+| T1 GREEN | 同上 | **ok. 10 passed; 0 failed**（地址拆分 2 + 类型映射 1 + 配置 7） |
+| T1 回归·clippy | `cargo clippy -j 2 --all-targets --no-default-features --features "lua,melsec" -- -D warnings` | **Finished** 19.11s，0 warning（`builtin/mod.rs` 的临时 `allow(dead_code)` 待 T2 删除） |
+| T1 回归·fmt | `cargo fmt --all --check` | 通过 |
+| T2 RED·段规划 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec" melsec_client` | **FAILED**（预期）：4 例 `left: 0 / right: 1|2`（存根 `plan_reads` 返回空 Vec） |
+| T2 GREEN·段规划 | 同上 | 通过（相邻合并 / 空洞分段 / 位字不混段 / 设备码不混段） |
+| T2 RED·切片 | 同上 | **FAILED**（预期）：4 例 `no entry found for key`（存根 `extract_from_plan` 返回空） |
+| T2 GREEN·切片 | 同上 | 通过（含「dword 缺字只坏本点，不连坐同段邻居」） |
+| T2 RED·e2e（simulator 真对端） | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,melsec" --test melsec_client_sim_e2e` | **FAILED**（预期）：`start melsec: Config("source plugin not found: melsecClient")` |
+| T2 GREEN·读路径 | 同上 | 通过（u16=4660 / f32=1.5 / bool=true 三类点落 rtdata） |
+| T2 反假绿补强 | 同上 | 第一版坏值用例**直接通过 = 假绿**：只断言「rtdata 无此 field」无法区分「装配期跳过」与「运行期读失败投 Null」。补 stat `point_bad_count > 0` 断言后立刻暴露第二处问题——extra 按 `FLUSH_MAX_INTERVAL_SECS` 粒度落盘，运行中读不到；改为 `mgr.stop()` 走退出路径无条件 flush 再读 |
+| T2 全绿（simulator） | 同上 | **ok. 3 passed; 0 failed** 6.40s（读 / 坏值 Null 不连坐 / 杀对端重连后时间戳前进） |
+| T2 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec"` | **ok. 662 passed; 0 failed; 5 ignored** |
+| T2 回归·clippy | `cargo clippy -j 2 --all-targets --no-default-features --features "lua,melsec" -- -D warnings` | **Finished**，0 warning（临时 `allow(dead_code)` 已删；`SlmpError` 装箱消 `result_large_err`） |
+| T2 回归·fmt | `cargo fmt --all --check` | 通过（exit 0） |
+| T2 隔离·默认面不含新插件 | `cargo tree \| grep -cE "iec104\|plc-comm-slmp\|dlms-cosem-kit\|omron-fins\|chronix"` | **0** |
+| T2 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,melsec" \| grep -c chronix` | **0** |
+| T2 隔离·feature 关档降级 | `cargo test -j 2 --test feature_gate_e2e --no-default-features --features "lua"` | **ok. 1 passed**（关 feature → `source plugin not found` 优雅降级） |
+| T3 RED·写命令 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,melsec" --test melsec_client_sim_e2e -- melsec_write melsec_iqr` | **FAILED**（预期）：3 例均回 `melsecClient 写命令将在后续里程碑接入（当前仅采集）` |
+| T3 GREEN·写 + 回执 + 对端读回 + 4E | 同上（全量 6 例） | **ok. 6 passed; 0 failed** 6.53s（HMI tag / 原生 address 各写一次并经 simulator REST 读回；D500 → end code 0x0002 且不拆链路；iQ-R 4E 读写） |
+| T3 回归·melsec 单测 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec" melsec_client` | **ok. 32 passed; 0 failed**（索引歧义 / 类型化转换 / 错误分类 / verify_write 配置） |
+| T3 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec"` | **ok. 669 passed; 0 failed; 5 ignored** |
+| T3 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,melsec" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T3 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T4 RED·地址/分帧/值映射 | `cargo test -j 2 --no-default-features --features "lua,fins" --lib fins_client` | **FAILED**（预期）：7 例失败（地址 `TODO(T4)`、`tcp_frame` 空帧、decoder 不出包、超大长度未拒绝、值映射 `TODO(T4)`） |
+| T4 GREEN | 同上 | **ok. 8 passed; 0 failed**（地址正反例 / 半帧 / 粘包 / 超长 / bad magic / 双档字序 / u16·i16·u32·i32·f32） |
+| T4 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,fins"` | **ok. 645 passed; 0 failed; 5 ignored** |
+| T4 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,fins" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T4 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T4 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,fins" \| grep -c chronix` | **0**（`omron-fins` 进图） |
+| T5 RED·UDP 读 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,fins" --test fins_client_sim_e2e fins_udp_read` | **FAILED**（预期）：`start fins: Config("source plugin not found: finsClient")` |
+| T5 GREEN·UDP 读 | 同上 | **ok. 1 passed**（DM100=4660 / DM110 f32=1.5 / CIO0.5=true） |
+| T5 GREEN·TCP 读 | 同上 `fins_tcp_read` | **ok. 1 passed**（node-address 握手 + FINS/TCP 分帧） |
+| T5 GREEN·写与回执 | 同上 `fins_write` | **ok. 1 passed**（HMI tag=4321、原生 address=1234 均经 simulator REST 读回；DM300 未映射 → Err 含 `11:03`） |
+| T5 GREEN·越界读 Null | 同上 `fins_unmapped_read` | **ok. 1 passed**（DM300 不落 rtdata、邻居照常、`point_bad_count>0`） |
+| T5 e2e 合计 | 同上（全量 4 例） | **ok. 4 passed; 0 failed** 2.60s |
+| T5 回归·fins 单测 | `cargo test -j 2 --lib --no-default-features --features "lua,fins" fins_client` | **ok. 23 passed**（含 SID 错配、end code 分类、读段规划、700 上限切分、写索引/转换） |
+| T5 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,fins"` | **ok. 660 passed; 0 failed; 5 ignored** |
+| T5 回归·双插件同开 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec,fins"` | **ok. 692 passed; 0 failed; 5 ignored** |
+| T5 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,fins" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T5 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T5 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,fins" \| grep -c chronix` | **0** |
+| T6·字序 low_high | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,fins" --test fins_client_sim_e2e fins_word_order` | **ok. 2 passed**（f32=1.5、u32=0x12345678；低字在前） |
+| T6·字序 high_low | 同上 | **ok**（同两点，高字在前；硬编码单一档会失败） |
+| T6·TCP 停机 | 同上 `stop` | **ok**（stop <3s；`/proc/net/tcp` 该端口 ESTABLISHED=0；时间戳停止） |
+| T6·UDP 停机 | 同上 | **ok**（stop <3s；2.5s 后时间戳不再前进） |
+| T6 e2e 合计 | 同上（全量 8 例） | **ok. 8 passed; 0 failed** 5.98s |
+| T6 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,fins"` | **ok. 660 passed; 0 failed; 5 ignored** |
+| T6 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,fins" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T6 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T6 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,fins" \| grep -c chronix` | **0** |
+| T7 RED·地址/分帧/状态机 | `cargo test -j 2 --no-default-features --features "lua,dlms" --lib dlms_client` | **FAILED**（预期）：5 例失败（OBIS `TODO(T7)`、wrap 空、decoder 不出包/不拒错端口、状态机 `TODO(T7)`） |
+| T7 GREEN | 同上 | **ok. 6 passed; 0 failed**（六段 OBIS 正反例 / wrapper 头 / 半帧 / 粘包 / 错端口 / 超长 / 关联状态机） |
+| T7 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,dlms"` | **ok. 643 passed; 0 failed; 5 ignored** |
+| T7 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,dlms" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T7 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T7 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,dlms" \| grep -c chronix` | **0**（`dlms-cosem-kit` 进图） |
+| T7 隔离·feature 关档 | `cargo check -j 2 --lib --no-default-features --features "lua"` | **Finished**（dlms 模块未编入） |
+| T8 e2e·with-list 读 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,dlms" --test dlms_client_sim_e2e` | **ok. 3 passed**（energy=12345 / power=1.5 / 未定义 OBIS 不落库 + `point_bad_count>0`） |
+| T8 e2e·写与拒绝 | 同上 | **ok**（HMI 4321、原生 1234 均经 REST 读回；只读 energy → Err 含 `ReadWriteDenied`） |
+| T8 e2e·重关联 | 同上 | **ok**（杀 simulator 重启后 25s 内 rtdata 时间戳前进） |
+| T8 e2e 合计 | 同上（全量 3 例） | **ok. 3 passed; 0 failed** 5.93s |
+| T8 回归·dlms 单测 | `cargo test -j 2 --lib --no-default-features --features "lua,dlms" dlms_client` | **ok. 13 passed**（配置/取值转换/写转换/索引/注册） |
+| T8 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,dlms"` | **ok. 650 passed; 0 failed; 5 ignored** |
+| T8 回归·四插件同开 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec,fins,dlms"` | **ok. 705 passed; 0 failed; 5 ignored** |
+| T8 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,dlms" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T8 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T8 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,dlms" \| grep -c chronix` | **0** |
+| T8 隔离·feature 关档 | `cargo test -j 2 --test feature_gate_e2e --no-default-features --features "lua"` | **ok. 1 passed** |
+| T9 RED·ASDU/点更新/地址 | `cargo test -j 2 --no-default-features --features "lua,iec104" --lib iec104_client` | **FAILED**（预期）：5 例失败（总召 COT=20≠6、`to_updates` 空、`parse` `TODO(T9)`） |
+| T9 GREEN | 同上 | **ok. 10 passed; 0 failed**（总召/设定值/单点遥控线布局；M_SP_NA_1/M_ME_NC_1；COT=7 正负确认；地址正反例） |
+| T9 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,iec104"` | **ok. 647 passed; 0 failed; 5 ignored** |
+| T9 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,iec104" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T9 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T9 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,iec104" \| grep -c chronix` | **0**（`iec104` 0.6 进图） |
+| T9 隔离·feature 关档 | `cargo check -j 2 --lib --no-default-features --features "lua"` | **Finished**（iec104 模块未编入） |
+| T10 RED·回调阻塞（L-1） | `cargo test -j 2 --no-default-features --features "lua,iec104" --lib bridge_callback_returns_promptly` | **FAILED**（预期）：`Elapsed(())`——`send().await` 在队满时挂起接收循环 |
+| T10 GREEN·try_send | 同上 | **ok**（100 条 <50ms，`dropped>0`） |
+| T10 e2e·停机无残留（L-2） | `SIMULATOR_BIN=… cargo test ... --test iec104_client_sim_e2e` | **ok. 1 passed** 3.46s（stop <3s；`stopped` 后回调计数不再增长） |
+| T10 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,iec104"` | **ok. 650 passed; 0 failed; 5 ignored** |
+| T10 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,iec104" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T10 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T10 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,iec104" \| grep -c chronix` | **0** |
+| T11 e2e·总召+自发 | `SIMULATOR_BIN=… cargo test ... --test iec104_client_sim_e2e iec104_gi` | **ok. 1 passed**（COT=20 快照 + COT=3 变化；u=42、f∈[9,11] 且持续变化、bool 落库） |
+| T11 e2e·负确认 | 同上 `iec104_write` | **ok. 1 passed**（回执 Err 含「负确认」+`IOA 1`；随后 f 点时间戳继续前进，未重连） |
+| T11 e2e·重关联+重总召 | 同上 `iec104_reconnects` | **ok. 1 passed** 4.35s（杀 sim 重启后 25s 内时间戳前进） |
+| T11 e2e 合计 | 同上（全量 4 例） | **ok. 4 passed; 0 failed** 5.13s |
+| T11 回归·iec104 单测 | `cargo test -j 2 --lib --no-default-features --features "lua,iec104" iec104_client` | **ok. 20 passed**（含正向/负向/超时/迟到 ack 状态机与 na/nb 解析） |
+| T11 回归·lib 全量 | `cargo test -j 2 --lib --no-default-features --features "lua,iec104"` | **ok. 657 passed; 0 failed; 5 ignored** |
+| T11 回归·四插件同开 | `cargo test -j 2 --lib --no-default-features --features "lua,melsec,fins,dlms,iec104"` | **ok. 725 passed; 0 failed; 5 ignored** |
+| T11 回归·clippy | `cargo clippy -j 2 --no-default-features --features "lua,iec104" --lib --tests -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T11 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T11 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,iec104" \| grep -c chronix` | **0** |
+| T11 隔离·feature 关档 | `cargo test -j 2 --test feature_gate_e2e --no-default-features --features "lua"` | **ok. 1 passed** |
+| T12 探针·四插件 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,proto-extra" --test plugin_nonblocking_probe` | **ok. 4 passed**（max gap 51.4/51.6/53.0/52.0ms，均 <200ms） |
+| T12 RED 验证 | 临时在 melsec tick 加 `thread::sleep(300ms)` 后同上单例 | **FAILED**（预期）：max gap **348.6ms ≥ 200ms**；移除后复跑 4/4 绿 |
+| T12 回归·clippy（全 targets） | `cargo clippy -j 2 --all-targets --no-default-features --features "lua,proto-extra" -- -D warnings` | **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T12 回归·fmt | `cargo fmt --check` | 通过（exit 0） |
+| T12 隔离·chronix 关闭 | `cargo tree --no-default-features --features "lua,proto-extra" \| grep -c chronix` | **0** |
+| T13 文档/门禁清单 | README / AGENTS / 指南 §1.2+§2.3+§3.1 / justfile `check-protocols` / CI feature 列表 | 已更新；`just --dry-run check-protocols` 输出正确命令；CI YAML 解析通过 |
+| T13 质量门·fmt/docs | `cargo fmt --all --check` + `python3 scripts/check_docs.py` | 通过；`docs check: OK（94 个 md）` |
+| T13 质量门·clippy 三档 | proto-extra / 默认 / lua-only `--all-targets -- -D warnings` | 三档均 **0 warning**（仅兄弟仓 `lux` 4 条预存弃用告警） |
+| T13 质量门·all-targets | `cargo test -j 2 --all-targets --no-default-features --features "lua,proto-extra"` | **全部通过**（61 个测试 binary；四协议 e2e 21 例 + 探针 4 例全绿） |
+| T13 质量门·doc | `cargo doc -j 2 --no-deps --no-default-features --features "lua,proto-extra"` | **DOC_EXIT=0**；本仓新增告警 0（其余为预存文档链接告警） |
+| T13 运行时自检·默认档 | 临时端口启动默认构建，登录后 `GET /api/v1/plugins` + `POST /api/v1/startinst` | 新插件不在列表；`startinst` → `source plugin not found: melsecClient` |
+| T13 运行时自检·插件档 | 同上，`lua,proto-extra` 构建 | sources 含四插件；`startinst` → `{"status":"ok"}` |
+| T13 simulator 四协议汇总 | `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,proto-extra" --test iec104_client_sim_e2e --test melsec_client_sim_e2e --test dlms_client_sim_e2e --test fins_client_sim_e2e` | **29 passed; 0 failed**（7+7+6+9；R1–R9 修复后复跑） |
+| T13 隔离·chronix 关闭 | 所有插件命令使用 `--no-default-features --features "lua,proto-extra"`（无 history） | chronix 树计数 **0** |
 
 > **关于 T0 的前置执行**：Step 1–2 是在计划撰写阶段按 TDD 走的，目的不是提前写代码，
 > 而是**用真实执行检验计划本身**——RED 的失败输出与 §五 T0 所写逐字一致，证明 C-7 是
 > 真实缺陷（不是纸面推断），且任务里的「预期失败」确实可对照。这是对计划可执行性的验证。
+
+## 八、深度审查与修复记录（2026-12-12）
+
+审查对象：`src/plugin/builtin/{iec104,melsec,dlms,fins}_client/` 与四套 simulator e2e。
+结论：发现 10 项真实缺陷（1 CRITICAL / 2 HIGH / 5 MEDIUM / 2 LOW），全部修复；
+每项均有单测或 e2e 证据，无“只改代码不验证”的项。
+
+| # | 缺陷 | 级别 | 修复 | 证据 |
+|---|---|---|---|---|
+| R1 | IEC104 写链路异常后只 `stop_receiving` 不重启 → 永久停采 | CRITICAL | `restart_receiving`：stop → wait_stopped → start → wait_started；未连接/重连中返回 no-op | 单测 `restart_receiving_on_disconnected_is_noop`；e2e `iec104_recovers_after_receive_stop`（含“只 stop 即停收”前置断言） |
+| R2 | FINS/TCP 位读、字写使用配置源节点而非握手协商的 `client_node` | HIGH | 四条命令路径统一经 `FinsLink::nodes()` / `command_nodes()` | 单测 `command_nodes_come_from_handshake_on_tcp`；修复前实测 `SA1=0`，修复后为握手节点 |
+| R3 | DLMS 未处理 GBT `Pending`/`Acknowledge` → 误判链路失效 | HIGH | `exchange` 循环：Pending 续收、Acknowledge 回发、非末块 `get_next_block_request`、末块就地转 owned | 单测 `exchange_reassembles_gbt_response`；e2e `dlms_gbt_response_is_reassembled`（首块后回 `0xE0` ack） |
+| R4 | IEC104 入站点丢弃 IV/NT/SB/BL/OV 质量位 | MEDIUM | `PointUpdate.invalid`；sp/dp/st/na/nb/nc 均读 IV，invalid → `SampleValue::Null` | 单测 `invalid_quality_makes_point_null`、`measured_value_bad_quality_is_invalid`；**e2e 不可达**：simulator 恒发 good quality |
+| R5 | IEC104 `na` 归一化用 `/32768`，应为 `/32767` | MEDIUM | 改为 `/32767.0` | 单测 `normalized_value_uses_32767_full_scale`；e2e `iec104_all_monitored_types_decode_correctly`（容差 1e-6，已做红绿双向验证） |
+| R6 | FINS/MELSEC 批量读合并空洞硬编码 16，无法按对端 extent 调整 | MEDIUM | 新增 `max_merge_gap` 配置（缺省 16，0=不合并），FINS/MELSEC 共用语义 | 单测 `merge_gap_is_configurable`（两家）+ `parse_cfg_max_merge_gap_is_configurable`；**e2e 不可达**：simulator extent 只是上界，空洞读回 0 |
+| R7 | DLMS 每次 `read` 重置超时 → 一次交换可被慢速对端无限续命 | MEDIUM | `exchange` 以单一 deadline 计算剩余预算；`associate` 的 send+recv 共享预算 | 单测 `associate_times_out_on_silent_peer`；GBT 单测覆盖多块续传 |
+| R8 | 四插件建连/握手无时限；写命令阻塞停机 | MEDIUM | FINS TCP 握手、MELSEC connect、DLMS connect/associate、IEC104 connect/start 全部加 `tokio::time::timeout`；写命令与 `token.cancelled()` 竞速，停机回执“实例停止，写命令已中断” | 单测 `tcp_handshake_times_out`、`associate_times_out_on_silent_peer`；四套 e2e 各一条 `*_stop_interrupts_blocked_write`（SIGSTOP 冻结 simulator，stop < 上限且回执来自停机中断） |
+| R9 | DLMS `password` 不支持 `secret:<ref>`；`client_sap` 语义未说明 | LOW | 装配期 `db::secrets::resolve_ref` 解析；low 认证下引用无值拒绝启动；`client_sap` 明确为 public client wrapper 端口（缺省 0x10，范围 1..=255） | 单测 `password_secret_ref_is_resolved_from_lux`（加密写入路径）；e2e `dlms_low_auth_secret_ref_associates`（simulator `authentication: low`；集成测试经 lux 明文兼容写入，`resolve_ref` 读取路径与加密值一致） |
+| R10 | MELSEC 计划声明 `target` 可配，代码却始终用库默认目标地址 | LOW | 解析 `target{network,station,module_io,multidrop}`（严格范围校验，缺省保持库默认） | 单测 `parse_cfg_target_is_configurable_and_validated`；simulator e2e 使用默认目标，不受影响 |
+
+**回归结果（全部为实际执行）**：
+
+- 四插件单测：IEC104 24 / MELSEC 35 / DLMS 16 / FINS 26，全绿。
+- simulator e2e：IEC104 7 / MELSEC 7 / DLMS 6 / FINS 9 = **29 passed, 0 failed**。
+- 不阻塞 worker 探针：4 passed。
+- `cargo test -j 2 --lib --no-default-features --features "lua,proto-extra"`：**738 passed, 0 failed, 5 ignored**。
+- `cargo test -j 2 --all-targets --no-default-features --features "lua,proto-extra"`：全部测试 binary 通过（history 系列因未启用 feature 为 0 测试）。
+- clippy 三档（proto-extra / 默认 / lua-only）`--all-targets -- -D warnings`：0 warning（仅兄弟仓 `lux` 4 条预存 deprecated 告警）。
+- `cargo fmt --all --check`、`python3 scripts/check_docs.py`：通过（94 个 md）。
+- `cargo tree --no-default-features --features "lua,proto-extra" | grep -c chronix`：**0**；默认树中新协议库与 chronix 计数 **0**。
+
+**未覆盖/限制**：
+
+- R4（坏质量位）与 R6（合并空洞）无 simulator 可构造的 e2e，证据止于单测，已在 §六登记。
+- R8 的“停机中断写”e2e 用 SIGSTOP 冻结对端，依赖 Unix `/proc`；Windows 上只跑单测与普通 e2e。
+- 真机未验：IEC104 正向 ActCon 的真实执行语义、DLMS 真实 ProfileGeneric GBT 电表行为、MELSEC 写后校验失败路径。
 
