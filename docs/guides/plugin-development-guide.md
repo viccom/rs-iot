@@ -128,7 +128,7 @@ UpperCamelCase（首字母大写）。
 | `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + 六类型读写矩阵 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 8 例） |
 | `dlmsClient` | `dlms_client/` | `DlmsClient` | dlms（默认关） | ✓（关联/with-list/写/重关联/GBT 重组/secret 引用；simulator e2e 6 例） |
 | `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/六类型读写矩阵/双字序/可配置合并空洞/停机；simulator e2e 10 例） |
-| `ethercatClient` | `ethercat_client/` | `EthercatClient` | ethercat（默认关，Linux-only、不并入 proto-extra） | ✓（PDO 位级映射/读写矩阵 + SDO expedited/normal/segmented 读写 + 看门狗/重连/停机；KickCAT Lane B e2e 28 例 + C++ 主站差分 1 例；Lane A 未跑） |
+| `ethercatClient` | `ethercat_client/` | `EthercatClient` | ethercat（默认关，Linux-only、不并入 proto-extra） | ✓（PDO 位级映射/读写矩阵 + SDO expedited/normal/segmented 读写 + 看门狗/重连/停机；KickCAT Lane B e2e 32 例（含 WKC/超时/背压/拒绝进 OP 四类故障注入）+ C++ 主站差分 1 例；Lane A 未跑） |
 
 新增插件必须从注册名严格派生目录名与 struct 名（存量偏差 `EipClientPlugin` 不作为先例）。
 

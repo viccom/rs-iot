@@ -4,8 +4,8 @@
 > **日期**：2026-12-13（v2 同日重写，同日批准 4 项裁决，见 §12）
 > **实施**：插件主体 `964985b`；Lane B relay 工装 `abad1a6`；e2e `eeceae9`；T8 差分对测与 T9 文档/门禁随本次收尾提交。
 > **代码**：已落地——`src/plugin/builtin/ethercat_client/`（address/config/pdi/mapping/plan/mailbox/transport/error/client/spike）、`src/model/migrate.rs`、`Cargo.toml`（`ethercat` feature，Linux-only）、`tools/ecat-sim/`（relay + C++ master dump + 中性 ESI）、`tests/ecat_client_relay_e2e.rs`、`tests/ecat_kickcat_diff.rs`
-> **测试**：`--lib ethercat_client` 121 例；`ecat_client_relay_e2e` 28 例；`ecat_kickcat_diff` 1 例；`cargo tree --no-default-features --features lua,ethercat \| grep -c chronix` = 0；Lane A（veth + AF_PACKET）**未跑**（需 root，见 §11）。
-> **遗留**：Lane A 真机/DC 同步控制、Windows e2e、EEPROM 写、FoE/EoE/SoE/FSoE、2..7 位整数字段（G4b 仍显式拒绝）未覆盖；CI 的 EtherCAT job 需要外部 KickCAT 构建树，本地门禁已验证、远端未实跑。
+> **测试**：`--lib ethercat_client` 121 例；`ecat_client_relay_e2e` 32 例（含 §6.3.5 四类故障注入）；`ecat_kickcat_diff` 1 例；`cargo tree --no-default-features --features lua,ethercat \| grep -c chronix` = 0；Lane A（veth + AF_PACKET）**未跑**（需 root，见 §11）。
+> **遗留**：Lane A 真机/DC 同步控制、Windows e2e、EEPROM 写、FoE/EoE/SoE/FSoE、2..7 位整数字段（G4b 仍显式拒绝）未覆盖；**具体 AL 错误码**的注入未做（现有 `holdesm` 冻结的是整个状态机，不写 `AL_STATUS_CODE`，见 §6.3.5）；CI 的 EtherCAT job 需要外部 KickCAT 构建树，本地门禁已验证、远端未实跑。
 > **取代**：本文 v1（同日）。v1 的「simulator 从站仿真 + C++ 侧车 + 自研 sidecar IPC + 自研 Rust 协议库」四项**全部作废**，作废理由见 §10。
 > **对标物**：`../Protocol-Research/KickCAT`（leducp/KickCAT，pin commit `cb853f8`，2026-12-01，C++17，CeCILL-C）——**仅作测试对端与行为参照，不入产品链路、不复制其代码**。
 
@@ -214,7 +214,17 @@ relay 契约（只搬整帧 Ethernet，**不改任何 EtherCAT 语义**）：
 - 传输：UDS `SOCK_SEQPACKET`，**一帧一消息**（自动保边界，无需自研长度前缀/分片）；单帧 ≤ 1518 B；不携带 FCS（KickCAT `TapSocket::write` 本身亦 `//TODO: compute FCS!`，双方一致不校验）。
 - **多从站帧链由我方 relay 端实现**：按线序把同一帧依次过每个从站再回投（等价于 `EmulatedNetwork::route()`），因为 relay 绕开了 KickCAT 的 `EmulatedNetwork`；`ringIntact()` 在 relay 下恒真。
 - 丢弃规则：目标端口未接线 ⇒ 原路回投；帧被 ESC 判定销毁（循环标志已置位的闭合口）⇒ 不回投，与 `network_simulator.cc:118` 的 `route()` 返回 false 分支同构。
-- 断链注入：用 `--control` 共享内存通道的 `SetLink` / `SetClockJitter`（`lib/include/kickcat/SimulatorControl.h`）。
+- **故障注入走我们自己的带外通道**（`rs-ecat-relay --control <uds>`，纯文本行协议），
+  命令只有 `mode normal|passthrough|drop|block` 与 `holdesm 0|1` 两组：
+    - `passthrough` = 帧不过 ESC 直接回投 ⇒ **WKC=0**（从站全部旁路）
+    - `drop` = 收下不回投 ⇒ 主站 **PDU 超时**
+    - `block` = 不消费 socket ⇒ 主站发送侧 **EAGAIN/ENOBUFS 风暴**
+    - `holdesm` = 冻结从站 AL 状态机 ⇒ **从站拒绝进 OP**
+  刻意**不**用 KickCAT 自带的 `--control` 共享内存通道（`SimulatorControl.h` 的
+  `SetLink`/`SetClockJitter`）：那要求我们镜像其 `LockedRing` 的 C++ 内部布局与进程共享
+  pthread 原语，正是 §2.3 已经列为 ABI 风险的那条路；而且 `SetLink` 是断**拓扑链路**，
+  对单端口 relay 恒真的 `ringIntact()` 表达不了「主站发送侧背压」这类形态。
+  注入只改两个 bool + 一个 mode，EtherCAT 语义仍全部由 KickCAT 的 ESC 仿真产生。
 - **能力边界**：relay 不模拟物理时延与拓扑分支 ⇒ 一切依赖真实转发时延的断言（DC 传播延迟、线缆冗余闭合）在 Lane B 禁用并显式 SKIP，不得当成通过。
 
 ### 6.2 从站夹具（许可纪律）
@@ -232,6 +242,12 @@ relay 契约（只搬整帧 Ethernet，**不改任何 EtherCAT 语义**）：
 3. 位打包：8 个 `bool` 压 1 字节，逐位写/读、跨字节位组、非法 `.bit` 拒绝。
 4. SDO：≤4B expedited、>4B normal/segmented（G2）、未知 index/子索引、非有限浮点写 → 各自**确定错误文本**。
 5. 错误路径：从站未到 OP（KickCAT 侧设 AL 错）、WKC 不符、帧超时、`-EAGAIN` 风暴。
+   **已实现**（2026-12-13，上表注入通道）：`ecat_survives_wkc_mismatch_and_recovers` /
+   `ecat_survives_frame_timeout_and_recovers` / `ecat_survives_send_backpressure_storm` /
+   `ecat_stays_failed_when_slave_refuses_op`。四条的判据都是「降质量 + 按类处置 + 解除后
+   自愈」三件一起，只断言「没 panic」不算过。
+   **仍未覆盖**：从站停在某个 AL 错误码并回 `AL_STATUS_CODE`（本注入冻结的是 ESM，
+   不写具体错误码），以及 `-EAGAIN` 之外更极端的 socket 错误（EPIPE/ENETDOWN 无对端可造）。
 6. 恢复：从站掉线→重连→自动重配到 OP，rtdata 时间戳继续前进。
 7. 停机：循环与 SDO 在途时 `stop` 必须 ≤2s 退出且不 panic（既有探针同构）。
 8. 多实例：不同网卡/Lane 端点可并存；同网卡重复绑定被拒。
@@ -306,7 +322,21 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | T6 | ✅ | expedited/normal/segmented 写与 segmented 读；abort 真实码；G2/G2b |
 | T7 | ✅ | 恢复、连续重启、停机中断 e2e |
 | T8 | ✅ | `ecat_plugin_reads_the_same_bytes_as_kickcat_master`：C++ master dump vs Rust 插件逐字节一致 |
+| §6.3.5 | ✅ | 四类故障注入（WKC=0 / 帧超时 / 发送背压风暴 / 从站拒绝进 OP）经 `--control` 通道全绿；注入逼出并修复三处真缺陷（见 §13） |
 | T9 | ✅ | `.github/workflows/ci.yml` 独立 `ethercat` job、`justfile check-ecat`、README/AGENTS/插件指南/索引；Lane A 未跑已在 §11 声明 |
+
+---
+
+## 十三、故障注入逼出的三处缺陷（2026-12-13 补记）
+
+§6.3.5 的注入不是「把已有逻辑再跑一遍」：四条用例里有三条各逼出一处此前不可见的真缺陷
+（第四条 WKC 用例复用了第 1 条修好的分类）：
+
+| # | 缺陷 | 表现 | 修法 |
+|---|---|---|---|
+| 1 | **状态迁移超时被误判成链路故障**：`Error::Timeout(StateTransition)` 与 `Timeout(Pdu)` 同归 `Link` | 从站拒绝进 OP（设备侧事实，重建主站不会变）时实例**无限重连**，永不出数 = §5-G5 明确要防的假活 | `error.rs` 把 `StateTransition` 单列归 `Al`（业务类，不重连）；`every_category_maps_to_the_right_disposition` 增一条逐变体断言 |
+| 2 | **致命错误被当成优雅停机**：`run` 收尾 `token.cancel()` 取消的是管理器给的那把令牌 | supervisor 的判据是「管理器令牌未取消 = 不是被主动停的」，于是点表全被拒 / 从站拒绝进 OP / 存储槽耗尽这些**致命**退出后，`/inststatus` 永远显示 `Running`，运维看不到任何异常（违背 M3 自愈可信） | 插件内部一律用 `token.child_token()`：收尾仍 `cancel()`，但取消的是子令牌，管理器那把不动 ⇒ supervisor 能区分「主动 stop」与「致命退出」，后者正确标 `Failed`（stop 路径由父令牌取消自动传导，唤醒语义不变） |
+| 3 | **工装在主站重连时自杀**：relay 把「主站断开」「回投 EAGAIN」都当致命错误退出 | 「注入 → 主站重连 → 解除注入」这条恢复路径根本走不通，测的是夹具死亡而不是主站自愈 | relay 加 `--survive-disconnect`（有 `--control` 时自动开）：断开只丢连接、`pollReaccept` 接新连接；回投遇 EAGAIN/ENOBUFS 按真网卡语义**丢这一帧**继续跑 |
 
 ---
 
@@ -329,7 +359,7 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 |---|---|
 | Lane B 是我们自造的通道，可能把「我们主站+我们 relay+KickCAT 从站」的错误归于 relay | relay 只搬整帧、零语义；并保留 Lane A（真 `AF_PACKET`）作对照，Lane A 每次改动后人工跑一次 |
 | ethercrab 0.x 破坏性变更频繁（0.7.0 含 4 处 breaking） | pin 小版本 + `Cargo.lock` 入库；升级走独立 PR + 全量 e2e |
-| 本机无 root ⇒ Lane A 无法自动回归 | 已裁决不进主 CI（§12-3）：改动后由人工放行在本机跑一次 veth + `AF_PACKET`；**本次未跑，报告已写明**。Lane B（relay）28 例 + T8 差分对测已在本机真跑全绿 |
+| 本机无 root ⇒ Lane A 无法自动回归 | 已裁决不进主 CI（§12-3）：改动后由人工放行在本机跑一次 veth + `AF_PACKET`；**本次未跑，报告已写明**。Lane B（relay）32 例 + T8 差分对测已在本机真跑全绿 |
 | Windows 交叉编译面未闭环 | 本机尝试 `cargo check --target x86_64-pc-windows-msvc --features lua,ethercat`，在兄弟仓 `lux` → `aws-lc-sys` 的 C 编译处失败（`pthread_rwlock_t` 未定义），**不是本插件错误**；CI 的跨平台 `test` job 不启用 `ethercat`，避免把该预存问题算到本插件头上。Windows 真机 e2e 仍属未覆盖 |
 | 性能/抖动不可验证（共享 VM，实测环路 avg ≈1 ms） | 首版**不设**量化实时门禁；只在 Lane A 真机记录基线（不达标即回退，不保留「看起来更好」） |
 | G2（>4B SDO 写）实现量可能被低估 | **已按 T6 补齐**：8B normal + 64B segmented 写回读全绿；segmented upload 的同类头长 bug（G2b）也一并补齐，未走降级退路 |
