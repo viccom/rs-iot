@@ -330,6 +330,7 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | Lane B 是我们自造的通道，可能把「我们主站+我们 relay+KickCAT 从站」的错误归于 relay | relay 只搬整帧、零语义；并保留 Lane A（真 `AF_PACKET`）作对照，Lane A 每次改动后人工跑一次 |
 | ethercrab 0.x 破坏性变更频繁（0.7.0 含 4 处 breaking） | pin 小版本 + `Cargo.lock` 入库；升级走独立 PR + 全量 e2e |
 | 本机无 root ⇒ Lane A 无法自动回归 | 已裁决不进主 CI（§12-3）：改动后由人工放行在本机跑一次 veth + `AF_PACKET`；**本次未跑，报告已写明**。Lane B（relay）28 例 + T8 差分对测已在本机真跑全绿 |
+| Windows 交叉编译面未闭环 | 本机尝试 `cargo check --target x86_64-pc-windows-msvc --features lua,ethercat`，在兄弟仓 `lux` → `aws-lc-sys` 的 C 编译处失败（`pthread_rwlock_t` 未定义），**不是本插件错误**；CI 的跨平台 `test` job 不启用 `ethercat`，避免把该预存问题算到本插件头上。Windows 真机 e2e 仍属未覆盖 |
 | 性能/抖动不可验证（共享 VM，实测环路 avg ≈1 ms） | 首版**不设**量化实时门禁；只在 Lane A 真机记录基线（不达标即回退，不保留「看起来更好」） |
 | G2（>4B SDO 写）实现量可能被低估 | **已按 T6 补齐**：8B normal + 64B segmented 写回读全绿；segmented upload 的同类头长 bug（G2b）也一并补齐，未走降级退路 |
 | 未覆盖 | Lane A 真机、DC 同步控制、冗余、FoE/EoE/SoE/FSoE、**PDO** 64 位/字符串点型（SDO 已支持 `u64/i64/str64`）、Windows e2e、多主站共存、EEPROM 写 |
