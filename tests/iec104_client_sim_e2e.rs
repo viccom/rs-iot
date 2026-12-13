@@ -694,6 +694,18 @@ points:
   - name: cmd_dp
     data_type: u16
     iec104: {{ioa: 15, asdu_type: m_dp_na_1, access: read_write}}
+  - name: cmd_st
+    data_type: i16
+    iec104: {{ioa: 21, asdu_type: m_st_na_1, access: read_write}}
+  - name: cmd_bo
+    data_type: u32
+    iec104: {{ioa: 22, asdu_type: m_bo_na_1, access: read_write}}
+  - name: cmd_na
+    data_type: f32
+    iec104: {{ioa: 23, asdu_type: m_me_na_1, access: read_write}}
+  - name: cmd_nb
+    data_type: i16
+    iec104: {{ioa: 24, asdu_type: m_me_nb_1, access: read_write}}
   - name: unused
     data_type: f32
     source: {{constant: {{value: 9}}}}
@@ -723,6 +735,13 @@ iec104:
             child("mis", "iec104:1:14:nc", "f32"),
             // 双点命令目标：对端以 m_dp_na_1（TI 3）暴露，值即 DPI。
             child("dp", "iec104:1:15:dp", "u16"),
+            child("st", "iec104:1:21:st", "i16"),
+            child("bo", "iec104:1:22:bo", "u32"),
+            // 同一 IOA 12 在对端是 f32；插件这边按 bo 形状发 C_BO_NA_1，
+            // 只有对端能判「位串不许驱动浮点对象」。
+            child("bomis", "iec104:1:12:bo", "u32"),
+            child("na", "iec104:1:23:na", "f32"),
+            child("nb", "iec104:1:24:nb", "i16"),
             // 同一 IOA 上故意再配一个**单点形状**的点：插件按 (ca,ioa,kind) 解析
             // 得到 Sp ⇒ 发 C_SC_NA_1 打向对端的双点对象 ⇒ 只有对端能判它类型错配。
             child("dpsp", "iec104:1:15:sp", "bool"),
@@ -814,6 +833,83 @@ iec104:
         None,
         "对端的双点上报（TI 3）不得落到单点形状（TI 1）的点上"
     );
+
+    // -- 2c) 步调节 st：写值是**方向**（2=增/1=减），不是位置 ------------------
+    write_and_ack(&env, "devI", json!({"tag": "st", "value": 2}))
+        .await
+        .expect("步调节 2=增 必须正确认");
+    wait_rtdata_f64_eq(&env, "st", 1.0).await;
+
+    write_and_ack(&env, "devI", json!({"tag": "st", "value": 1}))
+        .await
+        .expect("步调节 1=减 必须正确认");
+    wait_rtdata_f64_eq(&env, "st", 0.0).await;
+
+    write_and_ack(&env, "devI", json!({"tag": "st", "value": true}))
+        .await
+        .expect("bool 载荷必须能作步调节方向");
+    wait_rtdata_f64_eq(&env, "st", 1.0).await;
+
+    // 0/3 是监视态，不是方向：本地拒绝，不产生任何下发。
+    for bad in [0, 3] {
+        let err = write_and_ack(&env, "devI", json!({"tag": "st", "value": bad}))
+            .await
+            .expect_err("步调节只接受 1=减 / 2=增");
+        assert!(
+            err.contains("1=减 / 2=增"),
+            "拒绝理由必须说明方向口径，实际: {err}"
+        );
+    }
+    assert_eq!(
+        common::rtdata_f64(&env.client, "devI", "st").await,
+        Some(1.0),
+        "被本地拒绝的步调节不得改变位置"
+    );
+
+    // -- 2d) 归一化 na：工程值 ×32767 → 线上 NVA → 读回同一 NVA --------------
+    write_and_ack(&env, "devI", json!({"tag": "na", "value": 0.5}))
+        .await
+        .expect("归一化设定值必须正确认");
+    let na = wait_rtdata_f64(&env, "na", |v| v > 0.49).await;
+    let want_na = 16384.0 / 32767.0;
+    assert!(
+        (na - want_na).abs() < 1e-9,
+        "NVA 往返必须是 16384/32767，实际 {na}"
+    );
+    let err = write_and_ack(&env, "devI", json!({"tag": "na", "value": 1.5}))
+        .await
+        .expect_err("归一化超范围必须本地拒绝");
+    assert!(err.contains("超出归一化范围"), "实际: {err}");
+
+    // -- 2e) 标度化 nb：i16 整数原样往返 ------------------------------------
+    write_and_ack(&env, "devI", json!({"tag": "nb", "value": -1234}))
+        .await
+        .expect("标度化设定值必须正确认");
+    wait_rtdata_f64_eq(&env, "nb", -1234.0).await;
+    let err = write_and_ack(&env, "devI", json!({"tag": "nb", "value": 1.5}))
+        .await
+        .expect_err("标度化小数必须本地拒绝");
+    assert!(err.contains("整数"), "实际: {err}");
+
+    // -- 2f) 位串 bo：u32 原样往返，低字节 bit7 是数据不是 S/E ---------------
+    write_and_ack(
+        &env,
+        "devI",
+        json!({"tag": "bo", "value": 2_452_903_672u64}),
+    )
+    .await
+    .expect("位串命令必须正确认");
+    wait_rtdata_f64_eq(&env, "bo", 2_452_903_672.0).await;
+    let err = write_and_ack(&env, "devI", json!({"tag": "bo", "value": -1}))
+        .await
+        .expect_err("位串负数必须本地拒绝");
+    assert!(err.contains("无符号整数"), "实际: {err}");
+
+    // 位串跨形状：同一 IOA 12 在对端是 f32（m_me_nc_1），按 bo 下发必须负确认。
+    let err = write_and_ack(&env, "devI", json!({"tag": "bomis", "value": 1}))
+        .await
+        .expect_err("位串不得驱动浮点 IOA");
+    assert!(err.contains("负确认"), "实际: {err}");
 
     // -- 3) 只读点：负确认 → 回执 Err，现值不变 ------------------------------
     let err = write_and_ack(&env, "devI", json!({"tag": "rob", "value": false}))
@@ -916,6 +1012,9 @@ points:
   - name: cmd_dp
     data_type: u16
     iec104: {{ioa: 23, asdu_type: m_dp_na_1, access: read_write}}
+  - name: cmd_bo
+    data_type: u32
+    iec104: {{ioa: 25, asdu_type: m_bo_na_1, access: read_write}}
 iec104:
   bind: "127.0.0.1:{port}"
   default_ca: 1
@@ -945,6 +1044,12 @@ iec104:
                 label: "dp".into(),
                 value: "iec104:1:23:dp".into(),
                 r#type: "u16".into(),
+                props: None,
+            },
+            ChildSpec {
+                label: "bo".into(),
+                value: "iec104:1:25:bo".into(),
+                r#type: "u32".into(),
                 props: None,
             },
         ],
@@ -987,6 +1092,20 @@ iec104:
         .await
         .expect("双点 SBO 两段必须回执成功");
     wait_rtdata_f64_eq(&env, "dp", 2.0).await;
+
+    // 位串命令线上没有 S/E 位：SBO 配置下必须明确拒绝（不退化成单帧直发）。
+    let err = write_and_ack(&env, "devI", json!({"tag": "bo", "value": 1}))
+        .await
+        .expect_err("SBO 实例写位串必须被拒绝");
+    assert!(
+        err.contains("没有 S/E 位"),
+        "拒绝理由必须说明位串无 S/E，实际: {err}"
+    );
+    assert_eq!(
+        common::rtdata_f64(&env.client, "devI", "bo").await,
+        Some(0.0),
+        "被拒绝的位串写入不得产生效果"
+    );
 
     teardown(env).await;
 }

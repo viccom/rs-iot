@@ -647,6 +647,77 @@ fn json_double_point(v: &serde_json::Value) -> Result<bool, String> {
     ))
 }
 
+/// 步调节值 → 方向（true = 增）。
+///
+/// `C_RC_NA_1` 的 RCS 是**方向**：1 = 减一档、2 = 增一档。这里沿用线上口径
+/// （与 `dp` 的 DPI 拼写一致），另接受 bool（true = 增），拒绝 0/3——
+/// 0 是 "not allowed"、3 是 "invalid"，把它们当方向下发等于凭空动一次设备。
+fn json_step_direction(v: &serde_json::Value) -> Result<bool, String> {
+    if let Some(b) = v.as_bool() {
+        return Ok(b);
+    }
+    if let Some(n) = v.as_i64() {
+        return match n {
+            1 => Ok(false),
+            2 => Ok(true),
+            other => Err(format!(
+                "写值 {other} 不能作为步调节方向：只接受 1=减 / 2=增（或 true/false）；\
+                 这不是位置目标值"
+            )),
+        };
+    }
+    Err(format!(
+        "写值 {v} 不能作为步调节方向（只接受 1/2 或 true/false）"
+    ))
+}
+
+/// 归一化设定值：−1.0 ..= 1.0 的工程值 → 线上 NVA（×32767）。
+///
+/// 与读方向同一口径（`nva / 32767`），所以写回的 NVA 能原样读回。
+/// 越界直接拒绝：归一化满量程是硬约定，静默夹取会把别的量程写进设备。
+fn json_normalized(v: &serde_json::Value) -> Result<i16, String> {
+    let Some(f) = v.as_f64() else {
+        return Err(format!(
+            "写值 {v} 不能写入归一化（na）点位（需 -1.0..=1.0 的数值）"
+        ));
+    };
+    if !f.is_finite() {
+        return Err(format!("写值 {f} 不是有限数值，不能写入归一化点位"));
+    }
+    if !(-1.0..=1.0).contains(&f) {
+        return Err(format!(
+            "写值 {f} 超出归一化范围 -1.0..=1.0（na 点位满量程即 ±1）"
+        ));
+    }
+    Ok((f * f64::from(32_767)).round() as i16)
+}
+
+/// 标度化设定值：i16 整数，越界/小数一律拒绝。
+fn json_scaled(v: &serde_json::Value) -> Result<i16, String> {
+    let Some(f) = v.as_f64() else {
+        return Err(format!(
+            "写值 {v} 不能写入标度化（nb）点位（需 -32768..=32767 的整数）"
+        ));
+    };
+    if !f.is_finite() || f.fract() != 0.0 {
+        return Err(format!("写值 {f} 必须是整数才能写入标度化（nb）点位"));
+    }
+    if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&f) {
+        return Err(format!("写值 {f} 超出标度化（nb）点位范围 -32768..=32767"));
+    }
+    Ok(f as i16)
+}
+
+/// 位串写值：u32 位型（0..=4294967295）。
+fn json_bitstring(v: &serde_json::Value) -> Result<u32, String> {
+    let Some(n) = v.as_u64() else {
+        return Err(format!(
+            "写值 {v} 不能写入位串（bo）点位（需 0..=4294967295 的无符号整数）"
+        ));
+    };
+    u32::try_from(n).map_err(|_| format!("写值 {n} 超出位串（bo）点位范围 0..=4294967295"))
+}
+
 /// 处理 write 命令并回报业务成败（F-2）。返回 `(结果, 是否丢链路)`。
 async fn handle_write(
     client: &Client<Bridge>,
@@ -678,6 +749,22 @@ async fn handle_write(
             Ok(on) => CommandPayload::Double(on),
             Err(e) => return (Err(e), false),
         },
+        PointType::St => match json_step_direction(value) {
+            Ok(up) => CommandPayload::Step(up),
+            Err(e) => return (Err(e), false),
+        },
+        PointType::Bo => match json_bitstring(value) {
+            Ok(bits) => CommandPayload::Bitstring(bits),
+            Err(e) => return (Err(e), false),
+        },
+        PointType::Na => match json_normalized(value) {
+            Ok(nva) => CommandPayload::Normalized(nva),
+            Err(e) => return (Err(e), false),
+        },
+        PointType::Nb => match json_scaled(value) {
+            Ok(sva) => CommandPayload::Scaled(sva),
+            Err(e) => return (Err(e), false),
+        },
         PointType::Nc => match value.as_f64() {
             Some(f) if f.is_finite() => CommandPayload::Setpoint(f as f32),
             Some(f) => {
@@ -693,15 +780,6 @@ async fn handle_write(
                 )
             }
         },
-        other => {
-            return (
-                Err(format!(
-                    "IEC104 写命令仅支持 sp/dp/nc 点位（目标 {} 为 {:?}）",
-                    target.field, other
-                )),
-                false,
-            )
-        }
     };
     let oa = cfg.originator;
     let build = |select: bool| {
@@ -712,11 +790,32 @@ async fn handle_write(
             CommandPayload::Double(on) => {
                 asdu::double_command_asdu(target.ca, target.ioa, on, select)
             }
+            CommandPayload::Step(up) => asdu::step_command_asdu(target.ca, target.ioa, up, select),
+            CommandPayload::Bitstring(bits) => asdu::bitstring_asdu(target.ca, target.ioa, bits),
+            CommandPayload::Normalized(nva) => {
+                asdu::normalized_setpoint_asdu(target.ca, target.ioa, nva, select)
+            }
+            CommandPayload::Scaled(sva) => {
+                asdu::scaled_setpoint_asdu(target.ca, target.ioa, sva, select)
+            }
             CommandPayload::Setpoint(f) => asdu::setpoint_asdu(target.ca, target.ioa, f, select),
         };
         a.originator_address = oa;
         a
     };
+
+    // `C_BO_NA_1` 线上没有 S/E 位：不能选择-执行两段。配置要求 SBO 时明确
+    // 拒绝，而不是悄悄退化成单帧执行——操作员开 SBO 就是为了那半程确认。
+    if cfg.select_before_operate && matches!(payload, CommandPayload::Bitstring(_)) {
+        return (
+            Err(format!(
+                "IEC104 位串命令（bo，IOA {}）没有 S/E 位，无法 select-before-operate；\
+                 请对该点关闭 select_before_operate 或改用不要求 SBO 的实例",
+                target.ioa
+            )),
+            false,
+        );
+    }
 
     // 选择半程：对端只登记（不生效），因此它的确认失败必须**只**回执失败，
     // 绝不能继续发 execute——否则一次被拒的选择会变成一次未登记的写入。
@@ -724,8 +823,8 @@ async fn handle_write(
         if let Err(e) = client.send_asdu(build(true)).await {
             return (
                 Err(format!(
-                    "IEC104 select 发送失败（ca={} ioa={}）: {e}",
-                    target.ca, target.ioa
+                    "IEC104 select 发送失败（{} ca={} ioa={}）: {e}",
+                    target.field, target.ca, target.ioa
                 )),
                 true,
             );
@@ -738,8 +837,8 @@ async fn handle_write(
     if let Err(e) = client.send_asdu(build(false)).await {
         return (
             Err(format!(
-                "IEC104 命令发送失败（ca={} ioa={}）: {e}",
-                target.ca, target.ioa
+                "IEC104 命令发送失败（{} ca={} ioa={}）: {e}",
+                target.field, target.ca, target.ioa
             )),
             true,
         );
@@ -755,6 +854,10 @@ async fn handle_write(
 enum CommandPayload {
     Single(bool),
     Double(bool),
+    Step(bool),
+    Bitstring(u32),
+    Normalized(i16),
+    Scaled(i16),
     Setpoint(f32),
 }
 
@@ -1123,6 +1226,61 @@ mod tests {
         for bad in [json!("on"), json!(null), json!(1.5)] {
             assert!(json_double_point(&bad).is_err(), "{bad} 不是合法双点值");
         }
+    }
+
+    /// 步调节写值是**方向**（1=减 / 2=增），不是位置目标；0/3 是监视态。
+    #[test]
+    fn json_step_direction_accepts_rcs_1_2_and_bool_only() {
+        assert_eq!(json_step_direction(&json!(2)), Ok(true), "2 = 增");
+        assert_eq!(json_step_direction(&json!(1)), Ok(false), "1 = 减");
+        assert_eq!(json_step_direction(&json!(true)), Ok(true));
+        assert_eq!(json_step_direction(&json!(false)), Ok(false));
+        for bad in [json!(0), json!(3), json!(5), json!(-1)] {
+            let e = json_step_direction(&bad).unwrap_err();
+            assert!(e.contains("1=减 / 2=增"), "{bad} 必须说明方向口径: {e}");
+        }
+        assert!(json_step_direction(&json!(1.5)).is_err());
+    }
+
+    /// 归一化写值：−1.0..=1.0 的工程值，×32767 成 NVA；越界拒绝而不是夹取。
+    #[test]
+    fn json_normalized_scales_full_scale_and_rejects_out_of_range() {
+        assert_eq!(json_normalized(&json!(0.5)), Ok(16384), "round(0.5×32767)");
+        assert_eq!(json_normalized(&json!(1.0)), Ok(32767));
+        assert_eq!(json_normalized(&json!(-1.0)), Ok(-32767));
+        assert_eq!(json_normalized(&json!(0)), Ok(0));
+        let e = json_normalized(&json!(1.5)).unwrap_err();
+        assert!(e.contains("超出归一化范围"), "{e}");
+        assert!(json_normalized(&json!(-1.0001)).is_err());
+        assert!(json_normalized(&json!("x")).is_err());
+        assert!(json_normalized(&json!(null)).is_err());
+    }
+
+    /// 标度化写值：i16 整数。小数与越界必须拒绝——静默取整会改掉操作员的意图。
+    #[test]
+    fn json_scaled_requires_i16_integer() {
+        assert_eq!(json_scaled(&json!(-1234)), Ok(-1234));
+        assert_eq!(json_scaled(&json!(32767)), Ok(32767));
+        assert_eq!(json_scaled(&json!(-32768)), Ok(-32768));
+        assert!(json_scaled(&json!(1.5)).is_err(), "小数必须拒绝");
+        assert!(json_scaled(&json!(32768)).is_err(), "越上界必须拒绝");
+        assert!(json_scaled(&json!(-32769)).is_err(), "越下界必须拒绝");
+        assert!(json_scaled(&json!("7")).is_err());
+    }
+
+    /// 位串写值：0..=u32::MAX 的无符号整数。
+    #[test]
+    fn json_bitstring_requires_u32() {
+        assert_eq!(json_bitstring(&json!(0x9234_56F8u32)), Ok(0x9234_56F8));
+        assert_eq!(json_bitstring(&json!(0)), Ok(0));
+        assert_eq!(json_bitstring(&json!(4_294_967_295u64)), Ok(u32::MAX));
+        assert!(json_bitstring(&json!(-1)).is_err(), "负数必须拒绝");
+        assert!(
+            json_bitstring(&json!(4_294_967_296u64)).is_err(),
+            "越界必须拒绝"
+        );
+        assert!(json_bitstring(&json!(1.5)).is_err(), "小数必须拒绝");
+        assert!(json_bitstring(&json!("0x1")).is_err());
     }
 
     /// 计划 §（iec104 写）声明的两段下发开关：缺省关闭（单帧直接执行），

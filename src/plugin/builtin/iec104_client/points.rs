@@ -51,12 +51,13 @@ impl PointAddr {
     }
 }
 
-/// 点表类型（`sp`/`dp`/`st`/`na`/`nb`/`nc`）。
+/// 点表类型（`sp`/`dp`/`st`/`bo`/`na`/`nb`/`nc`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PointType {
     Sp,
     Dp,
     St,
+    Bo,
     Na,
     Nb,
     Nc,
@@ -68,6 +69,7 @@ impl PointType {
             Self::Sp => TypeId::M_SP_NA_1,
             Self::Dp => TypeId::M_DP_NA_1,
             Self::St => TypeId::M_ST_NA_1,
+            Self::Bo => TypeId::M_BO_NA_1,
             Self::Na => TypeId::M_ME_NA_1,
             Self::Nb => TypeId::M_ME_NB_1,
             Self::Nc => TypeId::M_ME_NC_1,
@@ -100,12 +102,13 @@ pub(crate) fn parse(raw: &str) -> Result<PointAddr, String> {
         "sp" => PointType::Sp,
         "dp" => PointType::Dp,
         "st" => PointType::St,
+        "bo" => PointType::Bo,
         "na" => PointType::Na,
         "nb" => PointType::Nb,
         "nc" => PointType::Nc,
         other => {
             return Err(format!(
-                "不支持的 IEC104 类型 '{other}'（支持 sp/dp/st/na/nb/nc）"
+                "不支持的 IEC104 类型 '{other}'（支持 sp/dp/st/bo/na/nb/nc）"
             ))
         }
     };
@@ -153,6 +156,10 @@ pub(crate) fn to_updates(a: &Asdu) -> Vec<Event> {
                 )
             })
             .collect(),
+        InformationObjects::MBoNa1(objs) => objs
+            .iter()
+            .map(|o| point(a, o.address, Json::from(o.object.bsi), o.object.qds.iv))
+            .collect(),
         InformationObjects::MMeNa1(objs) => objs
             .iter()
             .map(|o| {
@@ -184,40 +191,30 @@ pub(crate) fn to_updates(a: &Asdu) -> Vec<Event> {
                 )
             })
             .collect(),
-        // 命令回执：单点 / 双点 / 设定值三类命令的确认 ASDU 都按 (ca, ioa) 归一
-        // 成 CommandAck（TI 45/46/50）。缺任一形状都会让对应命令等不到确认而误报超时。
-        InformationObjects::CScNa1(objs) if ack => objs
-            .iter()
-            .map(|o| {
-                Event::CommandAck(CommandAck {
-                    ca: a.address_field,
-                    ioa: o.address,
-                    ok: !a.negative,
-                })
-            })
-            .collect(),
-        InformationObjects::CdcNa1(objs) if ack => objs
-            .iter()
-            .map(|o| {
-                Event::CommandAck(CommandAck {
-                    ca: a.address_field,
-                    ioa: o.address,
-                    ok: !a.negative,
-                })
-            })
-            .collect(),
-        InformationObjects::CSeNc1(objs) if ack => objs
-            .iter()
-            .map(|o| {
-                Event::CommandAck(CommandAck {
-                    ca: a.address_field,
-                    ioa: o.address,
-                    ok: !a.negative,
-                })
-            })
-            .collect(),
+        // 命令回执：七种命令形状（45/46/47/48/49/50/51）的确认 ASDU 都按
+        // (ca, ioa) 归一成 CommandAck。缺任一形状都会让对应命令等不到确认
+        // 而误报 io_timeout——看起来像「对端不响应」，实际是没接线。
+        InformationObjects::CScNa1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CdcNa1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CrcNa1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CSeNa1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CSeNb1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CSeNc1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
+        InformationObjects::CBoNa1(objs) if ack => acks(a, objs.iter().map(|o| o.address)),
         _ => Vec::new(),
     }
+}
+
+/// 命令确认 → `CommandAck` 事件（按对端 P/N 位判定业务成败）。
+fn acks(a: &Asdu, ioas: impl Iterator<Item = u32>) -> Vec<Event> {
+    ioas.map(|ioa| {
+        Event::CommandAck(CommandAck {
+            ca: a.address_field,
+            ioa,
+            ok: !a.negative,
+        })
+    })
+    .collect()
 }
 
 /// 组装一个点更新（统一带上 CA 与 COT）。
@@ -302,13 +299,33 @@ mod tests {
 
     #[test]
     fn decode_ignores_unsupported_types_without_panicking() {
-        // M_BO_NA_1(7) bitstring —— 首版未接线
+        // M_IT_NA_1(15) 累计量 —— 监视方向未接线（位串 7 自 T17 起已支持）
         let raw = [
-            7u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0, 0, 0, 0, 0,
+            15u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x32, 0x00, 0x00, 0, 0, 0, 0, 0,
         ];
         let a = Asdu::parse(&raw).unwrap();
-        assert_eq!(a.type_id, TypeId::M_BO_NA_1);
+        assert_eq!(a.type_id, TypeId::M_IT_NA_1);
         assert!(to_updates(&a).is_empty(), "未支持类型必须返回空");
+    }
+
+    #[test]
+    fn decode_bitstring_update() {
+        // M_BO_NA_1(7) IOA=80 BSI=0x923456F8 (LE: F8 56 34 92) QDS=0
+        let raw = [
+            7u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x50, 0x00, 0x00, 0xF8, 0x56, 0x34, 0x92, 0x00,
+        ];
+        let a = Asdu::parse(&raw).unwrap();
+        assert_eq!(
+            to_updates(&a),
+            vec![Event::Point(PointUpdate {
+                ca: 1,
+                ioa: 80,
+                tid: TypeId::M_BO_NA_1,
+                value: serde_json::json!(0x9234_56F8u32),
+                invalid: false,
+                cot: Cot::SpontaneousData,
+            })]
+        );
     }
 
     #[test]
@@ -357,10 +374,25 @@ mod tests {
         match tid {
             TypeId::C_SC_NA_1 => raw.extend([0x07, 0x00, 0x00, 0x01]),
             TypeId::C_DC_NA_1 => raw.extend([0x09, 0x00, 0x00, 0x02]),
+            TypeId::C_RC_NA_1 => raw.extend([0x0B, 0x00, 0x00, 0x02]),
+            TypeId::C_SE_NA_1 => {
+                raw.extend([0x0C, 0x00, 0x00]);
+                raw.extend(16384i16.to_le_bytes());
+                raw.push(0);
+            }
+            TypeId::C_SE_NB_1 => {
+                raw.extend([0x0D, 0x00, 0x00]);
+                raw.extend((-1234i16).to_le_bytes());
+                raw.push(0);
+            }
             TypeId::C_SE_NC_1 => {
                 raw.extend([0x05, 0x00, 0x00]);
                 raw.extend(12.5f32.to_le_bytes());
                 raw.push(0);
+            }
+            TypeId::C_BO_NA_1 => {
+                raw.extend([0x0E, 0x00, 0x00]);
+                raw.extend(0x9234_56F8u32.to_le_bytes());
             }
             _ => panic!("unsupported"),
         }
@@ -475,6 +507,39 @@ mod tests {
                 ok: false,
             })]
         );
+    }
+
+    /// 其余四种命令形状的回执同样必须归一成 CommandAck，否则对应写命令
+    /// 只能等到 io_timeout 才失败。
+    #[test]
+    fn remaining_command_cons_are_recognized() {
+        for (tid, ioa) in [
+            (TypeId::C_RC_NA_1, 11),
+            (TypeId::C_SE_NA_1, 12),
+            (TypeId::C_SE_NB_1, 13),
+            (TypeId::C_BO_NA_1, 14),
+        ] {
+            let a = ack_asdu(tid, false);
+            assert_eq!(
+                to_updates(&a),
+                vec![Event::CommandAck(CommandAck {
+                    ca: 1,
+                    ioa,
+                    ok: true
+                })],
+                "{tid:?} positive con"
+            );
+            let a = ack_asdu(tid, true);
+            assert_eq!(
+                to_updates(&a),
+                vec![Event::CommandAck(CommandAck {
+                    ca: 1,
+                    ioa,
+                    ok: false
+                })],
+                "{tid:?} negative con"
+            );
+        }
     }
 
     #[test]

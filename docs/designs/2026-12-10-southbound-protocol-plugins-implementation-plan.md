@@ -1,11 +1,11 @@
 # 南向四协议采集插件（iec104 / melsec / dlms / fins）实施计划
 
 > 日期：2026-12-10
-> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；T14 MELSEC/FINS 六类型读写矩阵、T15 IEC104 命令矩阵（含 simulator 侧命令执行实现）、T16 IEC104 `dp` 双点命令接线已补齐；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，六类型矩阵提交 `ab93b5a`）
+> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；T14 MELSEC/FINS 六类型读写矩阵、T15 IEC104 命令矩阵（含 simulator 侧命令执行实现）、T16 IEC104 `dp` 双点命令接线、T17 IEC104 剩余控制 TI（47/48/49/51）接线已补齐；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，六类型矩阵提交 `ab93b5a`）
 > **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）；T0 Step 3–4 与 T1–T13 —— 2026-12-12（四依赖 + 五 feature / 四协议插件实现 + simulator e2e / iec104 总召·读投递·写回执·重关联 / 不阻塞 worker 探针 / 文档·justfile·CI 收尾）。
 > **测试策略修订** —— 2026-12-12（§4.1）：取消手写协议 mock，simulator 为协议层唯一权威对端
 > **代码**：已落地——`src/model/migrate.rs`、`Cargo.toml`、`tests/common/mod.rs`（helper）、`src/plugin/builtin/{melsec,fins,dlms,iec104}_client/`、`tests/plugin_nonblocking_probe.rs`
-> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 29 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 9 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
+> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 38 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 9 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
 > **遗留**：真机未验——真实综自/RTU 对 select 的语义与 `Qu` 解释（simulator 已实现 `access: read_write` 的命令执行 + SBO，正向确认与生效值均有 e2e）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
 
 > **2026-12-12 补充约束（用户，强制）**：
@@ -1541,4 +1541,62 @@ rs-iot `--all-targets --no-default-features --features "lua,proto-extra"`
 **T16 未覆盖（登记）**：控制范围内其余 TI 仍未接线——`C_RC_NA_1`(47 步调节)、
 `C_SE_NA_1`(48 归一化设定值)、`C_SE_NB_1`(49 标度化设定值)、`C_BO_NA_1`(51 位串)
 与 58..=64（时标变体）；对端对它们保持负确认（T15 已覆盖）。
-`Qu` 脉冲宽度仍固定 `Unspecified`（0），真机对 QU 的解释未验。
+`Qu` 脉冲宽度仍固定 `Unspecified`（0），真机对 QU 的解释未验。→ **47/48/49/51 已由 T17 接线**
+（58..=64 时标变体仍未接）。
+
+### T17 — IEC104 剩余控制 TI 47/48/49/51 接线（2026-12-13）
+
+T16 收尾时登记的四个缺口：步调节 `C_RC_NA_1`(47)、归一化设定值 `C_SE_NA_1`(48)、
+标度化设定值 `C_SE_NB_1`(49)、位串命令 `C_BO_NA_1`(51)。三处协议细节决定了实现形状：
+
+| 命令 | 载荷 | 关键约束 |
+|---|---|---|
+| 47 `C_RC_NA_1` | IOA+RCO（bit7 S/E，bits0-1 RCS 1=减/2=增） | **方向**不是位置：对端把 VTI ±1 并夹到 −64..=63；写"位置值"是错的 |
+| 48 `C_SE_NA_1` | IOA+NVA(i16)+QOS | NVA 与归一化值按 **/32767** 互换（与读方向同口径），越界拒绝 |
+| 49 `C_SE_NB_1` | IOA+SVA(i16)+QOS | 整数 i16；小数/越界拒绝，不静默取整 |
+| 51 `C_BO_NA_1` | IOA+BSI(u32)，**无 QOS** | 线上**没有 S/E 位** ⇒ 不能 SBO；且 BSI 低字节 bit7 是数据 |
+
+**simulator 侧**：
+
+- `Iec104TypeId` 增 `m_bo_na_1`(7)；`encode_element` 增 TI 7（u32 LE + QDS）。
+  此前该 TI 落到 `_ => Vec::new()`——映射到位串点会生成元素为空的畸形帧。
+- `Control` 增 `Step` / `SetpointNormalized` / `SetpointScaled` / `Bitstring`；
+  `decode_control` 对 45/46/47 **严格**校验 body=4（IOA+1 限定符），48/49=6、
+  50=8、51=7，超长/截断一律 `None`（负确认，不误读）。
+- `handle_control` 七型配对：45→TI 1、46→TI 3、47→TI 5、48→TI 9、49→TI 11、
+  50→TI 13、51→TI 7。步进抽成纯函数 `stepped_value(current, up)`（±1 + 钳位，
+  非有限值从 0 起）。位串命令 `select()` 恒为 false（无 S/E 可读）。
+- 控制 e2e 扩到 9 个点：5e 步调节（select 不动、execute 0→1→2→1、RCS 0/3 拒绝）、
+  5f 归一化 NVA 16384 往返、5g 标度化 SVA −1234 往返、5h 位串 **0x923456F8**
+  （低字节 bit7=1，若实现误当 S/E 会静默吞写）、5i 三条跨形状拒绝；收尾 GI 全量回读。
+
+**rs-iot 插件侧**：
+
+- `PointType::Bo`（地址 `bo`）→ `M_BO_NA_1`，读方向新增 `MBoNa1` 解码（u32）；
+  原先被当作"未支持类型"的单测改用 TI 15（累计量）。
+- `double_command_asdu` 之后新增 `step_command_asdu` / `normalized_setpoint_asdu` /
+  `scaled_setpoint_asdu` / `bitstring_asdu`；回执 arm 收敛为 `acks()` 助手覆盖七型。
+- 写值口径四个新解析器：`json_step_direction`（1=减/2=增/bool，拒 0/3）、
+  `json_normalized`（−1..=1 → ×32767，越界拒）、`json_scaled`（严格 i16 整数）、
+  `json_bitstring`（u32）。
+- **SBO 与位串互斥**：`select_before_operate=true` 时写 `bo` 明确报错
+  "没有 S/E 位"，不退化成单帧直发——开了 SBO 就是为了那半程确认。
+- `handle_write` 的点型 match 改为穷尽（删掉 `other` 兜底）：以后新增点型忘记接
+  写路径会直接编译失败，而不是运行时静默走到"不支持"。
+
+**测试**：IEC104 单测 29 → **38**（步进/归一化/标度化/位串线型 + 四型回执 + 四解析器）。
+命令矩阵 e2e 增 2c–2f（步调节方向与本地拒绝、归一化 NVA 往返、标度化整数往返、
+位串 u32 往返与负拒绝、位串→浮点跨形状负确认）；SBO e2e 增"位串被 SBO 拒绝"。
+
+**变异校验（五条，全部转红）**：① 插件 RCS 恒 Decrement → 红在 st 回读；
+② 归一化漏乘 32767 → 红在 NVA 等待；③ simulator 步进写字面值 → 红在 VTI=2；
+④ simulator 把 49 配到 TI 13 → 红在 nb 负确认；⑤（T16 遗留）位串误读 S/E 由
+0x923456F8 的 bit7 覆盖。
+
+**验证（实跑）**：simulator **394 passed / 0 failed**；rs-iot `--all-targets
+--no-default-features --features "lua,proto-extra"` **937 passed / 0 failed**；
+IEC104 e2e 9 passed；四协议 e2e 33 passed + 探针 4。
+
+**T17 未覆盖（登记）**：58..=64 时标命令变体仍未接；`Qu`/`Ql` 仍固定 0
+（真机对脉冲宽度/品质限定词的解释未验）；步调节的"一档"物理幅度由设备定义，
+simulator 按 1 个 VTI 计数模拟。

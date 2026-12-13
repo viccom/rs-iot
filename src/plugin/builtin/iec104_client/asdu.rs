@@ -3,7 +3,9 @@
 use iec104::asdu::Asdu;
 use iec104::cot::Cot;
 use iec104::types::commands::Qu;
-use iec104::types::commands::{CIcNa1, CScNa1, CSeNc1, CdcNa1, Dco, Qoi, Sco};
+use iec104::types::commands::{
+    CBoNa1, CIcNa1, CScNa1, CSeNa1, CSeNb1, CSeNc1, CdcNa1, CrcNa1, Dco, Qoi, Rco, Rcs, Sco,
+};
 use iec104::types::information_elements::{Dpi, SelectExecute, Spi};
 use iec104::types::quality_descriptors::Qos;
 use iec104::types::{GenericObject, InformationObjects};
@@ -112,6 +114,113 @@ pub(crate) fn double_command_asdu(ca: u16, ioa: u32, on: bool, select: bool) -> 
     }
 }
 
+/// 步调节 C_RC_NA_1：`up = true` 编成 RCS Increment(2)，否则 Decrement(1)。
+///
+/// RCS 是**方向**而不是位置：对端把当前位置 ±1（并夹在 VTI −64..=63）。
+/// 0（not allowed）与 3（invalid）不是可命令状态，由调用方在解析写值时拒绝。
+pub(crate) fn step_command_asdu(ca: u16, ioa: u32, up: bool, select: bool) -> Asdu {
+    Asdu {
+        type_id: TypeId::C_RC_NA_1,
+        cot: Cot::Activation,
+        originator_address: 0,
+        address_field: ca,
+        sequence: false,
+        test: false,
+        negative: false,
+        information_objects: InformationObjects::CrcNa1(vec![GenericObject {
+            address: ioa,
+            object: CrcNa1 {
+                rco: Rco {
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
+                    qu: Qu::Unspecified,
+                    rcs: if up { Rcs::Increment } else { Rcs::Decrement },
+                },
+            },
+        }]),
+    }
+}
+
+/// 归一化设定值 C_SE_NA_1：NVA i16 + QOS。
+///
+/// 线上 NVA 与归一化值按 /32767 互换（与读方向的解码口径一致）。
+/// `select = true` 发 select 半程。
+pub(crate) fn normalized_setpoint_asdu(ca: u16, ioa: u32, nva: i16, select: bool) -> Asdu {
+    Asdu {
+        type_id: TypeId::C_SE_NA_1,
+        cot: Cot::Activation,
+        originator_address: 0,
+        address_field: ca,
+        sequence: false,
+        test: false,
+        negative: false,
+        information_objects: InformationObjects::CSeNa1(vec![GenericObject {
+            address: ioa,
+            object: CSeNa1 {
+                nva,
+                qos: Qos {
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
+                    ql: 0,
+                },
+            },
+        }]),
+    }
+}
+
+/// 标度化设定值 C_SE_NB_1：SVA i16 + QOS（整数，无缩放）。
+pub(crate) fn scaled_setpoint_asdu(ca: u16, ioa: u32, sva: i16, select: bool) -> Asdu {
+    Asdu {
+        type_id: TypeId::C_SE_NB_1,
+        cot: Cot::Activation,
+        originator_address: 0,
+        address_field: ca,
+        sequence: false,
+        test: false,
+        negative: false,
+        information_objects: InformationObjects::CSeNb1(vec![GenericObject {
+            address: ioa,
+            object: CSeNb1 {
+                sva,
+                qos: Qos {
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
+                    ql: 0,
+                },
+            },
+        }]),
+    }
+}
+
+/// 位串命令 C_BO_NA_1：BSI u32。
+///
+/// 该类型线上**没有 S/E 位**（元素就是 IOA + 4 字节 BSI），因此不存在
+/// select 半程——`select_before_operate` 对它是无效配置，由调用方拒绝。
+pub(crate) fn bitstring_asdu(ca: u16, ioa: u32, bsi: u32) -> Asdu {
+    Asdu {
+        type_id: TypeId::C_BO_NA_1,
+        cot: Cot::Activation,
+        originator_address: 0,
+        address_field: ca,
+        sequence: false,
+        test: false,
+        negative: false,
+        information_objects: InformationObjects::CBoNa1(vec![GenericObject {
+            address: ioa,
+            object: CBoNa1 { bsi },
+        }]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +313,72 @@ mod tests {
         );
         let off = encode(&double_command_asdu(1, 9, false, false));
         assert_eq!(off[9], 0x01, "DCO: execute + qu=0 + DCS off(1)");
+    }
+
+    /// C_RC 的 RCS 是方向码：increment 必须是 **2**、decrement 1，
+    /// 写成 0/1 的"位置语义"会让一次"升一档"变成"降一档"。
+    #[test]
+    fn step_command_asdu_wire_layout() {
+        let up = encode(&step_command_asdu(1, 21, true, false));
+        assert_eq!(
+            up,
+            vec![
+                47, // type C_RC_NA_1
+                0x01, 0x06, 0x00, 0x01, 0x00, // VSQ=1 COT=6 OA=0 CA=1
+                0x15, 0x00, 0x00, // IOA=21 (LE)
+                0x02, // RCO: execute + qu=0 + RCS increment(2)
+            ]
+        );
+        let down = encode(&step_command_asdu(1, 21, false, false));
+        assert_eq!(down[9], 0x01, "RCO: execute + RCS decrement(1)");
+        let sel = encode(&step_command_asdu(1, 21, true, true));
+        assert_eq!(sel[9], 0x82, "RCO: select bit7 + RCS increment(2)");
+    }
+
+    /// 归一化/标度化设定值：IOA(3) + i16 LE + QOS(bit7 S/E)。
+    #[test]
+    fn normalized_and_scaled_setpoint_wire_layout() {
+        let na = encode(&normalized_setpoint_asdu(1, 23, 16384, false));
+        assert_eq!(
+            na,
+            vec![
+                48, // type C_SE_NA_1
+                0x01, 0x06, 0x00, 0x01, 0x00, // VSQ=1 COT=6 OA=0 CA=1
+                0x17, 0x00, 0x00, // IOA=23 (LE)
+                0x00, 0x40, // NVA=16384 (LE)
+                0x00, // QOS: execute + ql=0
+            ]
+        );
+        let na_sel = encode(&normalized_setpoint_asdu(1, 23, 16384, true));
+        assert_eq!(na_sel.len(), 12, "head 6 + IOA 3 + NVA 2 + QOS 1");
+        assert_eq!(na_sel[11], 0x80, "QOS select bit");
+
+        let nb = encode(&scaled_setpoint_asdu(1, 24, -1234, false));
+        assert_eq!(
+            nb,
+            vec![
+                49, // type C_SE_NB_1
+                0x01, 0x06, 0x00, 0x01, 0x00, // VSQ=1 COT=6 OA=0 CA=1
+                0x18, 0x00, 0x00, // IOA=24 (LE)
+                0x2E, 0xFB, // SVA=-1234 (LE)
+                0x00, // QOS: execute
+            ]
+        );
+    }
+
+    /// 位串命令：IOA(3) + BSI(4)，**没有** QOS/S/E 字节；低字节 bit7 是数据。
+    #[test]
+    fn bitstring_asdu_wire_layout() {
+        let buf = encode(&bitstring_asdu(1, 22, 0x9234_56F8));
+        assert_eq!(
+            buf,
+            vec![
+                51, // type C_BO_NA_1
+                0x01, 0x06, 0x00, 0x01, 0x00, // VSQ=1 COT=6 OA=0 CA=1
+                0x16, 0x00, 0x00, // IOA=22 (LE)
+                0xF8, 0x56, 0x34, 0x92, // BSI LE — 4 bytes and nothing else
+            ],
+            "C_BO_NA_1 has no S/E byte; appending a QOS would corrupt the BSI"
+        );
     }
 }
