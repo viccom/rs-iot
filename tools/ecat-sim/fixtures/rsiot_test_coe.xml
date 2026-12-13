@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rs-iot EtherCAT 测试专用**中性 ESI**（本项目自研，不描述任何在售设备）。
+
+  设计依据：docs/designs/2026-12-13-ethercat-integration-design.md §6.2 ——「夹具用自研
+  中性 ESI/SII（测试专用 vendor id）」。KickCAT 自带的 `sim_simple_slave.bin` 只有 32+32
+  过程数据且**不声明 CoE 邮箱**，于是 SDO 读写（T6）、>4 字节分段下载（缺口 G2）、真实
+  abort 码（G5）与位级 PDO 映射（G1/G3）在它上面都无从验证；这份 ESI 就是那个对端。
+
+  身份（测试专用）：vendor 0x0000d5ea / product 0x00000ec4 / revision 0x00000001
+
+  与 e2e 判据一一对应的布局：
+    SM2 输出 3 字节 = 0x7020:1 UINT16(16b) + 0x7020:2 BOOL(1b) + pad(6b) + 0x7020:4 BOOL(1b)
+    SM3 输入 3 字节 = 0x6020:1 UINT16(16b) + 0x6020:2 BOOL(1b) + pad(6b) + 0x6020:4 BOOL(1b)
+      ⇒ 位条目压进同一字节的连续位（G1 的真实用例：6 位 padding 正是 ETG 用位宽表达
+        对齐的方式），同时映射总位宽必须与 SM 长度自洽（KickCAT PDO.cc:205 会互校）。
+    0x1000:0 UDINT     ro   expedited 读（DefaultData 05130000 = 0x1305 = 4869）
+    0x1008:0 STRING(8) ro   8 字节 ⇒ normal/segmented 读
+    0x1018:1 UDINT     ro   Identity vendor
+    0x10F8:0 ULINT     rw   8 字节可写对象（G2 normal download 的判据）
+    0x2000:0 UDINT     rw   4 字节 expedited 写
+    0x2002:0 STRING(64) rw  **64 字节可写对象**（G2 segmented download 的判据；
+                            邮箱 DefaultSize=0x40 ⇒ 16+64 > 64 必然分段）
+    0x2001:0 INT       wo   读它 ⇒ 真实 abort 0x06010001
+    0x5FFF                 不存在 ⇒ 真实 abort 0x06020000
+-->
+<EtherCATInfo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" Version="1.6">
+  <Vendor><Id>#x0000d5ea</Id><Name LcId="1033">rs-iot test</Name></Vendor>
+  <Descriptions>
+    <Groups><Group><Type>RsIotTest</Type><Name LcId="1033">rs-iot test devices</Name></Group></Groups>
+    <Devices>
+      <Device Physics="YY">
+        <Type ProductCode="#x00000ec4" RevisionNo="#x00000001">RsIotTestSlave</Type>
+        <Name LcId="1033">rs-iot EtherCAT test slave</Name>
+        <GroupType>RsIotTest</GroupType>
+        <Profile><ProfileNo>5001</ProfileNo><Dictionary><DataTypes>
+              <DataType><Name>BOOL</Name><BitSize>1</BitSize></DataType>
+              <DataType><Name>BIT6</Name><BitSize>6</BitSize></DataType>
+              <DataType><Name>USINT</Name><BitSize>8</BitSize></DataType>
+              <DataType><Name>INT</Name><BitSize>16</BitSize></DataType>
+              <DataType><Name>UINT</Name><BitSize>16</BitSize></DataType>
+              <DataType><Name>DINT</Name><BitSize>32</BitSize></DataType>
+              <DataType><Name>UDINT</Name><BitSize>32</BitSize></DataType>
+              <DataType><Name>ULINT</Name><BitSize>64</BitSize></DataType>
+              <DataType><Name>STRING(8)</Name><BitSize>64</BitSize></DataType>
+              <DataType><Name>STRING(64)</Name><BitSize>512</BitSize></DataType>
+              <DataType><Name>DT1018</Name><BitSize>136</BitSize>
+                <SubItem><SubIdx>0</SubIdx><Name>SubIndex 000</Name><Type>USINT</Type><BitSize>8</BitSize><BitOffs>0</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>1</SubIdx><Name>SubIndex 001</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>8</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>2</SubIdx><Name>SubIndex 002</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>40</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>3</SubIdx><Name>SubIndex 003</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>72</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>4</SubIdx><Name>SubIndex 004</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>104</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+              </DataType>
+              <DataType><Name>DT6020</Name><BitSize>32</BitSize>
+                <SubItem><SubIdx>0</SubIdx><Name>SubIndex 000</Name><Type>USINT</Type><BitSize>8</BitSize><BitOffs>0</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>1</SubIdx><Name>SubIndex 001</Name><Type>UINT</Type><BitSize>16</BitSize><BitOffs>8</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>2</SubIdx><Name>SubIndex 002</Name><Type>BOOL</Type><BitSize>1</BitSize><BitOffs>24</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>3</SubIdx><Name>SubIndex 003</Name><Type>BIT6</Type><BitSize>6</BitSize><BitOffs>25</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>4</SubIdx><Name>SubIndex 004</Name><Type>BOOL</Type><BitSize>1</BitSize><BitOffs>31</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+              </DataType>
+              <DataType><Name>DT7020</Name><BitSize>32</BitSize>
+                <SubItem><SubIdx>0</SubIdx><Name>SubIndex 000</Name><Type>USINT</Type><BitSize>8</BitSize><BitOffs>0</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>1</SubIdx><Name>SubIndex 001</Name><Type>UINT</Type><BitSize>16</BitSize><BitOffs>8</BitOffs><Flags><Access>rw</Access></Flags></SubItem>
+                <SubItem><SubIdx>2</SubIdx><Name>SubIndex 002</Name><Type>BOOL</Type><BitSize>1</BitSize><BitOffs>24</BitOffs><Flags><Access>rw</Access></Flags></SubItem>
+                <SubItem><SubIdx>3</SubIdx><Name>SubIndex 003</Name><Type>BIT6</Type><BitSize>6</BitSize><BitOffs>25</BitOffs><Flags><Access>rw</Access></Flags></SubItem>
+                <SubItem><SubIdx>4</SubIdx><Name>SubIndex 004</Name><Type>BOOL</Type><BitSize>1</BitSize><BitOffs>31</BitOffs><Flags><Access>rw</Access></Flags></SubItem>
+              </DataType>
+              <DataType><Name>DT1A00</Name><BitSize>136</BitSize>
+                <SubItem><SubIdx>0</SubIdx><Name>SubIndex 000</Name><Type>USINT</Type><BitSize>8</BitSize><BitOffs>0</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>1</SubIdx><Name>SubIndex 001</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>8</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>2</SubIdx><Name>SubIndex 002</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>40</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>3</SubIdx><Name>SubIndex 003</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>72</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>4</SubIdx><Name>SubIndex 004</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>104</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+              </DataType>
+              <DataType><Name>DT1600</Name><BitSize>136</BitSize>
+                <SubItem><SubIdx>0</SubIdx><Name>SubIndex 000</Name><Type>USINT</Type><BitSize>8</BitSize><BitOffs>0</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>1</SubIdx><Name>SubIndex 001</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>8</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>2</SubIdx><Name>SubIndex 002</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>40</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>3</SubIdx><Name>SubIndex 003</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>72</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+                <SubItem><SubIdx>4</SubIdx><Name>SubIndex 004</Name><Type>UDINT</Type><BitSize>32</BitSize><BitOffs>104</BitOffs><Flags><Access>ro</Access></Flags></SubItem>
+              </DataType>
+            </DataTypes><Objects>
+              <Object><Index>#x1000</Index><Name>Device type</Name><Type>UDINT</Type><BitSize>32</BitSize>
+                <Info><DefaultData>05130000</DefaultData></Info>
+                <Flags><Access>ro</Access></Flags></Object>
+              <Object><Index>#x1008</Index><Name>Device name</Name><Type>STRING(8)</Type><BitSize>64</BitSize>
+                <Info><DefaultData>7273696f74656361</DefaultData></Info>
+                <Flags><Access>ro</Access></Flags></Object>
+              <Object><Index>#x1018</Index><Name>Identity</Name><Type>DT1018</Type><BitSize>136</BitSize>
+                <Info>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>04</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>ea0d0000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>c40e0000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01000000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01000000</DefaultData></Info></SubItem>
+                </Info>
+                <Flags><Access>ro</Access></Flags></Object>
+              <Object><Index>#x10F8</Index><Name>Timestamp 64bit</Name><Type>ULINT</Type><BitSize>64</BitSize>
+                <Info><DefaultData>0000000000000000</DefaultData></Info>
+                <Flags><Access>rw</Access></Flags></Object>
+              <Object><Index>#x2000</Index><Name>Expedited param</Name><Type>UDINT</Type><BitSize>32</BitSize>
+                <Info><DefaultData>00de0000</DefaultData></Info>
+                <Flags><Access>rw</Access></Flags></Object>
+              <Object><Index>#x2001</Index><Name>Write-only param</Name><Type>INT</Type><BitSize>16</BitSize>
+                <Info><DefaultData>0000</DefaultData></Info>
+                <Flags><Access>wo</Access></Flags></Object>
+              <Object><Index>#x2002</Index><Name>Segmented payload</Name><Type>STRING(64)</Type><BitSize>512</BitSize>
+                <Info><DefaultData>00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</DefaultData></Info>
+                <Flags><Access>rw</Access></Flags></Object>
+              <Object><Index>#x6020</Index><Name>Inputs</Name><Type>DT6020</Type><BitSize>32</BitSize>
+                <Info>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>04</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>1111</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>00</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>00</DefaultData></Info></SubItem>
+                </Info>
+                <Flags><Access>ro</Access></Flags></Object>
+              <Object><Index>#x7020</Index><Name>Outputs</Name><Type>DT7020</Type><BitSize>32</BitSize>
+                <Info>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>04</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>0000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>00</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>00</DefaultData></Info></SubItem>
+                </Info>
+                <Flags><Access>rw</Access></Flags></Object>
+              <Object><Index>#x1600</Index><Name>Outputs mapping</Name><Type>DT1600</Type><BitSize>136</BitSize>
+                <Info>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>04</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>10012070</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01022070</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>06000000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01042070</DefaultData></Info></SubItem>
+                </Info>
+                <Flags><Access>ro</Access></Flags></Object>
+              <Object><Index>#x1A00</Index><Name>Inputs mapping</Name><Type>DT1A00</Type><BitSize>136</BitSize>
+                <Info>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>04</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>10012060</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01022060</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>06000000</DefaultData></Info></SubItem>
+                  <SubItem><Name>SubItem</Name><Info><DefaultData>01042060</DefaultData></Info></SubItem>
+                </Info>
+                <Flags><Access>ro</Access></Flags></Object>
+            </Objects></Dictionary></Profile>
+        <Fmmu>Outputs</Fmmu><Fmmu>Inputs</Fmmu><Fmmu>MBoxState</Fmmu>
+        <Sm MinSize="#x22" MaxSize="#x100" DefaultSize="#x40" StartAddress="#x1000" ControlByte="#x26" Enable="1">MBoxOut</Sm>
+        <Sm MinSize="#x22" MaxSize="#x100" DefaultSize="#x40" StartAddress="#x1080" ControlByte="#x22" Enable="1">MBoxIn</Sm>
+        <Sm DefaultSize="3" StartAddress="#x1100" ControlByte="#x64" Enable="1">Outputs</Sm>
+        <Sm DefaultSize="3" StartAddress="#x1400" ControlByte="#x20" Enable="1">Inputs</Sm>
+        <RxPdo Fixed="1" Mandatory="1" Sm="2"><Index>#x1600</Index><Name>Outputs</Name>
+          <Entry><Index>#x7020</Index><SubIndex>1</SubIndex><BitLen>16</BitLen></Entry>
+          <Entry><Index>#x7020</Index><SubIndex>2</SubIndex><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x0000</Index><SubIndex>0</SubIndex><BitLen>6</BitLen></Entry>
+          <Entry><Index>#x7020</Index><SubIndex>4</SubIndex><BitLen>1</BitLen></Entry>
+        </RxPdo>
+        <TxPdo Fixed="1" Mandatory="1" Sm="3"><Index>#x1A00</Index><Name>Inputs</Name>
+          <Entry><Index>#x6020</Index><SubIndex>1</SubIndex><BitLen>16</BitLen></Entry>
+          <Entry><Index>#x6020</Index><SubIndex>2</SubIndex><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x0000</Index><SubIndex>0</SubIndex><BitLen>6</BitLen></Entry>
+          <Entry><Index>#x6020</Index><SubIndex>4</SubIndex><BitLen>1</BitLen></Entry>
+        </TxPdo>
+        <Mailbox DataLinkLayer="true">
+          <CoE SdoInfo="true" PdoAssign="false" PdoConfig="false" CompleteAccess="true" SegmentedSdo="true" />
+        </Mailbox>
+        <Eeprom><ByteSize>2048</ByteSize>
+          <ConfigData>820E04CC8813FF00000040C00000</ConfigData>
+          <BootStrap>0010800080108000</BootStrap>
+        </Eeprom>
+      </Device>
+    </Devices>
+  </Descriptions>
+</EtherCATInfo>
