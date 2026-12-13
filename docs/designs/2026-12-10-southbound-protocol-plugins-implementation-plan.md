@@ -1,12 +1,12 @@
 # 南向四协议采集插件（iec104 / melsec / dlms / fins）实施计划
 
 > 日期：2026-12-10
-> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，MELSEC/FINS 六类型矩阵测试随本文档提交）
+> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；T14 MELSEC/FINS 六类型读写矩阵、T15 IEC104 命令矩阵（含 simulator 侧命令执行实现）已补齐；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，六类型矩阵提交 `ab93b5a`）
 > **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）；T0 Step 3–4 与 T1–T13 —— 2026-12-12（四依赖 + 五 feature / 四协议插件实现 + simulator e2e / iec104 总召·读投递·写回执·重关联 / 不阻塞 worker 探针 / 文档·justfile·CI 收尾）。
 > **测试策略修订** —— 2026-12-12（§4.1）：取消手写协议 mock，simulator 为协议层唯一权威对端
 > **代码**：已落地——`src/model/migrate.rs`、`Cargo.toml`、`tests/common/mod.rs`（helper）、`src/plugin/builtin/{melsec,fins,dlms,iec104}_client/`、`tests/plugin_nonblocking_probe.rs`
-> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 24 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 7 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
-> **遗留**：真机未验——正向 ActCon 的对端语义（simulator 只回负确认）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
+> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 26 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 9 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
+> **遗留**：真机未验——真实综自/RTU 对 select 的语义与 `Qu` 解释（simulator 已实现 `access: read_write` 的命令执行 + SBO，正向确认与生效值均有 e2e）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace；IEC104 的 `dp`（双点命令 `C_DC_NA_1`）写路径未接线（对端已支持）。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
 
 > **2026-12-12 补充约束（用户，强制）**：
 > 1. 插件开发/测试的编译面**关闭 chronix**——不启用 `history` feature，命令统一
@@ -160,7 +160,7 @@ run(ctx, inst, tx, cmd_rx, token)
 | 结构 | **双 task**：①库的接收 task（`Client` 内部）→ 回调；②插件主 task（`select!`）。回调 → `mpsc::channel::<PointUpdate>(1024)` → 主 task 消费。**回调只解析 ASDU + try_send**（L-1；满则丢并计数 `dropped_updates`） |
 | 首次基线 | `on_connection_started` → 触发一次**总召**（C_IC_NA_1，`Asdu` 直构，L-4）；点表里配置的每个 `(ca, ioa, type)` 从总召（COT=20）与变化上送（COT=3）中**按 `(ca, ioa, type_id)` 三元组**匹配 |
 | 投递 | 主 task 收到 `PointUpdate` 即按设备聚合成 Sample 投递（**不等 tick**，保事件时效）；`period` tick 仅用于「超过 N 个周期无任何更新的设备」的兜底检查与 stat |
-| 写 | `send_command_sp/dp`（单/双点遥控）+ `C_SE_NC_1` 设定值（`Asdu` 直构）；支持 `select`/`execute` 两段（`select_before_operate` 配置项，默认直接执行）。**回执语义**：库的 `send_asdu` 成功 = 已写入发送队列，**不代表对端确认**——插件在窗口内等待对端 `ActCon`（COT=7，同 IOA）才算成功，否则回执报 `Err("no activation confirmation")`。simulator 对命令方向**只负确认**（L-15）→ e2e 里遥控用例断言「收到负确认 → 回执 Err」，不得断言成功 |
+| 写 | `sp`（`C_SC_NA_1`）+ `nc`（`C_SE_NC_1`）经 `Asdu` 直构（`dp`/`C_DC_NA_1` 尚未接线，见 §八 T15）；可选 `select`/`execute` 两段（`select_before_operate` 配置项，缺省直接执行）。**回执语义**：库的 `send_asdu` 成功 = 已写入发送队列，**不代表对端确认**——插件在窗口内等待对端 `ActCon`（COT=7，同 IOA）才算成功，否则回执报 `Err("no activation confirmation")`。对端 simulator 现按点表 `access: read_write` 执行命令：可写点回正向确认并写回真值，只读/未映射/类型错配回**负确认** → 用例分别断言「正确认 + 生效值回读」与「负确认 → 回执 Err」，不得为凑绿断言成功 |
 | 停机 | `stop_receiving()` → `timeout(2s)` 等 `on_connection_stopped` → drop（L-2/L-3）；超时则 warn「接收任务可能残留」后照常退出 |
 
 > **不在首版**：时钟同步（C_CS_NA_1）、计数总召（C_CI_NA_1）、时标类型（`*_TA_1`/`*_TB_1`）的
@@ -221,10 +221,12 @@ run(ctx, inst, tx, cmd_rx, token)
 | 对端回特定 end code | simulator 用**未映射地址**天然产生越界 end code（已实测：D500 → 整段拒绝），足以覆盖「单段失败连坐」路径 |
 | 真断链 | simulator 进程可杀可重启（已实测：重连后 rtdata 时间戳继续前进） |
 
-> **`iec104` 的一个例外必须写明**：simulator 的 104 从站在命令方向**只做负确认**
-> （`simulator/src/iec104/server.rs:774`），**遥控正向成功路径在对端不可达**。
-> 该用例按「收到负确认 → 回执必须为 `Err`」断言（这是真实的协议行为），
-> 正向 ActCon 只在单测层用字节输入覆盖，并在 §六 登记为**真机未验**。
+> **`iec104` 的历史例外（T11 当时的事实，现已不成立）**：撰写本计划时 simulator 的 104 从站
+> 在命令方向**只做负确认**，所以 T11 的遥控用例按「负确认 → 回执 `Err`」断言，正向 ActCon
+> 只在单测层用字节输入覆盖。**2026-12-12 T15 起对端已实现命令执行**（点表 `access: read_write`），
+> 正向确认 + 生效写回 + SBO 两段由 `tests/iec104_client_sim_e2e.rs` 的矩阵用例覆盖；
+> T11 那条负确认用例仍然有效（其点未声明 `access` ⇒ 缺省只读）。当时的取舍保留在此，
+> 避免被误读为漏测。
 
 ### 4.2 TDD 节奏（每个任务）
 
@@ -1241,7 +1243,7 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
   - 默认档 `/api/v1/plugins` = dataSim/luaClient/luaTransform/selfMonitor/sidecarClient/modbusClient/opcuaClient；
     `startinst` melsecClient → `config error: source plugin not found: melsecClient`
   - `lua,proto-extra` 档 sources 含 iec104Client/melsecClient/dlmsClient/finsClient；`startinst` → `{"status":"ok"}`
-- simulator 四协议 e2e 汇总（六类型矩阵补齐后）：6+10+7+8 = **31 passed; 0 failed**。
+- simulator 四协议 e2e 汇总（命令矩阵 + 六类型矩阵补齐后）：6+10+9+8 = **33 passed; 0 failed**。
 - 说明：计划状态改为 `implemented` 指任务全部执行完毕；主体实现提交 `35fcce3`，MELSEC/FINS 六类型矩阵测试随本文档提交。
 
 ---
@@ -1252,7 +1254,7 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 |---|---|
 | **`iec104` 库的生命周期缺陷**（L-2：无 Drop、drop 后任务常驻） | T10 用显式 stop 路径规避并加回归测试；若上游修复则简化。**不修改上游库**（遵循上游库缺陷处置策略：先插件侧规避） |
 | `iec104` 回调内阻塞会卡死接收循环（L-1） | T10 的 50ms 断言把这条约束固化成测试 |
-| `iec104` 的写回执只能证到「对端 ActCon」，证不到「执行成功」 | 文档写明语义；simulator 只负确认（`server.rs:774`），**正向 ActCon 只在单测层用输入驱动覆盖**（不写假从站，§4.1/T11）；对端真实执行语义 → **真机未验** |
+| `iec104` 写回执能证到「对端正向 ActCon + 值生效」，证不到真实综自/RTU 的 SBO 语义 | simulator 自 T15 起按 `access: read_write` 执行命令并回正向确认（`../simulator/tests/integration_iec104_control.rs` 锁定）；**真实对端的 select 语义/`Qu` 解释 → 真机未验**；`dp` 双点命令插件侧尚未接线 |
 | MELSEC/FINS 批量读受对端 extent 限制（L-9） | 按点表分批；越界作为坏值用例 |
 | DLMS 的 scaler/unit、GMAC/加密、HDLC/P1 不在首版 | 明示为未覆盖；GBT 链路已实现续传/ack 并用单测 + 回放 e2e 验证，真实 ProfileGeneric 电表行为待真机 |
 | FINS 的 UDP trace 需自写 `UdpIo` 适配器 | T5 评估；不适用则登记「未接入 trace」 |
@@ -1413,7 +1415,7 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 **回归结果（全部为实际执行）**：
 
 - 四插件单测：IEC104 24 / MELSEC 35 / DLMS 16 / FINS 26，全绿。
-- simulator e2e：IEC104 7 / MELSEC 8 / DLMS 6 / FINS 10 = **31 passed, 0 failed**。
+- simulator e2e：IEC104 9 / MELSEC 8 / DLMS 6 / FINS 10 = **33 passed, 0 failed**。
 - T14 六类型矩阵：MELSEC/FINS 各新增一条真实 simulator e2e，覆盖 u16/i16/u32/i32/f32/bool 的读点 + 可写点；每条类型写后同时校验 simulator REST 生效和插件下一轮 rtdata 回读。覆盖点表见两个 e2e 文件中的 `sim_config_matrix`。
 - 不阻塞 worker 探针：4 passed。
 - `cargo test -j 2 --lib --no-default-features --features "lua,proto-extra"`：**738 passed, 0 failed, 5 ignored**。
@@ -1426,5 +1428,62 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 
 - R4（坏质量位）与 R6（合并空洞）无 simulator 可构造的 e2e，证据止于单测，已在 §六登记。
 - R8 的“停机中断写”e2e 用 SIGSTOP 冻结对端，依赖 Unix `/proc`；Windows 上只跑单测与普通 e2e。
-- 真机未验：IEC104 正向 ActCon 的真实执行语义、DLMS 真实 ProfileGeneric GBT 电表行为、MELSEC 写后校验失败路径。
+- 真机未验：真实综自/RTU 对 select 的语义与 `Qu` 解释（simulator 侧正向 ActCon + 生效写回已由 T15 覆盖）、DLMS 真实 ProfileGeneric GBT 电表行为、MELSEC 写后校验失败路径。
 
+
+## 九、T14/T15 覆盖度补齐（2026-12-12）
+
+用户裁决：工业数据采集的核心价值是**协议数据读写覆盖度**，因此按「先 MELSEC/FINS 六类型矩阵、
+再 IEC104 命令矩阵」的顺序补齐真对端 e2e。
+
+### T14 — MELSEC / FINS 六类型读写矩阵（提交 `ab93b5a`）
+
+- 每个协议新增一条 e2e + 一份 `sim_config_matrix` 点表：六类型各一个**只读点**（带 source）
+  与一个**可写点**（无 source，避免被源刷新覆盖）。
+- 每次写做**双重校验**：simulator REST 点位已变更 + 插件下一轮 `rtdata` 回读到新值。
+- 踩到的对端事实：simulator REST 的 `value` 统一是 f64（bool = 1.0/0.0），
+  测试 helper 不能按 JSON bool 读——首版因此假失败，修正后两协议矩阵一次通过。
+
+### T15 — IEC104 命令矩阵（正向确认 / `nc` 写 / SBO）
+
+**前置：simulator 侧必须先实现命令执行**（原从站对 `45..=51 | 58..=64` 一律回 `7|NEG`，
+正向确认与生效写回在对端不可构造）。改动落在 simulator 仓：
+
+| 层 | 改动 |
+|---|---|
+| `../simulator/src/config.rs` | `Iec104Map` 新增 `access: read\|read_write`（缺省 `read`，与 DLMS 段 `DlmsAccess` 同款拼写） |
+| `../simulator/src/model.rs` | `PointDef.iec104` 由 `Option<(u32,u8)>` 改为 `Option<Iec104Point{ioa,ti,writable}>`——执行权限与 `(ioa,ti)` 同源解析，运行时不再回查 schema |
+| `../simulator/src/iec104/asdu.rs` | `Control` 枚举 + `decode_control`：`C_SC_NA_1`/`C_DC_NA_1`/`C_SE_NC_1` 三型解码；VSQ≠1、SQ=1、体长不足、未实现 TI 一律 `None`（调用方保持负确认） |
+| `../simulator/src/iec104/server.rs` | `handle_control`：按 `(ioa, 期望监视 TI)` 定位点 → 权限 → 类型匹配 → DCS/有限性校验 → select 记 `(ioa,ti)` 到**按连接**的 `pending_selects` 且不写值 → execute 写 `SharedPoints::write_at` + 回 `7`（曾被 select 则追加 `10` ACTTERM） |
+
+写回走 `write_at`（与 REST `PUT /value`、MELSEC/FINS 镜像同一条就地写路径），因此新值天然进入
+COT=3 变化推送与后续总召——生效性可以从**监视方向**独立读回，不依赖 REST。
+
+**测试（先红后绿 + 变异校验）**：
+
+- `../simulator/tests/integration_iec104_control.rs`（新，端口 24047，REST off）：11 段——
+  STARTDT / 基线 GI / 单点正确认+推送 / 设定值正确认+推送 / 双点正确认+推送 /
+  只读点负确认且值不变 / 未映射 IOA 负确认 / 设定值打向单点 IOA（类型错配）负确认 /
+  未实现控制 TI 仍负确认 / select 不写值 + execute 追加 ACTTERM / 收尾 GI 读回全部生效值
+  并证明被拒者未生效。
+- **变异双向**：① 把执行器改成「一律拒绝」→ 用例在第 3 段红；②「正确认但不写回」→
+  红在推送断言；③ rs-iot 侧「跳过 select 半程」→ 红在「必须停在 select 阶段」。
+  第 ③ 项暴露了首版 SBO 用例的**假绿**（只断言终值，两段与一帧不可区分），
+  补拒绝分支断言后才具判别力。
+- `rs-iot` 插件侧新增 `select_before_operate`（计划早已声明、代码未实现——本次补齐）：
+  select 半程失败**必须止步**，否则被拒的 select 会退化成一次未登记的写入。
+  单测 `select_half_sets_the_select_execute_bit`（S/E 位 = SCO/QOS bit7）+
+  `parse_cfg_select_before_operate_defaults_off_and_configurable`；
+  e2e `iec104_command_matrix_positive_negative_and_effect`、
+  `iec104_select_before_operate_writes_in_two_halves`。
+- 旧的 `iec104_write_negative_confirmation_yields_err` 仍然有效：其点未声明 `access` ⇒ 缺省只读。
+
+**验证（实跑）**：simulator 352 单测 + 全部集成文件绿（含 104 主/流控/第三方回归）；
+rs-iot IEC104 26 单测 + 9 e2e 绿；四协议 e2e **33 passed, 0 failed**。
+
+**T15 未覆盖（登记）**：
+
+- `dp` 双点命令：对端已支持并已由 simulator 侧 e2e 覆盖，**rs-iot 插件未接线**
+  （`PointType::Dp` 仍落在「仅支持 sp/nc」分支）。
+- 计数总召 `C_CI_NA_1`、时钟同步 `C_CS_NA_1`（对端只回显，插件无写语义需求）不在矩阵内。
+- 真实综自/RTU 的 select 语义与 `Qu` 脉冲宽度解释仍是真机事项。

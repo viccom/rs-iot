@@ -26,8 +26,8 @@ pub(crate) fn interrogation_asdu(ca: u16) -> Asdu {
     }
 }
 
-/// 单点遥控 C_SC_NA_1：执行 + On/Off。
-pub(crate) fn single_command_asdu(ca: u16, ioa: u32, on: bool) -> Asdu {
+/// 单点遥控 C_SC_NA_1：On/Off。`select = true` 发 select 半程（S/E=1，只登记不生效）。
+pub(crate) fn single_command_asdu(ca: u16, ioa: u32, on: bool, select: bool) -> Asdu {
     Asdu {
         type_id: TypeId::C_SC_NA_1,
         cot: Cot::Activation,
@@ -40,7 +40,11 @@ pub(crate) fn single_command_asdu(ca: u16, ioa: u32, on: bool) -> Asdu {
             address: ioa,
             object: CScNa1 {
                 sco: Sco {
-                    se: SelectExecute::Execute,
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
                     qu: Qu::Unspecified,
                     scs: if on { Spi::On } else { Spi::Off },
                 },
@@ -49,8 +53,8 @@ pub(crate) fn single_command_asdu(ca: u16, ioa: u32, on: bool) -> Asdu {
     }
 }
 
-/// 设定值 C_SE_NC_1：短浮点 + QOS（直接执行）。
-pub(crate) fn setpoint_asdu(ca: u16, ioa: u32, value: f32) -> Asdu {
+/// 设定值 C_SE_NC_1：短浮点 + QOS。`select = true` 发 select 半程。
+pub(crate) fn setpoint_asdu(ca: u16, ioa: u32, value: f32, select: bool) -> Asdu {
     Asdu {
         type_id: TypeId::C_SE_NC_1,
         cot: Cot::Activation,
@@ -64,7 +68,11 @@ pub(crate) fn setpoint_asdu(ca: u16, ioa: u32, value: f32) -> Asdu {
             object: CSeNc1 {
                 value,
                 qos: Qos {
-                    se: SelectExecute::Execute,
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
                     ql: 0,
                 },
             },
@@ -94,7 +102,7 @@ mod tests {
 
     #[test]
     fn setpoint_asdu_wire_layout() {
-        let buf = encode(&setpoint_asdu(1, 5, 12.5));
+        let buf = encode(&setpoint_asdu(1, 5, 12.5, false));
         assert_eq!(
             buf,
             vec![
@@ -107,9 +115,33 @@ mod tests {
         );
     }
 
+    /// Select half: S/E is bit 7 of SCO/QOS — a select must not look like an
+    /// execute, otherwise `select_before_operate` silently writes on step 1.
+    #[test]
+    fn select_half_sets_the_select_execute_bit() {
+        let sel = encode(&single_command_asdu(1, 7, true, true));
+        let exe = encode(&single_command_asdu(1, 7, true, false));
+        // ASDU layout (no APCI prefix): head 6 + IOA 3 + element.
+        assert_eq!(
+            &sel[..3],
+            &[45, 0x01, 0x06],
+            "TI/VSQ/COT unchanged by select"
+        );
+        assert_eq!(sel[9], 0x81, "SCO = select(1<<7) | on(1)");
+        assert_eq!(exe[9], 0x01, "SCO = execute | on");
+
+        let sbuf = encode(&setpoint_asdu(1, 5, 12.5, true));
+        assert_eq!(sbuf[13], 0x80, "QOS select bit");
+        assert_eq!(
+            sbuf[9..13],
+            12.5f32.to_le_bytes(),
+            "value rides through select"
+        );
+    }
+
     #[test]
     fn single_command_asdu_wire_layout() {
-        let buf = encode(&single_command_asdu(1, 7, true));
+        let buf = encode(&single_command_asdu(1, 7, true, false));
         assert_eq!(
             buf,
             vec![

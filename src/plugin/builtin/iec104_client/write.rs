@@ -1,7 +1,8 @@
 //! 写回执状态机：发出命令后按 (ca, ioa) 等待 COT=7 确认。
 //!
-//! simulator 对命令方向只回**负确认**；正向确认的插件侧行为由本模块单测
-//! 直接用输入驱动（不写假 104 从站）。
+//! simulator 的 104 从站自 `access: read_write` 起**会执行**命令并回正向确认
+//! （见 `../simulator/tests/integration_iec104_control.rs`），因此本模块的正确认
+//! 与负确认两半都有真对端 e2e；select 半程的拒绝路径同样经 e2e 覆盖。
 
 use super::points::CommandAck;
 use std::time::Duration;

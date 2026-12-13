@@ -43,6 +43,9 @@ pub(crate) struct Iec104Cfg {
     w: u16,
     gi_on_start: bool,
     gi_interval_secs: u64,
+    /// 选择-执行（SBO）两段下发：先 `select`（S/E=1，对端只登记不生效），
+    /// 收到正向确认后再 `execute`。缺省 false = 单帧直接执行（现场多数设备语义）。
+    select_before_operate: bool,
 }
 
 impl Iec104Cfg {
@@ -114,6 +117,10 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<Iec104Cfg, String> {
         .get("gi_interval_secs")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
+    let select_before_operate = app
+        .get("select_before_operate")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok(Iec104Cfg {
         host,
         port,
@@ -129,6 +136,7 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<Iec104Cfg, String> {
         w: w as u16,
         gi_on_start,
         gi_interval_secs,
+        select_before_operate,
     })
 }
 
@@ -635,32 +643,27 @@ async fn handle_write(
         Some(v) => v,
         None => return (Err("写命令缺少 value".to_string()), false),
     };
-    let mut command = match target.kind {
-        PointType::Sp => {
-            let on = match json_bool(value) {
-                Ok(v) => v,
-                Err(e) => return (Err(e), false),
-            };
-            asdu::single_command_asdu(target.ca, target.ioa, on)
-        }
-        PointType::Nc => {
-            let f = match value.as_f64() {
-                Some(f) if f.is_finite() => f as f32,
-                Some(f) => {
-                    return (
-                        Err(format!("写值 {f} 不能写入 f32 设定值（非有限浮点）")),
-                        false,
-                    )
-                }
-                None => {
-                    return (
-                        Err(format!("写值 {value} 不能写入 f32 设定值（需数值）")),
-                        false,
-                    )
-                }
-            };
-            asdu::setpoint_asdu(target.ca, target.ioa, f)
-        }
+    // 值先落到载荷枚举：SBO 的 select / execute 两半程共用同一载荷。
+    let payload = match target.kind {
+        PointType::Sp => match json_bool(value) {
+            Ok(on) => CommandPayload::Single(on),
+            Err(e) => return (Err(e), false),
+        },
+        PointType::Nc => match value.as_f64() {
+            Some(f) if f.is_finite() => CommandPayload::Setpoint(f as f32),
+            Some(f) => {
+                return (
+                    Err(format!("写值 {f} 不能写入 f32 设定值（非有限浮点）")),
+                    false,
+                )
+            }
+            None => {
+                return (
+                    Err(format!("写值 {value} 不能写入 f32 设定值（需数值）")),
+                    false,
+                )
+            }
+        },
         other => {
             return (
                 Err(format!(
@@ -671,8 +674,36 @@ async fn handle_write(
             )
         }
     };
-    command.originator_address = cfg.originator;
-    if let Err(e) = client.send_asdu(command).await {
+    let oa = cfg.originator;
+    let build = |select: bool| {
+        let mut a = match payload {
+            CommandPayload::Single(on) => {
+                asdu::single_command_asdu(target.ca, target.ioa, on, select)
+            }
+            CommandPayload::Setpoint(f) => asdu::setpoint_asdu(target.ca, target.ioa, f, select),
+        };
+        a.originator_address = oa;
+        a
+    };
+
+    // 选择半程：对端只登记（不生效），因此它的确认失败必须**只**回执失败，
+    // 绝不能继续发 execute——否则一次被拒的选择会变成一次未登记的写入。
+    if cfg.select_before_operate {
+        if let Err(e) = client.send_asdu(build(true)).await {
+            return (
+                Err(format!(
+                    "IEC104 select 发送失败（ca={} ioa={}）: {e}",
+                    target.ca, target.ioa
+                )),
+                true,
+            );
+        }
+        if let Err(e) = write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await {
+            return (Err(format!("select 阶段未获正向确认: {e}")), false);
+        }
+    }
+
+    if let Err(e) = client.send_asdu(build(false)).await {
         return (
             Err(format!(
                 "IEC104 命令发送失败（ca={} ioa={}）: {e}",
@@ -685,6 +716,13 @@ async fn handle_write(
         Ok(()) => (Ok(()), false),
         Err(e) => (Err(e), false),
     }
+}
+
+/// 已按点位类型解析、可重复下发（select / execute）的命令载荷。
+#[derive(Debug, Clone, Copy)]
+enum CommandPayload {
+    Single(bool),
+    Setpoint(f32),
 }
 
 #[async_trait]
@@ -915,6 +953,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::Instant;
 
     #[tokio::test]
@@ -1029,6 +1068,21 @@ mod tests {
             .await
             .expect("未连接不得视为错误");
         assert!(!resumed, "未连接时没有接收循环可恢复");
+    }
+
+    /// 计划 §（iec104 写）声明的两段下发开关：缺省关闭（单帧直接执行），
+    /// 显式 true 才走 select→execute。
+    #[test]
+    fn parse_cfg_select_before_operate_defaults_off_and_configurable() {
+        let c = parse_cfg(&json!({"endpoint": "h"})).unwrap();
+        assert!(
+            !c.select_before_operate,
+            "缺省必须单帧执行（现场多数设备不做 SBO）"
+        );
+        let c = parse_cfg(&json!({"endpoint": "h", "select_before_operate": true})).unwrap();
+        assert!(c.select_before_operate);
+        let c = parse_cfg(&json!({"endpoint": "h", "select_before_operate": "yes"})).unwrap();
+        assert!(!c.select_before_operate, "非布尔值按缺省处理，不猜");
     }
 
     #[test]

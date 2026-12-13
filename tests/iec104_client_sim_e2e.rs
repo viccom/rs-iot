@@ -1,6 +1,7 @@
 #![cfg(feature = "iec104")]
-//! iec104Client 端到端：对 **`../simulator` 真实 IEC 60870-5-104 从站**跑生命周期与
-//! 读写路径（开发计划 §4.1 真对端档）。
+//! iec104Client 端到端：对 **`../simulator` 真实 IEC 60870-5-104 从站**跑生命周期、
+//! 监视方向解码与**命令方向矩阵**（正向确认 / `nc` 设定值 / 只读拒绝 / 类型错配 /
+//! 未映射 IOA），对端从站已实现命令执行（`access: read_write`）。
 //!
 //! T10 先覆盖 L-2：`stop_receiving()` 后库回调必须停止（库无 Drop，直接 drop 会让
 //! 接收任务继续回调）。
@@ -33,6 +34,10 @@ const GI: (u16, u16) = (24120, 24122);
 const WRITE: (u16, u16) = (24121, 24123);
 const REASSOC: (u16, u16) = (24124, 24126);
 const STOP_WRITE: (u16, u16) = (24129, 24130);
+/// 命令矩阵专用（从站执行控制方向）。
+const CMD_MATRIX: (u16, u16) = (24140, 24141);
+/// select-before-execute 两段下发专用。
+const CMD_SBO: (u16, u16) = (24142, 24143);
 
 fn sim_config(port: u16, rest: u16) -> String {
     format!(
@@ -212,13 +217,26 @@ fn device() -> DeviceSpec {
 }
 
 async fn setup(inst_id: &str, port: u16) -> Env {
+    setup_full(inst_id, port, vec![], json!({})).await
+}
+
+/// `extra_points` 追加到设备点表；`extra_cfg` 覆盖 `app_config`（命令矩阵用例
+/// 用它关掉 `gi_on_start`，让初始快照只来自命令响应，不与 GI 数据混淆）。
+async fn setup_full(
+    inst_id: &str,
+    port: u16,
+    extra_points: Vec<ChildSpec>,
+    extra_cfg: serde_json::Value,
+) -> Env {
     let data_dir = test_data_dir(&format!("iec104-{inst_id}"));
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
+    let mut dev = device();
+    dev.children.extend(extra_points);
     let bindings =
-        common::register_devices_as_models(&client, inst_id, "iec104Client", vec![device()]).await;
+        common::register_devices_as_models(&client, inst_id, "iec104Client", vec![dev]).await;
 
     let metrics = Arc::new(rs_iot::process_metrics::ProcessMetrics::new());
     let ctx = HostContext {
@@ -238,23 +256,29 @@ async fn setup(inst_id: &str, port: u16) -> Env {
     let pt = ctx.shutdown.child_token();
     let _pipeline = tokio::spawn(rs_iot::pipeline::run(ctx.clone(), hub_rx, proc, 1, pt));
 
+    let mut app_config = json!({
+        "endpoint": format!("127.0.0.1:{port}"),
+        "ca": 1,
+        "originator_address": 0,
+        "t0": 1,
+        "t1": 3,
+        "t2": 2,
+        "t3": 10,
+        "timeout_ms": 2000,
+        "gi_on_start": true,
+    });
+    if let (Some(dst), Some(src)) = (app_config.as_object_mut(), extra_cfg.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
     let inst = InstConfig {
         inst_id: inst_id.into(),
         inst_name: "it iec104".into(),
         app_code: PluginName::new("iec104Client"),
         app_type: AppType::South,
         auto_start: true,
-        app_config: json!({
-            "endpoint": format!("127.0.0.1:{port}"),
-            "ca": 1,
-            "originator_address": 0,
-            "t0": 1,
-            "t1": 3,
-            "t2": 2,
-            "t3": 10,
-            "timeout_ms": 2000,
-            "gi_on_start": true,
-        }),
+        app_config,
         devices: bindings,
         host_kind: HostKind::Builtin,
     };
@@ -629,6 +653,260 @@ iec104:
     ctx.shutdown.cancel();
     mgr.stop_all().await;
     common::stop_lux(handle).await;
+}
+
+/// 命令方向矩阵：正向确认 + `nc` 设定值 + 只读拒绝 + 类型错配 + 未映射 IOA。
+///
+/// 对端是**已实现命令执行**的 simulator 104 从站（点表 `access: read_write`），
+/// 因此这里同时证到两件事：
+/// - **确认方向**：可写点回 7（正确认）→ 插件回执 Ok；只读/错配/未映射回 7|NEG
+///   → 插件回执业务失败且不拆链路；
+/// - **生效方向**：写成功后从站的自发上送（COT=3）必须把新值推回 rtdata，
+///   被拒绝的命令必须**不**改变现值。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iec104_command_matrix_positive_negative_and_effect() {
+    let (port, rest) = CMD_MATRIX;
+    let cfg = format!(
+        r#"
+modbus:
+  bind: "off"
+opcua:
+  endpoint: "off"
+rest:
+  bind: "127.0.0.1:{rest}"
+update_ms: 100
+points:
+  - name: cmd_bool
+    data_type: bool
+    iec104: {{ioa: 11, access: read_write}}
+  - name: cmd_set
+    data_type: f32
+    iec104: {{ioa: 12, access: read_write}}
+  - name: ro_bool
+    data_type: bool
+    source: {{constant: {{value: 1}}}}
+    iec104: {{ioa: 13}}
+  - name: mismatch
+    data_type: bool
+    iec104: {{ioa: 14, access: read_write}}
+  - name: unused
+    data_type: f32
+    source: {{constant: {{value: 9}}}}
+iec104:
+  bind: "127.0.0.1:{port}"
+  default_ca: 1
+  push_ms: 100
+"#
+    );
+    let Some(_sim) = common::spawn_simulator("iec104-cmdmatrix", &cfg, rest).await else {
+        return;
+    };
+    let child = |label: &str, addr: &str, ty: &str| ChildSpec {
+        label: label.into(),
+        value: addr.into(),
+        r#type: ty.into(),
+        props: None,
+    };
+    let env = setup_full(
+        "icmd",
+        port,
+        vec![
+            child("sw", "iec104:1:11:sp", "bool"),
+            child("set", "iec104:1:12:nc", "f32"),
+            child("rob", "iec104:1:13:sp", "bool"),
+            // 对端 ioa 14 是 bool（监视方向 TI 1）；插件按 nc 发 C_SE_NC_1 ⇒ 类型错配。
+            child("mis", "iec104:1:14:nc", "f32"),
+            // 对端未映射该 IOA ⇒ 未知对象，必须负确认。
+            child("un", "iec104:1:999:sp", "bool"),
+        ],
+        json!({}),
+    )
+    .await;
+
+    // 基线：无源可写点初值 0；只读 bool 常量 true。
+    wait_rtdata_bool(&env, "sw", false).await;
+    wait_rtdata_bool(&env, "rob", true).await;
+
+    // -- 1) 正向确认：单点命令 ON / OFF，写后新值必须被推回 --------------------
+    for (want_cmd, want_rt) in [(true, true), (false, false)] {
+        write_and_ack(&env, "devI", json!({"tag": "sw", "value": want_cmd}))
+            .await
+            .unwrap_or_else(|e| panic!("可写单点命令必须正确认，value={want_cmd}: {e}"));
+        wait_rtdata_bool(&env, "sw", want_rt).await;
+    }
+
+    // -- 2) 正向确认：nc 设定值（HMI tag 与原生 address 两种载荷）-------------
+    write_and_ack(&env, "devI", json!({"tag": "set", "value": 12.5}))
+        .await
+        .expect("可写设定值必须正确认");
+    wait_rtdata_f64_eq(&env, "set", 12.5).await;
+
+    write_and_ack(
+        &env,
+        "devI",
+        json!({"address": "iec104:1:12:nc", "value": -3.25}),
+    )
+    .await
+    .expect("原生 address 设定值必须正确认");
+    wait_rtdata_f64_eq(&env, "set", -3.25).await;
+
+    // -- 3) 只读点：负确认 → 回执 Err，现值不变 ------------------------------
+    let err = write_and_ack(&env, "devI", json!({"tag": "rob", "value": false}))
+        .await
+        .expect_err("只读点必须负确认");
+    assert!(
+        err.contains("负确认") && err.contains("IOA 13"),
+        "错误文本应含负确认与 IOA，实际: {err}"
+    );
+    wait_rtdata_bool(&env, "rob", true).await;
+
+    // -- 4) 类型错配：设定值打向单点 IOA → 负确认 ----------------------------
+    let err = write_and_ack(&env, "devI", json!({"tag": "mis", "value": 1.5}))
+        .await
+        .expect_err("设定值不得驱动单点对象");
+    assert!(err.contains("负确认"), "错配必须是负确认，实际: {err}");
+
+    // -- 5) 未映射 IOA → 负确认 ---------------------------------------------
+    let err = write_and_ack(&env, "devI", json!({"tag": "un", "value": true}))
+        .await
+        .expect_err("未映射 IOA 必须负确认");
+    assert!(
+        err.contains("负确认"),
+        "未映射 IOA 必须是负确认，实际: {err}"
+    );
+    assert_eq!(
+        common::rtdata_bool(&env.client, "devI", "un").await,
+        None,
+        "被拒绝且对端未映射的点不得凭空出数"
+    );
+
+    // 业务负确认不得拆链路：可写点仍能正常写入并被推回。
+    write_and_ack(&env, "devI", json!({"tag": "sw", "value": true}))
+        .await
+        .expect("负确认之后链路必须仍然可用");
+    wait_rtdata_bool(&env, "sw", true).await;
+
+    teardown(env).await;
+}
+
+/// 轮询 rtdata 布尔值直到命中（总召/自发任一通道送达即可）。
+async fn wait_rtdata_bool(env: &Env, tag: &str, want: bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if common::rtdata_bool(&env.client, "devI", tag).await == Some(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "rtdata devI.{tag} 未在 8s 内变为 {want}（最后值 {:?}）",
+            common::rtdata_bool(&env.client, "devI", tag).await
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 轮询 rtdata 浮点值直到命中目标。
+async fn wait_rtdata_f64_eq(env: &Env, tag: &str, want: f64) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if common::rtdata_f64(&env.client, "devI", tag).await == Some(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "rtdata devI.{tag} 未在 8s 内变为 {want}（最后值 {:?}）",
+            common::rtdata_f64(&env.client, "devI", tag).await
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// SBO 两段下发：`select_before_operate=true` 时插件必须先 select
+/// （对端只回 7 且不写值），再 execute（对端回 7 + 10 并写值）。
+///
+/// **判别力**在拒绝分支：只读点的 select 就已经被负确认，插件必须停在
+/// select 阶段（错误文本带「select 阶段」）且**绝不**再发 execute。若把
+/// 两段退回成一帧直接执行，错误文本会是对端的负确认而不是「select 阶段」——
+/// 该断言实测对「跳过 select 半程」的变异敏感（见计划 §八 T15）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iec104_select_before_operate_writes_in_two_halves() {
+    let (port, rest) = CMD_SBO;
+    let cfg = format!(
+        r#"
+modbus:
+  bind: "off"
+opcua:
+  endpoint: "off"
+rest:
+  bind: "127.0.0.1:{rest}"
+update_ms: 100
+points:
+  - name: cmd_bool
+    data_type: bool
+    iec104: {{ioa: 21, access: read_write}}
+  - name: ro_bool
+    data_type: bool
+    source: {{constant: {{value: 1}}}}
+    iec104: {{ioa: 22}}
+iec104:
+  bind: "127.0.0.1:{port}"
+  default_ca: 1
+  push_ms: 100
+"#
+    );
+    let Some(_sim) = common::spawn_simulator("iec104-sbo", &cfg, rest).await else {
+        return;
+    };
+    let env = setup_full(
+        "isbo",
+        port,
+        vec![
+            ChildSpec {
+                label: "sw".into(),
+                value: "iec104:1:21:sp".into(),
+                r#type: "bool".into(),
+                props: None,
+            },
+            ChildSpec {
+                label: "rob".into(),
+                value: "iec104:1:22:sp".into(),
+                r#type: "bool".into(),
+                props: None,
+            },
+        ],
+        json!({"select_before_operate": true}),
+    )
+    .await;
+    wait_rtdata_bool(&env, "sw", false).await;
+    wait_rtdata_bool(&env, "rob", true).await;
+
+    write_and_ack(&env, "devI", json!({"tag": "sw", "value": true}))
+        .await
+        .expect("SBO 两段下发必须回执成功（select 与 execute 都拿到正向确认）");
+    wait_rtdata_bool(&env, "sw", true).await;
+
+    write_and_ack(&env, "devI", json!({"tag": "sw", "value": false}))
+        .await
+        .expect("SBO 反向两段也必须成功");
+    wait_rtdata_bool(&env, "sw", false).await;
+
+    // 拒绝分支：只读点在 select 半程就被负确认，插件必须止步于此。
+    let err = write_and_ack(&env, "devI", json!({"tag": "rob", "value": false}))
+        .await
+        .expect_err("只读点的 select 必须被负确认");
+    assert!(
+        err.contains("select 阶段"),
+        "SBO 开启时必须停在 select 半程，实际错误: {err}"
+    );
+    wait_rtdata_bool(&env, "rob", true).await;
+
+    // select 失败后链路仍可用（不得被判成连接失效）。
+    write_and_ack(&env, "devI", json!({"tag": "sw", "value": true}))
+        .await
+        .expect("select 被拒不得拆链路");
+    wait_rtdata_bool(&env, "sw", true).await;
+
+    teardown(env).await;
 }
 
 /// R8：写命令等确认时，停机不得被 io_timeout 拖住；必须中断并回执失败。
