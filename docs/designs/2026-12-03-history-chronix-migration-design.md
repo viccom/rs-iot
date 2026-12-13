@@ -1023,10 +1023,11 @@ p99 426.0ms / 244,711 rows/s**，差异在噪声内且 p99 略差；投影不能
 `../tsdb-research/chronix-poc/out/proj-ab-*-5m.log`。后续不要把
 “只选 value 列”列为优先优化项；瓶颈仍在段数与 compaction I/O。
 
-### 20.11 运行迁移边界（2026-12-04 用户裁决）
+### 20.11 运行迁移边界（2026-12-04 用户裁决；线上边界已于 2026-12-14 解除，见 §22）
 
 - **旧 tsink 历史数据不迁移**；旧数据目录保留不动，不做导入器，不复用其数据文件。
 - **线上 rs-iot 不替换**：继续运行 `bin-backup/rs-iot/20261202-8dd6645` 的 tsink 构建，直到 Chronix 版本基础夯实并再次获得明确批准。
+  **（本条已被 §22 取代：2026-12-14 用户批准升级，线上已切到 Chronix 版。）**
 - **Chronix 版本隔离验证**：使用独立 `[history].data_dir` 和独立端口，避开现有 rs-iot 的 20000/20001/20010–20013/18080；禁止复用当前已混有 tsink 文件的 `data/history`。
 - **允许整体停机**：为隔离测试可以停止现有 rs-iot 整体；停前后按 `docs/warden-guide.md` 汇报。
 - **切换前置**：D8 的旧 tsink 目录检测目前仍未在源码落地，不能把“使用新目录”当作可以跳过检测；切换前必须补齐检测或明确选择全新目录并留存旧目录。
@@ -1144,3 +1145,61 @@ staging 路径，线上 tsink 仍在 `20000/20001`。
 | 读写混跑，30min | 6.2G → 7.3G | 174.4 QPS / p99 557ms / 220,956 rows/s / 0 错误 / 13,003 段 |
 
 **结论**：纯读、纯写各自稳定；风险集中在“读写混跑 + compaction”时 RSS 持续抬高，且 4GiB 配置预算不能约束实际 RSS。2h/6h 长稳暂不通过，切换线上 tsink 更不应发生。后续优先做内存/查询准入与 compaction 内存治理，而不是继续追 QPS。
+
+## 22. 线上切换执行记录（2026-12-14，用户批准）
+
+§20.11 与 §21 的「线上 rs-iot 不替换」边界，经用户 2026-12-14 明确指令解除：
+「确定升级为最新版本！历史数据完全不需要！但整个测试配置需要保留。」本节记录执行事实；
+§20.11/§21 保留为当时的裁决证据，不回填改写。
+
+### 22.1 切换内容
+
+| 项 | 切换前 | 切换后 |
+|---|---|---|
+| 部署副本 | `bin-backup/rs-iot/20261202-8dd6645`（main `8dd6645`，2026-11-27，**tsink** 引擎） | `bin-backup/rs-iot/20261214-624275d`（main `624275d`，**Chronix** 引擎） |
+| 构建 | `--release --features history` | `--release --locked -j 2 --features history,proto-extra,ethercat,s7,eip` |
+| 采集面 | `/api/v1/plugins` 7 source | 14 source（新增 s7/eip/melsec/fins/dlms/iec104/ethercat） |
+| 历史库 | `data/history` tsink 布局（1,789,505 文件） | Chronix 全新布局（`LOCK`/`catalog`/`segments`/`spill`/`wal`） |
+
+`buildinfo.txt` 与副本同目录留存（含 lux `40b8268`、chronix `d1e6a69`）。旧副本
+`20261202-8dd6645` **保留作回滚**：回滚 = 把 warden `rs-iot` 的 `command` 改回旧路径 + `restart`
+（旧 tsink 历史库已按要求删除，回滚后历史从空库重新积累）。
+
+### 22.2 历史数据处置
+
+按「历史数据完全不需要」执行：`data/history` 与旧备份 `data/history.bak-20261124-224222`
+全部删除（`find -depth -delete`，磁盘 250G→224G used、inode 672 万→466 万）。
+D8 闸门（§20.11 要求、`src/history/chronix.rs:87` `reject_legacy_tsink_layout`，
+在 `open_inner` 的 `chronix.rs:125` 前置调用）已在源码落地，
+本次是**先清空再启动**，未出现「Chronix 与旧文件混写」。
+
+### 22.3 测试配置保留验证（切换前后逐项比对）
+
+| 面 | 切换前 | 切换后 |
+|---|---|---|
+| 实例（`/inst/roster`） | 4：`mb_gateway`/`ua_meters`/`limit_alarm`/`self` | 4，`diff` 逐行一致，全部 running |
+| 设备（`/devreg`） | 11 | 11 |
+| 模型（`/devmodels`） | 6 | 6 |
+| 点位（`/tags`） | 176 | 176 |
+| 配置 | `warden/config/rs-iot.toml` **未改动**（`[history]` 新增键全部走 serde default，`memory_limit_mb=256` ≥ Chronix 下限 64） | 同左 |
+
+### 22.4 运行证据（本机实测；计数器数值为切换后约 8 分钟的瞬时采样，只示意量级与零错误）
+
+- 启动：`rs-iot starting hwid=eiot1653181e` → `Opening Chronix database data_dir=./data/history` →
+  `started 3 source instance(s) from lux`（auto_start 生效，**无需手工 startinst**）→ warden `unhealthy → healthy`。
+- 数据面：`pipeline_processed_total == samples_out_total`（采样 982/982，其后 4,219/4,219，
+  残差恒 0；写失败 0、worker 死亡 0）；`history_written_total` 采样 21,617 / `errors` 0 / `dropped` 0；
+  `/sysstatus.history` = `engine:ok health:ok series:154`（与点表 154 一致）。
+- 历史读三条路径实测通过：`raw`（53 点/10min）、`agg=avg&interval=60`、`last=1`、`/history/stats`、`/history/batch`。
+- 控制面：`POST /command/send` 对不存在实例返回 404 `instance not running`（未触碰设备）。
+- 经 gateway（副本基线 `20261124-e3ac844` 未动，`e3ac844..HEAD` 对 `crates/rsiot-gateway`/`frontend`
+  零改动 ⇒ 无需重建）：`/api/rsiot/api/v1/plugins` = 14 source、历史查询正常；`/hmi/` 与 `/` 均 200。
+- compaction 有界（对 §21 B6 的现场复核）：段数 613 → 518 → 208 → 154–202 区间振荡，
+  `compaction_backpressure_active` 1→0 自动释放，**RSS 稳定 91–95MiB**（未复现 §21 的持续抬升）。
+- 启动后日志仅 1 条 ERROR（JWT 默认弱密钥，本路径按 `iot-git/AGENTS.md` 属已知取舍）+ 2 条 UA 安全策略 WARN（既有）。
+
+### 22.5 未闭环（不阻塞本次切换）
+
+§21 B6 的「读写混跑 + compaction → RSS 持续抬高、4GiB 预算不约束实际 RSS」在本机
+**低速率采集（~150 点/2s）下未复现**，但 bench 高压档证据仍然有效：该风险属于高压写入场景，
+生产上线前仍需按 §21 完成内存/查询准入与 compaction 内存治理。

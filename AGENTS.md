@@ -50,7 +50,15 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **历史引擎 Chronix（2026-12-04，P5 + 批 B）**：`history` feature 已从 tsink 切到同级 `../chronix-fork`（本地 fork，精确版本 `=0.11.0` + `sql`）。写路径保留 fan-out/有界 channel/N writer/deadband/lane/去重；末端走 Chronix `insert_batch`（PerBatch）并逐点记账 `accepted/ts_rejected/stale_ts_dropped/other_rejected`。读路径 `HistoryReader` 保持同步 trait，Chronix SQL raw + 六聚合（`time_bucket` origin=query start）；schema 不存在返回空，SQL 标识符/字面量统一转义。遥测为 §9 的 `HistoryEngineStats`，`/metrics` 输出应用层 17 + `engine_*` 11 family（共 28）；批 B 新增 `rs_iot_history_engine_compaction_backpressure_active`，并让 aged flush 在反压期间让位（10× 年龄硬上限兜底）；`/sysstatus.history` 含 `engine_stats`。旧 tsink 配置键/指标 family/代码路径已删除；新增 `flush_threshold_percent`（默认 10，目标高压档 25）用于降低 measurement 段数。详见 `docs/designs/2026-12-03-history-chronix-migration-design.md` §20。
 
-**Chronix 验证与线上迁移边界（2026-12-04 用户裁决，长期有效）**：旧 tsink 历史数据不迁移；线上 rs-iot 继续运行 `bin-backup/rs-iot/20261202-8dd6645` 的 tsink 版本，不替换，直到 Chronix 版本基础夯实并再次获得用户明确批准。Chronix 版本的 rs-iot 测试必须使用独立 `[history].data_dir` 和独立端口，与现有 rs-iot（20000/20001/20010-20013/18080）隔离，禁止复用当前混合了 tsink 数据的 `data/history`。必要时可整体停止现有 rs-iot（用户已同意），停前后按 `docs/warden-guide.md` 汇报。
+**Chronix 线上迁移边界（2026-12-04 裁决，2026-12-14 经用户批准完成切换）**：本条原为
+「线上不替换 Chronix 版」，现已失效——用户 2026-12-14 明确要求升级到最新版并确认
+**历史数据完全不需要**。部署副本已从 tsink 版 `bin-backup/rs-iot/20261202-8dd6645`
+换为 Chronix 版 `20261214-624275d`（`--release --features
+history,proto-extra,ethercat,s7,eip`）。旧 tsink 历史库不做导入器、已清空，
+`data/history` 由 Chronix 全新重建；测试配置（`data/lux`：4 实例 / 11 设备 / 6 模型 /
+176 点）逐项核对与切换前一致，warden 的 `rs-iot` service command 已随之更新，
+旧副本保留作回滚。**残留风险**：读写混跑 + compaction 时 RSS 抬升的长稳问题
+（§21 B6 未通过）尚未闭环，本环境的 256MiB 预算与低速率采集暂未复现。
 
 **agent-hmi 元存储三资源族（P0 版本管理 + P3a，routes_meta.rs MetaKind 泛化）**：screens/themes 七端点 + symbols 四端点（`/api/v1/symbols[/{id}]` GET/PUT/DELETE——站点自建组合图元模板，hmi-studio「我的符号」存取面；无 versions 浏览/rollback，PUT/DELETE 内部版本捕获/级联删除免费继承）；`?if_version=` 乐观锁 + `sv:` 版本键族 + SSE `screen` 帧（resource: screen/theme/symbol）；指标 `rs_iot_meta_*{kind=screen|theme|symbol}`。契约见 `docs/reference/rest-api.md` §4.19，测试 `tests/meta_versioning.rs`。
 **BI 大屏数据面（2026-10-29，供 `../hmi-studio` 通道 B 消费）**：`GET /api/v1/history/stats`（单 series 整窗统计 `{stats:{count,last,last_ts,avg,min,max,sum}}`，数值聚合仅数值 lane）+ `POST /api/v1/history/batch`（多 series 批量：≤32 条、条间并发 cap 4、单条错误字段化整体仍 200）——契约见 `docs/reference/rest-api.md` §4.18.2，测试 `tests/history_bi_e2e.rs`。**告警只存当前活跃集**（`GET /api/v1/alarms`，无历史）——消费方只能做快照统计，不能做趋势/发生率。
