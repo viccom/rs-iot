@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 构建 EtherCAT 测试工装（Lane B relay 对端）——rs-iot 侧脚本，不改动 KickCAT 仓库。
+# 构建 EtherCAT 测试工装（Lane B relay 对端 + C++ 差分主站）——rs-iot 侧脚本，
+# 不改动 KickCAT 仓库。
 #
 # 为什么需要脚本：工装静态链接 KickCAT 的 `kickcat` + `kickcat_simulation` 两个库
 # （CeCILL-C，仅测试对端，不进产品二进制），需要其头文件与 conan 依赖路径。
@@ -7,6 +8,7 @@
 #
 # 用法：
 #   tools/ecat-sim/build.sh                     # 自动定位 ../../Protocol-Research/KickCAT
+#   产物：$OUT_DIR/rs-ecat-relay 与 $OUT_DIR/rs-ecat-master-dump
 #   KICKCAT_DIR=/path/to/KickCAT tools/ecat-sim/build.sh
 #   OUT_DIR=/tmp/ecat-sim-build tools/ecat-sim/build.sh
 #
@@ -18,6 +20,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KICKCAT_DIR="${KICKCAT_DIR:-$REPO_ROOT/../Protocol-Research/KickCAT}"
 OUT_DIR="${OUT_DIR:-/tmp/rs-iot-ecat-sim}"
 SRC="$REPO_ROOT/tools/ecat-sim/ecat_relay_simulator.cc"
+MASTER_SRC="$REPO_ROOT/tools/ecat-sim/ecat_master_dump.cc"
 
 KICKCAT_DIR="$(cd "$KICKCAT_DIR" && pwd)"
 
@@ -81,6 +84,7 @@ fi
 mkdir -p "$OUT_DIR"
 # CRLF → LF 副本（KickCAT 头文件同样是 CRLF；我们的 .cc 是 LF，但 g++ 两者都吃）。
 BIN="$OUT_DIR/rs-ecat-relay"
+MASTER_BIN="$OUT_DIR/rs-ecat-master-dump"
 CXX="${CXX:-g++}"
 echo "[build] compiler   : $CXX (std=$CXX_STANDARD)"
 echo "[build] kickcat    : $KICKCAT_DIR"
@@ -91,4 +95,9 @@ echo "[build] libs       : $(echo "$LIBS" | wc -w) 项"
     $INCLUDES \
     -o "$BIN" "$SRC" \
     $LIBS -lpthread -lrt
+"$CXX" -std="$CXX_STANDARD" -O2 -Wall -Wextra -DNDEBUG \
+    $INCLUDES \
+    -o "$MASTER_BIN" "$MASTER_SRC" \
+    $LIBS -lpthread -lrt
 echo "[build] ok: $BIN"
+echo "[build] ok: $MASTER_BIN"
