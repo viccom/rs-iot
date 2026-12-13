@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 /// value=协议地址的插件（children[].value 原样进模板 addr；其余视为纯软设备：
 /// value=tag 名、addr=None——dataSim/lua 等）。
-const ADDR_VALUE_APPS: [&str; 8] = [
+const ADDR_VALUE_APPS: [&str; 9] = [
     "modbusClient",
     "opcuaClient",
     "s7Client",
@@ -28,6 +28,7 @@ const ADDR_VALUE_APPS: [&str; 8] = [
     "melsecClient",
     "dlmsClient",
     "finsClient",
+    "ethercatClient",
 ];
 
 /// legacy 实例宽松形态（只解析迁移需要的字段；旧 lux instances JSON）。
@@ -271,7 +272,13 @@ mod tests {
     /// `register_devices_as_models` 都会把 children.value 当 tag 名、addr 置 None。
     #[test]
     fn new_protocol_plugins_keep_child_value_as_addr() {
-        for app in ["iec104Client", "melsecClient", "dlmsClient", "finsClient"] {
+        for app in [
+            "iec104Client",
+            "melsecClient",
+            "dlmsClient",
+            "finsClient",
+            "ethercatClient",
+        ] {
             let mut legacy = legacy_inst("x", app);
             legacy.devices.push(LegacyDevice {
                 value: "d1".into(),

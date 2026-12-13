@@ -5,6 +5,8 @@ pub mod data_sim;
 pub mod dlms_client;
 #[cfg(feature = "eip")]
 pub mod eip_client;
+#[cfg(feature = "ethercat")]
+pub mod ethercat_client;
 #[cfg(feature = "fins")]
 pub mod fins_client;
 #[cfg(feature = "iec104")]

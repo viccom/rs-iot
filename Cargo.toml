@@ -137,6 +137,11 @@ dlms-cosem-kit = { version = "0.4", default-features = false, features = ["std",
 # 欧姆龙 FINS 南向插件（finsClient）：只取纯字节编解码类型，自建 UDP/TCP 传输（路线 B）。
 omron-fins = { version = "0.6", default-features = false, optional = true }
 
+# EtherCAT 南向插件（ethercatClient）：协议栈复用 ethercrab（纯 Rust，MIT/Apache-2.0），
+# 进程内直用，不自研协议、不做侧车。裁剪 default-features：只要 std 运行面（RawSocket
+# tx_rx + 时间源），不要 io-uring（额外内核面与本插件无关）。xdp 首版不接（性能不承诺）。
+# 见 docs/designs/2026-12-13-ethercat-integration-design.md §3。
+
 # 外部插件 bridge（sidecarClient）：token hmac 校验 + 高熵 token 生成 + 长度前缀帧
 hmac = "0.12"
 rand = "0.8"
@@ -202,6 +207,12 @@ iec104 = ["dep:iec104"]
 melsec = ["dep:plc-comm-slmp"]
 dlms = ["dep:dlms-cosem-kit"]
 fins = ["dep:omron-fins"]
+# EtherCAT（2026-12-13 设计裁决）：独立开关，**不并入 proto-extra**——它需要网卡特权 +
+# 外部 C++ 对端工装（KickCAT），与四个纯 Rust 插件同质性差，并入会让 proto-extra 在普通
+# 环境常红。依赖只在 Linux 生效（target 段）；非 Linux 下本 feature 可被请求但不引入依赖，
+# 插件体 `#[cfg(all(feature = "ethercat", target_os = "linux"))]` 不注册 → find_source
+# 优雅降级报 "source plugin not found"。
+ethercat = ["dep:ethercrab", "dep:libc"]
 # 四插件合并开关（联调/CI 便捷；仍不进 default）。
 proto-extra = ["iec104", "melsec", "dlms", "fins"]
 # 历史时序存储写路径：旁路 fan-out → 有界 channel → N 写线程 → Chronix。
@@ -249,6 +260,13 @@ inherits = "dev"
 debug = true
 
 # Windows Service（仅 windows target）
+[target.'cfg(target_os = "linux")'.dependencies]
+# 见上方 ethercat feature 说明：只在 Linux 引入 ethercrab。
+ethercrab = { version = "0.7.1", default-features = false, features = ["std", "log"], optional = true }
+# Lane B relay 需要 SOCK_SEQPACKET（std::os::unix 只提供 SOCK_STREAM，会丢帧边界），
+# 只能直接调 socket(2)/connect(2)/recv(2)——见 ethercat_client/transport.rs。
+libc = { version = "0.2", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"
 # SetConsoleCtrlHandler:监听 CTRL_C + CTRL_BREAK(后者供 warden 等监护器经
