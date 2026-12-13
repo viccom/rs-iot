@@ -276,15 +276,33 @@ async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
             }
         };
         let oracle_path = fixture.dir.join("master.txt");
-        let status = Command::new(&master)
+        // 有界等待而不是 `Command::status()`：这是 async 测试，同步阻塞在这里
+        // 会把 tokio worker 整条占死——对端工装一旦不回帧，表现就是「测试挂住」
+        // 而不是「测试红」（本机实测出现过一次 5 分钟无输出，复现不了，但根因
+        // 就是这个无界阻塞）。超时后杀进程并明确报错。
+        let mut child = Command::new(&master)
             .args([
                 "--endpoint",
                 fixture.endpoint().to_str().unwrap(),
                 "--out",
                 oracle_path.to_str().unwrap(),
             ])
-            .status()
-            .expect("run C++ master");
+            .spawn()
+            .expect("spawn C++ master");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {}
+                Err(e) => panic!("查询 C++ 主站状态失败: {e}"),
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("C++ 主站 60s 内未退出（工装或 relay 没响应）");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(status.success(), "C++ master dump failed: {status}");
         let parsed = parse_oracle(&oracle_path).expect("parse oracle");
         drop(fixture);

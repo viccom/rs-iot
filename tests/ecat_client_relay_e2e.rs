@@ -31,7 +31,7 @@ use rs_iot::types::{
     AppType, ChildSpec, CtlMessage, DeviceSpec, HostKind, Hwid, InstConfig, InstId, PluginName,
     Sample,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +39,8 @@ use tokio_util::sync::CancellationToken;
 struct Fixture {
     child: Child,
     endpoint: PathBuf,
+    /// 带外故障注入控制套接字路径（relay `--control`）。
+    control: PathBuf,
     dir: PathBuf,
     /// 从站配置 JSON 的绝对路径（原地重启时复用 ⇒ 拓扑与身份完全一致）。
     slave_configs: Vec<PathBuf>,
@@ -58,6 +60,60 @@ struct SlaveSnapshot {
 impl Fixture {
     fn endpoint(&self) -> &Path {
         &self.endpoint
+    }
+
+    /// 下一条注入命令并等 ack（ack 让「已生效」与「已发出」可分）。
+    ///
+    /// 短命连接（一命令一连）而非长驻：注入是低频动作，长驻客户端要在测试里
+    /// 自己管关停顺序。同步 std 调用在这里是安全的——用例都是 `multi_thread`
+    /// runtime，且这条调用不持任何总线锁、不进节拍路径。
+    ///
+    /// 读**一行**而不是读到 EOF：工装处理完不回关连接（它还要接下一条），
+    /// `read_to_end` 会一直等到对端进程退出。读写超时是必须的——工装要是
+    /// 在注入开关上卡死，测试该红，不该挂到整个套件超时。
+    fn control(&self, cmd: &str) -> Result<String, String> {
+        use std::io::{BufRead, BufReader, Write};
+        let dur = Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // 工装是刚 spawn 的进程，控制套接字可能还没 bind 出来。§6.3.5 的
+        // 「启动即故障」用例要在**实例起来之前**就 arm，所以必须等它出现——
+        // 不能靠「主站连接预算 10s 内总会撞上」这种巧合（运行中 arm 之所以没
+        // 暴露，是因为那时已经过去了几百毫秒）。
+        let mut sock = loop {
+            match std::os::unix::net::UnixStream::connect(&self.control) {
+                Ok(s) => break s,
+                // 套接字文件还没建出来 = NotFound；已建但工装还没 listen = ConnectionRefused。
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    if Instant::now() >= deadline {
+                        return Err(format!("control connect {}: {e}", self.control.display()));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(format!("control connect {}: {e}", self.control.display())),
+            }
+        };
+        sock.set_read_timeout(Some(dur))
+            .map_err(|e| format!("control set_read_timeout: {e}"))?;
+        sock.set_write_timeout(Some(dur))
+            .map_err(|e| format!("control set_write_timeout: {e}"))?;
+        sock.write_all(format!("{cmd}\n").as_bytes())
+            .map_err(|e| format!("control write: {e}"))?;
+        sock.flush().map_err(|e| format!("control flush: {e}"))?;
+        let mut reply = String::new();
+        BufReader::new(&mut sock)
+            .read_line(&mut reply)
+            .map_err(|e| format!("control read（cmd={cmd}）: {e}"))?;
+        let reply = reply.trim().to_string();
+        if reply.starts_with("ok") {
+            Ok(reply)
+        } else {
+            Err(format!("控制命令被拒: {cmd} -> {reply}"))
+        }
     }
 
     /// 杀掉对端进程但**保留**夹具目录（从站配置、eeprom 链接都还在）。
@@ -344,6 +400,7 @@ async fn spawn_fixture_kind(
     Some(Fixture {
         child,
         endpoint,
+        control: control_path(&dir),
         dir,
         slave_configs,
         input_iter,
@@ -370,12 +427,20 @@ fn relay_args(
             .into(),
         "--dump-len".into(),
         "64".into(),
+        // 注入通道随夹具一起重启：恢复类用例要在「对端换了个进程」之后仍可注入。
+        "--control".into(),
+        control_path(dir).to_string_lossy().into_owned().into(),
     ];
     for cfg in slave_configs {
         args.push("--slave".into());
         args.push(cfg.clone().into_os_string());
     }
     args
+}
+
+/// 注入夹具目录里的控制套接字路径（与 relay.sock 同目录，同样受 `--control` 约束）。
+fn control_path(dir: &Path) -> PathBuf {
+    dir.join("control.sock")
 }
 
 /// 起 relay 子进程；日志落夹具目录。
@@ -450,6 +515,13 @@ impl Env {
 
     fn fixture(&self) -> &Fixture {
         self.fixture.as_ref().expect("夹具应存活到用例结束")
+    }
+
+    /// 运行中下一条注入命令（§6.3.5 的三类故障都要能在跑起来之后再切换）。
+    fn arm(&self, cmd: &str) -> String {
+        self.fixture()
+            .control(cmd)
+            .unwrap_or_else(|e| panic!("arm {cmd:?} 失败: {e}"))
     }
 
     /// 最近一次对端进程的 stderr 路径（断言失败时随文本一起打印，省一轮复现）。
@@ -613,8 +685,33 @@ async fn setup_with_kind(
     extra: serde_json::Value,
     kind: SlaveKind,
 ) -> Option<Env> {
+    setup_with_arm(name, slaves, input_iter, children, extra, kind, &[]).await
+}
+
+/// 与 [`setup_with_kind`] 同，但可在**主站连上之前**先下发注入命令。
+///
+/// 为什么必须有这条路径：§6.3.5 的「从站未到 OP」与「首拍就丢帧」都要求链路在
+/// 主站开始枚举时**已经是坏的**。等实例跑起来再注入，测到的是「运行中故障」（那是
+/// 恢复用例的范围），而不是「启动即故障」——两者的代码路径完全不同（前者走
+/// `discover`/`into_op`，后者走 `pdi_cycle`）。
+#[allow(clippy::too_many_arguments)] // 夹具坐标 + 注入命令，全部必要
+async fn setup_with_arm(
+    name: &str,
+    slaves: usize,
+    input_iter: u32,
+    children: Vec<ChildSpec>,
+    extra: serde_json::Value,
+    kind: SlaveKind,
+    arm: &[&str],
+) -> Option<Env> {
     init_trace();
     let fixture = spawn_fixture_kind(name, slaves, input_iter, kind).await?;
+    for cmd in arm {
+        // 先探活再下发：注入通道没起来要在这里红，而不是让后面的断言莫名其妙失败。
+        fixture
+            .control(cmd)
+            .unwrap_or_else(|e| panic!("arm {cmd:?} 失败: {e}"));
+    }
     let data_dir = common::test_data_dir(&format!("ecat-{name}"));
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
@@ -1661,6 +1758,295 @@ fn hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// 读 `stat:<inst>` 的 JSON（`StatTracker` 只在退出时无条件 flush，所以调用前
+/// 必须先 stop 实例——否则计数可能还停在内存里，断言会读到 0 而「假绿」）。
+async fn stat_after_stop(env: &mut Env) -> serde_json::Value {
+    env.mgr.stop(&env.inst).await.expect("stop instance");
+    // 给 transport 线程一点时间把句柄放回池子（与 teardown 同一口径）。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let raw = env
+        .client
+        .execute_value("GET", &[&format!("stat:{}", env.inst)])
+        .await
+        .unwrap_or(lux::EmbeddedValue::Nil);
+    let text = match &raw {
+        lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(b).to_string(),
+        lux::EmbeddedValue::Simple(x) => x.clone(),
+        _ => String::new(),
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("stat 非 JSON（{e}）: {text}"))
+}
+
+// ====================== §6.3.5 错误路径（KickCAT 侧故障注入）======================
+//
+// 三条用例分别打设计要求但先前「证据止于单测」的三类错误：
+//   1. WKC 不符        —— 帧绕过 ESC 直接回投（从站一个都没命中）
+//   2. 帧超时          —— 帧被吞掉不回投（PDU timeout）
+//   3. 从站未到 OP     —— 从站停在 SAFE-OP 拒绝进 OP
+// 外加发送侧背压（EAGAIN/ENOBUFS 风暴）。
+//
+// 注入通道是**我们自己的**纯文本 UDS（`rs-ecat-relay --control`），刻意不复用
+// KickCAT 的 `--control` 共享内存：那要求镜像其 LockedRing 的 C++ 内部布局与
+// 进程共享 pthread 原语（设计 §2.3 已把这条路列为 ABI 风险）。这里只搬命令、
+// 只改两个 bool，EtherCAT 语义全部仍由 KickCAT 的 ESC 仿真产生。
+
+/// §6.3.5 「-EAGAIN 风暴」：对端不再从 socket 读 ⇒ 我方发送缓冲打满。
+///
+/// 判据是**不炸、不假活、能自愈**三件一起：
+/// - 不炸：实例保持 `Running`（发送错误是链路类，走重连，绝不 panic / 绝不退出）；
+/// - 不假活：实时面必须停下来（陈旧降质量），且 `ecat_reconnects > 0`
+///   证明确实按链路故障在处置——安静改期会把 PDU 槽耗光、变成「看似在跑实则永不出数」，
+///   那正是本插件已修过两次的故障形态；
+/// - 能自愈：解除注入后必须重新产数。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ecat_survives_send_backpressure_storm() {
+    let Some(env) = setup("sendstorm", 1, u32::MAX, matrix_children(), json!({})).await else {
+        return;
+    };
+    assert!(
+        env.wait_any("dev1", "in_u16", Duration::from_secs(12))
+            .await,
+        "基线：注入前必须先正常产数"
+    );
+
+    env.arm("mode block");
+    let before = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    assert!(
+        during <= before,
+        "发送背压风暴期间实时面不得继续刷新：{before} → {during}"
+    );
+    // 不炸：仍然活着（没被 EAGAIN 打成退出/panic）。
+    let state = env.mgr.status().get("sendstorm").copied();
+    assert!(
+        matches!(state, Some(rs_iot::types::InstState::Running)),
+        "持续背压把实例打成了 {state:?}（应判链路类并重连，实例保持 Running）"
+    );
+
+    env.arm("mode normal");
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        let now = common::rtdata_ts(&env.client, "dev1", "in_u16")
+            .await
+            .unwrap_or(0);
+        if now > during {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(recovered, "解除背压注入后未恢复产数（during ts={during}）");
+
+    let mut env = env;
+    let st = stat_after_stop(&mut env).await;
+    let reconnects = st
+        .get("ecat_reconnects")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    assert!(
+        reconnects > 0,
+        "发送背压未被按链路故障处置（ecat_reconnects={reconnects}）；         安静改期 = 槽位耗尽后假活：stat={st}"
+    );
+    env.teardown_without_stop().await;
+}
+
+/// §6.3.5 WKC 不符：运行中把链路切成「帧不过 ESC」⇒ 每拍 WKC=0。
+///
+/// 判据分两段，缺一不可：
+/// - **实时面**：WKC=0 不是有效数据，快照判陈旧 ⇒ 点位不得继续刷新（Null 不落
+///   rtdata，所以表现为 field 冻结/消失，对齐 F-3/F-4）；
+/// - **计数器**：`ecat_wkc_zero > 0` 且 `ecat_reconnects > 0`——静默拆代重连是
+///   本插件的既定处置（不重连 = 现场「假活」），没有这条就只证明了「没报错」。
+/// 解除注入后必须恢复产数（否则注入的是「永久打死」而不是「可恢复故障」）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ecat_survives_wkc_mismatch_and_recovers() {
+    let Some(env) = setup("wkcmismatch", 1, u32::MAX, matrix_children(), json!({})).await else {
+        return;
+    };
+    assert!(
+        env.wait_any("dev1", "in_u16", Duration::from_secs(12))
+            .await,
+        "基线：注入前必须先正常产数"
+    );
+
+    env.arm("mode passthrough");
+    let good = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    // 静默窗口 = stale_after（publish_ms×3）+ 拆代判据（≥1s）；取 3s 足够跨过。
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    assert!(
+        during <= good,
+        "WKC=0 期间实时面不得继续刷新（陈旧必须降质量）：{good} → {during}"
+    );
+
+    env.arm("mode normal");
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        let now = common::rtdata_ts(&env.client, "dev1", "in_u16")
+            .await
+            .unwrap_or(0);
+        if now > during {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(recovered, "解除 WKC 注入后未恢复产数（during ts={during}）");
+
+    let mut env = env;
+    let st = stat_after_stop(&mut env).await;
+    let wkc_zero = st.get("ecat_wkc_zero").and_then(Value::as_u64).unwrap_or(0);
+    let reconnects = st
+        .get("ecat_reconnects")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    assert!(
+        wkc_zero > 0,
+        "WKC=0 未计入 ecat_wkc_zero（反假绿）：stat={st}"
+    );
+    assert!(
+        reconnects > 0,
+        "WKC=0 未触发拆代重连（= 现场假活）：ecat_reconnects={reconnects}，stat={st}"
+    );
+    env.teardown_without_stop().await;
+}
+
+/// §6.3.5 帧超时：运行中吞掉所有回帧 ⇒ 主站每拍 PDU 超时。
+///
+/// 与上一条的区别是**故障位置**：WKC=0 是「帧回来了但从站没命中」，超时是
+/// 「帧根本没回来」——前者 `tx_rx` 返回 Ok，后者返回 Err，走的是两条完全不同的
+/// 代码路径（`record_beat` vs `classify` → Link → 拆代）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ecat_survives_frame_timeout_and_recovers() {
+    let Some(env) = setup("frametimeout", 1, u32::MAX, matrix_children(), json!({})).await else {
+        return;
+    };
+    assert!(
+        env.wait_any("dev1", "in_u16", Duration::from_secs(12))
+            .await,
+        "基线：注入前必须先正常产数"
+    );
+
+    env.arm("mode drop");
+    let before = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
+        .await
+        .unwrap_or(0);
+    assert!(
+        during <= before,
+        "帧全丢期间实时面不得继续刷新：{before} → {during}"
+    );
+
+    env.arm("mode normal");
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        let now = common::rtdata_ts(&env.client, "dev1", "in_u16")
+            .await
+            .unwrap_or(0);
+        if now > during {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(recovered, "解除丢帧注入后未恢复产数（during ts={during}）");
+
+    let mut env = env;
+    let st = stat_after_stop(&mut env).await;
+    let reconnects = st
+        .get("ecat_reconnects")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    assert!(
+        reconnects > 0,
+        "帧超时未触发重连（应判链路类故障）：ecat_reconnects={reconnects}，stat={st}"
+    );
+    env.teardown_without_stop().await;
+}
+
+/// §6.3.5 从站未到 OP：主站**一上来**从站就拒绝 SAFE-OP → OP。
+///
+/// 用 arm-before-start 制造「启动即坏」：KickCAT 的 `SafeOP::routine` 在
+/// `is_valid_output_data` 为假时按 ESM 语义停在 SAFE_OP（`ESMStates.cc:238`），
+/// 于是 ethercrab 的 `into_op` 等状态迁移超时。
+///
+/// 关键断言是**分类**：这是设备侧拒绝，重建主站一模一样，所以必须归 `Al`（业务类）
+/// 让实例带着可读原因停下；归 `Link` 会无限重连——那是设计 §5-G5 明确要防的假活。
+/// 判据取「`ecat_reconnects == 0` 且 `ecat_cycles == 0` 且实时面无该点」三条一起：
+/// 单看 reconnects 会被「压根没尝试进 OP」的实现同样满足。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ecat_stays_failed_when_slave_refuses_op() {
+    let Some(env) = setup_with_arm(
+        "refuseop",
+        1,
+        u32::MAX,
+        matrix_children(),
+        // 状态迁移超时固定 10s；这里把它压到可测范围（io_timeout 同步缩小）。
+        json!({ "sdo_timeout_ms": 300, "io_timeout_ms": 500 }),
+        SlaveKind::Simple,
+        &["holdesm 1"],
+    )
+    .await
+    else {
+        return;
+    };
+
+    // into_op 的 state_transition 超时是 10s（client.rs 固定值），加上枚举/SM 配置
+    // 与 lux 建模，实测约 13s 才落到 Fatal；窗口给 30s，别把「还没超时」当成「不超时」。
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut failed = false;
+    while Instant::now() < deadline {
+        if let Some(rs_iot::types::InstState::Failed) = env.mgr.status().get("refuseop") {
+            failed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        failed,
+        "从站拒绝进 OP 后实例应停止并标 Failed（实际状态 {:?}）",
+        env.mgr.status().get("refuseop")
+    );
+    assert!(
+        common::rtdata_value(&env.client, "dev1", "in_u16")
+            .await
+            .is_none(),
+        "未进 OP 却出现实时点位 = 数据面被误判成可用"
+    );
+    // 反假绿：`reconnects == 0` 只有在校验「实例确实试过进 OP」时才有意义——
+    // 否则「压根没尝试」也能满足。`cycles == 0` 与「未拿到 Failed 状态」两条
+    // 一起把这条路径钉住：真尝试过、被拒、且没有把它误判成链路故障去重连。
+
+    let mut env = env;
+    let st = stat_after_stop(&mut env).await;
+    let reconnects = st
+        .get("ecat_reconnects")
+        .and_then(Value::as_u64)
+        .unwrap_or(9);
+    let cycles = st.get("ecat_cycles").and_then(Value::as_u64).unwrap_or(9);
+    assert_eq!(
+        reconnects, 0,
+        "从站拒绝进 OP 被误判成链路故障 ⇒ 无限重连假活：stat={st}"
+    );
+    assert_eq!(cycles, 0, "未进 OP 不得跑过程数据节拍：stat={st}");
+    env.teardown_without_stop().await;
 }
 
 // ============================== T7 生命周期 ==============================
