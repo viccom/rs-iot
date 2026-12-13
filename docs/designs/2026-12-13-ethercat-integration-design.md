@@ -1,7 +1,11 @@
 # EtherCAT 南向采集插件（ethercatClient）设计 v2
 
-> **状态**：accepted
+> **状态**：implemented + reviewed（T0–T9 全部执行；2026-12-13）
 > **日期**：2026-12-13（v2 同日重写，同日批准 4 项裁决，见 §12）
+> **实施**：插件主体 `964985b`；Lane B relay 工装 `abad1a6`；e2e `eeceae9`；T8 差分对测与 T9 文档/门禁随本次收尾提交。
+> **代码**：已落地——`src/plugin/builtin/ethercat_client/`（address/config/pdi/mapping/plan/mailbox/transport/error/client/spike）、`src/model/migrate.rs`、`Cargo.toml`（`ethercat` feature，Linux-only）、`tools/ecat-sim/`（relay + C++ master dump + 中性 ESI）、`tests/ecat_client_relay_e2e.rs`、`tests/ecat_kickcat_diff.rs`
+> **测试**：`--lib ethercat_client` 121 例；`ecat_client_relay_e2e` 28 例；`ecat_kickcat_diff` 1 例；`cargo tree --no-default-features --features lua,ethercat \| grep -c chronix` = 0；Lane A（veth + AF_PACKET）**未跑**（需 root，见 §11）。
+> **遗留**：Lane A 真机/DC 同步控制、Windows e2e、EEPROM 写、FoE/EoE/SoE/FSoE、2..7 位整数字段（G4b 仍显式拒绝）未覆盖；CI 的 EtherCAT job 需要外部 KickCAT 构建树，本地门禁已验证、远端未实跑。
 > **取代**：本文 v1（同日）。v1 的「simulator 从站仿真 + C++ 侧车 + 自研 sidecar IPC + 自研 Rust 协议库」四项**全部作废**，作废理由见 §10。
 > **对标物**：`../Protocol-Research/KickCAT`（leducp/KickCAT，pin commit `cb853f8`，2026-12-01，C++17，CeCILL-C）——**仅作测试对端与行为参照，不入产品链路、不复制其代码**。
 
@@ -40,7 +44,8 @@
 |---|---|---|
 | PDI 映射**字节对齐**，位打包代码被注释禁用 | `src/pdi.rs:9`（`// Unused, but will become useful if we support bit-packed PDI mappings`） | 位点必须我们自己按位解（§5-G1） |
 | `sdo_write` **仅 expedited（≤4 字节）**，>4 直接 `Error::Internal` | `src/mailbox/coe/mod.rs:370,383-388` | >4B 写入需补齐（§5-G2） |
-| `sdo_read` 支持 normal + **segmented** | `src/mailbox/coe/mod.rs:584-613` | 读侧大对象可用 |
+| `sdo_read` 的 normal 读可用；**segmented upload 有头长 bug** | `src/mailbox/coe/mod.rs:584-613`：`mailbox_write_read` 固定 `trim_front(12)`，分段响应实际只有 9 字节头（6 邮箱 + 2 CoE + 1 段头） | 读侧 >4B 也由插件 `mailbox::upload` 补齐；实测 `[u8;64]` 直接走上游会得到 `WireError::InvalidValue`（§5-G2b） |
+| ethercrab **不写看门狗寄存器** | 全仓无 `0x0400/0x0410/0x0420` 写入 | 插件补 G7；`watchdog_ms=0` 显式关闭，默认 100ms |
 | 邮箱只实现 **CoE**；FoE/EoE/SoE 仅类型枚举 | `src/mailbox/`（只有 `coe/`）、`src/mailbox/mod.rs:19-30` | FoE 等不做（范围外） |
 | 多 SyncManager **支持**（遍历全部 SM，按方向归类） | `src/subdevice/configuration.rs:213,292,510` | 优于 KickCAT 的「每方向 1 个 SM」限制 |
 | `PduTx::next_sendable_frame()` + `SendableFrame::send_blocking(|&[u8]|)` + `PduRx::receive_frame(&[u8])` 均为 **pub** | `src/pdu_loop/pdu_tx.rs:21`、`frame_element/sendable_frame.rs:104`、`pdu_rx.rs:51` | **可自定义无 root 传输**（§6 Lane B），约 50 行、零 unsafe |
@@ -80,7 +85,7 @@ tokio 多线程运行时（rs-iot 进程内）
 ### 3.1 编译面与 CI 交叉（防 `--all-features` 破绿）
 
 - feature `ethercat` 的依赖只在 Linux 生效：`ethercrab = { version = "0.7.1", optional = true }` 之上用 `target.'cfg(target_os = "linux")'.dependencies` 承载；非 Linux 下 `ethercat` feature 仍可被**请求**但不引入依赖，插件整体 `#[cfg(all(feature = "ethercat", target_os = "linux"))]` 注册（非 Linux 走既有 `source plugin not found` 优雅降级）。
-- 档位现状（已核对 `.github/workflows/ci.yml` 与 `justfile:41-52`）：**CI 显式枚举 feature**（`lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra`），不跑 `--all-features`；只有本地 `just lint` 在第 4 档跑 `--all-features`（`../chronix-fork` 存在时）。⇒ 新插件要进回归必须**显式加进 CI 的 feature 列表**并同步 Windows job 的裁剪预期（T0 验收项）。
+- 档位现状（已核对 `.github/workflows/ci.yml` 与 `justfile`）：**CI 显式枚举 feature**（`lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra,ethercat`），不跑 `--all-features`；跨平台 `test` job **不**加 `ethercat`（Windows 无 UNIX socket/ethercrab 依赖），Linux 独立 `ethercat` job 真建 KickCAT 后跑 Lane B e2e + 差分。只有本地 `just lint` 在第 4 档跑 `--all-features`（`../chronix-fork` 存在时）。
 - 插件开发/测试一律 `--no-default-features --features "lua,ethercat"`，禁 `--all-features` 作为功能验证手段（chronix 计数 0 门禁沿用 2026-12-12 强制约束）。
 
 ---
@@ -126,7 +131,15 @@ ecat:{slave}:{i|o}:{byte}[.{bit}][:{type}]
 - `slave`：总线位置索引（0 基）；`i` = 从站→主站，`o` = 主站→从站
 - `byte`：该从站 PDI 分段内字节偏移（全局逻辑地址由主站分配，写进点表会随拓扑漂移）
 - `.bit`：`bool` 必填，0..=7；**由我们按 EtherCAT 位序（LSB-first 打包）自行解析**——ethercrab 的 PDI 是字节对齐的（§2.2）
-- `type` ∈ `bool | u8 | i8 | u16 | i16 | u32 | i32 | f32`；16 位要求 `byte%2==0`，32 位要求 `byte%4==0`
+- `type` ∈ `bool | u8 | i8 | u16 | i16 | u32 | i32 | f32`；SDO 另支持
+  `u64 | i64 | str64`（64 字节定长字符串）。**PDO 仍只支持 32 位及以下**：PDI
+  映射表与位打包补丁只到 32 位，64 位过程数据会显式拒绝而不是静默截断。
+- **打包规则（实现期核实，撤销原「自然对齐」约束）**：条目在 SM 内**连续位排布**，
+  主站不得自行补对齐。依据两端源码一致：ethercrab `sm_bit_len += pdo_bit_len`
+  （`src/subdevice/configuration.rs:380`）、KickCAT `bit_offset += bits`
+  （`lib/slave/src/PDO.cc:178,189`），两者还以 `(bit_offset+7)/8 == sm_length` 互校
+  （`PDO.cc:205`）。故 8 个位条目之后的 16 位对象合法地落在 `byte 1`；原稿要求
+  `byte%2==0` 会把真设备的合法映射判成非法，属设计错误，已撤销（见 §4.3 闸 4）。
 - 例：`ecat:0:i:0:u16`、`ecat:1:i:2.3:bool`、`ecat:1:o:0:f32`
 
 **参数（CoE SDO，慢速通道）**
@@ -148,7 +161,7 @@ ecat:{slave}:sdo:{index}:{sub}[:{type}][:ro]
 
 ### 4.3 校验闸（建实例即拒，不静默丢点）
 
-1 `slave` 越出拓扑；2 `byte+width` 越出该从站分段；3 `bool` 缺 `.bit` 或非 `bool` 带 `.bit`；4 16/32 位未对齐；5 `u32` 值域越界（ethercrab 无 `u64`，见 §5-G4）；6 同网卡被两个实例绑定 ⇒ 第二实例拒绝启动。
+1 `slave` 越出拓扑；2 `byte+width` 越出该从站分段；3 `bool` 缺 `.bit` 或非 `bool` 带 `.bit`；~~4 16/32 位未对齐~~（**实现期撤销**：该约束不成立，见 §4.2 打包规则；改为「多字节对象必须从字节边界开始」，由 `mapping::try_from_entries` 把关）；5 值域越界（PDO 按 `u8..i32`，SDO 另含 `u64/i64/str64`；见 §5-G4）；6 同网卡被两个实例绑定 ⇒ 第二实例拒绝启动。
 
 ### 4.4 时间戳与抽稀（刻意取舍，非精度缺陷）
 
@@ -171,11 +184,14 @@ ecat:{slave}:sdo:{index}:{sub}[:{type}][:ro]
 | # | 缺口 | 证据 | 补齐方案 | 验收 |
 |---|---|---|---|---|
 | **G1** | PDO 位级寻址不支持 | `src/pdi.rs:9` 位打包注释禁用；`increment_byte_aligned` 每点至少占 1 字节 | 插件侧维护 `bit_offset` 累加器，按 LSB-first 从字节 PDI 自行取/置位；映射表在配置期由 SDO 读 `0x1C12/0x1C13` + PDO 条目推导 | `bool` 8 点/字节 压缩用例；写位后回读；跨字节位组 |
-| **G2** | SDO 写只支持 ≤4 字节（expedited） | `mailbox/coe/mod.rs:383-388`：`>4` 直接 `Error::Internal` | 插件侧实现 normal + segmented download（分段 toggle、abort 码解析），或先只暴露 ≤4B 类型并在点表校验拒绝 `u8[>4]`/string（裁决：走补齐，降级为退路，见 §12-4） | 64B 对象写 → 回读一致；对端 abort 返回**真实 abort 码** |
+| **G2** | SDO 写只支持 ≤4 字节（expedited） | `mailbox/coe/mod.rs:383-388`：`>4` 直接 `Error::Internal` | **✅ 已补齐**：`mailbox.rs` 实现 normal + segmented download（请求/响应命令字分开映射、分段 toggle、短段补零、abort 码解析）；SDO-only `u64/i64/str64` 承载 >4B 对象 | 8B normal 写回读；64B segmented 写回读；对端 abort 返回**真实 abort 码**（e2e 均已绿） |
+| **G2b** | SDO **segmented upload** 读只在普通对象上可靠 | `mailbox_write_read` 固定按 12 字节头裁剪，分段响应是 9 字节头 | **✅ 已补齐**：插件 `mailbox::upload` 自建 normal/segmented upload，`str64` 轮询与差分对测均走该路径 | 64B `str64` 读回与 C++ 主站逐字节一致 |
 | **G3** | 无 ESI/XML 侧的 PDO 映射静态来源 | ethercrab 靠从站 EEPROM 自动配置（其 README 自陈 ESI 支持未完成） | 插件用 SDO 读 `0x1C1x`/`0x16xx`/`0x1Axx` 建「点→字节/位」映射；EEPROM 缺失时回退 `topology_expect` 显式声明 | 空 EEPROM 从站（KickCAT `sim_simple_slave.bin`）下映射不崩、可诊断 |
-| **G4** | 类型覆盖：无 `u64/i64/f64/string` 线格式 | `base_data_types.rs` 有 `LWord/DWord` 枚举但 wire trait 未全覆盖 | 首版按实测支持集开点（`bool/u8/i8/u16/i16/u32/i32/f32`）；64 位与字符串**显式拒绝并给可读错误**，不做静默截断 | 每类型读写矩阵 + 越界/非有限值拒绝 |
+| **G4** | 类型覆盖：PDO 无 `u64/i64/f64/string` 线格式 | `base_data_types.rs` 有 `LWord/DWord` 枚举但 wire trait 未全覆盖 | **已裁决并落地**：PDO 保持 `bool/u8/i8/u16/i16/u32/i32/f32`；SDO 增加 `u64/i64/str64`（定长 64B）。其余 64 位/动态字符串仍显式拒绝，不做静默截断 | 每类型读写矩阵 + 越界/非有限值拒绝；`str64` 64B segmented e2e |
+| **G4b** | 子字节**整数字段**（2..7 位，如旋钮 3 位值、状态枚举 4 位）无类型可承载 | 实现期发现：`Kind::Bool` 只读单位，按位读会**静默丢位**产出错值 | 点表增设 `u8..u7`/`i8..i7` 位域类型（读=掩码右移，写=读-改-写保留邻居位）；首版**显式拒绝** 2..7 位可寻址条目并点名条目号（`mapping::try_from_entries`），不静默降级 | 3 位字段读 0..7 全遍历 + 写后邻居位不变 |
 | **G5** | `Error::Internal` 语义过粗 | 同上（4B 限制也用 `Internal`） | 插件错误分类：链路类（重连）/ AL 类（带状态码）/ SDO abort 类（业务失败不拆链）/ 配置类（拒写） | 负确认不拆链路；分类单测逐类 |
-| **G6** | 停机/取消与邮箱竞态 | ethercrab 的 SDO 是 `.await` 长操作 | 写命令 `select!` 与 `token.cancelled()` 竞速；取消后不得残留 in-flight mailbox 状态 | 停机中断 e2e（对齐既有 iec104 同类用例） |
+| **G6** | 停机/取消与邮箱竞态 | ethercrab 的 SDO 是 `.await` 长操作 | 写命令 `select!` 与 `token.cancelled()` 竞速；PDO 写回执等到 `flushed_seq` 随成功 `tx_rx` 上线，代际切换时不谎报成功 | 停机中断 e2e + 恢复后写回读 e2e |
+| **G7** | ethercrab 不配 ESC 看门狗寄存器 | 全仓无 `0x0400/0x0410/0x0420` 写 | 插件按 ETG.1000.4 §6.3 换算 divider/ticks 并写 PDI/PDO 看门狗；0 = 显式关闭 | `watchdog_ms` 换算单测 + 真实夹具进 OP/恢复 |
 
 **不在补齐范围**：FoE/EoE/SoE、FSoE、EEPROM 写、DS402 闭环、oversampling（0.7.0 新增但语义与我们无关）。
 
@@ -204,6 +220,7 @@ relay 契约（只搬整帧 Ethernet，**不改任何 EtherCAT 语义**）：
 ### 6.2 从站夹具（许可纪律）
 
 - 夹具用**自研中性 ESI/SII**（测试专用 vendor id），或 KickCAT 自带的 `sim_simple_slave.bin`；
+- 自研 ESI `tools/ecat-sim/fixtures/rsiot_test_coe.xml`：3+3B PDO、8B ULINT、64B STRING(64)、ro/wo abort 对象；邮箱 `DefaultSize=0x40`，使 64B 写/读必然走 segmented；
 - **不**把仓库内厂商 ESI（`ecat402-drive.xml` = Ingenia 0x29C、`freedom-k64f.xml`、`xmc4800.xml`）拷进我们任一仓库；允许在本机临时手动引用做一次性验证，用完不入库、不进 CI；
 - KickCAT 本体留在 `../Protocol-Research/`（同级 path 引用，同 IEC60870-5-104-Simulator 既有先例），**只在 dev-dependency/测试工装出现**，`cargo tree` 不得含 C++ 产物；
 - `README` 第三方声明登记「KickCAT 仅用于测试对端（CeCILL-C，未修改、未链接进产品代码）」。
@@ -237,7 +254,7 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | ESM INIT/PRE-OP/SAFE-OP/OP | `lib/master/include/kickcat/Bus.h` `requestState/waitForState` | ✅ ethercrab `init_single_group`+`into_op`；逐段断言 | A/B |
 | 单输入+单输出 PDO/从站（**其自身限制**） | `docs/user-guide/features.md` Known limitations | ✅ 我们**不受此限**：ethercrab 遍历全部 SM（`configuration.rs:213,292,510`），多 SM 方向可用；夹具各配一次验证 | B |
 | FMMU/SM 自动配置 | `Bus::createMapping`→`detectMapping/assignLogicalAddresses/mapProcessImage/configureFMMUs`（`Bus.cc:430,564,584`） | ✅ ethercrab 自动配置；我们只加**位级**映射（G1） | A/B |
-| CoE SDO expedited/normal/**segmented 读写** | `Bus::readSDO/writeSDO` | 🟡 读三型齐；**写仅 ≤4B**（ethercrab `mailbox/coe/mod.rs:383`）→ 本插件补 G2 | A/B |
+| CoE SDO expedited/normal/**segmented 读写** | `Bus::readSDO/writeSDO` | ✅ 插件补 G2/G2b：normal + segmented download/upload；上游 0.7.1 写仅 ≤4B、segmented upload 头长有 bug | A/B |
 | SDO Information（对象字典浏览） | 官方 `features.md` Supported | 🟡 视需要走 ethercrab `sdo_info_*`（0.7.0+）；首版仅用于映射推导（G3），不对外开 API | B |
 | Emergency 消息 | 官方 Supported | ❌ 首版不接线（不产生数据面影响） | — |
 | FoE（含 bootstrap） | 官方 Experimental；ethercrab **未实现** | ❌ 范围外（非采集诉求） | — |
@@ -257,7 +274,7 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | AF_XDP 后端 | `docs/user-guide/realtime.md` §7 | 🟡 配置项接受 `xdp:`，但默认关，性能不作承诺 | A |
 | little-endian only | 官方 Known limitations | ⚪ 与我们一致（EtherCAT 本身小端） | — |
 
-**对标的可证伪定义**：同一份 KickCAT 从站配置，在 Lane B 下，我们插件读到的每个点位值 == KickCAT 自带 C++ 主站在同一拓扑上读到的值（差分对测，非单侧断言）。差分脚本 = 计划新增 `tests/ecat_kickcat_diff.rs`（Rust 侧）+ 工装一次性 dump（C++ 侧），逐点位比对，差异即失败（T8）。
+**对标的可证伪定义**：同一份 KickCAT 从站配置，在 Lane B 下，我们插件读到的每个点位值 == KickCAT 自带 C++ 主站在同一拓扑上读到的值（差分对测，非单侧断言）。差分脚本 = `tests/ecat_kickcat_diff.rs`（Rust 侧）+ `tools/ecat-sim/ecat_master_dump.cc`（C++ 侧，KickCAT `Bus` 经同一 relay），逐点位比对，差异即失败（T8）。
 
 ---
 
@@ -273,8 +290,23 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | T5 | 写路径 PDO 写（下拍生效） | 写后对端未变 / 写被位序错位污染邻居位 | 写回矩阵绿 |
 | T6 | SDO 读写 + >4B 补齐（G2）+ 错误分类（G5） | 64B 写返回 `Internal` | 三型写通、abort 码可读、分类不拆链 |
 | T7 | 生命周期/重连/停机中断（G6） | 停机被 SDO 拖住 >2s | 恢复 e2e + 中断 e2e 绿 |
-| T8 | 差分对测 `ecat_kickcat_diff`（§8 定义） | C++/Rust 两侧读数有任一差异 | 全点位逐字节一致 |
+| T8 | 差分对测 `ecat_kickcat_diff`（§8 定义） | C++/Rust 两侧读数有任一差异 | 全点位逐字节一致；C++ master dump + Rust 插件两阶段同夹具 |
 | T9 | 门禁与文档：feature 裁剪三档 + Lane B e2e 进 CI（Lane A 不进主 CI，见 §12-3）、`just docs/layers`、AGENTS/README/端口与资源登记、许可声明 | — | 全绿 |
+
+### 9.1 实施状态（2026-12-13 收尾）
+
+| T | 状态 | 证据 |
+|---|---|---|
+| T0 | ✅ | `ADDR_VALUE_APPS` 8→9 迁移用例通过；`cargo tree --no-default-features --features lua,ethercat \| grep -c chronix` = 0 |
+| T1 | ✅ | `spike::t1_relay_bring_kickcat_slave_to_op`；Lane B relay 到 OP |
+| T2 | ✅ | `address`/`config` 六道闸单测 |
+| T3 | ✅ | 位矩阵/跨字节位组单测 + `ecat_bit_*` e2e |
+| T4 | ✅ | 读矩阵、抽稀、陈旧 Null e2e |
+| T5 | ✅ | 写矩阵 + 对端快照；回执等待 `flushed_seq` 成功 `tx_rx` |
+| T6 | ✅ | expedited/normal/segmented 写与 segmented 读；abort 真实码；G2/G2b |
+| T7 | ✅ | 恢复、连续重启、停机中断 e2e |
+| T8 | ✅ | `ecat_plugin_reads_the_same_bytes_as_kickcat_master`：C++ master dump vs Rust 插件逐字节一致 |
+| T9 | ✅ | `.github/workflows/ci.yml` 独立 `ethercat` job、`justfile check-ecat`、README/AGENTS/插件指南/索引；Lane A 未跑已在 §11 声明 |
 
 ---
 
@@ -297,10 +329,10 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 |---|---|
 | Lane B 是我们自造的通道，可能把「我们主站+我们 relay+KickCAT 从站」的错误归于 relay | relay 只搬整帧、零语义；并保留 Lane A（真 `AF_PACKET`）作对照，Lane A 每次改动后人工跑一次 |
 | ethercrab 0.x 破坏性变更频繁（0.7.0 含 4 处 breaking） | pin 小版本 + `Cargo.lock` 入库；升级走独立 PR + 全量 e2e |
-| 本机无 root ⇒ Lane A 无法自动回归 | 已裁决不进主 CI（§12-3）：改动后由人工放行在本机跑一次 veth + `AF_PACKET`；**报告必须写明未跑**。将来若确有特权 runner，再单独议把它接进 nightly |
+| 本机无 root ⇒ Lane A 无法自动回归 | 已裁决不进主 CI（§12-3）：改动后由人工放行在本机跑一次 veth + `AF_PACKET`；**本次未跑，报告已写明**。Lane B（relay）28 例 + T8 差分对测已在本机真跑全绿 |
 | 性能/抖动不可验证（共享 VM，实测环路 avg ≈1 ms） | 首版**不设**量化实时门禁；只在 Lane A 真机记录基线（不达标即回退，不保留「看起来更好」） |
-| G2（>4B SDO 写）实现量可能被低估 | 已裁决按 T6 补齐（§12-4）；T2/T3 后评估成本，过高则退化为「点表层拒绝 >4B 写 + 明确文档」并在 §5-G2 标注降级——退化属范围变更，需再裁决 |
-| 未覆盖 | 真机、DC 同步控制、冗余、FoE/EoE/SoE/FSoE、64 位与字符串点型、Windows e2e、多主站共存、EEPROM 写 |
+| G2（>4B SDO 写）实现量可能被低估 | **已按 T6 补齐**：8B normal + 64B segmented 写回读全绿；segmented upload 的同类头长 bug（G2b）也一并补齐，未走降级退路 |
+| 未覆盖 | Lane A 真机、DC 同步控制、冗余、FoE/EoE/SoE/FSoE、**PDO** 64 位/字符串点型（SDO 已支持 `u64/i64/str64`）、Windows e2e、多主站共存、EEPROM 写 |
 
 ---
 

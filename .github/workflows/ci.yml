@@ -104,7 +104,7 @@ jobs:
           sudo apt-get install -y libudev-dev
       # 全开档
       - name: clippy (all features)
-        run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra" -- -D warnings
+        run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra,ethercat" -- -D warnings
       # 默认档（现场默认编译面 = lua,lua-http,opcua,modbus）
       - name: clippy (default features)
         run: cargo clippy --all-targets -- -D warnings
@@ -217,7 +217,64 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y libudev-dev
-      - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra"
+      - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra,ethercat"
+
+  ethercat:
+    # EtherCAT 是 Linux-only feature（target 依赖 + AF_PACKET/AF_UNIX 语义），单独 job，
+    # 不并入跨平台 test 矩阵。Lane A（veth + AF_PACKET）需要 root，仍不进 CI；这里跑
+    # Lane B（无 root relay）+ KickCAT 从站仿真 + C++ 主站差分对测。
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: rs-iot
+    env:
+      KICKCAT_DIR: ${{ github.workspace }}/KickCAT
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rs-iot
+      - name: Checkout lux (private path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/lux
+          ref: main
+          path: lux
+          ssh-key: ${{ secrets.LUX_DEPLOY_KEY }}
+      - name: Checkout chronix-fork (public path dep)
+        uses: actions/checkout@v4
+        with:
+          repository: viccom/chronix-fork
+          ref: main
+          path: chronix-fork
+      - name: Checkout KickCAT test peer (CeCILL-C, test only)
+        uses: actions/checkout@v4
+        with:
+          repository: leducp/KickCAT
+          ref: cb853f8
+          path: KickCAT
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo apt-get install -y libudev-dev cmake g++ python3-pip
+          python3 -m pip install --user "conan>=2.10"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build KickCAT (LF normalization; upstream clone is CRLF)
+        run: |
+          find "$KICKCAT_DIR" -name '*.sh' -print0 | xargs -0 sed -i 's/\r$//'
+          cd "$KICKCAT_DIR"
+          ./scripts/configure.sh build -ni --with=simulation --with=esi_parser --without=unit_tests --without=master_examples --without=slave_examples --without=tools
+          ./scripts/setup_build.sh build --build-type Release
+          cmake --build build -j2
+      - name: Build rs-iot EtherCAT test tools
+        run: tools/ecat-sim/build.sh
+      - name: EtherCAT unit tests
+        run: cargo test -j 2 --no-default-features --features "lua,ethercat" --lib ethercat_client
+      - name: EtherCAT Lane B e2e + C++ master differential
+        run: |
+          cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1
+          cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_kickcat_diff
 
   frontend:
     # 前端类型 + 单测 + 构建门禁（审查 P1：rust-embed 产物此前零 CI 覆盖）。

@@ -12,7 +12,7 @@ default:
 
 # 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip 与四协议显式档
 [group('quality')]
-check: fmt docs layers lint test check-s7-eip check-protocols
+check: fmt docs layers lint test check-s7-eip check-protocols check-ecat
     @echo "✅ rs-iot 本地门禁全过"
 
 # 全 workspace 门禁（含 crates/rsiot-mcp 与 crates/rsiot-gateway）
@@ -69,6 +69,14 @@ check-s7-eip:
 [group('quality')]
 check-protocols:
     cargo test --no-default-features --features "lua,proto-extra"
+
+# EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
+# 对端 KickCAT 缺失时 e2e 会显式 SKIP；本机/CI 有工装时真跑 28+1 例。
+[group('quality')]
+check-ecat:
+    cargo test -j 2 --no-default-features --features "lua,ethercat" --lib ethercat_client
+    cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1
+    cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_kickcat_diff
 
 # ── Chronix 历史引擎可复现测试（脚本与轻量 POC 在 scripts/history-bench/）──────
 # 首次运行会编译 release 测试/POC；结果默认写到 $HOME/rsiot-history-bench-runs。

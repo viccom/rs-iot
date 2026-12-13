@@ -110,7 +110,7 @@ UpperCamelCase（首字母大写）。
 
 如果必须改，只能新增别名映射（`find_source` 兼容老名），不得直接 rename。
 
-### 2.3 现状清单与偏差（14 个，2026-12-12）
+### 2.3 现状清单与偏差（15 个，2026-12-13）
 
 | 注册名 | 目录名 | struct | feature | 状态 |
 |---|---|---|---|---|
@@ -128,6 +128,7 @@ UpperCamelCase（首字母大写）。
 | `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + 六类型读写矩阵 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 8 例） |
 | `dlmsClient` | `dlms_client/` | `DlmsClient` | dlms（默认关） | ✓（关联/with-list/写/重关联/GBT 重组/secret 引用；simulator e2e 6 例） |
 | `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/六类型读写矩阵/双字序/可配置合并空洞/停机；simulator e2e 10 例） |
+| `ethercatClient` | `ethercat_client/` | `EthercatClient` | ethercat（默认关，Linux-only、不并入 proto-extra） | ✓（PDO 位级映射/读写矩阵 + SDO expedited/normal/segmented 读写 + 看门狗/重连/停机；KickCAT Lane B e2e 28 例 + C++ 主站差分 1 例；Lane A 未跑） |
 
 新增插件必须从注册名严格派生目录名与 struct 名（存量偏差 `EipClientPlugin` 不作为先例）。
 
@@ -146,6 +147,7 @@ src/plugin/builtin/
 │   └── mod.rs
 ├── dlms_client/            # #[cfg(feature = "dlms")]
 ├── eip_client/             # #[cfg(feature = "eip")]
+├── ethercat_client/        # #[cfg(all(feature = "ethercat", target_os = "linux"))]
 ├── fins_client/            # #[cfg(feature = "fins")]
 ├── iec104_client/          # #[cfg(feature = "iec104")]
 ├── lua_client/             # #[cfg(feature = "lua")]
@@ -212,6 +214,7 @@ src/plugin/builtin/
 
 - 单插件：`cargo test -j 2 --no-default-features --features "lua,<plugin>" ...`
 - 四插件：`cargo test -j 2 --no-default-features --features "lua,proto-extra" ...`
+- EtherCAT（Linux-only、独立 feature）：`cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1`；差分 `--test ecat_kickcat_diff`。
 - **禁用** `--all-features` 与 `just lint` 的 all-features 档（会编译 chronix）
 
 `chronix` 是 optional **path 依赖**：即使不启用 `history`，Cargo 仍需解析
@@ -1039,7 +1042,10 @@ Rust 模块系统对 `foo.rs` vs `foo/mod.rs` 透明，迁移**零代码改动**
 - [ ] 裸报文协议插件：底层 IO 包 `TraceIo<T>` 接入报文 trace（见 [§4.12](#412-运行指标与诊断m4--p1-已落地)）
 - [ ] `pub` 项有 `///` doc 注释（中文）
 - [ ] 单测覆盖纯函数（解析/编解码/类型映射）
-- [ ] 本机 `just check` 全绿（fmt / docs / layers / clippy 四档 / test / check-s7-eip，见 §10）
+- [ ] 本机 `just check` 全绿（fmt / docs / layers / clippy 四档 / test / check-s7-eip / check-protocols / check-ecat，见 §10）
+- [ ] **平台受限依赖**：用 `target.'cfg(...)'.dependencies` 隔离；非目标平台 feature 可被请求但插件不注册，`find_source` 优雅降级（`ethercatClient` 是现行范例）
+- [ ] **PDO 写回执语义**：回执只能在写入序号随一次成功 `tx_rx` 上线后返回；代际切换/链路故障时必须回错，不得静默丢写（`ethercatClient` 的 `write_seq`/`flushed_seq`）
+- [ ] **受限协议 e2e**：无 root/外部 C++ 对端时，Lane B 无特权对端必须真跑；Lane A 等需 root 的路径不进主 CI，报告须明写未跑（`ethercatClient` §6/§11）
 - [ ] **运行时自检**：`GET /api/v1/plugins` 出现新注册名；带 feature 门的插件在默认构建与 `--features` 构建下各验证一次（默认构建下应优雅报 plugin not found）
 - [ ] `README.md` 插件清单 + 里程碑更新
 - [ ] `AGENTS.md` 模块表 + 验证规则段更新

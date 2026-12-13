@@ -8,13 +8,13 @@
 
 - **lux 嵌入**：单实例同时对外 RESP（`:6390`）+ 进程内零拷贝 `EmbeddedClient`，共享 store/WAL；Tiered 模式每写刷盘，启动自动 snapshot+WAL 恢复。
 - **插件分层**：
-  - L1 核心协议插件：`inventory` 静态注册，编进单一二进制（零开销）。已实现：`dataSim`（模拟）/ `opcuaClient`（OPC UA client）/ `modbusClient`（Modbus TCP / RTU serial / RTU over TCP-UDP）/ `eipClient`（罗克韦尔 AB EtherNet/IP）/ `s7Client`（西门子 S7-200/200Smart/300/400/1200/1500/Sinumerik828D）/ `iec104Client`（IEC 60870-5-104 master）/ `melsecClient`（三菱 MC 3E/4E）/ `dlmsClient`（DLMS/COSEM 电能表）/ `finsClient`（欧姆龙 FINS UDP/TCP）/ `luaClient`（Lua 5.4 动态脚本，覆盖长尾/自定义协议，串口+tcp+udp，热加载）
+  - L1 核心协议插件：`inventory` 静态注册，编进单一二进制（零开销）。已实现：`dataSim`（模拟）/ `opcuaClient`（OPC UA client）/ `modbusClient`（Modbus TCP / RTU serial / RTU over TCP-UDP）/ `eipClient`（罗克韦尔 AB EtherNet/IP）/ `s7Client`（西门子 S7-200/200Smart/300/400/1200/1500/Sinumerik828D）/ `iec104Client`（IEC 60870-5-104 master）/ `melsecClient`（三菱 MC 3E/4E）/ `dlmsClient`（DLMS/COSEM 电能表）/ `finsClient`（欧姆龙 FINS UDP/TCP）/ `ethercatClient`（EtherCAT 主站，需 Linux 网卡/relay）/ `luaClient`（Lua 5.4 动态脚本，覆盖长尾/自定义协议，串口+tcp+udp，热加载）
   - L2 数据转换：内嵌 `rhai` 脚本（feature `transform`，默认开启）——**已冻结 deprecated**（Q7：不接线不投入，数据加工走 Lua transform 角色即 `luaTransform` 实例）
   - **外部南向插件（sidecarClient bridge，M7）**：任意语言（C/Go/Python/Java…）外部进程经 TCP bridge 接入，token 鉴权；外部=纯运行时（配置/数据在 rs-iot，本地仅缓存补传），lux 不对暴露。协议见 `docs/reference/external-plugin-protocol.md`；样例：`examples/ext-plugin-python/`（Python）、`examples/ext-plugin-opcda-go/`（OPC DA，Go + opcda，连 Matrikon DA Server）
   - L3 WASM 扩展：v2 路线
 - **数据流（hub + 双总线）**：数据上行 `N × Source → hub(mpsc 512) → pipeline(Processor) → lux rtdata`；控制下行 `写入口 → CtlRegistry → 实例 cmd_rx`。南向采集与北向发布完全解耦（lux rtdata 单一交汇点）；单 Source 启停不影响管道。
 - **北向发布 + 写入口多源**：默认 luaNorth 实例 `mqtt-pub-default` 独立常驻周期从 lux 抽取发布（pull 模式）；写命令入口：MQTT `<hwid>/command` 订阅 + REST `POST /api/v1/command/send`（经 CtlRegistry 路由到实例，opcua/modbus 即时下行）。
-- **Feature 裁剪**：`opcua`/`modbus`/`s7`/`eip`/`iec104`/`melsec`/`dlms`/`fins`/`lua` 均为可选 Cargo feature（`opcua`/`modbus`/`lua` 默认开；其余需显式 `--features`，或四协议合并开关 `proto-extra`），现场可 `--no-default-features --features "lua,modbus"` 按需裁剪（减体积/省系统依赖，如不跑 Modbus RTU 的 Linux 机可不装 libudev-dev）。详见 `docs/decisions/2026-08-07-feature-gating-protocols.md`。
+- **Feature 裁剪**：`opcua`/`modbus`/`s7`/`eip`/`iec104`/`melsec`/`dlms`/`fins`/`ethercat`/`lua` 均为可选 Cargo feature（`opcua`/`modbus`/`lua` 默认开；其余需显式 `--features`，或四协议合并开关 `proto-extra`；`ethercat` 保持独立、不并入 `proto-extra`），现场可 `--no-default-features --features "lua,modbus"` 按需裁剪（减体积/省系统依赖，如不跑 Modbus RTU 的 Linux 机可不装 libudev-dev）。详见 `docs/decisions/2026-08-07-feature-gating-protocols.md`。
 - **REST 管理 API**（仓库 `config.toml` 为 `:8790`，代码默认 `:8790`）：JWT 中间件 + 白名单 + `X-Access-Key`；对标 Lite_IOT 路由（sysinfo/plugins/inst/user/group/accesskey/inst 启停 + `/rtdatas` 实时数据查询 + `/command/send` 写命令）；`apiTest` 静态前端（rust-embed 嵌入）。
 - **实例动态启停**：REST `startinst`/`stopinst` 从 lux `instances` 读配置动态启停 Source。
 - **服务化**：Windows Service（`windows-service` crate dispatch）/ Linux systemd unit 生成；SCM stop 触发 `CancellationToken` → 优雅关闭（lux SAVE → shutdown）。
@@ -191,6 +191,7 @@ GitHub Actions（`.github/workflows/ci.yml`，push/PR 触发）：
 - [x] **M9** s7Client 西门子 S7 南向插件（tokio-s7 0.1，纯 Rust async，ISO-on-TCP :102）：批量 read + 大端自解码，覆盖 S7-200/200Smart/300/400/1200/1500/Sinumerik828D；`kind` 显式映射 typed 位宽（tokio-s7 地址前缀装饰陷阱）；写命令 typed `write_*`；string/wstring 后置
 - [x] **M10** luaClient 动态脚本南向插件（mlua 0.12，Lua 5.4 vendored）：`collect`/`on_data`/`on_write` 回调 + ctx API（L1 通讯/L2 数据/L3 联动/L4 kv/L5 http/L6 工具）+ 串口/tcp/udp 三传输 + 沙箱护栏（库裁剪+指令 hook+内存限额）+ 文件热加载（notify 去抖，失败回退）+ `stat:<inst>` 运行指标（collect 计数/耗时/degraded）。详见 `docs/guides/lua-script-guide.md`
 - [x] **M12** 南向四协议扩容（2026-12-12）：`iec104Client`（总召/变化上送/命令矩阵：45..=51 七型正向确认 + select-before-execute + 拒绝路径 / 重关联）、`melsecClient`（3E/4E 读写 + 写后校验 + 六类型读写矩阵）、`dlmsClient`（关联/with-list 批量读/写/GBT 重组/secret 引用）、`finsClient`（UDP/TCP 读写 + 六类型读写矩阵 + 双字序 + 停机收尾）；四插件独立 feature + `proto-extra`，simulator 真对端 e2e 33 例（9+8+6+10）+ 不阻塞 worker 探针 4 例。详见实施计划 `docs/designs/2026-12-10-southbound-protocol-plugins-implementation-plan.md`
+- [x] **M13** EtherCAT 南向插件（2026-12-13）：`ethercatClient`（ethercrab 0.7.1，Linux-only 独立 feature；PDO 位级映射 + 读写矩阵 + SDO expedited/normal/segmented 读写 + 看门狗/重连/停机；Lane B 无 root relay + KickCAT 从站 e2e 28 例 + C++ 主站差分对测 1 例；Lane A 真机路径未跑）。详见 `docs/designs/2026-12-13-ethercat-integration-design.md`
 - [x] **M11** Feature 裁剪：`opcua`/`modbus`/`s7` 改为可选 Cargo feature（`opcua`/`modbus`/`lua` 默认开；`s7`/`eip` 需显式 `--features`），CI minimal job 守护裁剪组合可编译 + 优雅降级（`find_source` 未命中返 "source plugin not found"）。详见 `docs/decisions/2026-08-07-feature-gating-protocols.md`
 
 ## 里程碑（续）：现场可用性 + 可观测性（2026-08-08 ~ 2026-08-10）
@@ -232,3 +233,8 @@ GitHub Actions（`.github/workflows/ci.yml`，push/PR 触发）：
 ## 许可证
 
 MIT
+
+### 第三方声明
+
+- `ethercrab` 0.7.1：MIT/Apache-2.0，作为 `ethercatClient` 的协议栈依赖编入产品。
+- KickCAT（`leducp/KickCAT`，CeCILL-C）：**仅用于测试对端**（`tools/ecat-sim/` 的 relay 与 C++ 差分主站）；未修改上游源码、未链接进 rs-iot 产品二进制。

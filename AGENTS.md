@@ -32,7 +32,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **架构优化评估**：9 项议题与实施顺序见 [docs/designs/2026-10-27-architecture-optimization-review.md](docs/designs/2026-10-27-architecture-optimization-review.md)。
 
-**三层速记**：`api/`（28 个 routes + JWT + SSE）· `plugin/`（Source/Sink 契约 + 15 builtin + lua_core）·
+**三层速记**：`api/`（28 个 routes + JWT + SSE）· `plugin/`（Source/Sink 契约 + 16 builtin + lua_core）·
 `pipeline.rs`（dispatcher + N worker + 攒批）；数据面与业务域见 `model/`（物模型）· `db/`（lux 封装）· `history/`（旁路）。
 
 **workspace 子 crate**（`crates/`，AI Agent 集成，与主 crate 解耦）：
@@ -177,10 +177,11 @@ cargo build --features "s7,eip"                                      # 加装西
 ## 验证规则
 
 **一键门禁**：`just check`（= fmt + docs + clippy 三档 + 单测/裁剪档 e2e；本机实测全绿）。
-分步：`just fmt` / `just docs` / `just lint` / `just test` / `just check-s7-eip` / `just check-protocols`。
+分步：`just fmt` / `just docs` / `just lint` / `just test` / `just check-s7-eip` / `just check-protocols` / `just check-ecat`。
 
 - **`--all-features` 需要同级 `../chronix-fork`**：本机存在时 `just lint` 会跑 all-features；缺失时显式跳过并提示。CI 目前显式排除 history（fork 尚无 GitHub 远端）。
 - **四协议插件的 feature 面**（iec104/melsec/dlms/fins）：均不在 `default`；插件开发/测试统一用 `--no-default-features --features "lua,<plugin>"` 或 `"lua,proto-extra"`。**禁止用 `--all-features`**（会拉入 `history`/Chronix，违背插件期编译约束）。simulator 真对端 e2e：`SIMULATOR_BIN=../simulator/target/release/simulator cargo test -j 2 --no-default-features --features "lua,proto-extra" --test <x>_client_sim_e2e`。
+- **EtherCAT 插件（ethercatClient）**：独立 `ethercat` feature，**不并入 `proto-extra`**；依赖仅 Linux target。对端是 `../Protocol-Research/KickCAT`（CeCILL-C，仅测试工装，不进产品），Lane B 无 root relay：`cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1`；T8 差分：`--test ecat_kickcat_diff`。Lane A（veth + AF_PACKET）需 root，未跑时必须声明。
 - 按改动面选精准验证集（插件/管道/历史/协议真机/REST 端点/数据流端到端/前端 rust-embed 陷阱）：
   **完整清单见 [docs/guides/testing-and-verification.md](docs/guides/testing-and-verification.md)**。
 - 已知豁免（不视为失败）：Windows Service `sc stop` 退出码 1066；`lua_north_e2e` 生命周期用例
@@ -191,7 +192,7 @@ cargo build --features "s7,eip"                                      # 加装西
 
 - **新增 API 路由**：在 `src/api/` 加 `routes_*.rs` handler → `api/mod.rs` `build_router` 注册路由 → 需要免鉴权则在 `auth.rs` `PUBLIC_PATHS` 加白名单（默认全部要 JWT 或 `X-Access-Key`）→ DTO 与 state 从 `AppState`（lux client + mgr + hwid + jwt_secret）取。
 - **新增 lux Hash 表/字段**：先更新 `db/identity.rs:3-20` 的清单注释 → 读写逻辑放对应模块（用户→routes_user、实例→routes_inst、rtdata→`db/rtdata.rs`）→ 初始数据在 `identity::bootstrap` 幂等写入（用 `HEXISTS` 判断，不覆盖已有记录）。
-- **新增南向/北向插件**：`Cargo.toml` 加 optional 依赖与独立 feature（合并开关按需）→ `src/plugin/builtin/mod.rs` 加 `#[cfg(feature = "<x>")] pub mod <x>_client;` → 目录内实现 trait + `inventory::submit!` 注册 → 若点表 `ChildSpec.value` 承载新协议地址，**必须登记 `src/model/migrate.rs` 的 `ADDR_VALUE_APPS`**（漏登记会让设备迁移丢地址）→ `types::InstConfig` 的 `app_code` 字符串匹配注册表名 → 默认数据流靠 `lib.rs` 的 demo config（`try_start_from_lux` 读到 `instances` 表 autoStart 实例则优先拉起）。新增插件必须有独立 feature、feature 关档优雅降级测试与（可用的）simulator 真对端 e2e。
+- **新增南向/北向插件**：`Cargo.toml` 加 optional 依赖与独立 feature（合并开关按需）→ `src/plugin/builtin/mod.rs` 加 `#[cfg(feature = "<x>")] pub mod <x>_client;` → 目录内实现 trait + `inventory::submit!` 注册 → 若点表 `ChildSpec.value` 承载新协议地址，**必须登记 `src/model/migrate.rs` 的 `ADDR_VALUE_APPS`**（漏登记会让设备迁移丢地址）→ `types::InstConfig` 的 `app_code` 字符串匹配注册表名 → 默认数据流靠 `lib.rs` 的 demo config（`try_start_from_lux` 读到 `instances` 表 autoStart 实例则优先拉起）。新增插件必须有独立 feature、feature 关档优雅降级测试与（可用的）真对端 e2e；平台受限依赖用 `target.'cfg(...)'.dependencies` 隔离，并在 README/设计文档写明未覆盖平台。
 - **新增外部南向插件**（任意语言）：外部进程实现 bridge 协议（`docs/reference/external-plugin-protocol.md`）→ rs-iot 侧先 devreg 注册设备（devmodel/set + devreg/set，M-2 起强制）再 REST 建实例 `app_code="sidecarClient"` + `host_kind="external"` + `app_config`（连接参数，v3 下会下发给外部）+ devices 扁平绑定 `[{devid,bind}]`（`routes_inst::set` 自动签发 token 返回明文一次）→ `startinst`（注册 slot 等外部接入）→ 外部进程连 bridge 报到（Hello `ver:"3"` 拿完整配置）。无需改 rs-iot 代码（外部协议地址语义由外部自解，rs-iot 下发已解析的 addr）。
 - **新增写命令入口**：调 `InstanceManager::send_ctl(inst, CtlMessage)`（经 `CtlRegistry` 路由到实例 `cmd_rx`，未注册返回 `false`）。现有入口：MQTT `<hwid>/command`（阶段 B 起经 luaNorth 兼容脚本 `down()` → `ctx:send_command`；进程内订阅路由在 `lua_north/`）、REST `POST /api/v1/command/send`（`routes_command.rs`）。写命令 `data` 字段格式由各南向插件 `handle_write` 自定（opcua `{node_id,value,opc_type}`、modbus `{address,value}`）。
 - **新增 config 字段**：`config.rs` 对应 struct 加 `#[serde(default)]` 字段 + `Default` 实现（缺失字段容错是既有约定）。
