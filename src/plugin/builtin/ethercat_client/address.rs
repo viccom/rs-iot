@@ -596,6 +596,35 @@ mod tests {
     }
 
     #[test]
+    fn extended_kinds_are_sdo_only() {
+        for (raw, kind) in [
+            ("ecat:0:sdo:0x10F8:0:u64", Kind::U64),
+            ("ecat:0:sdo:0x10F8:0:i64", Kind::I64),
+            ("ecat:0:sdo:0x2002:0:str64", Kind::Str64),
+        ] {
+            assert_eq!(
+                parse(raw).unwrap(),
+                Addr::Sdo {
+                    slave: 0,
+                    index: if raw.contains("10F8") { 0x10F8 } else { 0x2002 },
+                    sub: 0,
+                    kind,
+                    read_only: false
+                },
+                "{raw}"
+            );
+        }
+        for raw in ["ecat:0:i:0:u64", "ecat:0:o:0:str64"] {
+            let e = parse(raw).expect_err("PDO 64/string 必须拒绝");
+            assert!(e.contains("只支持 SDO"), "{raw}: {e}");
+        }
+        assert!(check_write_value(Kind::U64, &json!(u64::MAX)).is_ok());
+        assert!(check_write_value(Kind::U64, &json!(-1)).is_err());
+        assert!(check_write_value(Kind::Str64, &json!("x".repeat(64))).is_ok());
+        assert!(check_write_value(Kind::Str64, &json!("x".repeat(65))).is_err());
+    }
+
+    #[test]
     fn sdo_form() {
         assert_eq!(
             parse("ecat:1:sdo:0x607A:0:i32").unwrap(),
