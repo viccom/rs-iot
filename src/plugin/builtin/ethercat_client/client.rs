@@ -2142,6 +2142,16 @@ impl Source for EthercatClient {
         mut cmd_rx: mpsc::Receiver<CtlMessage>,
         token: CancellationToken,
     ) {
+        // 内部一律用**子令牌**：停机要能叫醒 transport 与两半循环，但绝不能去
+        // cancel 管理器给的那把。supervisor 的判据是「管理器令牌未被取消 = 实例不是
+        // 被主动停的」，据此把异常退出标成 Failed（M3 自愈可信）。
+        //
+        // 先前在末尾直接 `token.cancel()`：配置/设备类致命错误（点表全被拒、从站
+        // 拒绝进 OP、存储槽耗尽）也走这一行，于是实例明明已经死了、/inststatus
+        // 却永远显示 Running，运维看不到任何异常。子令牌随父令牌取消而自动取消，
+        // 所以 stop 路径的唤醒语义完全不变。
+        // 回归锁：`tests/ecat_client_relay_e2e.rs::ecat_stays_failed_when_slave_refuses_op`。
+        let token = token.child_token();
         let inst_id = inst.inst_id.as_str().to_string();
         let cfg = match config::parse_cfg(&inst.app_config) {
             Ok(c) => c,
