@@ -3,8 +3,8 @@
 use iec104::asdu::Asdu;
 use iec104::cot::Cot;
 use iec104::types::commands::Qu;
-use iec104::types::commands::{CIcNa1, CScNa1, CSeNc1, Qoi, Sco};
-use iec104::types::information_elements::{SelectExecute, Spi};
+use iec104::types::commands::{CIcNa1, CScNa1, CSeNc1, CdcNa1, Dco, Qoi, Sco};
+use iec104::types::information_elements::{Dpi, SelectExecute, Spi};
 use iec104::types::quality_descriptors::Qos;
 use iec104::types::{GenericObject, InformationObjects};
 use iec104::types_id::TypeId;
@@ -80,6 +80,38 @@ pub(crate) fn setpoint_asdu(ca: u16, ioa: u32, value: f32, select: bool) -> Asdu
     }
 }
 
+/// 双点遥控 C_DC_NA_1：`on` 编成 DCS（2=合，1=分）。
+///
+/// DCS 只有两个可命令状态：`Dpi::On`(2) / `Dpi::Off`(1)；0（不确定）与
+/// 3（无效）是**监视**状态，不能作为命令下发（IEC 60870-5-101 §7.2.6.2）。
+/// 因此本函数接受 bool，由调用方完成数值→bool 的口径判定（见 `handle_write`）。
+/// `select = true` 发 select 半程（S/E=1，只登记不生效）。
+pub(crate) fn double_command_asdu(ca: u16, ioa: u32, on: bool, select: bool) -> Asdu {
+    Asdu {
+        type_id: TypeId::C_DC_NA_1,
+        cot: Cot::Activation,
+        originator_address: 0,
+        address_field: ca,
+        sequence: false,
+        test: false,
+        negative: false,
+        information_objects: InformationObjects::CdcNa1(vec![GenericObject {
+            address: ioa,
+            object: CdcNa1 {
+                dco: Dco {
+                    se: if select {
+                        SelectExecute::Select
+                    } else {
+                        SelectExecute::Execute
+                    },
+                    qu: Qu::Unspecified,
+                    dcs: if on { Dpi::On } else { Dpi::Off },
+                },
+            },
+        }]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +169,9 @@ mod tests {
             12.5f32.to_le_bytes(),
             "value rides through select"
         );
+
+        let dsel = encode(&double_command_asdu(1, 9, true, true));
+        assert_eq!(dsel[9], 0x82, "DCO = select(1<<7) | DCS on(2)");
     }
 
     #[test]
@@ -151,5 +186,23 @@ mod tests {
                 0x01, // SCO: execute + qu=0 + on
             ]
         );
+    }
+
+    /// 双点命令的 DCS 拼写是这条路径唯一「看起来对但语义错」的地方：
+    /// on 必须是 **2**（Dpi::On）而不是 1——写 1 会被对端解成 Off。
+    #[test]
+    fn double_command_asdu_wire_layout() {
+        let on = encode(&double_command_asdu(1, 9, true, false));
+        assert_eq!(
+            on,
+            vec![
+                46, // type C_DC_NA_1
+                0x01, 0x06, 0x00, 0x01, 0x00, // VSQ=1 COT=6 OA=0 CA=1
+                0x09, 0x00, 0x00, // IOA=9 (LE)
+                0x02, // DCO: execute + qu=0 + DCS on(2)
+            ]
+        );
+        let off = encode(&double_command_asdu(1, 9, false, false));
+        assert_eq!(off[9], 0x01, "DCO: execute + qu=0 + DCS off(1)");
     }
 }

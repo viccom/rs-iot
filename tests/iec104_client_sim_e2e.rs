@@ -655,12 +655,14 @@ iec104:
     common::stop_lux(handle).await;
 }
 
-/// 命令方向矩阵：正向确认 + `nc` 设定值 + 只读拒绝 + 类型错配 + 未映射 IOA。
+/// 命令方向矩阵：正向确认 + `sp` 单点 / `dp` 双点 / `nc` 设定值 + 只读拒绝 +
+/// 跨类型错配 + 未映射 IOA + 不可命令 DPI 的本地拒绝。
 ///
 /// 对端是**已实现命令执行**的 simulator 104 从站（点表 `access: read_write`），
 /// 因此这里同时证到两件事：
 /// - **确认方向**：可写点回 7（正确认）→ 插件回执 Ok；只读/错配/未映射回 7|NEG
-///   → 插件回执业务失败且不拆链路；
+///   → 插件回执业务失败且不拆链路；DPI 0/3 这类**监视态**在插件本地就被拒绝，
+///   根本不下发；
 /// - **生效方向**：写成功后从站的自发上送（COT=3）必须把新值推回 rtdata，
 ///   被拒绝的命令必须**不**改变现值。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -689,6 +691,9 @@ points:
   - name: mismatch
     data_type: bool
     iec104: {{ioa: 14, access: read_write}}
+  - name: cmd_dp
+    data_type: u16
+    iec104: {{ioa: 15, asdu_type: m_dp_na_1, access: read_write}}
   - name: unused
     data_type: f32
     source: {{constant: {{value: 9}}}}
@@ -716,6 +721,11 @@ iec104:
             child("rob", "iec104:1:13:sp", "bool"),
             // 对端 ioa 14 是 bool（监视方向 TI 1）；插件按 nc 发 C_SE_NC_1 ⇒ 类型错配。
             child("mis", "iec104:1:14:nc", "f32"),
+            // 双点命令目标：对端以 m_dp_na_1（TI 3）暴露，值即 DPI。
+            child("dp", "iec104:1:15:dp", "u16"),
+            // 同一 IOA 上故意再配一个**单点形状**的点：插件按 (ca,ioa,kind) 解析
+            // 得到 Sp ⇒ 发 C_SC_NA_1 打向对端的双点对象 ⇒ 只有对端能判它类型错配。
+            child("dpsp", "iec104:1:15:sp", "bool"),
             // 对端未映射该 IOA ⇒ 未知对象，必须负确认。
             child("un", "iec104:1:999:sp", "bool"),
         ],
@@ -726,6 +736,8 @@ iec104:
     // 基线：无源可写点初值 0；只读 bool 常量 true。
     wait_rtdata_bool(&env, "sw", false).await;
     wait_rtdata_bool(&env, "rob", true).await;
+    // 双点基线：DPI 0 = 不确定（初值 0 落在监视态，不是 1/2）。
+    wait_rtdata_f64_eq(&env, "dp", 0.0).await;
 
     // -- 1) 正向确认：单点命令 ON / OFF，写后新值必须被推回 --------------------
     for (want_cmd, want_rt) in [(true, true), (false, false)] {
@@ -749,6 +761,59 @@ iec104:
     .await
     .expect("原生 address 设定值必须正确认");
     wait_rtdata_f64_eq(&env, "set", -3.25).await;
+
+    // -- 2b) 正向确认：dp 双点命令（C_DC_NA_1 → m_dp_na_1，值即 DPI）---------
+    // 写 2 = 合(On)，对端必须以 DPI=2 推回；写 1 = 分(Off) 必须以 DPI=1 推回。
+    // 这条同时钉住插件的 DCS 拼写：误把 on 编成 1 会让「合」变成「分」，
+    // 对端仍回正确认（形状合法），只有回读值能暴露。
+    write_and_ack(&env, "devI", json!({"tag": "dp", "value": 2}))
+        .await
+        .expect("双点命令 2=合 必须正确认");
+    wait_rtdata_f64_eq(&env, "dp", 2.0).await;
+
+    write_and_ack(&env, "devI", json!({"tag": "dp", "value": 1}))
+        .await
+        .expect("双点命令 1=分 必须正确认");
+    wait_rtdata_f64_eq(&env, "dp", 1.0).await;
+
+    // HMI 开关习惯发 bool，也必须能命令双点。
+    write_and_ack(&env, "devI", json!({"tag": "dp", "value": true}))
+        .await
+        .expect("bool 载荷必须能命令双点");
+    wait_rtdata_f64_eq(&env, "dp", 2.0).await;
+
+    // 不可命令的监视态（0=不确定 / 3=无效）：插件本地拒绝，**不**下发命令。
+    for bad in [0, 3] {
+        let err = write_and_ack(&env, "devI", json!({"tag": "dp", "value": bad}))
+            .await
+            .expect_err(&format!("{bad} 是监视态，不得作为双点命令下发"));
+        assert!(
+            err.contains("只接受 1=分 / 2=合"),
+            "拒绝理由必须说明 DPI 口径，实际: {err}"
+        );
+    }
+    // 本地拒绝不得改变对端现值（仍是上一步的 2=合）。
+    assert_eq!(
+        common::rtdata_f64(&env.client, "devI", "dp").await,
+        Some(2.0),
+        "被本地拒绝的命令不得产生任何下发效果"
+    );
+
+    // 跨形状错配：把同一个双点 IOA 按**单点形状**（sp）命令 ⇒ 命令确实下发到对端，
+    // 由对端判类型错配并负确认（插件本地无从分辨，必须由真对端来证）。
+    let err = write_and_ack(&env, "devI", json!({"tag": "dpsp", "value": true}))
+        .await
+        .expect_err("单点命令不得驱动双点 IOA");
+    assert!(
+        err.contains("负确认"),
+        "跨形状命令必须是负确认，实际: {err}"
+    );
+    wait_rtdata_f64_eq(&env, "dp", 2.0).await;
+    assert_eq!(
+        common::rtdata_bool(&env.client, "devI", "dpsp").await,
+        None,
+        "对端的双点上报（TI 3）不得落到单点形状（TI 1）的点上"
+    );
 
     // -- 3) 只读点：负确认 → 回执 Err，现值不变 ------------------------------
     let err = write_and_ack(&env, "devI", json!({"tag": "rob", "value": false}))
@@ -848,6 +913,9 @@ points:
     data_type: bool
     source: {{constant: {{value: 1}}}}
     iec104: {{ioa: 22}}
+  - name: cmd_dp
+    data_type: u16
+    iec104: {{ioa: 23, asdu_type: m_dp_na_1, access: read_write}}
 iec104:
   bind: "127.0.0.1:{port}"
   default_ca: 1
@@ -873,12 +941,19 @@ iec104:
                 r#type: "bool".into(),
                 props: None,
             },
+            ChildSpec {
+                label: "dp".into(),
+                value: "iec104:1:23:dp".into(),
+                r#type: "u16".into(),
+                props: None,
+            },
         ],
         json!({"select_before_operate": true}),
     )
     .await;
     wait_rtdata_bool(&env, "sw", false).await;
     wait_rtdata_bool(&env, "rob", true).await;
+    wait_rtdata_f64_eq(&env, "dp", 0.0).await;
 
     write_and_ack(&env, "devI", json!({"tag": "sw", "value": true}))
         .await
@@ -905,6 +980,13 @@ iec104:
         .await
         .expect("select 被拒不得拆链路");
     wait_rtdata_bool(&env, "sw", true).await;
+
+    // 双点命令同样走两段：SBO 的 select 半程对 dp 也必须先被正确认，
+    // 且 select 本身不得写值（对端 select 只登记 (ioa, TI 46)）。
+    write_and_ack(&env, "devI", json!({"tag": "dp", "value": 2}))
+        .await
+        .expect("双点 SBO 两段必须回执成功");
+    wait_rtdata_f64_eq(&env, "dp", 2.0).await;
 
     teardown(env).await;
 }

@@ -184,7 +184,19 @@ pub(crate) fn to_updates(a: &Asdu) -> Vec<Event> {
                 )
             })
             .collect(),
+        // 命令回执：单点 / 双点 / 设定值三类命令的确认 ASDU 都按 (ca, ioa) 归一
+        // 成 CommandAck（TI 45/46/50）。缺任一形状都会让对应命令等不到确认而误报超时。
         InformationObjects::CScNa1(objs) if ack => objs
+            .iter()
+            .map(|o| {
+                Event::CommandAck(CommandAck {
+                    ca: a.address_field,
+                    ioa: o.address,
+                    ok: !a.negative,
+                })
+            })
+            .collect(),
+        InformationObjects::CdcNa1(objs) if ack => objs
             .iter()
             .map(|o| {
                 Event::CommandAck(CommandAck {
@@ -344,6 +356,7 @@ mod tests {
         ];
         match tid {
             TypeId::C_SC_NA_1 => raw.extend([0x07, 0x00, 0x00, 0x01]),
+            TypeId::C_DC_NA_1 => raw.extend([0x09, 0x00, 0x00, 0x02]),
             TypeId::C_SE_NC_1 => {
                 raw.extend([0x05, 0x00, 0x00]);
                 raw.extend(12.5f32.to_le_bytes());
@@ -436,6 +449,30 @@ mod tests {
                 ca: 1,
                 ioa: 5,
                 ok: true,
+            })]
+        );
+    }
+
+    /// 双点命令（TI 46）的回执必须归一成 CommandAck：漏掉这个形状时，
+    /// `dp` 写会一路等到 io_timeout 才失败，看起来像「对端不响应」而不是没接线。
+    #[test]
+    fn double_command_con_is_recognized() {
+        let a = ack_asdu(TypeId::C_DC_NA_1, false);
+        assert_eq!(
+            to_updates(&a),
+            vec![Event::CommandAck(CommandAck {
+                ca: 1,
+                ioa: 9,
+                ok: true,
+            })]
+        );
+        let a = ack_asdu(TypeId::C_DC_NA_1, true);
+        assert_eq!(
+            to_updates(&a),
+            vec![Event::CommandAck(CommandAck {
+                ca: 1,
+                ioa: 9,
+                ok: false,
             })]
         );
     }

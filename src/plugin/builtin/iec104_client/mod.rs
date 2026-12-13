@@ -622,6 +622,31 @@ fn json_bool(v: &serde_json::Value) -> Result<bool, String> {
     ))
 }
 
+/// 双点命令值 → On/Off。
+///
+/// 口径与**读方向一致**：`dp` 点读回来就是 DPI 数字（0=不确定 / 1=分 / 2=合 /
+/// 3=无效，见 `points::to_updates`），所以写回 1/2 能原样往返；HMI 开关习惯发
+/// bool，也接受（true→合）。**0/3 必须拒绝**——它们是监视态，不是可命令状态
+/// （IEC 60870-5-101 §7.2.6.2），把它当「关」下发等于凭猜测动一次真设备。
+fn json_double_point(v: &serde_json::Value) -> Result<bool, String> {
+    if let Some(b) = v.as_bool() {
+        return Ok(b);
+    }
+    if let Some(n) = v.as_i64() {
+        return match n {
+            1 => Ok(false),
+            2 => Ok(true),
+            other => Err(format!(
+                "写值 {other} 不能写入双点（dp）点位：只接受 1=分 / 2=合\
+                 （或 true/false）；0=不确定、3=无效 是监视态，不可命令"
+            )),
+        };
+    }
+    Err(format!(
+        "写值 {v} 不能写入双点（dp）点位（只接受 1/2 或 true/false）"
+    ))
+}
+
 /// 处理 write 命令并回报业务成败（F-2）。返回 `(结果, 是否丢链路)`。
 async fn handle_write(
     client: &Client<Bridge>,
@@ -649,6 +674,10 @@ async fn handle_write(
             Ok(on) => CommandPayload::Single(on),
             Err(e) => return (Err(e), false),
         },
+        PointType::Dp => match json_double_point(value) {
+            Ok(on) => CommandPayload::Double(on),
+            Err(e) => return (Err(e), false),
+        },
         PointType::Nc => match value.as_f64() {
             Some(f) if f.is_finite() => CommandPayload::Setpoint(f as f32),
             Some(f) => {
@@ -667,7 +696,7 @@ async fn handle_write(
         other => {
             return (
                 Err(format!(
-                    "IEC104 写命令首版仅支持 sp/nc 点位（目标 {} 为 {:?}）",
+                    "IEC104 写命令仅支持 sp/dp/nc 点位（目标 {} 为 {:?}）",
                     target.field, other
                 )),
                 false,
@@ -679,6 +708,9 @@ async fn handle_write(
         let mut a = match payload {
             CommandPayload::Single(on) => {
                 asdu::single_command_asdu(target.ca, target.ioa, on, select)
+            }
+            CommandPayload::Double(on) => {
+                asdu::double_command_asdu(target.ca, target.ioa, on, select)
             }
             CommandPayload::Setpoint(f) => asdu::setpoint_asdu(target.ca, target.ioa, f, select),
         };
@@ -722,6 +754,7 @@ async fn handle_write(
 #[derive(Debug, Clone, Copy)]
 enum CommandPayload {
     Single(bool),
+    Double(bool),
     Setpoint(f32),
 }
 
@@ -1068,6 +1101,28 @@ mod tests {
             .await
             .expect("未连接不得视为错误");
         assert!(!resumed, "未连接时没有接收循环可恢复");
+    }
+
+    /// 双点写值口径：1/2 与读写方向往返，bool 兼容 HMI 开关，0/3 一律拒绝。
+    /// 把 0 当「关」或 3 当「开」都是凭猜测下发一次真实动作。
+    #[test]
+    fn json_double_point_accepts_dpi_1_2_and_bool_only() {
+        use serde_json::json;
+        assert_eq!(json_double_point(&json!(2)), Ok(true), "2 = 合");
+        assert_eq!(json_double_point(&json!(1)), Ok(false), "1 = 分");
+        assert_eq!(json_double_point(&json!(true)), Ok(true));
+        assert_eq!(json_double_point(&json!(false)), Ok(false));
+
+        for bad in [json!(0), json!(3), json!(4), json!(-1)] {
+            let e = json_double_point(&bad).unwrap_err();
+            assert!(
+                e.contains("只接受 1=分 / 2=合"),
+                "{bad} 必须被拒绝并说明口径，实际: {e}"
+            );
+        }
+        for bad in [json!("on"), json!(null), json!(1.5)] {
+            assert!(json_double_point(&bad).is_err(), "{bad} 不是合法双点值");
+        }
     }
 
     /// 计划 §（iec104 写）声明的两段下发开关：缺省关闭（单帧直接执行），

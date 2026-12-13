@@ -1,12 +1,12 @@
 # 南向四协议采集插件（iec104 / melsec / dlms / fins）实施计划
 
 > 日期：2026-12-10
-> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；T14 MELSEC/FINS 六类型读写矩阵、T15 IEC104 命令矩阵（含 simulator 侧命令执行实现）已补齐；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，六类型矩阵提交 `ab93b5a`）
+> **状态**：implemented + reviewed（T0–T13 全部执行；2026-12-12 深度审查 R1–R10 全部修复并回归；T14 MELSEC/FINS 六类型读写矩阵、T15 IEC104 命令矩阵（含 simulator 侧命令执行实现）、T16 IEC104 `dp` 双点命令接线已补齐；四个协议插件、simulator 真对端 e2e、不阻塞 worker 断言与收尾门禁均通过；主体实现提交 `35fcce3`，六类型矩阵提交 `ab93b5a`）
 > **实施**：T0 Step 1–2 —— `0ff6849`（`ADDR_VALUE_APPS` 4→8 + 内嵌用例）；T0 Step 3–4 与 T1–T13 —— 2026-12-12（四依赖 + 五 feature / 四协议插件实现 + simulator e2e / iec104 总召·读投递·写回执·重关联 / 不阻塞 worker 探针 / 文档·justfile·CI 收尾）。
 > **测试策略修订** —— 2026-12-12（§4.1）：取消手写协议 mock，simulator 为协议层唯一权威对端
 > **代码**：已落地——`src/model/migrate.rs`、`Cargo.toml`、`tests/common/mod.rs`（helper）、`src/plugin/builtin/{melsec,fins,dlms,iec104}_client/`、`tests/plugin_nonblocking_probe.rs`
-> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 26 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 9 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
-> **遗留**：真机未验——真实综自/RTU 对 select 的语义与 `Qu` 解释（simulator 已实现 `access: read_write` 的命令执行 + SBO，正向确认与生效值均有 e2e）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace；IEC104 的 `dp`（双点命令 `C_DC_NA_1`）写路径未接线（对端已支持）。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
+> **测试**：已落地——`src/model/migrate.rs` 内嵌用例 `new_protocol_plugins_keep_child_value_as_addr`；`src/plugin/builtin/melsec_client/` 35 单测 + `src/plugin/builtin/fins_client/` 26 单测 + `src/plugin/builtin/dlms_client/` 16 单测 + `src/plugin/builtin/iec104_client/` 29 单测；`tests/melsec_client_sim_e2e.rs` 8 + `tests/fins_client_sim_e2e.rs` 10 + `tests/dlms_client_sim_e2e.rs` 6 + `tests/iec104_client_sim_e2e.rs` 9 用例（对端 = `../simulator`，全绿）+ `tests/plugin_nonblocking_probe.rs` 4 例
+> **遗留**：真机未验——真实综自/RTU 对 select 的语义与 `Qu` 解释（simulator 已实现 `access: read_write` 的命令执行 + SBO，正向确认与生效值均有 e2e）；DLMS 的真实 ProfileGeneric GBT 电表行为（simulator 无该对象；插件侧 GBT 续传/ack 已有单测 + 回放 e2e）；melsec 写后校验失败路径无 simulator 对端可构造，仅覆盖成功路径与分类单测；FINS 首版未接入报文 trace。R4（坏质量位）与 R6（合并空洞）的 simulator e2e 不可达，证据止于单测（见 §八）。
 
 > **2026-12-12 补充约束（用户，强制）**：
 > 1. 插件开发/测试的编译面**关闭 chronix**——不启用 `history` feature，命令统一
@@ -160,7 +160,7 @@ run(ctx, inst, tx, cmd_rx, token)
 | 结构 | **双 task**：①库的接收 task（`Client` 内部）→ 回调；②插件主 task（`select!`）。回调 → `mpsc::channel::<PointUpdate>(1024)` → 主 task 消费。**回调只解析 ASDU + try_send**（L-1；满则丢并计数 `dropped_updates`） |
 | 首次基线 | `on_connection_started` → 触发一次**总召**（C_IC_NA_1，`Asdu` 直构，L-4）；点表里配置的每个 `(ca, ioa, type)` 从总召（COT=20）与变化上送（COT=3）中**按 `(ca, ioa, type_id)` 三元组**匹配 |
 | 投递 | 主 task 收到 `PointUpdate` 即按设备聚合成 Sample 投递（**不等 tick**，保事件时效）；`period` tick 仅用于「超过 N 个周期无任何更新的设备」的兜底检查与 stat |
-| 写 | `sp`（`C_SC_NA_1`）+ `nc`（`C_SE_NC_1`）经 `Asdu` 直构（`dp`/`C_DC_NA_1` 尚未接线，见 §八 T15）；可选 `select`/`execute` 两段（`select_before_operate` 配置项，缺省直接执行）。**回执语义**：库的 `send_asdu` 成功 = 已写入发送队列，**不代表对端确认**——插件在窗口内等待对端 `ActCon`（COT=7，同 IOA）才算成功，否则回执报 `Err("no activation confirmation")`。对端 simulator 现按点表 `access: read_write` 执行命令：可写点回正向确认并写回真值，只读/未映射/类型错配回**负确认** → 用例分别断言「正确认 + 生效值回读」与「负确认 → 回执 Err」，不得为凑绿断言成功 |
+| 写 | `sp`（`C_SC_NA_1`）+ `dp`（`C_DC_NA_1`，值按 DPI 1=分 / 2=合）+ `nc`（`C_SE_NC_1`）经 `Asdu` 直构（`dp` 于 T16 接线，见 §九）；可选 `select`/`execute` 两段（`select_before_operate` 配置项，缺省直接执行）。**回执语义**：库的 `send_asdu` 成功 = 已写入发送队列，**不代表对端确认**——插件在窗口内等待对端 `ActCon`（COT=7，同 IOA）才算成功，否则回执报 `Err("no activation confirmation")`。对端 simulator 现按点表 `access: read_write` 执行命令：可写点回正向确认并写回真值，只读/未映射/类型错配回**负确认** → 用例分别断言「正确认 + 生效值回读」与「负确认 → 回执 Err」，不得为凑绿断言成功 |
 | 停机 | `stop_receiving()` → `timeout(2s)` 等 `on_connection_stopped` → drop（L-2/L-3）；超时则 warn「接收任务可能残留」后照常退出 |
 
 > **不在首版**：时钟同步（C_CS_NA_1）、计数总召（C_CI_NA_1）、时标类型（`*_TA_1`/`*_TB_1`）的
@@ -1254,7 +1254,7 @@ Run: `SIMULATOR_BIN=… cargo test -j 2 --no-default-features --features "lua,ie
 |---|---|
 | **`iec104` 库的生命周期缺陷**（L-2：无 Drop、drop 后任务常驻） | T10 用显式 stop 路径规避并加回归测试；若上游修复则简化。**不修改上游库**（遵循上游库缺陷处置策略：先插件侧规避） |
 | `iec104` 回调内阻塞会卡死接收循环（L-1） | T10 的 50ms 断言把这条约束固化成测试 |
-| `iec104` 写回执能证到「对端正向 ActCon + 值生效」，证不到真实综自/RTU 的 SBO 语义 | simulator 自 T15 起按 `access: read_write` 执行命令并回正向确认（`../simulator/tests/integration_iec104_control.rs` 锁定）；**真实对端的 select 语义/`Qu` 解释 → 真机未验**；`dp` 双点命令插件侧尚未接线 |
+| `iec104` 写回执能证到「对端正向 ActCon + 值生效」，证不到真实综自/RTU 的 SBO 语义 | simulator 自 T15 起按 `access: read_write` 执行命令并回正向确认（`../simulator/tests/integration_iec104_control.rs` 锁定）；**真实对端的 select 语义/`Qu` 解释 → 真机未验**；`dp` 双点命令自 T16 起已接线 + e2e |
 | MELSEC/FINS 批量读受对端 extent 限制（L-9） | 按点表分批；越界作为坏值用例 |
 | DLMS 的 scaler/unit、GMAC/加密、HDLC/P1 不在首版 | 明示为未覆盖；GBT 链路已实现续传/ack 并用单测 + 回放 e2e 验证，真实 ProfileGeneric 电表行为待真机 |
 | FINS 的 UDP trace 需自写 `UdpIo` 适配器 | T5 评估；不适用则登记「未接入 trace」 |
@@ -1483,7 +1483,62 @@ rs-iot IEC104 26 单测 + 9 e2e 绿；四协议 e2e **33 passed, 0 failed**。
 
 **T15 未覆盖（登记）**：
 
-- `dp` 双点命令：对端已支持并已由 simulator 侧 e2e 覆盖，**rs-iot 插件未接线**
-  （`PointType::Dp` 仍落在「仅支持 sp/nc」分支）。
+- ~~`dp` 双点命令：对端已支持并已由 simulator 侧 e2e 覆盖，**rs-iot 插件未接线**~~
+  → **T16 已接线**（见下）。
 - 计数总召 `C_CI_NA_1`、时钟同步 `C_CS_NA_1`（对端只回显，插件无写语义需求）不在矩阵内。
 - 真实综自/RTU 的 select 语义与 `Qu` 脉冲宽度解释仍是真机事项。
+
+### T16 — IEC104 `dp` 双点命令接线（2026-12-13）
+
+**先修对端的协议错配（前置，落在 simulator 仓）**：T15 的实现把 `C_SC_NA_1` 与
+`C_DC_NA_1` **都**配到单点监视类型 TI 1，并把双点命令写成 0/1。这与
+IEC 60870-5-101 §7.2.6 不符——命令形状与监视类型一一对应：
+`C_SC`(45)→`M_SP`(1)、`C_DC`(46)→`M_DP`(3)、`C_SE_NC`(50)→`M_ME_NC`(13)；
+且 DPI 有四个状态（0=不确定 / 1=分 / 2=合 / 3=无效），bool 单元存不下。
+不改这一层，插件接 `dp` 只能接到一个语义错的对象上，因此 simulator 侧一并修正：
+
+| 层 | 改动 |
+|---|---|
+| `../simulator/src/iec104/server.rs` | `handle_control` 的 `want_monitor_ti` 按形状三分（双点→TI 3）；双点写回存 **DPI 1/2**（原 0/1 会被 `encode_element` 掩码成「不确定/分」） |
+| `../simulator/tests/integration_iec104_control.rs` | 目标点由 `bool@15` 改为 `u16@15 + asdu_type: m_dp_na_1`；5a/5b 断言 DPI=2/1 回推；新增 5c/5d 两条**跨形状拒绝**（双点→单点 IOA、单点→双点 IOA）；收尾 GI 读回 DPI=1 |
+
+**插件侧（rs-iot）**：
+
+- `asdu::double_command_asdu(ca, ioa, on, select)`：`C_DC_NA_1` 直构，
+  DCS 用 `Dpi::On`(2) / `Dpi::Off`(1)——**写成 1 表示「合」是这条路径唯一
+  「形状对但语义错」的坑**，单测 `double_command_asdu_wire_layout` 逐字节钉住。
+- `points::to_updates`：新增 `InformationObjects::CdcNa1` 回执分支。缺它时 `dp`
+  写会一路等到 `io_timeout` 才失败，现象像「对端不响应」而不是没接线。
+- `handle_write`：`PointType::Dp` → `CommandPayload::Double`，与 `sp`/`nc` 共用
+  SBO 两段与回执窗口；错误文案「首版仅支持 sp/nc」改为「仅支持 sp/dp/nc」。
+- 值口径 `json_double_point`：接受 **1/2**（与读方向 DPI 往返）与 bool（HMI 开关
+  习惯）；**0/3 本地拒绝**——它们是监视态而非可命令状态，当作开/关下发等于凭猜测
+  动一次真实设备。
+
+**测试**：IEC104 单测 26 → **29**（`double_command_asdu_wire_layout`、
+`double_command_con_is_recognized`、`json_double_point_accepts_dpi_1_2_and_bool_only`）。
+`iec104_command_matrix_positive_negative_and_effect` 扩到双点：`2`/`1`/`true` 三种载荷
+正确认 + DPI 回读、DPI 0/3 本地拒绝且对端现值不变、跨形状（`sp` 打向双点 IOA）由
+**真对端**负确认；`iec104_select_before_operate_writes_in_two_halves` 补双点两段下发。
+
+> **一条在跑之前就挡住的坑**：「跨形状拒绝」最初写成 `address: iec104:1:15:sp`。
+> 读 `WriteIndex::resolve_addr` 时发现其键是 `(ca, ioa, kind)`，而点表里 ioa 15 只登记了
+> `dp` 形状 ⇒ 该地址在**插件本地**就被判「不在点表中」拒绝，命令从不下发。这样断言
+> `err.contains("负确认")` 会直接失败（不是假绿），但它证明的是本地解析、不是对端校验。
+> 改为在同一 IOA 上再注册一个 `sp` 形状的点位，命令才真的以 C_SC 下发、由对端判类型错配，
+> 并额外断言对端的 TI 3 上报不会落进这个 `sp` 点。
+> 与 §八 T15 的 SBO 假绿同一类：**拒绝类断言必须能区分「是谁拒的」**。
+
+**变异校验（三条，全部让用例变红）**：① DCS 一律写 `Dpi::Off` → 红在 DPI=2 回读；
+② 删 `CdcNa1` 回执分支 → 红在 `double_command_con_is_recognized`；
+③ 放行 DPI 0/3 → 红在本地拒绝断言。
+
+**验证（实跑）**：simulator **393 passed / 0 failed**（352 单测 + 全部集成）；
+rs-iot `--all-targets --no-default-features --features "lua,proto-extra"`
+**928 passed / 0 failed**；IEC104 e2e **9 passed**；四协议 e2e 仍 **33 passed**
+（双点扩在既有用例内，未新增文件）+ 不阻塞 worker 探针 4 passed。
+
+**T16 未覆盖（登记）**：控制范围内其余 TI 仍未接线——`C_RC_NA_1`(47 步调节)、
+`C_SE_NA_1`(48 归一化设定值)、`C_SE_NB_1`(49 标度化设定值)、`C_BO_NA_1`(51 位串)
+与 58..=64（时标变体）；对端对它们保持负确认（T15 已覆盖）。
+`Qu` 脉冲宽度仍固定 `Unspecified`（0），真机对 QU 的解释未验。
