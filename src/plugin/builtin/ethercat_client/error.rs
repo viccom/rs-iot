@@ -101,6 +101,20 @@ pub(crate) fn classify(e: &EtherCrabError) -> EcatError {
         ) => EcatError::Config(format!("SDO 载荷与对象不匹配: {e}")),
         // 其余邮箱故障（含 InvalidCount / Emergency）：无法与「对端没答」区分，按链路处理。
         EtherCrabError::Mailbox(m) => EcatError::Link(format!("邮箱故障: {m}")),
+        // 状态迁移超时单列：它是「从站不肯进到我们请求的状态」，不是链路坏了。
+        //
+        // 现场最典型的就是 SAFE-OP 从站拒绝进 OP（输出数据未生效 / SM 配置不对 /
+        // 从站在做内部自检）。这类拒绝在**重建主站之后一模一样**，所以按链路类
+        // 处理只会让实例无限重连、永远不出数——正是本文件开头警告的「假活」。
+        // 归 Al 后实例带着可读文本停下来，运维看日志就知道去找从站。
+        // （Lane B e2e `ecat_stays_failed_when_slave_refuses_op` 是这条的回归锁。）
+        EtherCrabError::Timeout(ethercrab::error::TimeoutError::StateTransition) => EcatError::Al {
+            state: "请求态".to_string(),
+            code: "状态迁移超时：从站在超时内未进入请求的 AL 状态（检查从站是否拒绝进 OP）"
+                .to_string(),
+        },
+        // 其余超时（PDU / EEPROM / 邮箱应答与回声）：帧根本没回来，无法与「总线断了」
+        // 区分，按链路处理触发重连。
         EtherCrabError::Timeout(t) => EcatError::Link(format!("超时: {t:?}")),
         EtherCrabError::WorkingCounter { expected, received } => EcatError::Link(format!(
             "工作计数器不符（期望 {expected}，实际 {received}）——从站未按预期命中数据报"
@@ -171,6 +185,12 @@ mod tests {
                 EtherCrabError::Timeout(ethercrab::error::TimeoutError::Pdu),
                 true,
                 "超时",
+            ),
+            // 从站拒绝状态迁移 ≠ 链路故障：必须**不**重连（否则无限重连假活）。
+            (
+                EtherCrabError::Timeout(ethercrab::error::TimeoutError::StateTransition),
+                false,
+                "状态迁移超时",
             ),
             (EtherCrabError::SendFrame, true, "收发"),
             (EtherCrabError::ReceiveFrame, true, "收发"),
