@@ -1691,29 +1691,51 @@ async fn ecat_recovers_after_peer_restart() {
 
     // 恢复窗口：对端进程一 restart，relay 会重新 accept；插件侧 transport 层重连 +
     // bus 新一代建组。等到时间戳**超过**掉线前的值。
+    // 只看到「时间戳比掉线前大」不够：旧代在崩溃前可能还会投出最后一个
+    // Sample（ts 前进一次），此时新代/transport 往往还在重连。要求时间戳至少
+    // 前进 2 秒，跨过「旧代最后一拍 + 500ms 退避 + 新代建组」这个窗口。
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut latest = before;
     while Instant::now() < deadline {
         latest = common::rtdata_ts(&env.client, "dev1", "in_u16")
             .await
             .unwrap_or(0);
-        if latest > before {
+        if latest >= before.saturating_add(2) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     assert!(
-        latest > before,
-        "对端重启后 40s 内未恢复产数：掉线前 ts={before}，现在 ts={latest}；         对端进程状态={}（running = 主站没重连上；已退出 = 工装在重连过程中倒了）；         对端日志 {}（cat 它看有没有第二次 master connected）",
+        latest >= before.saturating_add(2),
+        "对端重启后 40s 内未稳定恢复产数：掉线前 ts={before}，现在 ts={latest}；         对端进程状态={}（running = 主站没重连上；已退出 = 工装在重连过程中倒了）；         对端日志 {}（cat 它看有没有第二次 master connected）",
         env.peer_status(),
         env.peer_log().display()
     );
 
     // 恢复后**写路径**也必须可用（新一代 MainDevice 不是半成品）：这条区分
     // 「循环活了」与「整条总线真的重新配置成功」。
-    env.write("dev1", json!({"address": "ecat:0:o:1:u8", "value": 0x3C}))
-        .await
-        .expect("恢复后的写应成功");
+    //
+    // 重连窗口内写可能拿到「未确认上线」的强回执（这是刻意语义：不谎报成功）；
+    // 测试对有界窗口做重试，窗口外仍失败即红。
+    let write_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match env
+            .write("dev1", json!({"address": "ecat:0:o:1:u8", "value": 0x3C}))
+            .await
+        {
+            Ok(()) => break,
+            Err(e)
+                if Instant::now() < write_deadline
+                    && (e.contains("未确认上线")
+                        || e.contains("链路")
+                        || e.contains("中断")
+                        || e.contains("未下发")) =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("恢复后的写应成功: {e}"),
+        }
+    }
     let got = env
         .fixture()
         .wait_peer_output(0, |o| o.get(1) == Some(&0x3C), Duration::from_secs(12))
