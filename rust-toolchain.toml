@@ -1,3 +1,14 @@
 [toolchain]
-channel = "stable"
+# 钉具体版本，不再用 "stable"。
+# 为什么要钉：runner 上的 stable 永远比开发机新，clippy 判定集不同就出现
+# 「本地全绿、CI 红」——needless_range_loop 是 clippy 1.100 新增判定，本机当时
+# 是 1.99 从未触发，EtherCAT 系列首次进 CI 就撞红（run 49185329668，
+# 见 docs/designs/2026-12-13-ethercat-integration-design.md §15）。
+# 升级流程：改本行 + 同步 .github/workflows/ci.yml 的 env.RUST_TOOLCHAIN（两处
+# 必须同值），先本地跑 just check，再以 CI 全绿为准。
+# 优先级（实测，见设计 §17）：本文件**压过** rustup default，而 CI 上 dtolnay 动作
+# 设的正是 default，所以在含本文件的目录里是**本文件赢**。ci.yml 的
+# env.RUST_TOOLCHAIN 用于覆盖文件不在 cwd 链上的场景并显式表意，并非更高优先级。
+# 两处务必同值；万一没同步，生效的是本文件（CI 静默，不报错）。
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

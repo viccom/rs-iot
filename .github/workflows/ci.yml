@@ -9,6 +9,12 @@ env:
   # 注意：RUSTFLAGS 全仓生效会连带 path 依赖（../lux）的 deprecated 告警一起变错。
   # 因此警告严格化只在本仓代码上生效：各 job 用 `-- -D warnings`（clippy）而非全局 RUSTFLAGS。
   CARGO_TERM_COLOR: always
+  # Rust 工具链版本的唯一定义处：7 个 job 的 toolchain 输入都指这里。
+  # 为什么钉死而非 stable：runner 的 stable 总比开发机新，clippy 判定集不同就会
+  # 「本地全绿、CI 红」——needless_range_loop 是 1.100 新增，本机 1.99 从未触发，
+  # CI 首跑即撞红（run 49185329668，见设计 §15）。
+  # 升级时与 rust-toolchain.toml 两处一起改，并以 CI 全绿为准。
+  RUST_TOOLCHAIN: "1.100.1"
 
 # ── 私有 path 依赖与检出布局（2026-11-25 方案①）──────────────────────────────
 # rs-iot 依赖同级 ../lux（必需；lux-db/lux 0.37.1 + 本地补丁，私有）。
@@ -68,6 +74,7 @@ jobs:
           path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -95,6 +102,7 @@ jobs:
           path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       # serialport/tokio-serial（RTU over serial）在 Linux 链接 libudev，需头文件。
       - name: Install libudev-dev (Linux)
@@ -139,6 +147,8 @@ jobs:
           ref: main
           path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -171,6 +181,8 @@ jobs:
           ref: main
           path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -212,6 +224,8 @@ jobs:
           ref: main
           path: chronix-fork
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -258,6 +272,8 @@ jobs:
           ref: cb853f8bdb326c8ddc7da384088dda6182050f1d
           path: KickCAT
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install build dependencies
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
@@ -338,6 +354,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - run: cargo install cargo-audit --locked
       - run: |
           cargo audit \

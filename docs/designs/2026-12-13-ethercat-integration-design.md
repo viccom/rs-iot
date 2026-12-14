@@ -438,8 +438,8 @@ transform × ethercat 编译面转绿），但再往下暴露三处真缺陷：
 即 CI 的真实场景（CI 上该缓存目录不存在）。
 
 门禁缺口追加：本轮三条里两条属「本地测不到」——工具链版本漂移（CI stable 领先本机）
-与「SKIP 被当作通过」。第一条仍待裁决（是否把本机 toolchain 钉进 `rust-toolchain.toml`
-的具体版本以消除与 runner 的漂移）；第二条已在 §16 以脚本门禁堵死，不再等裁决。
+与「SKIP 被当作通过」。两条现均已闭环：第二条由 §16 的脚本门禁堵死；第一条由 §17
+钉住工具链具体版本消除（原「待裁决」已于 2026-12-14 裁决并落地）。
 
 ## 十六、真跑门禁 `scripts/ecat-assert-real-run.sh`（2026-12-14）
 
@@ -486,3 +486,47 @@ transform × ethercat 编译面转绿），但再往下暴露三处真缺陷：
 
 **仍未覆盖（如实声明）**：门禁只保证「用例真跑了」，不保证「断言强度足够」；是否让 CI
 再断言 `KICKCAT_DIR` 真被消费，另议。
+
+## 十七、工具链钉版（2026-12-14 裁决落地）
+
+§15 登记的两条「本地测不到」缺口之一（工具链版本漂移）已闭环。
+
+**漂移的实际代价**：CI runner 的 `stable` 永远比开发机新。本轮 `needless_range_loop`
+是 clippy 1.100 才有的判定，开发机停在 1.99 时**任何本地档都不会红**，EtherCAT 系列
+首次进 CI 即撞（run 49185329668）。同类问题还会反复出现——只要版本不钉死。
+
+**落地方式（两处必须同值）**：
+
+| 位置 | 改动 |
+|---|---|
+| `rust-toolchain.toml` | `channel = "stable"` → `"1.100.1"`；管本机 / IDE / `rustup show` |
+| `.github/workflows/ci.yml` | 新增顶层 `env.RUST_TOOLCHAIN: "1.100.1"`，7 个 job 的 `dtolnay/rust-toolchain` 全部加 `with.toolchain: ${{ env.RUST_TOOLCHAIN }}` |
+
+**为什么两处都要钉（优先级已实测，勿再凭直觉）**：
+
+- `rust-toolchain.toml` **压过** `rustup default`。本机实验：文件写 1.95、default 是
+  stable，`rustup show active-toolchain` 仍报 `1.95 … (overridden by '…/rust-toolchain.toml')`。
+- CI 上 dtolnay 动作做的正是 `rustup default`（日志 `default toolchain set to
+  stable-x86_64-unknown-linux-gnu`），因此在**含该文件的目录**里，是文件赢——
+  audit job 的日志直接印了这句话：`warning: default toolchain implicitly overridden
+  with 'stable-…' by rustup toolchain file`（run 49206364330）。
+- 结论：单钉文件其实就能管住 CI（6 个 Rust job 的 `working-directory: rs-iot` 就在
+  文件所在目录）。仍补 `env.RUST_TOOLCHAIN` 是为了覆盖**文件不在 cwd 链上**的情形
+  并让意图显式，不是因为它优先级更高。两处必须同值；**若忘记同步，不一致时是文件
+  生效**（CI 会静默用文件的版本，不会报错）——这是本方案已知的弱点，靠下面的
+  升级流程人工保证，未加自动校验。
+
+**注意 `@stable` 与 Rust 版本无关**：`uses: dtolnay/rust-toolchain@stable` 里的
+`stable` 是**该 action 自身的 git ref**（其仓库无 `@1.100.1` tag，实测 404），Rust
+版本由 `with.toolchain` 决定。
+
+**镜像坑（本机装 1.100.1 时踩到）**：tuna 镜像只提供当前 stable，历史版本清单缺失
+（`…/dist/channel-rust-1.100.1.toml` → 404，官方源 → 200）。装指定旧版本需临时走官方
+`RUSTUP_DIST_SERVER=https://static.rust-lang.org`。
+
+**本机代价**：切到 `1.100.1` 后 `cargo check --lib` 40.53s 增量（编译器与旧 stable
+同版本，指纹复用），`cargo fmt --check` 与 `check_docs` 均通过；`x86_64-pc-windows-msvc`
+target 已在新 toolchain 补齐，交叉编译能力不受影响。
+
+**升级流程（写死避免再次漂移）**：改 `rust-toolchain.toml` + `env.RUST_TOOLCHAIN`
+两处 → 本地 `just check` → 推 CI 以全绿为准。
