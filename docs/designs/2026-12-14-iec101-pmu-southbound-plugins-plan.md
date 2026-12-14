@@ -11,6 +11,7 @@
 > 第一个探针擅自把 COT 宽度取成 1。S0 从「修 simulator 协议」改为「**插件把 COT/CA/IOA
 > 三个宽度做成配置项**」，纠错过程见 §2.5，决策见 D9。
 > **三次修订（2026-12-14，开工前复核）**：**S2 也被证伪并撤销**——simulator 的 `ANUNIT_WORD` 已是 `100_000`（源码注释自证在 ×1e-5 下恒等），`DIGUNIT_WORD = 0`；第一稿记成「ANUNIT 同 =1、DIGUNIT=1」是未复核源码的误记。至此 simulator 前置**只剩 S1，且已完成**（`dc4cc5b`），PMU 换算语义改由 `pmuClient` 的 `unit_scaling` 承担。**教训同 S0：动对端前先读源码，别信自己的笔记。**
+> **四次修订（2026-12-14，开工前工装复核）**：补 e2e 对端前置——`../simulator/target/release/simulator` 现为 **12-13 构建、不含 S1**（S1 提交于 12-14 16:51），直接跑写 e2e 会把旧从站的负确认误判成插件缺陷。新增 T0a（过期二进制守卫 + 对端能力自检），§八 增加 simulator 重建与回归命令。另：`iec60870` 的 `tokio` feature **只覆盖 104**，101 必须自管 Protocol 循环（§4.2）。
 
 **Goal:** 新增两个内置南向采集插件——`iec101Client`（IEC 60870-5-101，串口 FT1.2 非平衡主站）
 与 `pmuClient`（GB/T 26865.2-2011 V3 同步相量测量），以 simulator 为唯一协议对端做端到端
@@ -339,6 +340,12 @@ loop {
 }
 ```
 
+> **传输形态的硬事实（2026-12-14 核源码）**：`iec60870` 的 `tokio` feature 只提供 **104** 的
+> `AsyncClient`/`AsyncServer`（上游 `tokio_station.rs` 只引 `Cs104Link`；101 侧只有阻塞
+> `BlockingDriver` 与 `SerialTransport`）。所以**不要为了省事开 `tokio` feature 去找 101 异步客户端**——
+> 101 就是在 tokio task 里自管 `handle_timeout` + `poll_output` + 非阻塞读（上面这段骨架；
+> §2.4 的 240 帧探针就是此形态）。
+
 **事件处理**：
 - `Started` → 可选 GI：`Asdu::new(CommonAddress(ca), Cot::ACTIVATION, [Interrogation::STATION])`，
   `profile_of(cfg)`（= `Profile::IEC101.with_cot(cfg.cot_width).with_ca(cfg.ca_width).with_ioa(cfg.ioa_width)`）编码，`submit(..., Class::One, now())`；
@@ -427,7 +434,7 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 | 101 | Linux `socat` PTY 对（已验证） | 启动 `socat -d -d pty,raw,echo=0 pty,raw,echo=0`，从 stderr 抓 `PTY is /dev/pts/N`：每端 1 行、共 2 行（实测）；slave 侧写进临时 simulator 配置，master 侧给插件。CI ubuntu job `apt-get install -y socat`；Windows 无 com0com → `skip_or_fail()` 跳过 |
 | PMU | 本机回环 TCP | 测试先绑 `127.0.0.1:0` 取空闲端口再释放，simulator 用该端口起管理口（数据口 +1）；无外部依赖 |
 
-**101 工装的两条硬约束（本机踩坑实录，写代码前照此实现）**
+**101 工装的三条硬约束（本机踩坑实录，写代码前照此实现）**
 
 1. **每个用例自己新建一对 PTY，结束即 kill。** PTY 号会被内核回收，跨用例或跨轮
    复用已失效的号，症状是对端永远不起、恰好卡满就绪超时（实测 5.01s 报
@@ -435,6 +442,11 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 2. **`socat -d -d` 的 stderr 每端恰好 1 行 `PTY is /dev/pts/N`（实测 `grep -c` = 2）**，
    按行取即可；且 `socat` 在两端都关闭后立即退出，脚本里跨轮复用同一 pid 必踩坑。
    simulator 侧 `integration_iec101` 已按此拆成三对独立串口（主链路 / 缓存 / 控制）。
+3. **对端二进制必须由 simulator 当前 HEAD 构建。** rs-iot e2e 默认取
+   `../simulator/target/release/simulator`，它可能是旧产物（2026-12-14 实测仍是 12-13 13:02
+   的构建，**不含 S1 命令执行**）。跑 101 写 e2e 前先
+   `cd ../simulator && cargo build -j 2 --release`；helper 在写探测拿不到正向 ActCon 时
+   必须报「simulator 过旧（S1 之前），请先 cargo build --release」，而不是把它当插件缺陷。
 
 ### 6.2 用例矩阵（每格至少一条断言）
 
@@ -481,7 +493,8 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 | ~~S0~~ | **撤销**（§2.5 证伪：双字节 COT 合法且已互通） | — | 判据移交 T1 的三宽度配置 + golden 帧 |
 | ~~S1~~ ✅ **已完成** | simulator 101 命令执行 + SBO（simulator `dc4cc5b`） | 当时红测：6 例恒回 `71`(=`7|NEG`) | 已验证：simulator 373 单测 + 23 二进制全绿；101 线级 e2e 真跑（执行/拒绝/SBO/回读） |
 | ~~S2~~ | **撤销**：前提错——`ANUNIT_WORD` 已是 `100_000`（P-6） | — | 不改 simulator；换算语义归 T6 的 `unit_scaling` + golden |
-| T0 | 脚手架：feature、`ADDR_VALUE_APPS`、e2e helper（PTY/端口）、`proto-extra-all` | `ADDR_VALUE_APPS` 内嵌用例失败；feature 不存在导致编译失败 | `cargo check` 两档通过；迁移用例绿 |
+| T0a | **e2e 对端前置**：过期二进制守卫 + 101 写探测能力自检（§6.1 硬约束 3）；固化「e2e 前先 `cd ../simulator && cargo build -j 2 --release`」 | 用 12-13 的旧二进制（不含 S1）跑写探测 → 必须报「对端过旧」；没有守卫时会把负确认误导成插件缺陷 | 旧二进制 → 明确 skip/fail + 重建命令；重建后写探测拿到正向 ActCon |
+| T0 | 脚手架：feature、`ADDR_VALUE_APPS`、`proto-extra-all`；e2e helper（PTY/端口）**按 §6.1 三条硬约束实现**（每用例新建一对、结束 kill、解析 `-d -d` 的 2 行 `PTY is`） | `ADDR_VALUE_APPS` 内嵌用例失败；feature 不存在导致编译失败；helper 连续 3 轮新建若复用旧号即红 | `cargo check` 两档通过；迁移用例绿；helper 自测连续 3 轮拿到不同 `/dev/pts/N` 且 socat 逐轮存活 |
 | T1 | 101 配置/地址解析（纯函数），含 **`profile_of(cot_width, ca_width, ioa_width)`** | 地址表驱动用例全红；**默认档断言 COT2/CA1/IOA3**（漏了就和 simulator 差一字节） | 解析/默认/边界单测绿；默认 profile 能解 §2.5 的 golden 原始帧 `01 01 03 00 01 01 00 00 00` |
 | T2 | 101 读到 rtdata + GI（simulator e2e） | e2e 无样本 | GI 全点、自发上送、坏值 Null 绿 |
 | T3 | 101 写命令 + 回执 + SBO（e2e） | 写路径 422/无回执 | 正向/负向/SBO 绿 |
@@ -495,6 +508,9 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 ## 八、验收标准（可执行）
 
 ```bash
+# 对端前置：e2e 默认 spawn ../simulator/target/release/simulator；过期二进制会让 101 写 e2e 假红
+( cd ../simulator && cargo build -j 2 --release && cargo test -j 2 )
+
 # 编译面（关闭 chronix）
 cargo check -j 2 --no-default-features --features "lua,iec101"
 cargo check -j 2 --no-default-features --features "lua,pmu"
@@ -512,6 +528,7 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 
 - 全部通过 + CI 10/10；`check_docs` 通过。
 - e2e 必须对 **simulator 真进程**，不允许手写 mock server（沿用 2026-12-12 修订）。
+- 对端二进制必须由 simulator **当前 HEAD** 构建（本轮为 `dc4cc5b`，含 S1）；或用 `SIMULATOR_BIN` 指向新构建。simulator 侧回归基线：`cargo test -j 2` 全绿（本轮实测 373 单测 / 23 个测试二进制）。
 
 ## 九、风险与未覆盖
 
