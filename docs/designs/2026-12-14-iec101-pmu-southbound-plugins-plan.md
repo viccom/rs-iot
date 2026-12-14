@@ -6,6 +6,10 @@
 > **规范**：[`plugin-development-guide.md`](../guides/plugin-development-guide.md) §4 全节（含 §4.13 同步/阻塞库接入）
 > **对端**：`../simulator`（101 从站 `src/iec101/`；PMU V3 从站 `src/pmu/`）
 > **探针**：本方案的 101/PMU 线级结论均来自 2026-12-14 本机实测（socat PTY + Python/Rust 探针），证据见 §2.4，不是文档转述
+> **二次修订（2026-12-14）**：第一稿的 **S0 前提被后续探针证伪** —— simulator 的 101 ASDU
+> 头是合法的**双字节 COT**（OA 即 COT 的第二字节）配置，与 `iec60870` 本来就互通。误诊源于
+> 第一个探针擅自把 COT 宽度取成 1。S0 从「修 simulator 协议」改为「**插件把 COT/CA/IOA
+> 三个宽度做成配置项**」，纠错过程见 §2.5，决策见 D9。
 
 **Goal:** 新增两个内置南向采集插件——`iec101Client`（IEC 60870-5-101，串口 FT1.2 非平衡主站）
 与 `pmuClient`（GB/T 26865.2-2011 V3 同步相量测量），以 simulator 为唯一协议对端做端到端
@@ -29,7 +33,7 @@
 |---|---|---|
 | D1 | 101 **复用 `iec60870` 0.6**，不自研 FT1.2 | 该 crate 的 `Cs101Link::primary` 就是非平衡主站状态机（FCB/FCV、class1/class2 轮询、重发、链路复位），且 sans-I/O；文档示例明确支持 `tokio-serial` 的 `SerialStream` |
 | D2 | PMU **自研编解码** | crates.io 检索 `pmu` / `synchrophasor` / `c37.118` / `26865` 无可用库（仅 STTP/IEEE 2664 与 COMTRADE，均不是 PMU）；simulator 已有 clean-room 实现可作线级对照 |
-| D3 | **先修 simulator 三处协议事实（S0–S2），再做插件 e2e** | 探针实证：simulator 当前 101 ASDU 头是 5 字节（含 104 才有的 OA），标准 101 是 4 字节；不修则任何标准客户端都无法互通，e2e 只能证明「两个私有实现互相同意」 |
+| D3 | 先改 simulator 两处（**S1 命令执行**、**S2 PMU unit word**）再做插件 e2e；~~S0 101 头标准化~~ **已撤销** | S1 源码证实：`slave.rs:316` 命令方向恒 `7|NEG`、无执行路径，写 e2e 无对端可测。S0 被第二次探针证伪：合法 profile `CotWidth::Two + CaWidth::One + IoaWidth::Three` 下 **240 帧全解码、0 错**，总召 ActCon→COT=20×3→ActTerm 完整跑通（§2.5） |
 | D4 | 两个 feature 独立、不进 `default`；`proto-extra` **保持四协议不变** | 避免悄悄扩大既有 CI 编译面；新增合并开关 `proto-extra-all = ["proto-extra","iec101","pmu"]` 仅供联调 |
 | D5 | 101 **读写都做**；PMU **只读** | PMU 协议是测量流，没有点位写入语义；`cmd="write"` 返回明确错误，不做假写 |
 | D6 | PMU 单位换算默认 `standard`（raw × unit24 × 1e-5），提供 `none` 兜底；simulator 同步把 unit word 改成 `100000` | simulator 自己的 PMU 计划已写明「低 24 位 = ×0.00001 系数」；当前实现的 `1` 在标准换算下会缩小 10^5 倍 |
@@ -56,7 +60,7 @@
 |---|---|---|
 | S-1 | 非平衡从站，FT1.2；固定帧 `10 C A CS 16`，可变帧 `68 L L 68 C A ASDU… CKS 16`；校验是**算术和**不是 XOR | `../simulator/src/iec101/ft12.rs` |
 | S-2 | 链路地址 1 字节、公共地址 CA 1 字节、IOA **3 字节小端** | `../simulator/src/iec101/asdu101.rs` |
-| S-3 | **ASDU 头是 5 字节 `[TI,VSQ,COT,OA=0,CA]`**——OA 是 104 的字段，标准 101 头是 4 字节 `[TI,VSQ,COT,CA]` | `asdu101.rs:11,33,67`；探针实证见 §2.4 |
+| S-3 | ASDU 头 5 字节 `[TI,VSQ,COT,OA,CA]` = **COT 宽 2（OA 是 COT 的第二字节）+ CA 宽 1 + IOA 宽 3**，属 IEC 60870-5-101 允许的合法宽度组合（标准允许 COT 1/2、CA 1/2、IOA 1/2/3） | `asdu101.rs:11,33,67`、README:501；互通性由 §2.5 正向证明；`iec60870` 的 `CotWidth::Two` 注释同样写明「第二字节就是 originator address」（`asdu/profile.rs:10`） |
 | S-4 | 支持总召（C_IC_NA_1）：ActCon → COT=20 全点 → ActTerm，全部进 class-1 队列 | `../simulator/src/iec101/slave.rs:326` |
 | S-5 | 支持对时（C_CS_NA_1）：接受则回 COT=7 并原样回显 CP56；拒绝走伪 cause | `slave.rs:305` |
 | S-6 | **命令方向 Phase A 一律否定确认**（45–51、58–64 → `7|NEG`），不执行写 | `slave.rs:316` |
@@ -97,6 +101,26 @@
 - 由此确认：PMU 双管道、帧长回算、CRC、通道布局与 DATA 偏移全部可独立实现；
   **不需要也不存在第三方 Rust 库**。
 
+### 2.5 S0 的证伪过程（两次探针对照，保留以免重蹈）
+
+| | 第一次探针（结论错误） | 第二次探针（结论正确） |
+|---|---|---|
+| profile | `Profile::IEC101`（默认 **COT 1**、CA 1、**IOA 2**）后再 `with_ioa(Three)` | `Profile::IEC101.with_cot(Two).with_ioa(Three)`（CA 1） |
+| 对 simulator 的 5 字节头 | 第 4 字节被当成 IOA 的一部分 → 每帧 `unexpected octet(s)` | 第 4 字节按 OA 解析 → **240 帧全解码，`decode_err=0`** |
+| 总召 | 未跑通 → 我据此误判「simulator 头不合规」 | **跑通**：`C_IC` ActCon(7) → COT=20 ×3（sp×1、nc×2）→ ActTerm(10) |
+| 自发上送 | 能收到（COT=3） | COT=3 共 233 帧 |
+
+**根因不是对端，是我的两个擅自假设**：(1) 认定 101 只能单字节 COT；(2) 把「删掉第 4 字节
+就能解码」当成缺陷证据 —— OA=0 时两种布局本就等价，那个「修复」纯属巧合。simulator 的
+README 早已写明头形如 `[TI,VSQ,COT,OA,CA]`，我没有先怀疑自己的 profile。
+
+**由此得出的真约束（进插件，不进 simulator）**：`iec60870` 的 `Profile::IEC101` 默认宽度
+（COT1/CA1/IOA2）**与 simulator 不同**。插件必须把三个宽度做成配置项、显式构造 profile，
+编码与解码共用同一个；否则换一家厂商设备就会静默错位。见 §4.2 与任务 T1。
+
+**S0 的替代处置**：不改 simulator 的默认宽度（牵动既有测试与使用习惯）。若将来要让
+simulator 以单字节 COT 与第三方主站对测，列为可选增强 **S3**（§五），本期不做。
+
 ## 三、库选型
 
 ### 3.1 IEC 60870-5-101：`iec60870` 0.6.0
@@ -119,7 +143,11 @@ sans-IO，风险低于自研。
 
 **已知缺口**：只支持**非平衡**主站；平衡模式不在本方案。
 
-**另一条支持 S0 判定的独立证据**：`iec60870` 与 lib60870-C 的 101 互操作测试明确按其「101 profile = COT 1 字节、CA 1 字节、**IOA 2 字节**」的**标准 4 字节头**编码，**没有 OA 字节**；simulator 现在写的是 5 字节头（`asdu101.rs:33`），与两个互相独立的标准实现都不一致。本方案取 `ioa_width` 可配（默认 3，匹配 simulator），并把 OA 的移除列为 S0。
+**一个反例正好说明宽度必须可配**：第三方参考实现 lib60870-C 与 `iec60870` 的互操作测试
+用的是「COT 1、CA 1、IOA 2」的 4 字节头，simulator 用「COT 2、CA 1、IOA 3」的 5 字节头
+（`asdu101.rs:33`）——**两者都是标准允许的组合，谁都没错**。第一稿把这种差异当成缺陷，
+才立了 S0。正确处置是插件把三个宽度做成配置项（§4.2），并用 §2.5 的 golden 原始帧锁住
+默认档。
 
 ### 3.1.1 依赖足迹与成熟度（2026-12-14 核查）
 
@@ -129,7 +157,7 @@ sans-IO，风险低于自研。
 | 库龄 | 首发 `0.1.0` = **2026-11-22**，当前 `0.6.0` = **2026-12-05**（约 2 周 6 个 minor） | crates.io `/api/v1/crates/iec60870/versions` |
 | cs101 年龄 | `Cs101Link` 在 **0.2.0（2026-11-23）** 首次实现，约 3 周 | `CHANGELOG.md` |
 | 作者 | `hupe1980`（与本仓在用的 `iec104` 0.6.0 作者 Matheus Zaniolo **不是同一人**，也不是 `tokio-modbus` 的 slowtec） | 两个 crate 的 `Cargo.toml` |
-| 一致性证据（**发布物内可查**） | `tests/interop_cs101.rs`：与 **lib60870-C 的 101 主站/从站**对测（平衡+非平衡，Docker 内 PTY→TCP-as-serial，pin `LIB60870_COMMIT 7a388e3…`）；`tests/support/harness/cs101.rs` 是 `ft12`/`cs101_link` **fuzz 目标的同一组判据**；`tests/cs101_simulation.rs` 1000 seed 有损/翻转位/截断/带噪确定性仿真；另有 tshark 解码 oracle | 发布物 `tests/` 目录实读（未发布 crate 的 `fuzz/` 目录不在其中，故只声称「判据随测试发布」） |
+| 一致性证据（**上游发布物内可查**，路径为 iec60870 crate 源码非本仓文件） | `tests/interop_cs101.rs`：与 **lib60870-C 的 101 主站/从站**对测（平衡+非平衡，Docker 内 PTY→TCP-as-serial，pin `LIB60870_COMMIT 7a388e3…`）；`tests/support/harness/cs101.rs` 是 `ft12`/`cs101_link` **fuzz 目标的同一组判据**；`tests/cs101_simulation.rs` 1000 seed 有损/翻转位/截断/带噪确定性仿真；另有 tshark 解码 oracle | 上游发布物 `tests/` 目录实读（未随 crate 发布的 `fuzz/` 目录不在其中，故只声称「判据随测试发布」） |
 | 破坏性变更频率 | 6 个版本里仅 **2 处 Breaking**（0.6.0 的 `Backoff` 字段私有化、0.5.0 的 `tls` provider），**均不在本插件用到的 cs101 API** | `CHANGELOG.md` grep 计数 |
 
 结论：**新，但不是没测过的新**——它的 101 实现自带第三方参考实现（lib60870-C）互操作、
@@ -147,7 +175,7 @@ tshark 解码 oracle 与确定性仿真判据，这三项本仓自研不可能�
 | `src/cs101/*`（链路状态机 + Config + Event） | **逐字节相同**（`c7455bc4…` 五个版本一致） | ✅ 核心 |
 | `src/asdu/*`（`Asdu`/`Profile`/编解码） | **逐字节相同**（`73d32e49…`） | ✅ 核心 |
 | `src/types/*`（七类命令元素、信息元素、`Cause`/`Cot`） | **逐字节相同**（`ab1e4679…`） | ✅ 核心 |
-| `src/time.rs` | 0.2→0.4 有改（新增 `TimeZone` 等），但**我们用的 `pub struct Instant` 整块在 0.2.0…0.6.0 逐字节相同**（规范化后 sha256 均为 `6a56dab4318a6513`，含 `from_nanos` / `ZERO`；解包五个 `.crate` 实测） | 局部 |
+| `src/time.rs`（上游 iec60870 crate 的源码路径，非本仓文件） | 0.2→0.4 有改（新增 `TimeZone` 等），但**我们用的 `pub struct Instant` 整块在 0.2.0…0.6.0 逐字节相同**（规范化后 sha256 均为 `6a56dab4318a6513`，含 `from_nanos` / `ZERO`；解包五个 `.crate` 实测） | 局部 |
 | `src/driver/*` | 0.6 改（macOS 断连上报、TLS provider），**本插件自管循环不用 driver** | ❌ 不用 |
 
 `Cs101Link` 的 14 个 pub 方法、`Config` 的 10 个字段、`Event` 的 6 个变体在五个版本里
@@ -197,7 +225,7 @@ iec60870 = { version = "0.6", default-features = false, features = ["std", "cs10
    且它们的 lock 同样精确。要么全仓改 exact（大改动、另案），要么跟随现状（本节选择）。
 
 **真正的 wire 风险（这条我第一稿没量化，现在补上）**：上游的 lib60870-C 互操作测试
-**默认 skip——没有 Docker 就只打印一条消息**（`tests/interop_cs101.rs` 头注原文）。
+**默认 skip——没有 Docker 就只打印一条消息**（上游 crate 的 `tests/interop_cs101.rs` 头注原文）。
 也就是说**上游 wire 语义变坏不会自动被我们发现**。所以防护不放在 manifest，放在判据：
 
 | 时机 | 动作 |
@@ -281,7 +309,9 @@ run(ctx, inst, tx, cmd_rx, token):
 | `link_addr` | 1 | FT1.2 链路地址 |
 | `link_addr_width` | 1 | 1 或 2 字节（`AddressWidth`） |
 | `ca` | 1 | ASDU 公共地址（u8） |
-| `ioa_width` | 3 | 2 或 3；simulator 用 3 |
+| `cot_width` | **2** | 1 或 2；**2 = 带 OA 字节**（simulator 用 2）。⚠ `Profile::IEC101` 默认是 1，必须显式设置 —— §2.5 的误诊正是漏了这一项 |
+| `ca_width` | 1 | 1 或 2 |
+| `ioa_width` | 3 | 1 / 2 / 3；simulator 用 3。三者共同决定 profile，编解码必须共用同一个 |
 | `response_timeout_ms` / `retries` | 500 / 3 | 链路重发 |
 | `poll_interval_ms` / `reset_interval_s` / `char_timeout_ms` | 100 / 5 / 300 | 链路节奏 |
 | `gi_on_start` / `gi_interval_secs` | true / 0 | 建链后总召；0=只做一次 |
@@ -310,7 +340,7 @@ loop {
 
 **事件处理**：
 - `Started` → 可选 GI：`Asdu::new(CommonAddress(ca), Cot::ACTIVATION, [Interrogation::STATION])`，
-  `Profile::IEC101.with_ioa(cfg.ioa_width)` 编码，`submit(..., Class::One, now())`；
+  `profile_of(cfg)`（= `Profile::IEC101.with_cot(cfg.cot_width).with_ca(cfg.ca_width).with_ioa(cfg.ioa_width)`）编码，`submit(..., Class::One, now())`；
 - `Asdu` → 按 `(CA, IOA, TI)` 查点；质量位 IV=1 → `SampleValue::Null`；命令确认（COT=7/
   9/10，含 P/N）→ 完成写回执；
 - `Stopped` → 记数、按 `reset_interval` 等库自动复位；不主动重开串口（除非 IO 错误）。
@@ -373,15 +403,18 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 - `model/migrate.rs` 的 `ADDR_VALUE_APPS` 增加 `"iec101Client"`、`"pmuClient"`。
 - `/api/v1/plugins` 自动列出（`inventory`），无需改路由。
 
-## 五、simulator 配套改动（先于插件 e2e，S0–S2）
+## 五、simulator 配套改动（先于插件 e2e：S1、S2；S0 已撤销、S3 可选）
 
 | 任务 | 改动 | 验收 |
 |---|---|---|
-| **S0** | 101 ASDU 头 5→4 字节：`assemble_monitored` 去掉 OA，`peel` 的 CA 取 `asdu[3]`、body 取 `asdu[4..]`，`MIN_LEN` 同步；更新 `asdu101`/`slave` 单测与 `tests/integration_iec101.rs` 的手工帧 | 新增「标准 4 字节头」golden；原 10 个 101 场景全绿；与 `iec60870` 探针互通（COT=20 出现） |
+| ~~S0~~ | **撤销（二次修订）**：5 字节头是合法的双字节 COT 配置，不需要改；由插件的 `cot_width / ca_width / ioa_width` 三配置承接（§4.2、T1） | §2.5 探针已证明互通：240 帧 0 错 + 总召完整 |
 | **S1** | 101 命令执行对齐 104：七类命令（45–51）× `access: read_write` × SBO；把 104 的 `handle_control` 值映射/权限/类型配对外提为共享纯函数，104/101 共用（避免复制 200 行） | simulator 单测：正向 ActCon + 生效值回读；只读点/未映射点/类型不匹配 → 7|NEG；`integration_iec101` 增加命令写场景 |
 | **S2** | PMU unit word：PHUNIT/ANUNIT 改 `100000`（标准 ×1e-5 下恒等），DIGUNIT 语义写注释；更新 CFG golden 偏移断言 | CFG-1 344B 不变，PHUNIT 偏移处为 `00 01 86 A0`；DATA 值不变；`integration_pmu` 全绿 |
 
-> S0/S1 是**协议正确性修复**，不是为插件改协议；S2 的语义需与 GB/T 26865.2 对照后落定，
+| **S3（可选，本期不做）** | 给 101 加 `cot_width`（1 或 2，默认 2 保持现状），使 simulator 能以单字节 COT 与第三方主站对测 | 仅在真要接第三方 101 主站时启用；默认行为与既有测试不变 |
+
+> S1 是**功能补齐**（101 命令方向尚未实现执行），不是协议纠错；~~S0~~ 已证伪（§2.5）。
+> S2 的语义需与 GB/T 26865.2 对照后落定，
 > 若确认 GB/T 用「系数 1=恒等」而非 ×1e-5，则保留 simulator 现值，插件默认改 `none`——
 > 该判定在 S2 红灯测试里用标准条文与第三方 PMU 抓包二者之一作为证据，不靠猜。
 
@@ -436,11 +469,11 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 
 | # | 任务 | 红测（预期失败输出） | 验收 |
 |---|---|---|---|
-| S0 | simulator 101 ASDU 头标准化 | 新 golden 4 字节头测试失败（当前 5 字节） | 101 全部既有测试绿 + `iec60870` 探针出现 COT=20 |
+| ~~S0~~ | **撤销**（§2.5 证伪：双字节 COT 合法且已互通） | — | 判据移交 T1 的三宽度配置 + golden 帧 |
 | S1 | simulator 101 命令执行 + SBO | 正向 ActCon/生效值测试失败（当前恒 `7|NEG`） | 七类命令单测 + `integration_iec101` 写场景绿 |
 | S2 | simulator PMU unit word | CFG golden 的 PHUNIT 断言失败（当前 1） | `integration_pmu` 全绿；探针值不变 |
 | T0 | 脚手架：feature、`ADDR_VALUE_APPS`、e2e helper（PTY/端口）、`proto-extra-all` | `ADDR_VALUE_APPS` 内嵌用例失败；feature 不存在导致编译失败 | `cargo check` 两档通过；迁移用例绿 |
-| T1 | 101 配置/地址解析（纯函数） | 地址表驱动用例全红 | 解析/默认/边界单测绿 |
+| T1 | 101 配置/地址解析（纯函数），含 **`profile_of(cot_width, ca_width, ioa_width)`** | 地址表驱动用例全红；**默认档断言 COT2/CA1/IOA3**（漏了就和 simulator 差一字节） | 解析/默认/边界单测绿；默认 profile 能解 §2.5 的 golden 原始帧 `01 01 03 00 01 01 00 00 00` |
 | T2 | 101 读到 rtdata + GI（simulator e2e） | e2e 无样本 | GI 全点、自发上送、坏值 Null 绿 |
 | T3 | 101 写命令 + 回执 + SBO（e2e） | 写路径 422/无回执 | 正向/负向/SBO 绿 |
 | T4 | 101 对时、断链重连、停机（e2e） | 重连计数 0；停机 >2s | 三场景绿 |
@@ -477,6 +510,7 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 |---|---|---|
 | `iec60870` 库龄约 3 周、上游声明 1.0 前 minor 可破坏 API；其 lib60870-C 互操作测试**无 Docker 即 skip**，wire 回归不会由上游自动兜住 | 未来某次 `cargo update` 或版本范围放宽后引入 wire/行为变化；上游停更需接手 | 跟本仓惯例 caret `0.6` + **入库 `Cargo.lock` 提供复现性**（§3.1.2）；升级必须读 `⚠`/Breaking 且重跑 §八；**e2e 增加帧级 golden 断言**把 wire 漂移变成 CI 红灯；退路是自研 FT1.2（simulator 有 clean-room 从站作线级对照，但需自建互操作测试） |
 | 101 平衡模式 / 2 字节链路地址 | 部分老设备不可接 | 本期只做非平衡；`link_addr_width` 已留 2 字节；平衡模式列为后续 |
+| `Profile::IEC101` 默认宽度与目标设备不一致（COT1/CA1/IOA2 vs simulator 的 COT2/CA1/IOA3） | 字节错位、静默解错值 | 三宽度全部显式配置、默认对齐 simulator；T1 用 §2.5 的 golden 原始帧断言默认档 |
 | 101 真实设备对 GI/命令的 Qu/SBO 语义差异 | 现场行为不同 | `select_before_operate` 可配；e2e 覆盖两种；真机未验（明示） |
 | PMU 厂商方言（V2、极坐标、不同 unit 语义） | 部分表不兼容 | `FORMAT!=0` 直接拒绝；`unit_scaling` 双档；V2 不支持（明示） |
 | PMU 100 fps 高负载 | hub 背压/丢帧 | 有界队列 + 计数；30s 长跑验收 |
@@ -489,9 +523,10 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 |---|---|---|
 | D1 | 101 用 `iec60870` 0.6（cs101 primary） | 备选：自研 FT1.2（维护成本高）；`fegrid-*`（0.1.0，无主站实证） |
 | D2 | PMU 自研 codec | 生态无库（cargo search 证据） |
-| D3 | 先修 simulator S0–S2 | 5 字节 OA 头已实证不兼容标准客户端 |
+| D3 | simulator 前置改为 **S1 + S2**（~~S0~~ 已撤销，见 D9） | S1：命令方向尚无执行路径，写 e2e 无对端；S2：unit word 语义待与标准对照 |
 | D4 | feature 独立 + `proto-extra-all` | 不改 `proto-extra` 的四协议语义 |
 | D5 | 101 读写、PMU 只读 | PMU 无写语义 |
 | D6 | PMU 默认 `standard` 换算 | 与 simulator S2 同步；`none` 兜底 |
 | D7 | `iec60870` 用 caret `version = "0.6"`（**不**用 exact pin）：patch **跟升**、minor **不自动跟**；复现性由入库 `Cargo.lock` 保证，wire 漂移由帧级 golden 断言兜住 | 2026-12-14 二次修订：0.2.0→0.6.0 的 `cs101`/`asdu`/`types` 三层源码逐字节相同，「库新」对本插件不构成风险；exact pin 与本仓 registry 依赖惯例相反（§3.1.2） |
+| D9 | **撤销 S0**：simulator 的 101 双字节 COT 头合法，改为插件侧 COT/CA/IOA 三宽度可配 | 2026-12-14 第二次探针证伪第一稿（§2.5）。教训：「删一字节即可解码」不能证明对端有缺陷 —— OA=0 时两种布局本就等价；定论要用「合法 profile 端到端跑通总召」这类判据 |
 | D8 | 版本策略的第一稿（「锁 `=0.6.0`、明确反对跟最新」）**作废并留痕** | 该结论当时未做源码对比，属推断；纠正过程与数据保留在本节，避免后人重蹈同一处未经检验的判断 |
