@@ -149,6 +149,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -183,6 +184,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -226,6 +228,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - name: Install libudev-dev (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -274,6 +277,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - name: Install build dependencies
         run: |
           sudo apt-get update -o Acquire::Retries=3 || true
@@ -356,6 +360,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - run: cargo install cargo-audit --locked
       - run: |
           cargo audit \

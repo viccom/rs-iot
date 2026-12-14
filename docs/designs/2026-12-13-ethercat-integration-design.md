@@ -530,3 +530,59 @@ target 已在新 toolchain 补齐，交叉编译能力不受影响。
 
 **升级流程（写死避免再次漂移）**：改 `rust-toolchain.toml` + `env.RUST_TOOLCHAIN`
 两处 → 本地 `just check` → 推 CI 以全绿为准。
+
+## 十八、钉版引出的第二个坑：minimal 档 + 隐式组件同步（2026-12-14）
+
+**现象（已验证）**：run 49210987108 只有 `ethercat` 一个 job 红（其余 9 个含
+`test (ubuntu)` / `test (windows)` / `minimal` / `clippy` / `fmt` / `doc` / `audit`
+全绿），失败点 0.68 秒即返回，日志只有一行：
+
+```
+[ecat-lib] 真跑门禁失败: 无法取得 --list 声明数
+```
+
+`cargo` 还没开始编译，说明失败发生在门禁脚本取「编译期声明数」的那一步。旧脚本把
+`--list` 的 stderr 重定向进 `/dev/null`，**现场自毁**——这是我自己引入的可观测性缺陷，
+已改为失败时打印 `pwd / cargo --version / active-toolchain / cargo stderr / df -h`。
+
+**根因（已验证，非猜测）**：钉版提交 `125d23a` 把 `rust-toolchain.toml` 的 channel
+从 `stable` 改成 `1.100.1`，`components` 保持 `["rustfmt", "clippy"]`。而 CI 上
+`dtolnay/rust-toolchain` 安装工具链时**固定用 `--profile minimal`**（其脚本可见：
+`rustup toolchain install "$toolchain" "${flags[@]}" --profile minimal`），`flags`
+只来自 `with.components`。7 个 Rust job 里只有 `fmt`（rustfmt）和 `clippy`（clippy）
+声明了组件，其余 **5 个 `components` 为空**——于是装的 1.100.1 缺 rustfmt/clippy，
+而工具链文件要求它们存在。rustup 的语义是：**在该目录下的每次 cargo/rustc 调用上
+保证文件声明的组件到位**，因此第一次调用触发一次**隐式网络同步**。
+
+直接证据在 minimal job 的日志里（同一次 run，步骤 `Run cargo test …` 的 stdout 顶部）：
+
+```
+info: syncing channel updates for 1.100.1-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 2 components
+```
+
+即：`--list` 之前那一步骤里 rustup 自己去下载 rustfmt+clippy。**钉版之前用的是
+runner 预装的 `stable`，镜像里组件齐全，所以从来没有这次同步**——这解释了为什么
+同一行命令在上一轮 `bb1330c` 跑过 121/121，本轮 0.68 秒就死。
+
+**为什么只有 ethercat 红**：隐式同步是一次无重试、无代理保障的网络操作，成败看运气。
+其余 4 个 job 这次同步恰好成功（minimal 日志已实证）；ethercat job 排在最后启动、
+且在此之前刚跑完 apt + conan + KickCAT 编译，撞上了同步失败。**这是同一根因下的
+随机分布，不是 ethercat 特有的问题**——所以修复必须消除隐式同步，而不是给 ethercat
+单独加重试。
+
+**修复（两处，互为冗余）**：
+
+| 文件 | 改动 |
+|---|---|
+| `.github/workflows/ci.yml` | 5 个空缺的 `dtolnay/rust-toolchain` 步骤补 `components: rustfmt, clippy`（行 152/187/231/280/363），改由动作显式安装（它自带 5 次重试） |
+| `scripts/ecat-assert-real-run.sh` | `--list` 失败不再吞 stderr，打印现场；并把「零结果」与「无法执行」分成两条不同判据 |
+
+**留下的不变量**：`rust-toolchain.toml` 的 `components` 与 ci.yml 每个 Rust job 的
+`with.components` 必须同值。不同值不会报错，只会在 CI 上多一次隐式同步——而那次同步
+随时可能失败。升级流程（§17）第 1 步之外，还要检查这一条。
+
+**为什么不用「删掉文件里的 components」这个更简单的方案**：那确实也能消除隐式同步，
+但会把 `cargo fmt` / `cargo clippy` 从本机开发体验里拿走（新克隆的机器上第一次调用
+就要联网装组件），而 `.github` 的显式声明是零代价的。取舍：**显式优于隐式**。

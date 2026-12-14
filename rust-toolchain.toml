@@ -10,5 +10,11 @@
 # 设的正是 default，所以在含本文件的目录里是**本文件赢**。ci.yml 的
 # env.RUST_TOOLCHAIN 用于覆盖文件不在 cwd 链上的场景并显式表意，并非更高优先级。
 # 两处务必同值；万一没同步，生效的是本文件（CI 静默，不报错）。
+# 关于下面这行 components：它不只是"本机方便"——rustup 会在**该目录下的每次
+# cargo/rustc 调用**上保证这些组件存在。CI 上 dtolnay/rust-toolchain 用
+# `--profile minimal` 装工具链，若某 job 没显式声明 components，首次 cargo
+# 调用会触发一次隐式的网络组件同步；同步失败就是硬错误（run 49210987108 的
+# ethercat job 栽在此：0.68 秒失败，cargo 还没开始编译）。
+# 因此 ci.yml 里 7 个 Rust job 的 components 与本行保持一致（见设计 §18）。
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
