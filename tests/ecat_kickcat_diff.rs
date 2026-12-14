@@ -269,11 +269,11 @@ async fn wait_rtdata(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
     let Some(relay) = relay_bin() else {
-        eprintln!("SKIP: EtherCAT relay binary unavailable");
+        common::skip_or_fail("EtherCAT relay binary unavailable");
         return;
     };
     let Some(master) = master_bin() else {
-        eprintln!("SKIP: EtherCAT C++ master dump unavailable");
+        common::skip_or_fail("EtherCAT C++ master dump unavailable");
         return;
     };
 
@@ -282,7 +282,7 @@ async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
         let fixture = match Fixture::spawn("oracle", &relay) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("SKIP: {e}");
+                common::skip_or_fail(e);
                 return;
             }
         };
@@ -324,7 +324,7 @@ async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
     let fixture = match Fixture::spawn("plugin", &relay) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("SKIP: {e}");
+            common::skip_or_fail(e);
             return;
         }
     };

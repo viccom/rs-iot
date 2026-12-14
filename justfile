@@ -71,8 +71,9 @@ check-protocols:
     cargo test --no-default-features --features "lua,proto-extra"
 
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
-# 三档都过真跑门禁：夹具缺失时用例是 `eprintln!("SKIP: …"); return`，libtest 视同
-# 通过（日志照样 `test result: ok`），故断言「实跑数 == --list 声明数 且零 SKIP」。
+# 三档都过真跑门禁：夹具缺失时用例走 `return`，libtest 视同通过（日志照样
+# `test result: ok`）。门禁设 RS_IOT_REQUIRE_TEST_FIXTURE=1 让它就地 panic，
+# 并核对「实跑数 == --list 声明数」。切勿改成 --nocapture 抓日志（设计 §16）。
 # 背景见 docs/designs/2026-12-13-ethercat-integration-design.md §15/§16。
 # 判据与 CI 的 ethercat job 共用 scripts/ecat-assert-real-run.sh，避免两边漂移：
 # KickCAT 工装缺失时真红，而不是静默假绿。

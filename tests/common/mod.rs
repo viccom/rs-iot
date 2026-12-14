@@ -262,6 +262,32 @@ impl Drop for SimGuard {
     }
 }
 
+/// 夹具不可用时的统一出口：严格模式（CI）就地判红，否则打印 SKIP 走原路径。
+///
+/// 为什么需要：夹具缺失时用例走 `eprintln!("SKIP: …"); return`，而 libtest 把
+/// `return` 记成**通过**——日志照样 `test result: ok. 32 passed; 0 failed`，
+/// 作业全绿却一条都没测（2026-12-14 的 build.sh 无执行位那轮，若不是恰好在更早
+/// 一步炸出红，下游三档就会集体假绿）。
+///
+/// 判据必须在**进程内**成立，不能靠抓日志：想在日志里 grep SKIP 就得加
+/// `--nocapture`，而它会把用例的 `eprintln!` 全灌进 stdout。GitHub runner 上
+/// 同一命令实测：不加 197.84s / 32 通过，加了 390.74s / 8 通过——输出管道拖慢
+/// 整套，把依赖 `wait_any(12~15s)` 固定窗口的用例集体拖红。本机 stdout 重定向
+/// 到文件、零代价，所以这坑本地复现不了（已回退 --nocapture 方案）。
+///
+/// CI 由 `scripts/ecat-assert-real-run.sh` 设 `RS_IOT_REQUIRE_TEST_FIXTURE=1`；
+/// 本地不设则维持 SKIP 语义，不打扰日常开发。
+pub fn skip_or_fail(reason: impl AsRef<str>) {
+    let reason = reason.as_ref();
+    let strict = std::env::var("RS_IOT_REQUIRE_TEST_FIXTURE")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    if strict {
+        panic!("夹具不可用（严格模式，CI 必须真跑）：{reason}");
+    }
+    eprintln!("SKIP: {reason}");
+}
+
 /// 起 `../simulator` 子进程并等 TCP 端口就绪；二进制缺失 → 打印 SKIP 并返回 None。
 ///
 /// 二进制查找顺序：环境变量 `SIMULATOR_BIN` → `../simulator/target/release/simulator`。

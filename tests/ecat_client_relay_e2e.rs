@@ -278,7 +278,7 @@ fn relay_binary() -> Option<PathBuf> {
         if p.is_file() {
             return Some(p);
         }
-        eprintln!("SKIP: ECAT_RELAY_BIN 指向的文件不存在: {}", p.display());
+        common::skip_or_fail(format!("ECAT_RELAY_BIN 指向的文件不存在: {}", p.display()));
         return None;
     }
     let cached = PathBuf::from("/tmp/rs-iot-ecat-sim/rs-ecat-relay");
@@ -295,19 +295,19 @@ fn relay_binary() -> Option<PathBuf> {
         .output();
     match out {
         Err(e) => {
-            eprintln!("SKIP: 无法执行工装构建脚本 {}: {e}", script.display());
+            common::skip_or_fail(format!("无法执行工装构建脚本 {}: {e}", script.display()));
             None
         }
         Ok(o) if !o.status.success() => {
-            eprintln!(
-                "SKIP: 构建 relay 工装失败：{}",
+            common::skip_or_fail(format!(
+                "构建 relay 工装失败：{}",
                 String::from_utf8_lossy(&o.stderr).trim()
-            );
+            ));
             None
         }
         Ok(_) if cached.is_file() => Some(cached),
         Ok(_) => {
-            eprintln!("SKIP: 构建脚本声称成功但产物缺失");
+            common::skip_or_fail("构建脚本声称成功但产物缺失");
             None
         }
     }
@@ -351,15 +351,15 @@ async fn spawn_fixture_kind(
     kind: SlaveKind,
 ) -> Option<Fixture> {
     let kickcat = match kind {
-        SlaveKind::Simple => {
-            match kickcat_dir() {
-                Some(k) => Some(k),
-                None => {
-                    eprintln!("SKIP: 找不到 KickCAT（设 KICKCAT_DIR 或放到同级 Protocol-Research/KickCAT）");
-                    return None;
-                }
+        SlaveKind::Simple => match kickcat_dir() {
+            Some(k) => Some(k),
+            None => {
+                common::skip_or_fail(
+                    "找不到 KickCAT（设 KICKCAT_DIR 或放到同级 Protocol-Research/KickCAT）",
+                );
+                return None;
             }
-        }
+        },
         // 自研 ESI 夹具不依赖 KickCAT 仓库位置（工装本身已经在 relay_binary 里查过了）。
         SlaveKind::Coe => None,
     };
@@ -372,7 +372,7 @@ async fn spawn_fixture_kind(
         SlaveKind::Coe => coe_esi_path(),
     };
     if !source.is_file() {
-        eprintln!("SKIP: 找不到夹具源文件（{kind:?}）{}", source.display());
+        common::skip_or_fail(format!("找不到夹具源文件（{kind:?}）{}", source.display()));
         return None;
     }
     let bin = relay_binary()?;
@@ -399,7 +399,7 @@ async fn spawn_fixture_kind(
     let child = match spawn_relay(&bin, &args, &dir, 0) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("SKIP: {e}");
+            common::skip_or_fail(e);
             return None;
         }
     };

@@ -1,32 +1,39 @@
 #!/usr/bin/env bash
-# EtherCAT 真跑门禁：断言一次 `cargo test` 真的跑了「编译进二进制的全部用例」，
-# 而不是夹具缺失时静默 SKIP 出来的假绿。
+# EtherCAT 真跑门禁：断言一次 cargo test 真的跑了「编译进二进制的全部用例」。
 #
-# 为什么必须有这条（2026-12-14 两轮 CI 实测）：夹具/工装不可用时，用例走的是
-#   eprintln!("SKIP: ...") ; return
-# ——libtest 视其为**通过**，日志照样是 `test result: ok. N passed; 0 failed`，
-# 作业一片绿而一条都没测。更糟的是不加 `--nocapture` 时连那行 SKIP 都不会出现在
-# 日志里（实测：用例 ok、日志 grep 不到 SKIP），所以门禁必须自己追加该参数。
+# 两道判据，缺一不可：
+#   1) 严格模式：设 RS_IOT_REQUIRE_TEST_FIXTURE=1，让夹具/工装缺失在进程内 panic
+#      （见 tests/common/mod.rs 的 skip_or_fail）。libtest 把用例里的 return 记成
+#      通过，夹具缺失时整套会「绿而没测」——必须让它红。
+#   2) 数量核对：实跑通过数 == cargo test … -- <同一组 libtest 参数> --list 的声明数。
+#      这条抓的是「用例被 cfg 掉 / 被 TESTNAME 误过滤 / 目标名写错」，严格模式管不到。
+#
+# 为什么不用 --nocapture + grep SKIP（第一版做法，已回退）：抓日志必须开 --nocapture,
+# 而它把用例的 eprintln 全灌进 stdout。GitHub runner 上同一命令实测：
+#   不加 --nocapture：32 passed / 197.84s
+#   加了 --nocapture： 8 passed / 390.74s
+# 输出管道拖慢整套，把依赖 wait_any(12~15s) 固定窗口的用例集体拖红。本机 stdout
+# 重定向到文件零代价，所以这坑本地复现不了——判据因此在进程内与计数两处成立，
+# 完全不碰日志捕获。
 #
 # 用法：
-#   bash scripts/ecat-assert-real-run.sh <标签> <cargo test 参数…> [-- <libtest 参数…>]
+#   bash scripts/ecat-assert-real-run.sh <标签> <cargo test 参数> [-- <libtest 参数>]
 # 例：
-#   bash scripts/ecat-assert-real-run.sh lane-b-e2e \
-#       --no-default-features --features lua,ethercat \
-#       --test ecat_client_relay_e2e -- --test-threads=1
+#   bash scripts/ecat-assert-real-run.sh lane-b-e2e -j 2 --no-default-features \
+#       --features lua,ethercat --test ecat_client_relay_e2e -- --test-threads=1
 #
-# 与 CI 的 ethercat job、justfile 的 check-ecat 共用同一判据，避免两边漂移。
+# 与 CI 的 ethercat job、justfile 的 check-ecat 共用同一脚本，判据不两边各写一份。
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-    echo "用法: $0 <标签> <cargo test 参数…> [-- <libtest 参数…>]" >&2
+    echo "用法: $0 <标签> <cargo test 参数> [-- <libtest 参数>]" >&2
     exit 2
 fi
 
 label="$1"
 shift
 
-# 拆 cargo 参数与 libtest 参数（以第一个独立的 `--` 为界）。
+# 拆 cargo 参数与 libtest 参数（以第一个独立的 -- 为界）。
 cargo_args=()
 libtest_args=()
 past_dash=0
@@ -44,38 +51,40 @@ done
 
 fail() {
     echo "[$label] 真跑门禁失败: $1" >&2
-    echo "[$label]   期望: 声明数=$2 实际通过=$3 SKIP 行=$4" >&2
+    echo "[$label]   声明数=$2 实跑通过=$3" >&2
     exit 1
 }
 
-# 1) 编译期声明数：`--list` 列出的是真正编译进二进制的用例。
-#    实跑数少于它 ⇒ 有用例被 TESTNAME 过滤掉 / 被 cfg 掉，正是要抓的情形。
-#    --list 必须带上调用方的 libtest 参数：否则像 `--lib -- ethercat_client`
-#    这种带过滤器的用法会把整包 763 例当成声明数，正向被误判成红（本机实测）。
+# 1) 编译期声明数：--list 列出的是真正编译进二进制的用例。
+#    --list 必须带上与实跑同一组 libtest 参数：否则像 --lib -- ethercat_client
+#    这种带过滤器的用法会把整包 763 例当成声明数，正向被误判成红（本机实测踩过）。
 declared="$(
     cargo test "${cargo_args[@]}" -- "${libtest_args[@]}" --list 2>/dev/null |
         sed -n 's/: test$//p' |
         grep -c . || true
 )"
-[[ -n "$declared" && "$declared" -gt 0 ]] || fail "无法取得 --list 声明数" "?" 0 0
+if [[ -z "$declared" || "$declared" -le 0 ]]; then
+    fail "无法取得 --list 声明数" "?" "?"
+fi
 
-# 2) 实跑：沿用调用方的 libtest 参数并强制 --nocapture（否则 SKIP 不可见）。
-#    先落盘再判读：cargo 失败时也要把原始输出交给人看，不能只留一行结论。
-out_file="$(mktemp "${TMPDIR:-/tmp}/ecat-gate-${label}-XXXXXX.log")"
+# 2) 严格模式：夹具缺失 = 用例内 panic = cargo 非零退出（在第 3 步判红）。
+export RS_IOT_REQUIRE_TEST_FIXTURE=1
+
+# 3) 实跑。先落盘再判读：cargo 失败时也要把原始输出交给人看，不能只留一行结论。
+out_file="$(mktemp "${TMPDIR:-/tmp}/ecat-gate-XXXXXXXX.log")"
 trap 'rm -f "$out_file"' EXIT
 status=0
-cargo test "${cargo_args[@]}" -- "${libtest_args[@]}" --nocapture >"$out_file" 2>&1 || status=$?
+cargo test "${cargo_args[@]}" -- "${libtest_args[@]}" >"$out_file" 2>&1 || status=$?
 cat "$out_file"
-[[ $status -eq 0 ]] || fail "cargo test 退出码 $status（见上方原始输出）" "$declared" "?" "?"
+if [[ $status -ne 0 ]]; then
+    fail "cargo test 退出码 $status（夹具缺失会在这里红 = 严格模式生效）" "$declared" "?"
+fi
 
-passed="$(
-    sed -n 's/^test result: ok\. \([0-9]\{1,\}\) passed;.*/\1/p' "$out_file" |
-        awk '{ sum += $1 } END { print sum + 0 }'
-)"
-skips="$(grep -c 'SKIP:' "$out_file" || true)"
+# 4) 判据：通过数必须**恰好等于**声明数（少一个就是有用例没跑）。
+#    字段：test(1) result:(2) ok.(3) <count>(4) passed;(5)
+passed="$(awk '/^test result: ok/ { sum += $4 } END { print sum + 0 }' "$out_file")"
+if [[ "$passed" -ne "$declared" ]]; then
+    fail "通过数 != 声明数（有用例没跑）" "$declared" "$passed"
+fi
 
-# 3) 判据：零 SKIP，且通过数正好等于声明数。
-[[ "$skips" -eq 0 ]] || fail "出现 $skips 行 SKIP（夹具未生效 = 假绿）" "$declared" "$passed" "$skips"
-[[ "$passed" -eq "$declared" ]] || fail "通过数 != 声明数（有用例没跑）" "$declared" "$passed" "$skips"
-
-echo "[$label] 真跑门禁通过: $passed/$declared 用例，0 SKIP"
+echo "[$label] 真跑门禁通过: $passed/$declared 用例（严格模式已开启）"

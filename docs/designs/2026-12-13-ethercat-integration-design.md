@@ -445,30 +445,44 @@ transform × ethercat 编译面转绿），但再往下暴露三处真缺陷：
 
 **要堵的洞**：夹具/工装不可用时用例走 `eprintln!("SKIP: …")` + `return`，而 libtest
 把 `return` 视为**通过**——日志照样是 `test result: ok. 32 passed; 0 failed`，作业全绿
-却一条都没测。更隐蔽的一点：**不加 `--nocapture` 时连那行 SKIP 都不进日志**（本机实测：
-用例 ok、`grep SKIP:` 命中 0）。因此「日志里 grep SKIP」这种朴素写法是一条**永远为真的
-假门禁**，脚本必须自己追加 `--nocapture`。
+却一条都没测。
 
 **判据（两条同时成立才算真跑）**：
 
-1. `SKIP:` 行数 == 0；
-2. 实跑通过数**恰好等于** `cargo test … -- <同一组 libtest 参数> --list` 的声明数。
+1. **严格模式**：脚本导出 `RS_IOT_REQUIRE_TEST_FIXTURE=1`；`tests/common/mod.rs` 的
+   `skip_or_fail()` 在该变量存在时**就地 panic**（否则维持 SKIP 语义，不打扰本地开发）。
+   全部 11 个 SKIP 出口（`ecat_client_relay_e2e` 7 处 + `ecat_kickcat_diff` 4 处）已收敛到
+   这一个函数。判据在**进程内**成立，不依赖日志。
+2. **数量核对**：实跑通过数**恰好等于** `cargo test … -- <同一组 libtest 参数> --list`
+   的声明数。用 `--list` 而非硬编码：声明数随用例增删自动跟随；且它统计真正编译进
+   二进制的用例，被 `cfg` 掉或被 TESTNAME 误过滤的情形同样会红。注意 `--list` 必须带上
+   与实跑同一组 libtest 参数——否则 `--lib -- ethercat_client` 会把整包 763 例当成声明数，
+   正向被误判成红（本机实测踩过，已修并写进脚本注释）。
 
-第 2 条用 `--list` 而不是硬编码数字：声明数随用例增删自动跟随，不会与文档/注释漂移；
-且它统计的是**真正编译进二进制**的用例，被 `cfg` 掉或被 TESTNAME 误过滤的情形同样会红。
-`--list` 必须带上与实跑同一组 libtest 参数——否则 `--lib -- ethercat_client` 会把整包
-763 例当成声明数，正向被误判成红（本机实测踩过，已修）。
+**第一版方案已回退（重要教训）**：最初的做法是「脚本追加 `--nocapture` + grep 日志里的
+`SKIP:`」。它在 GitHub runner 上把套件本身拖垮——同一命令实测：
+
+| 变体 | 结果 |
+|---|---|
+| 无 `--nocapture`（门禁接入前） | 32 passed / 197.84s |
+| 加 `--nocapture`（CI run 49200504852） | **8 passed / 390.74s**，24 例栽在 `wait_any(12~15s)` 固定窗口 |
+| 回退后本机复跑 | 32/32 / 201.69s |
+
+根因：`--nocapture` 把每个用例的 `eprintln!` 直接灌进 stdout 管道，Actions 的日志链路
+随之变慢，而这一族 e2e 的判据窗口是**绝对秒数**——时间被 IO 吃掉就误红。本机 stdout
+重定向到文件、代价为零，所以这个坑**本地完全复现不了**（我据此误判过一次，教训见 §15）。
+结论：门禁绝不能改变被测套件的运行条件；判据要么在进程内（严格模式），要么用与运行
+条件无关的计数（`--list` 核对）。
 
 **接入点**：`.github/workflows/ci.yml` 的 `ethercat` job 三档与 `justfile check-ecat`
 三行共用同一脚本，判据不两边各写一份。
 
-**双向验证（本机，toolchain 1.100.1）**：
+**双向验证（本机，rustc 1.100.1，最终机制）**：
 
 | 方向 | 做法 | 结果 |
 |---|---|---|
-| 正向 | 夹具齐备，三档逐字按 CI 文本执行 | `121/121`、`32/32`、`1/1`，0 SKIP，RC=0 |
-| 反向 | `ECAT_RELAY_BIN=/nonexistent/relay` 伪装工装缺失 | cargo 仍报 `ok. 32 passed; 0 failed`，**门禁 RC=1**：`出现 32 行 SKIP（夹具未生效 = 假绿）` |
+| 正向 | 夹具齐备，三档逐字按 CI 文本执行 | `121/121`、`32/32`、`1/1`，均 RC=0 |
+| 反向 | `ECAT_RELAY_BIN=/nonexistent/relay` 伪装工装缺失 | cargo 自己报 `FAILED. 0 passed; 32 failed`（32 处严格模式 panic），门禁 **RC=1**，0.02s 即失败 |
 
-**仍未覆盖（如实声明）**：门禁只保证「用例真跑了」，不保证「断言强度足够」；
-`--nocapture` 会把各用例的 `eprintln!` 混入结果流，故判据只数 `SKIP:` 与 `test result:`
-两类行，不解析逐行输出。CI 是否还应断言 `KICKCAT_DIR` 真被消费，另议。
+**仍未覆盖（如实声明）**：门禁只保证「用例真跑了」，不保证「断言强度足够」；是否让 CI
+再断言 `KICKCAT_DIR` 真被消费，另议。

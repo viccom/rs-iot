@@ -277,10 +277,11 @@ jobs:
         # 检出后直接 `Permission denied` / exit 126（2026-12-14 第二轮 CI 首跑即
         # 栽在此，前一步 KickCAT 已构建成功）。
         run: bash tools/ecat-sim/build.sh
-      # 三档都走真跑门禁（scripts/ecat-assert-real-run.sh）：夹具不可用时用例是
-      # `eprintln!("SKIP: …"); return`，libtest 视同**通过**，日志照样
-      # `test result: ok. 32 passed; 0 failed`——门禁断言「实跑数 == --list 声明数
-      # 且零 SKIP」。不加 --nocapture 时连那行 SKIP 都不进日志，脚本已自行追加。
+      # 三档都走真跑门禁（scripts/ecat-assert-real-run.sh）。夹具不可用时用例走
+      # `return`，libtest 视同**通过**，日志照样 `test result: ok. 32 passed` ——
+      # 全绿而一条没测。门禁两道判据：设 RS_IOT_REQUIRE_TEST_FIXTURE=1 让缺失在
+      # 进程内 panic；再核对实跑通过数 == --list 声明数。**不要用 --nocapture 抓
+      # 日志**——它把 eprintln 灌进 stdout，runner 上实测把 32/197s 拖成 8/390s。
       # 背景与双向验证见 docs/designs/2026-12-13-ethercat-integration-design.md §16。
       - name: EtherCAT unit tests
         run: bash scripts/ecat-assert-real-run.sh ecat-lib -j 2 --no-default-features --features "lua,ethercat" --lib -- ethercat_client
