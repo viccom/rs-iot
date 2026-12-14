@@ -438,6 +438,37 @@ transform × ethercat 编译面转绿），但再往下暴露三处真缺陷：
 即 CI 的真实场景（CI 上该缓存目录不存在）。
 
 门禁缺口追加：本轮三条里两条属「本地测不到」——工具链版本漂移（CI stable 领先本机）
-与「SKIP 被当作通过」。仍待裁决（不在本次范围）：`just check` 是否把 e2e 打印 SKIP
-计为失败；是否在 CI 断言 `KICKCAT_DIR` 真被消费；是否把本机 toolchain 钉进
-`rust-toolchain.toml` 的具体版本以消除与 runner 的漂移。
+与「SKIP 被当作通过」。第一条仍待裁决（是否把本机 toolchain 钉进 `rust-toolchain.toml`
+的具体版本以消除与 runner 的漂移）；第二条已在 §16 以脚本门禁堵死，不再等裁决。
+
+## 十六、真跑门禁 `scripts/ecat-assert-real-run.sh`（2026-12-14）
+
+**要堵的洞**：夹具/工装不可用时用例走 `eprintln!("SKIP: …")` + `return`，而 libtest
+把 `return` 视为**通过**——日志照样是 `test result: ok. 32 passed; 0 failed`，作业全绿
+却一条都没测。更隐蔽的一点：**不加 `--nocapture` 时连那行 SKIP 都不进日志**（本机实测：
+用例 ok、`grep SKIP:` 命中 0）。因此「日志里 grep SKIP」这种朴素写法是一条**永远为真的
+假门禁**，脚本必须自己追加 `--nocapture`。
+
+**判据（两条同时成立才算真跑）**：
+
+1. `SKIP:` 行数 == 0；
+2. 实跑通过数**恰好等于** `cargo test … -- <同一组 libtest 参数> --list` 的声明数。
+
+第 2 条用 `--list` 而不是硬编码数字：声明数随用例增删自动跟随，不会与文档/注释漂移；
+且它统计的是**真正编译进二进制**的用例，被 `cfg` 掉或被 TESTNAME 误过滤的情形同样会红。
+`--list` 必须带上与实跑同一组 libtest 参数——否则 `--lib -- ethercat_client` 会把整包
+763 例当成声明数，正向被误判成红（本机实测踩过，已修）。
+
+**接入点**：`.github/workflows/ci.yml` 的 `ethercat` job 三档与 `justfile check-ecat`
+三行共用同一脚本，判据不两边各写一份。
+
+**双向验证（本机，toolchain 1.100.1）**：
+
+| 方向 | 做法 | 结果 |
+|---|---|---|
+| 正向 | 夹具齐备，三档逐字按 CI 文本执行 | `121/121`、`32/32`、`1/1`，0 SKIP，RC=0 |
+| 反向 | `ECAT_RELAY_BIN=/nonexistent/relay` 伪装工装缺失 | cargo 仍报 `ok. 32 passed; 0 failed`，**门禁 RC=1**：`出现 32 行 SKIP（夹具未生效 = 假绿）` |
+
+**仍未覆盖（如实声明）**：门禁只保证「用例真跑了」，不保证「断言强度足够」；
+`--nocapture` 会把各用例的 `eprintln!` 混入结果流，故判据只数 `SKIP:` 与 `test result:`
+两类行，不解析逐行输出。CI 是否还应断言 `KICKCAT_DIR` 真被消费，另议。

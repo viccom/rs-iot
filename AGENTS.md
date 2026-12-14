@@ -189,7 +189,7 @@ cargo build --features "s7,eip"                                      # 加装西
 
 - **`--all-features` 需要同级 `../chronix-fork`**：本机存在时 `just lint` 会跑 all-features；缺失时显式跳过并提示。CI 目前显式排除 history（fork 尚无 GitHub 远端）。
 - **四协议插件的 feature 面**（iec104/melsec/dlms/fins）：均不在 `default`；插件开发/测试统一用 `--no-default-features --features "lua,<plugin>"` 或 `"lua,proto-extra"`。**禁止用 `--all-features`**（会拉入 `history`/Chronix，违背插件期编译约束）。simulator 真对端 e2e：`SIMULATOR_BIN=../simulator/target/release/simulator cargo test -j 2 --no-default-features --features "lua,proto-extra" --test <x>_client_sim_e2e`。
-- **EtherCAT 插件（ethercatClient）**：独立 `ethercat` feature，**不并入 `proto-extra`**；依赖仅 Linux target。对端是 `../Protocol-Research/KickCAT`（CeCILL-C，仅测试工装，不进产品），Lane B 无 root relay：`cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1`；T8 差分：`--test ecat_kickcat_diff`。Lane A（veth + AF_PACKET）需 root，未跑时必须声明。
+- **EtherCAT 插件（ethercatClient）**：独立 `ethercat` feature，**不并入 `proto-extra`**；依赖仅 Linux target。对端是 `../Protocol-Research/KickCAT`（CeCILL-C，仅测试工装，不进产品），Lane B 无 root relay；三档统一走**真跑门禁** `just check-ecat`（= `bash scripts/ecat-assert-real-run.sh`，判据：实跑数 == `--list` 声明数且零 SKIP——夹具缺失时用例 `return` 会被 libtest 记成通过 = 静默假绿，见设计 §16）。Lane A（veth + AF_PACKET）需 root，未跑时必须声明。
 - 按改动面选精准验证集（插件/管道/历史/协议真机/REST 端点/数据流端到端/前端 rust-embed 陷阱）：
   **完整清单见 [docs/guides/testing-and-verification.md](docs/guides/testing-and-verification.md)**。
 - 已知豁免（不视为失败）：Windows Service `sc stop` 退出码 1066；`lua_north_e2e` 生命周期用例

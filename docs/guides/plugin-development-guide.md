@@ -214,7 +214,7 @@ src/plugin/builtin/
 
 - 单插件：`cargo test -j 2 --no-default-features --features "lua,<plugin>" ...`
 - 四插件：`cargo test -j 2 --no-default-features --features "lua,proto-extra" ...`
-- EtherCAT（Linux-only、独立 feature）：`cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1`；差分 `--test ecat_kickcat_diff`。
+- EtherCAT（Linux-only、独立 feature）：`just check-ecat`——三档都过真跑门禁 `scripts/ecat-assert-real-run.sh`（断言实跑数 == `--list` 声明数且零 SKIP）。**不要直接跑裸 `cargo test`**：夹具缺失时用例 `eprintln!("SKIP: …"); return`，libtest 记作通过，日志照样 `test result: ok`——绿而没测；且不加 `--nocapture` 连 SKIP 那行都不进日志（设计 §16）。
 - **禁用** `--all-features` 与 `just lint` 的 all-features 档（会编译 chronix）
 
 `chronix` 是 optional **path 依赖**：即使不启用 `history`，Cargo 仍需解析

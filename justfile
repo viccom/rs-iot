@@ -71,12 +71,16 @@ check-protocols:
     cargo test --no-default-features --features "lua,proto-extra"
 
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
-# 对端 KickCAT 缺失时 e2e 会显式 SKIP；本机/CI 有工装时真跑 28+1 例。
+# 三档都过真跑门禁：夹具缺失时用例是 `eprintln!("SKIP: …"); return`，libtest 视同
+# 通过（日志照样 `test result: ok`），故断言「实跑数 == --list 声明数 且零 SKIP」。
+# 背景见 docs/designs/2026-12-13-ethercat-integration-design.md §15/§16。
+# 判据与 CI 的 ethercat job 共用 scripts/ecat-assert-real-run.sh，避免两边漂移：
+# KickCAT 工装缺失时真红，而不是静默假绿。
 [group('quality')]
 check-ecat:
-    cargo test -j 2 --no-default-features --features "lua,ethercat" --lib ethercat_client
-    cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1
-    cargo test -j 2 --no-default-features --features "lua,ethercat" --test ecat_kickcat_diff
+    bash scripts/ecat-assert-real-run.sh ecat-lib -j 2 --no-default-features --features "lua,ethercat" --lib -- ethercat_client
+    bash scripts/ecat-assert-real-run.sh lane-b-e2e -j 2 --no-default-features --features "lua,ethercat" --test ecat_client_relay_e2e -- --test-threads=1
+    bash scripts/ecat-assert-real-run.sh kickcat-diff -j 2 --no-default-features --features "lua,ethercat" --test ecat_kickcat_diff
 
 # ── Chronix 历史引擎可复现测试（脚本与轻量 POC 在 scripts/history-bench/）──────
 # 首次运行会编译 release 测试/POC；结果默认写到 $HOME/rsiot-history-bench-runs。
