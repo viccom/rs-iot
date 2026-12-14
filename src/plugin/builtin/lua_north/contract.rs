@@ -2233,9 +2233,28 @@ end"#
         // 不是时延——成功路径条件满足即退出，deadline 只作用于失败路径。
         // 20s 曾在 CI 负载下偶发误红（2026-11-27 minimal 作业：北向侧已重连并
         // 重发布 kv=2，对端 500ms/次的 poll 只收到 hello-1）——`--lib` 数百用例
-        // 同 2 核 runner 并行，20s 窗口不够对端收齐帧。放宽到 60s。
+        // 同 2 核 runner 并行，20s 窗口不够对端收齐帧。当时放宽到 60s，但 60s
+        // 只是容忍、不是修法：2026-12-14 minimal 作业在 60s 档复现同一现象
+        // （`ups(kv)=2` 而对端只收到 `hello-1`）。真因是第二批样例驱动的 up()
+        // 恰好落在**断连窗口内**被调用，那帧 QoS0 发布按既有契约直接丢弃
+        // （`compat.rs`「qos 0 对齐 MqttPub」），此后不再有新样例 ⇒ 重连后的
+        // 新连接无帧可发 ⇒ `republished` 永远不成立，与时间窗口无关。
+        // 修法：循环内持续喂样例（同本用例对 down 采用的「周期重发规避时序
+        // 竞态」模式），让重连后的连接至少有一批可发布——消除竞态而非掩盖它。
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut nudge = 2_i64;
         loop {
+            // try_send 而非 await：channel（cap 8）满即跳过，绝不阻塞本任务的
+            // poll 节奏——不 poll peer_ev 会让有界请求通道堆死（见下方注释）。
+            nudge += 1;
+            let _ = tx.try_send(Sample {
+                hwid: crate::types::Hwid::new("it"),
+                devid: "devE".into(),
+                values: [("v".to_string(), crate::types::SampleValue::Int(nudge))]
+                    .into_iter()
+                    .collect(),
+                timestamp: nudge,
+            });
             match tokio::time::timeout(std::time::Duration::from_millis(500), peer_ev.poll()).await
             {
                 Ok(Ok(Event::Incoming(Packet::Publish(p)))) if p.topic == UP => {
