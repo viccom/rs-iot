@@ -138,7 +138,12 @@ async fn collect_pushes_sample_to_hub() {
     });
     let _ = cmd_tx; // 保留 sender，防 cmd_rx.recv() 立即 None 致忙循环
 
-    let s = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+    // 60s 是挂死护栏，不是时延判定：本用例断言的是「好 manifest 能出数」这一
+    // 事实最终成立，rx.recv() 一有 Sample 立即返回，deadline 只作用于失败路径。
+    // 曾用 3s ——period=1s 时首个 tick 的相位 jitter 就占掉 0~1s（mod.rs:293-299），
+    // 再叠加 VM 构造/脚本加载/on_init，2 核 runner 满载下 3s 会误报（同 8e5543a
+    // 对 reload_vm_on_init_budget_timeout_falls_back 的处置口径）。
+    let s = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
         .await
         .expect("应收到 Sample")
         .expect("Sample 非 None");
@@ -500,7 +505,9 @@ async fn good_manifest_with_role_collects() {
     });
     let _ = cmd_tx;
 
-    let s = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+    // 同上：正向出数断言不判时延，3s 在 CI 负载下会把「慢」误报成「不出数」
+    // （2026-12-14 windows-latest 首红即此，同一 commit 集上一轮 windows 为绿）。
+    let s = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
         .await
         .expect("好 manifest 应正常出数")
         .expect("Sample 非 None");
