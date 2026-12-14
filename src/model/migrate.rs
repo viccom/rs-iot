@@ -19,12 +19,14 @@ use serde::Deserialize;
 
 /// value=协议地址的插件（children[].value 原样进模板 addr；其余视为纯软设备：
 /// value=tag 名、addr=None——dataSim/lua 等）。
-const ADDR_VALUE_APPS: [&str; 9] = [
+const ADDR_VALUE_APPS: [&str; 11] = [
     "modbusClient",
     "opcuaClient",
     "s7Client",
     "eipClient",
     "iec104Client",
+    "iec101Client",
+    "pmuClient",
     "melsecClient",
     "dlmsClient",
     "finsClient",
@@ -274,6 +276,8 @@ mod tests {
     fn new_protocol_plugins_keep_child_value_as_addr() {
         for app in [
             "iec104Client",
+            "iec101Client",
+            "pmuClient",
             "melsecClient",
             "dlmsClient",
             "finsClient",

@@ -1,14 +1,20 @@
-#![cfg(all(
+#![cfg(any(
     feature = "melsec",
     feature = "fins",
     feature = "dlms",
-    feature = "iec104"
+    feature = "iec104",
+    feature = "iec101",
+    feature = "pmu"
 ))]
 //! T12 不阻塞 worker 断言（规范 §4.13.6）。
 //!
-//! 四个插件各一例：同一 **单 worker** runtime 内起 50ms 周期心跳 task，插件采集 3s，
+//! 每个插件一例：同一 **单 worker** runtime 内起 50ms 周期心跳 task，插件采集 3s，
 //! 断言心跳最大间隔 < 200ms。任何插件里出现同步阻塞 IO / `thread::sleep` 都会把
 //! 心跳拖长——这是回归防护，不是吞吐测试。
+//!
+//! 文件级 cfg 是 `any`：四协议档（`lua,proto-extra`）只跑前四例；101/PMU 档
+//! （`lua,iec101,pmu`）只跑后两例；`--all-features` 全跑。每个用例与它用到的
+//! 端口常量各自按 feature 门控，避免未启用档里的死代码告警。
 
 mod common;
 
@@ -27,10 +33,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// 各插件独立端口，避免同 binary 内并行用例互撞。
+#[cfg(feature = "melsec")]
 const MELSEC: (u16, u16) = (24200, 24201);
+#[cfg(feature = "fins")]
 const FINS: (u16, u16) = (24202, 24203);
+#[cfg(feature = "dlms")]
 const DLMS: (u16, u16) = (24204, 24205);
+#[cfg(feature = "iec104")]
 const IEC104: (u16, u16) = (24206, 24207);
+/// 101 走 PTY，无业务端口；`rest` 只用作 simulator 就绪探针。
+#[cfg(all(feature = "iec101", unix))]
+const IEC101_REST: u16 = 24208;
+/// PMU：管理口 / REST 就绪口（数据口由插件按管理口 +1 推导）。
+#[cfg(feature = "pmu")]
+const PMU: (u16, u16) = (24210, 24212);
 
 const HEARTBEAT: Duration = Duration::from_millis(50);
 const MEASURE: Duration = Duration::from_secs(3);
@@ -161,6 +177,7 @@ fn assert_not_blocking(gap: Duration, inst_id: &str) {
     );
 }
 
+#[cfg(feature = "melsec")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn melsec_does_not_block_worker() {
     let (port, rest) = MELSEC;
@@ -216,6 +233,7 @@ melsec:
     assert_not_blocking(gap, "melsec");
 }
 
+#[cfg(feature = "fins")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn fins_does_not_block_worker() {
     let (port, rest) = FINS;
@@ -272,6 +290,7 @@ fins:
     assert_not_blocking(gap, "fins");
 }
 
+#[cfg(feature = "dlms")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn dlms_does_not_block_worker() {
     let (port, rest) = DLMS;
@@ -326,6 +345,7 @@ dlms:
     assert_not_blocking(gap, "dlms");
 }
 
+#[cfg(feature = "iec104")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn iec104_does_not_block_worker() {
     let (port, rest) = IEC104;
@@ -384,4 +404,127 @@ iec104:
     let gap = measure("iec104").await;
     env.stop().await;
     assert_not_blocking(gap, "iec104");
+}
+
+/// 101：PTY 对 + 真实从站；插件自管 Sans-IO 循环，读超时/轮询都必须是 async。
+#[cfg(all(feature = "iec101", unix))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn iec101_does_not_block_worker() {
+    if !common::require_fresh_simulator() {
+        return;
+    }
+    let rest = IEC101_REST;
+    let Some(pty) = common::spawn_pty_pair("nonblock-101") else {
+        return;
+    };
+    let cfg = format!(
+        r#"
+rest: {{ bind: "127.0.0.1:{rest}" }}
+modbus: {{ bind: "off" }}
+opcua: {{ endpoint: "off" }}
+iec104: {{ bind: "off" }}
+iec101:
+  serial: "{}"
+  baud: 9600
+  parity: even
+  link_addr: 1
+  ca: 1
+  push_ms: 100
+update_ms: 100
+points:
+  - name: temp
+    data_type: u16
+    iec101: {{ ioa: 1 }}
+    source: {{ constant: {{ value: 4660 }} }}
+"#,
+        pty.slave.display()
+    );
+    let Some(_sim) = common::spawn_simulator("nonblock-101", &cfg, rest).await else {
+        return;
+    };
+    let env = start_plugin(
+        "nb-101",
+        "iec101Client",
+        json!({
+            "serial": pty.master.display().to_string(),
+            "baud": 9600,
+            "parity": "even",
+            "link_addr": 1,
+            "ca": 1,
+            "cot_width": 2,
+            "ca_width": 1,
+            "ioa_width": 3,
+            "response_timeout_ms": 1000,
+            "poll_interval_ms": 100,
+            "gi_on_start": true,
+        }),
+        device("devC", vec![child("temp", "iec101:1:1:nc", "f32")]),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if common::rtdata_f64(&env.client, "devC", "temp").await == Some(4660.0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "101 应先出数");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let gap = measure("iec101").await;
+    env.stop().await;
+    assert_not_blocking(gap, "iec101");
+}
+
+/// PMU：100 fps 数据流下，管理口/数据口读取与帧解码都不得阻塞 worker。
+#[cfg(feature = "pmu")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn pmu_does_not_block_worker() {
+    if !common::require_fresh_simulator() {
+        return;
+    }
+    let (mgmt, rest) = PMU;
+    let cfg = format!(
+        r#"
+rest: {{ bind: "127.0.0.1:{rest}" }}
+modbus: {{ bind: "off" }}
+opcua: {{ endpoint: "off" }}
+iec104: {{ bind: "off" }}
+pmu:
+  bind: "127.0.0.1:{mgmt}"
+  idcode: "SIMPMU1"
+  stn: "SIM-STN"
+  data_rate_fps: 100
+  phasors:
+    - {{ name: Ua, re: ua_re, im: ua_im }}
+update_ms: 100
+points:
+  - {{ name: ua_re, data_type: f32, source: {{ constant: {{ value: 220 }} }} }}
+  - {{ name: ua_im, data_type: f32, source: {{ constant: {{ value: 5 }} }} }}
+"#
+    );
+    let Some(_sim) = common::spawn_simulator("nonblock-pmu", &cfg, rest).await else {
+        return;
+    };
+    let env = start_plugin(
+        "nb-pmu",
+        "pmuClient",
+        json!({
+            "endpoint": format!("127.0.0.1:{mgmt}"),
+            "idcode": "SIMPMU1",
+            "unit_scaling": "none",
+            "reconnect_secs": 1,
+        }),
+        device("devP", vec![child("ua_re", "pmu:phasor:Ua:re", "f32")]),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if common::rtdata_f64(&env.client, "devP", "ua_re").await == Some(220.0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "pmu 应先出数");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let gap = measure("pmu").await;
+    env.stop().await;
+    assert_not_blocking(gap, "pmu");
 }

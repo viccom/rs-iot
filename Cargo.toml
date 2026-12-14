@@ -127,6 +127,10 @@ rust-ethernet-ip = { version = "1.2", optional = true }
 # TLS 为可选 feature，本仓不用（默认不开）。
 iec104 = { version = "0.6", default-features = false, optional = true }
 
+# IEC 60870-5-101 南向插件（iec101Client）：同一个上游作者体系的 sans-I/O 实现，
+# 取 std+cs101 后零传递依赖（asdu/cs101 两层与本仓 104 的 wire 语义同源）。
+iec60870 = { version = "0.6", default-features = false, features = ["std", "cs101"], optional = true }
+
 # 三菱 MELSEC MC 3E/4E 南向插件（melsecClient）：MIT，tokio 原生。
 plc-comm-slmp = { version = "5.2", default-features = false, optional = true }
 
@@ -204,6 +208,8 @@ eip = ["dep:rust-ethernet-ip"]
 # 开发/测试期用 `--no-default-features --features "lua,<plugin>"`：不启用 history
 # → 不编译 chronix（Cargo 仍需解析 ../chronix-fork 清单，但不编译其代码）。
 iec104 = ["dep:iec104"]
+iec101 = ["dep:iec60870"]
+pmu = []
 melsec = ["dep:plc-comm-slmp"]
 dlms = ["dep:dlms-cosem-kit"]
 fins = ["dep:omron-fins"]
@@ -215,6 +221,8 @@ fins = ["dep:omron-fins"]
 ethercat = ["dep:ethercrab", "dep:libc"]
 # 四插件合并开关（联调/CI 便捷；仍不进 default）。
 proto-extra = ["iec104", "melsec", "dlms", "fins"]
+# 六插件合并开关（四协议 + 101 + PMU；仅联调，仍不进 default）。
+proto-extra-all = ["proto-extra", "iec101", "pmu"]
 # 历史时序存储写路径：旁路 fan-out → 有界 channel → N 写线程 → Chronix。
 # L1 编译期开关（L2=[history].enabled、L3=TagProps.history）；不进 default，
 # 默认/裁剪构建不拉 Chronix。见 docs/designs/2026-12-03-history-chronix-migration-design.md。

@@ -10,9 +10,9 @@ set shell := ["bash", "-c"]
 default:
     @just check
 
-# 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip 与四协议显式档
+# 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip、四协议、101/PMU 显式档
 [group('quality')]
-check: fmt docs layers lint test check-s7-eip check-protocols check-ecat
+check: fmt docs layers lint test check-s7-eip check-protocols check-southbound-extra check-ecat
     @echo "✅ rs-iot 本地门禁全过"
 
 # 全 workspace 门禁（含 crates/rsiot-mcp 与 crates/rsiot-gateway）
@@ -69,6 +69,20 @@ check-s7-eip:
 [group('quality')]
 check-protocols:
     cargo test --no-default-features --features "lua,proto-extra"
+
+# IEC 60870-5-101 + PMU 显式启用档（独立 feature；不含 history/chronix）。
+# e2e 对 ../simulator 真进程：101 需要 socat PTY（缺失时用例 SKIP），PMU 用回环 TCP；
+# 对端二进制必须由 simulator 当前 HEAD 构建（T0a 守卫会对过期二进制判红）。
+# 101 的 e2e 串行执行：每用例自建 PTY 对，避免内核回收的 PTY 号被并发复用。
+[group('quality')]
+check-southbound-extra:
+    cargo check -j 2 --no-default-features --features "lua,iec101"
+    cargo check -j 2 --no-default-features --features "lua,pmu"
+    @test "$(cargo tree -j 2 --no-default-features --features 'lua,iec101' -e features | grep -c chronix)" = "0"
+    cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --lib
+    cargo test -j 2 --no-default-features --features "lua,iec101" --test iec101_client_sim_e2e -- --test-threads=1
+    cargo test -j 2 --no-default-features --features "lua,pmu" --test pmu_client_sim_e2e -- --test-threads=1
+    cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_nonblocking_probe
 
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
 # 三档都过真跑门禁：夹具缺失时用例走 `return`，libtest 视同通过（日志照样

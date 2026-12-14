@@ -9,6 +9,8 @@ pub mod eip_client;
 pub mod ethercat_client;
 #[cfg(feature = "fins")]
 pub mod fins_client;
+#[cfg(feature = "iec101")]
+pub mod iec101_client;
 #[cfg(feature = "iec104")]
 pub mod iec104_client;
 #[cfg(feature = "lua")]
@@ -23,6 +25,8 @@ pub mod melsec_client;
 pub mod modbus_client;
 #[cfg(feature = "opcua")]
 pub mod opcua_client;
+#[cfg(feature = "pmu")]
+pub mod pmu_client;
 #[cfg(feature = "s7")]
 pub mod s7_client;
 pub mod self_monitor;

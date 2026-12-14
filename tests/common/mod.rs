@@ -339,3 +339,155 @@ pub async fn spawn_simulator(name: &str, config_yaml: &str, ready_port: u16) -> 
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// 一对 `socat` 虚拟串口（PTY 对）。**每个用例自己新建一对，结束即 kill**——
+/// PTY 号会被内核回收，跨用例或跨轮复用已失效的号，症状是对端永远不起、
+/// 恰好卡满就绪超时（实测 5.01s）。
+///
+/// `socat -d -d pty,raw,echo=0 pty,raw,echo=0` 的 stderr 每端恰好 1 行
+/// `PTY is /dev/pts/N`（实测 `grep -c` = 2）；第一行对应第一个地址（本结构
+/// 记为 `slave`，给 simulator），第二行为 `master`（给插件/主站）。PTY 对是
+/// 对称桥接，交换两端语义不变。
+#[cfg(unix)]
+pub struct PtyPair {
+    child: Child,
+    /// 主站（插件）侧。
+    pub master: PathBuf,
+    /// 从站（simulator）侧。
+    pub slave: PathBuf,
+}
+
+#[cfg(unix)]
+impl PtyPair {
+    /// 主动杀掉 socat 并等它退出（断链类用例：确保 PTY 端点真正消失）。
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PtyPair {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 起一对新的 PTY；`socat` 缺失时按夹具规则 `skip_or_fail` 并返回 None。
+#[cfg(unix)]
+pub fn spawn_pty_pair(name: &str) -> Option<PtyPair> {
+    use std::io::{BufRead, BufReader};
+    let mut child = match Command::new("socat")
+        .args(["-d", "-d", "pty,raw,echo=0", "pty,raw,echo=0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            skip_or_fail(format!(
+                "socat 不可用（{name}）：101 e2e 需要 socat（apt-get install socat）"
+            ));
+            return None;
+        }
+        Err(e) => panic!("spawn socat: {e}"),
+    };
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (tx, rx) = std::sync::mpsc::channel();
+    // 读线程持续排空 stderr：只取前两行 PTY，之后继续读到 EOF，避免 socat
+    // 因管道无人读而 EPIPE。
+    std::thread::spawn(move || {
+        let mut found: Vec<PathBuf> = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if found.len() < 2 {
+                if let Some(path) = line.split("PTY is ").nth(1) {
+                    found.push(PathBuf::from(path.trim()));
+                    if found.len() == 2 {
+                        let _ = tx.send(found.clone());
+                    }
+                }
+            }
+        }
+        let _ = tx.send(found);
+    });
+    let paths = match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(p) if p.len() == 2 => p,
+        other => {
+            let _ = child.kill();
+            let _ = child.wait();
+            skip_or_fail(format!("socat 未在 3s 内给出两行 PTY（{name}）：{other:?}"));
+            return None;
+        }
+    };
+    Some(PtyPair {
+        child,
+        master: paths[1].clone(),
+        slave: paths[0].clone(),
+    })
+}
+
+/// 把稳定路径（符号链接）指向当前 master PTY。断链重连用例靠它让「同一配置
+/// 路径」在重建 PTY 后仍可打开；插件每次重连都重新 `open()`，符号链接在
+/// 打开时解析，因此更新链接即可切换端点。
+#[cfg(unix)]
+pub fn relink_pty(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(link) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// 默认 simulator 二进制是否早于 simulator 仓库 HEAD 的提交时间。
+///
+/// e2e 默认 spawn `../simulator/target/release/simulator`；该产物可能是几天前
+/// 构建的（2026-12-14 实测是 12-13 13:02，**不含 S1 命令执行**），直接跑写
+/// e2e 会把旧从站的负确认误判成插件缺陷。仅当走默认路径且仓库可读时检查；
+/// `SIMULATOR_BIN` 由调用方自负其责。
+pub fn simulator_stale_reason() -> Option<String> {
+    if std::env::var("SIMULATOR_BIN").is_ok() {
+        return None;
+    }
+    let bin =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator/target/release/simulator");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator");
+    let mtime = std::fs::metadata(&bin).ok()?.modified().ok()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["log", "-1", "--format=%ct", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ts: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    let head = std::time::UNIX_EPOCH + Duration::from_secs(ts);
+    (mtime < head).then(|| {
+        format!(
+            "simulator 二进制（{bin:?}）早于仓库 HEAD 提交时间（{head:?}），\
+             可能不含 S1 命令执行；请先 `cd ../simulator && cargo build -j 2 --release`"
+        )
+    })
+}
+
+/// e2e 入口的对端前置检查：过期 → 按夹具规则跳过/判红并返回 false。
+pub fn require_fresh_simulator() -> bool {
+    if let Some(reason) = simulator_stale_reason() {
+        skip_or_fail(reason);
+        return false;
+    }
+    true
+}
+
+/// 当前进程的 VmRSS（KiB）；无 `/proc`（非 Linux）时返回 None。
+pub fn rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status.lines().find_map(|line| {
+        let rest = line.strip_prefix("VmRSS:")?;
+        rest.split_whitespace().next()?.parse().ok()
+    })
+}
