@@ -286,7 +286,13 @@ fn relay_binary() -> Option<PathBuf> {
         return Some(cached);
     }
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/ecat-sim/build.sh");
-    let out = Command::new(&script).stdin(Stdio::null()).output();
+    // 经 bash 调用：build.sh 在仓库内是 100644（无执行位，与 scripts/ 下全部 .sh
+    // 同构，justfile 也一律 `bash x.sh`）。裸路径 exec 得到 EACCES ⇒ 落到下面的
+    // Err 分支 ⇒ 32 例全部打印 SKIP 后「绿」，比红更糟（CI 上 KickCAT 明明在位）。
+    let out = Command::new("bash")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .output();
     match out {
         Err(e) => {
             eprintln!("SKIP: 无法执行工装构建脚本 {}: {e}", script.display());

@@ -272,7 +272,11 @@ jobs:
           ./scripts/setup_build.sh build --build-type Release
           cmake --build build -j2
       - name: Build rs-iot EtherCAT test tools
-        run: tools/ecat-sim/build.sh
+        # 必须经 bash 调用：仓库内 build.sh 是 100644（无执行位，与 scripts/ 下
+        # 其余 11 个 .sh 一致，调用约定也一律是 `bash x.sh`）。裸路径执行在 CI
+        # 检出后直接 `Permission denied` / exit 126（2026-12-14 第二轮 CI 首跑即
+        # 栽在此，前一步 KickCAT 已构建成功）。
+        run: bash tools/ecat-sim/build.sh
       - name: EtherCAT unit tests
         run: cargo test -j 2 --no-default-features --features "lua,ethercat" --lib ethercat_client
       - name: EtherCAT Lane B e2e + C++ master differential

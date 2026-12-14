@@ -45,7 +45,14 @@ fn relay_bin() -> Option<PathBuf> {
         return Some(cached);
     }
     let script = repo_root().join("tools/ecat-sim/build.sh");
-    let out = Command::new(&script).stdin(Stdio::null()).output().ok()?;
+    // 经 bash 调用：build.sh 在仓库内是 100644（无执行位，同 scripts/ 下全部 .sh
+    // 的既有约定）。裸路径 exec 会 EACCES ⇒ 这里 `.ok()?` 吞掉 ⇒ 用例静默 SKIP，
+    // CI 上一路「绿」却一个都没跑。
+    let out = Command::new("bash")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     out.status
         .success()
         .then_some(cached)
@@ -58,7 +65,11 @@ fn master_bin() -> Option<PathBuf> {
         return Some(cached);
     }
     let script = repo_root().join("tools/ecat-sim/build.sh");
-    let out = Command::new(&script).stdin(Stdio::null()).output().ok()?;
+    let out = Command::new("bash")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     out.status
         .success()
         .then_some(cached)
