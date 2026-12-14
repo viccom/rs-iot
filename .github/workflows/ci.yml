@@ -251,7 +251,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: leducp/KickCAT
-          ref: cb853f8
+          # 必须是 40 位完整 SHA：actions/checkout 只在 ref 形如完整 commit 时才
+          # 直接 fetch 该对象，否则按 refs/heads/<ref>* / refs/tags/<ref>* 匹配。
+          # 短 SHA `cb853f8` 不是分支也不是标签 ⇒ fetch 空匹配、重试 3 次后 exit 1
+          # （2026-12-14 ethercat job 首跑即栽在此，测试从未执行）。
+          ref: cb853f8bdb326c8ddc7da384088dda6182050f1d
           path: KickCAT
       - uses: dtolnay/rust-toolchain@stable
       - name: Install build dependencies
