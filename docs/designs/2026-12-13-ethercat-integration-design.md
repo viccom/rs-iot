@@ -5,7 +5,7 @@
 > **实施**：插件主体 `964985b`；Lane B relay 工装 `abad1a6`；e2e `eeceae9`；T8 差分对测与 T9 文档/门禁随本次收尾提交。
 > **代码**：已落地——`src/plugin/builtin/ethercat_client/`（address/config/pdi/mapping/plan/mailbox/transport/error/client/spike）、`src/model/migrate.rs`、`Cargo.toml`（`ethercat` feature，Linux-only）、`tools/ecat-sim/`（relay + C++ master dump + 中性 ESI）、`tests/ecat_client_relay_e2e.rs`、`tests/ecat_kickcat_diff.rs`
 > **测试**：`--lib ethercat_client` 121 例；`ecat_client_relay_e2e` 32 例（含 §6.3.5 四类故障注入）；`ecat_kickcat_diff` 1 例；`cargo tree --no-default-features --features lua,ethercat \| grep -c chronix` = 0；Lane A（veth + AF_PACKET）**未跑**（需 root，见 §11）。
-> **遗留**：Lane A 真机/DC 同步控制、Windows e2e、EEPROM 写、FoE/EoE/SoE/FSoE、2..7 位整数字段（G4b 仍显式拒绝）未覆盖；**具体 AL 错误码**的注入未做（现有 `holdesm` 冻结的是整个状态机，不写 `AL_STATUS_CODE`，见 §6.3.5）；CI 的 EtherCAT job 需要外部 KickCAT 构建树，本地门禁已验证、远端未实跑。
+> **遗留**：Lane A 真机/DC 同步控制、Windows e2e、EEPROM 写、FoE/EoE/SoE/FSoE、2..7 位整数字段（G4b 仍显式拒绝）未覆盖；**具体 AL 错误码**的注入未做（现有 `holdesm` 冻结的是整个状态机，不写 `AL_STATUS_CODE`，见 §6.3.5）；CI 的 EtherCAT job 需要外部 KickCAT 构建树——远端首跑已于 2026-12-14 完成并逼出三处真缺陷（`transform`×`ethercat` 编译面、KickCAT `ref` 短 SHA、注入基线竞态），修复见 §14，**修复后的 CI 复跑结果以 run 页面为准**。
 > **取代**：本文 v1（同日）。v1 的「simulator 从站仿真 + C++ 侧车 + 自研 sidecar IPC + 自研 Rust 协议库」四项**全部作废**，作废理由见 §10。
 > **对标物**：`../Protocol-Research/KickCAT`（leducp/KickCAT，pin commit `cb853f8`，2026-12-01，C++17，CeCILL-C）——**仅作测试对端与行为参照，不入产品链路、不复制其代码**。
 
@@ -379,3 +379,34 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 | 4 | G2（>4B SDO 写）边界 | **按 T6 补齐**（normal + segmented download），带降级退路 | 覆盖度是本项目核心价值，首版即拒绝 >4B 会砍掉字符串/数组对象。若 T2/T3 后评估实现成本过高，退化为「点表校验拒绝 >4B 写 + 文档明示」，并在 §5-G2 标注降级——退化属范围变更，需再裁决 |
 
 注：第 4 项在 v2 提案里没有单一推荐值（原文只列了两个候选），上表是把「补齐为主、降级为退路」这一条路写死；如不同意可单独推翻，不影响 1–3。
+
+## 十四、CI 首跑结论与三处修复（2026-12-14 补记）
+
+本插件的 19 个提交此前从未进过远端 CI（上一次成功 run 停在 `5632c94`，即
+四协议插件之前）。`624275d` 推送后 CI run `49179668986` 首次真跑，暴露 3 个红点。
+**三个都是真缺陷**（两条 CI 配置/测试缺陷 + 一条编译缺陷），不是 runner 环境抖动：
+
+| # | 红点 | 根因 | 修法 | 证据 |
+|---|---|---|---|---|
+| 1 | `clippy (all features)` | `transport.rs:877` 用 `a.to_string() + &b`，依赖 `String: Add<&String>`。`transform` 带入的 `smartstring` 给 `String` 另实现 `Add<SmartString>` 后，`&String → &str` 的隐式解引用 coercion 不再命中 ⇒ E0277。**只在 `transform` 与 `ethercat` 同开时成立**：本地 `just check-ecat`（`--features lua,ethercat`）与 CI 的 ethercat job 都不含 rhai，`just lint` 第 4 档 `--all-features` 虽含但本机 chronix-fork 在场时才跑 ⇒ 全程漏网 | 改 `format!`（不依赖 `Add`）；全仓同类写法已扫描，仅此一处 | `cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra,ethercat" -D warnings` RC=0；最小复现档 `--features "lua,transform,ethercat"` 修复前红、修复后绿 |
+| 2 | `ethercat` job | `actions/checkout` 只把 **40 位完整 SHA** 认作 commit；`ref: cb853f8`（短 SHA，既非分支也非标签）被当成 ref 名去 fetch `refs/heads/cb853f8*` / `refs/tags/cb853f8*` ⇒ 空匹配、重试 3 次 exit 1，**步骤 5 即挂，测试从未执行** | `ref` 改完整 SHA `cb853f8bdb326c8ddc7da384088dda6182050f1d`（`git ls-remote` 实测：短 SHA 无任何 ref 命中） | YAML 解析后 `len(ref)=40`；夹具 `simulation/sim_simple_slave.bin` 在该 commit 存在（4096 B），不会被静默 SKIP |
+| 3 | `minimal` | §6.3.5 三条注入用例在 `arm()` 后**立刻**读 rtdata ts 当「冻结基线」。ts 是**秒级**粒度，而插件要到 `stale_after = max(publish_ms×3, 1s)` 才判陈旧，期间 pipeline 攒批与旧代收尾还会把注入前那一拍合法落盘 ⇒ 基线随后必然 +1s，把迟到误读成「注入期间仍在刷新」。整档串行复现时 `wkc_mismatch` 与 `frame_timeout` **轮换**红、单跑皆绿——典型竞态指纹 | 新增 `Env::arm_and_wait_frozen()`：arm 后等「连续 2.5s 不变」才取基线；12s 内不冻结直接红（那才是本用例要抓的假活缺陷）。**判据未放宽，只是不再把基线取错时刻** | 32 例整档串行（`--test-threads=1`）RC=0；三例定向重跑 33.89s 全绿 |
+
+另外 1 个红点与本插件无关，但同期阻塞 CI：`minimal` 的
+`lua_north::contract::tests::e2e_north_contract_inproc_broker`。它是
+§20.11/§21 那条「放宽到 60s」处置的续集——60s 只是容忍：日志显示 `ups(kv)=2`
+而对端只收到 `hello-1`，即第二批样例驱动的 `up()` 恰落在断连窗口内，那帧 QoS0
+按既有契约（fire-and-forget，对齐 MqttPub）直接丢弃，此后无新样例 ⇒ 重连后的新连接
+无帧可发 ⇒ `republished` 永不成立，与窗口长度无关。改为循环内持续 `try_send`
+喂样例（沿用本用例对 `down` 已确立的「周期重发规避时序竞态」模式），消除竞态。
+产品侧语义未改：断连期数据留缓冲、重连首批带上（`lua_north/mod.rs:369`）依然成立。
+
+**门禁缺口补记**：§3.1 原本只核对了「CI 显式枚举 feature、不跑 `--all-features`」，
+没有覆盖「feature **两两组合**才触发」的编译面。修复 #1 的教训是：`transform` 这类
+看似冻结的 feature 会通过第三方 `Add` impl 影响他人。本机 `just check` 覆盖
+`default` / `lua` / `proto-extra` / `ethercat` / `s7,eip` / `--all-features` 六档，
+`--all-features` 依赖 `../chronix-fork` 在场——fork 缺失时**静默跳过**，这是同一条漏洞；
+已在本节登记，不在本次范围内改动 `justfile`（属门禁策略，需另行裁决）。
+
+**Lane A 仍未跑**（需 root，§11/§12-3 的裁决不变），本节的「全绿」只覆盖 Lane B
+（relay e2e + C++ 差分对测）。
