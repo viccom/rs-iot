@@ -524,6 +524,50 @@ impl Env {
             .unwrap_or_else(|e| panic!("arm {cmd:?} 失败: {e}"))
     }
 
+    /// 下发注入并**等实时面真正冻结**后返回基线时间戳。
+    ///
+    /// 为什么不能 arm 完立刻取基线：`rtdata_ts` 是**秒级**粒度，而插件要到
+    /// `stale_after = max(publish_ms × 3, 1s)` 才把快照判陈旧（`client.rs:1472`），
+    /// 期间 pipeline 攒批（50ms）与旧代收尾还会把**注入前那一拍**的合法数据落盘。
+    /// 于是 arm 返回后立刻读到的 ts，会在 1~2s 内再前进 1 秒——三条注入用例
+    /// 都拿这个值当「冻结基线」，把迟到误读成「注入期间仍在刷新」，同一族用例
+    /// 轮换着偶发红（2026-12-14 本机整档串行复现：`wkc_mismatch` 与
+    /// `frame_timeout` 各红一次且互不相同，两例单跑皆绿）。
+    ///
+    /// 判据不放宽：先等「连续 2.5s 不再变化」才算注入生效并取基线；若 12s 内
+    /// 始终不冻结，直接红——那才是本用例真正要抓的产品缺陷（故障期间还在刷
+    /// 实时面 = 假活）。
+    async fn arm_and_wait_frozen(&self, cmd: &str, devid: &str, tag: &str) -> i64 {
+        self.arm(cmd);
+        let step = Duration::from_millis(500);
+        let settled = Duration::from_millis(2500);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut last = common::rtdata_ts(&self.client, devid, tag)
+            .await
+            .unwrap_or(0);
+        let mut stable_for = Duration::ZERO;
+        loop {
+            tokio::time::sleep(step).await;
+            let now = common::rtdata_ts(&self.client, devid, tag)
+                .await
+                .unwrap_or(0);
+            if now == last {
+                stable_for += step;
+                if stable_for >= settled {
+                    return last;
+                }
+            } else {
+                stable_for = Duration::ZERO;
+                last = now;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "注入 {cmd:?} 后实时面始终未冻结（devid={devid} tag={tag}：\
+                 12s 内 ts 仍在前进，最后值={last}）——故障期间继续刷实时面 = 假活"
+            );
+        }
+    }
+
     /// 最近一次对端进程的 stderr 路径（断言失败时随文本一起打印，省一轮复现）。
     fn peer_log(&self) -> PathBuf {
         let seq = self.fixture.as_ref().expect("夹具").log_seq;
@@ -1811,10 +1855,10 @@ async fn ecat_survives_send_backpressure_storm() {
         "基线：注入前必须先正常产数"
     );
 
-    env.arm("mode block");
-    let before = common::rtdata_ts(&env.client, "dev1", "in_u16")
-        .await
-        .unwrap_or(0);
+    // 注入后必须等实时面真正冻结再取基线（见 arm_and_wait_frozen 的时序说明）。
+    let before = env
+        .arm_and_wait_frozen("mode block", "dev1", "in_u16")
+        .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
         .await
@@ -1877,11 +1921,10 @@ async fn ecat_survives_wkc_mismatch_and_recovers() {
         "基线：注入前必须先正常产数"
     );
 
-    env.arm("mode passthrough");
-    let good = common::rtdata_ts(&env.client, "dev1", "in_u16")
-        .await
-        .unwrap_or(0);
     // 静默窗口 = stale_after（publish_ms×3）+ 拆代判据（≥1s）；取 3s 足够跨过。
+    let good = env
+        .arm_and_wait_frozen("mode passthrough", "dev1", "in_u16")
+        .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
         .await
@@ -1940,10 +1983,8 @@ async fn ecat_survives_frame_timeout_and_recovers() {
         "基线：注入前必须先正常产数"
     );
 
-    env.arm("mode drop");
-    let before = common::rtdata_ts(&env.client, "dev1", "in_u16")
-        .await
-        .unwrap_or(0);
+    // 注入后必须等实时面真正冻结再取基线（见 arm_and_wait_frozen 的时序说明）。
+    let before = env.arm_and_wait_frozen("mode drop", "dev1", "in_u16").await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let during = common::rtdata_ts(&env.client, "dev1", "in_u16")
         .await
