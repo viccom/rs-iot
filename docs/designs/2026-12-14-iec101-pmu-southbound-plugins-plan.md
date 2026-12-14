@@ -534,10 +534,11 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 |---|---|---|
 | D1 | 101 用 `iec60870` 0.6（cs101 primary） | 备选：自研 FT1.2（维护成本高）；`fegrid-*`（0.1.0，无主站实证） |
 | D2 | PMU 自研 codec | 生态无库（cargo search 证据） |
-| D3 | simulator 前置改为 **S1 + S2**（~~S0~~ 已撤销，见 D9） | S1：命令方向尚无执行路径，写 e2e 无对端；S2：unit word 语义待与标准对照 |
+| D3 | simulator 前置**只需 S1**（已完成 `dc4cc5b`）；~~S0~~、~~S2~~ 均撤销（D9、D10） | S1：命令方向当时无执行路径，写 e2e 无对端；S0/S2 都是我的误判，不动 simulator |
 | D4 | feature 独立 + `proto-extra-all` | 不改 `proto-extra` 的四协议语义 |
 | D5 | 101 读写、PMU 只读 | PMU 无写语义 |
-| D6 | PMU 默认 `standard` 换算 | 与 simulator S2 同步；`none` 兜底 |
+| D6 | PMU 换算用 `unit_scaling` 双档，**默认档不在设计期定**（暂 `none`，T6 实测后定） | simulator 不改（S2 撤销）；PHUNIT=1 与 ANUNIT=100000 语义不一致，取证前定档等于重犯 S2 |
 | D7 | `iec60870` 用 caret `version = "0.6"`（**不**用 exact pin）：patch **跟升**、minor **不自动跟**；复现性由入库 `Cargo.lock` 保证，wire 漂移由帧级 golden 断言兜住 | 2026-12-14 二次修订：0.2.0→0.6.0 的 `cs101`/`asdu`/`types` 三层源码逐字节相同，「库新」对本插件不构成风险；exact pin 与本仓 registry 依赖惯例相反（§3.1.2） |
 | D9 | **撤销 S0**：simulator 的 101 双字节 COT 头合法，改为插件侧 COT/CA/IOA 三宽度可配 | 2026-12-14 第二次探针证伪第一稿（§2.5）。教训：「删一字节即可解码」不能证明对端有缺陷 —— OA=0 时两种布局本就等价；定论要用「合法 profile 端到端跑通总召」这类判据 |
+| D10 | **撤销 S2**：simulator 的 `ANUNIT_WORD` 已是 `100_000`、`DIGUNIT_WORD = 0`，第一稿记成「都是 1」 | 2026-12-14 开工前重读 `pmu/config.rs:17-27` 证伪。教训同 S0：**动对端前先读源码，别信自己的笔记**；照原文执行会把正确值改错 |
 | D8 | 版本策略的第一稿（「锁 `=0.6.0`、明确反对跟最新」）**作废并留痕** | 该结论当时未做源码对比，属推断；纠正过程与数据保留在本节，避免后人重蹈同一处未经检验的判断 |
