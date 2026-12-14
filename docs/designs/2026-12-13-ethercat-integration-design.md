@@ -410,3 +410,34 @@ WKC 增量规则**不采用「观测 KickCAT 输出」作为基线**——两家
 
 **Lane A 仍未跑**（需 root，§11/§12-3 的裁决不变），本节的「全绿」只覆盖 Lane B
 （relay e2e + C++ 差分对测）。
+
+## 十五、CI 第二跑结论与三处修复（2026-12-14 补记）
+
+§14 的三处修复在 run 49185329668 上全部生效（KickCAT checkout 通过、minimal 转绿、
+transform × ethercat 编译面转绿），但再往下暴露三处真缺陷：
+
+| # | 红点 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | ethercat 步骤 9 exit 126 | tools/ecat-sim/build.sh 在仓库内是 100644（无执行位），与 scripts/ 下其余 11 个 .sh 一致，仓库既有约定是 bash x.sh（见 justfile）。CI 裸路径执行直接 EACCES | CI 改 bash tools/ecat-sim/build.sh；同时修测试内同一缺陷的三处（relay_binary / relay_bin / master_bin 裸 Command::new(script)）：那三处失败路径返回 None ⇒ 32 例全打印 SKIP 后「绿」，静默假绿比红更糟（CI 上 KickCAT 明明在位） |
+| 2 | clippy (all features) | 本机 rustc 1.99 / CI stable 1.100：needless_range_loop（tests/ecat_kickcat_diff.rs:455）是 1.100 新增判定，-D warnings 下即红。工具链漂移 ⇒ 本地门禁与 CI 不同源 | 改 iter().enumerate()；本机 rustup update stable 对齐 1.100.1 后四档 clippy 全部重跑（默认/lua/全开/workspace 均 RC=0），并 cargo fmt --all --check 确认 rustfmt 1.11 无残留漂移 |
+| 3 | test (windows-latest) | lua_client::tests::good_manifest_with_role_collects 用 from_secs(3) 等首个 Sample。period=1s 时首拍相位 jitter 就占 0~1s（lua_client/mod.rs:293-299 的 interval_at(now+phase)），再叠 VM 构造/脚本加载/on_init，2 核 runner 满载下 3s 把「慢」误报成「不出数」。同一 commit 集上一轮 windows 为 success ⇒ 负载相关 | 按仓库既有先例 8e5543a「去墙钟化」：正向出数断言的窗口放宽为挂死护栏（60s），rx.recv() 一有值立即返回，不判时延。同族的反向用例（bad_manifest_rejects_instance_load，断言应无 Sample）保持 3s 不动——那里窗口越短越好 |
+
+同族第三处（本轮未红，但结构上必然偶发）：§6.3.7 停机用例用**外层**测量
+（`shutdown.cancel()` + `mgr.stop_all()`，含 supervisor join）去卡**内层**预算
+`client.rs:322 SHUTDOWN_BUDGET = 2s`（已在 `client.rs:2278` 强制执行），比契约更严——
+内层允许跑满 2s，叠加 join 后 2.0119s 属调度噪声（本机整档串行实测误红）。两处改判
+「2s 内层预算 + 收尾余量」= 5s。G6 真正要抓的「停机挂住」（卡在在途 SDO / 句柄不归还）
+是秒级到 indefinite，5s 仍会立刻判红；停机用例核心判据（回执 3s 内必到、不等满
+`sdo_timeout=30s`）未放宽。
+
+复跑证据（本机串行，toolchain 已对齐 1.100.1）：`ecat_client_relay_e2e` 32/32
+（`--test-threads=1`，199.25s，RC=0）；`ecat_kickcat_diff` 1/1（2.72s，RC=0）；
+`lua_client` 两例 2/2；四档 clippy（默认 / lua / 全开 / workspace）均 RC=0；
+`cargo fmt --all --check` 干净。差分对测另经**冷构建路径**验证——先移开
+`/tmp/rs-iot-ecat-sim`，确认由测试自身经 bash 触发 `build.sh` 重建后通过，
+即 CI 的真实场景（CI 上该缓存目录不存在）。
+
+门禁缺口追加：本轮三条里两条属「本地测不到」——工具链版本漂移（CI stable 领先本机）
+与「SKIP 被当作通过」。仍待裁决（不在本次范围）：`just check` 是否把 e2e 打印 SKIP
+计为失败；是否在 CI 断言 `KICKCAT_DIR` 真被消费；是否把本机 toolchain 钉进
+`rust-toolchain.toml` 的具体版本以消除与 runner 的漂移。
