@@ -58,13 +58,23 @@ fail() {
 # 1) 编译期声明数：--list 列出的是真正编译进二进制的用例。
 #    --list 必须带上与实跑同一组 libtest 参数：否则像 --lib -- ethercat_client
 #    这种带过滤器的用法会把整包 763 例当成声明数，正向被误判成红（本机实测踩过）。
-declared="$(
-    cargo test "${cargo_args[@]}" -- "${libtest_args[@]}" --list 2>/dev/null |
-        sed -n 's/: test$//p' |
-        grep -c . || true
-)"
+list_err="$(mktemp "${TMPDIR:-/tmp}/ecat-listerr-XXXXXXXX.log")"
+if ! list_out="$(cargo test "${cargo_args[@]}" -- "${libtest_args[@]}" --list 2>"$list_err")"; then
+    echo "[$label] pwd=$(pwd) cargo=$(cargo --version 2>&1)" >&2
+    echo "[$label] toolchain=$(rustup show active-toolchain 2>&1 || true)" >&2
+    echo "[$label] --- cargo stderr ---" >&2
+    sed -n '1,60p' "$list_err" >&2
+    echo "[$label] --- cargo stdout (head) ---" >&2
+    printf '%s\n' "$list_out" | sed -n '1,20p' >&2
+    df -h . >&2 || true
+    rm -f "$list_err"
+    fail "--list 无法执行（现场见上）" "?" "?"
+fi
+rm -f "$list_err"
+declared="$(printf '%s\n' "$list_out" | sed -n 's/: test$//p' | grep -c . || true)"
 if [[ -z "$declared" || "$declared" -le 0 ]]; then
-    fail "无法取得 --list 声明数" "?" "?"
+    echo "[$label] 生效工具链: $(rustup show active-toolchain 2>&1 || true)" >&2
+    fail "--list 零结果（用例被 cfg 掉或参数不匹配）" "0" "?"
 fi
 
 # 2) 严格模式：夹具缺失 = 用例内 panic = cargo 非零退出（在第 3 步判红）。
