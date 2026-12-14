@@ -452,7 +452,9 @@ async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
 
     // Output: the C++ master set every output byte to 0x55. Do the same via the
     // plugin's write contract, then read the peer's actual output snapshot.
-    for byte in 0..oracle.output.len() {
+    // 用 iter().enumerate() 而非 0..len() 索引：clippy 1.100 的 needless_range_loop
+    // 在 `-D warnings` 下即红（CI 的 stable 比本机新一个 minor，本机 1.99 无此 lint）。
+    for (byte, want) in oracle.output.iter().enumerate() {
         let req_id = format!("ecat-diff-{byte}-{}", std::process::id());
         let rx = mgr.begin_write_ack(&req_id);
         assert!(mgr.send_ctl(
@@ -461,9 +463,7 @@ async fn ecat_plugin_reads_the_same_bytes_as_kickcat_master() {
                 instance: InstId::new("ecatdiff"),
                 devid: DEV.into(),
                 cmd: "write".into(),
-                data:
-                    json!({"address": format!("ecat:0:o:{byte}:u8"), "value": oracle.output[byte]})
-                        .to_string(),
+                data: json!({"address": format!("ecat:0:o:{byte}:u8"), "value": want}).to_string(),
                 request_id: Some(req_id),
             }
         ));
