@@ -874,7 +874,10 @@ mod tests {
             Err(RelayError::BadEndpoint(_))
         ));
         // sun_path 容量 108 B 含结尾 NUL ⇒ 可用 107 B。
-        let exact = std::path::PathBuf::from("/tmp/".to_string() + &"b".repeat(SUN_PATH_MAX - 5));
+        // 用 format! 而非 `a.to_string() + &b`：后者依赖 String 的 Add<&String>，
+        // 而 rhai 带入的 smartstring 给 String 另实现 Add<SmartString> 后，
+        // &String 的隐式解引用 coercion 不再命中 ⇒ `transform` 开启时编译失败。
+        let exact = std::path::PathBuf::from(format!("/tmp/{}", "b".repeat(SUN_PATH_MAX - 5)));
         assert_eq!(
             std::os::unix::ffi::OsStrExt::as_bytes(exact.as_os_str()).len(),
             SUN_PATH_MAX
