@@ -10,6 +10,7 @@
 > 头是合法的**双字节 COT**（OA 即 COT 的第二字节）配置，与 `iec60870` 本来就互通。误诊源于
 > 第一个探针擅自把 COT 宽度取成 1。S0 从「修 simulator 协议」改为「**插件把 COT/CA/IOA
 > 三个宽度做成配置项**」，纠错过程见 §2.5，决策见 D9。
+> **三次修订（2026-12-14，开工前复核）**：**S2 也被证伪并撤销**——simulator 的 `ANUNIT_WORD` 已是 `100_000`（源码注释自证在 ×1e-5 下恒等），`DIGUNIT_WORD = 0`；第一稿记成「ANUNIT 同 =1、DIGUNIT=1」是未复核源码的误记。至此 simulator 前置**只剩 S1，且已完成**（`dc4cc5b`），PMU 换算语义改由 `pmuClient` 的 `unit_scaling` 承担。**教训同 S0：动对端前先读源码，别信自己的笔记。**
 
 **Goal:** 新增两个内置南向采集插件——`iec101Client`（IEC 60870-5-101，串口 FT1.2 非平衡主站）
 与 `pmuClient`（GB/T 26865.2-2011 V3 同步相量测量），以 simulator 为唯一协议对端做端到端
@@ -33,10 +34,10 @@
 |---|---|---|
 | D1 | 101 **复用 `iec60870` 0.6**，不自研 FT1.2 | 该 crate 的 `Cs101Link::primary` 就是非平衡主站状态机（FCB/FCV、class1/class2 轮询、重发、链路复位），且 sans-I/O；文档示例明确支持 `tokio-serial` 的 `SerialStream` |
 | D2 | PMU **自研编解码** | crates.io 检索 `pmu` / `synchrophasor` / `c37.118` / `26865` 无可用库（仅 STTP/IEEE 2664 与 COMTRADE，均不是 PMU）；simulator 已有 clean-room 实现可作线级对照 |
-| D3 | 先改 simulator 两处（**S1 命令执行**、**S2 PMU unit word**）再做插件 e2e；~~S0 101 头标准化~~ **已撤销** | S1 源码证实：`slave.rs:316` 命令方向恒 `7|NEG`、无执行路径，写 e2e 无对端可测。S0 被第二次探针证伪：合法 profile `CotWidth::Two + CaWidth::One + IoaWidth::Three` 下 **240 帧全解码、0 错**，总召 ActCon→COT=20×3→ActTerm 完整跑通（§2.5） |
+| D3 | simulator 前置只剩 **S1（101 命令执行）**，已完成 = `dc4cc5b`；~~S0 头标准化~~、~~S2 unit word~~ 均撤销 | S1 源码证实必要：`slave.rs:316` 命令方向恒 `7|NEG`、无执行路径，写 e2e 无对端可测。S0 被第二次探针证伪（合法 profile 下 240 帧全解码、0 错、总召跑通，§2.5）。S2 被源码证伪（`ANUNIT_WORD` 已是 `100_000`，见 P-6） |
 | D4 | 两个 feature 独立、不进 `default`；`proto-extra` **保持四协议不变** | 避免悄悄扩大既有 CI 编译面；新增合并开关 `proto-extra-all = ["proto-extra","iec101","pmu"]` 仅供联调 |
 | D5 | 101 **读写都做**；PMU **只读** | PMU 协议是测量流，没有点位写入语义；`cmd="write"` 返回明确错误，不做假写 |
-| D6 | PMU 单位换算默认 `standard`（raw × unit24 × 1e-5），提供 `none` 兜底；simulator 同步把 unit word 改成 `100000` | simulator 自己的 PMU 计划已写明「低 24 位 = ×0.00001 系数」；当前实现的 `1` 在标准换算下会缩小 10^5 倍 |
+| D6 | PMU 单位换算做成 `pmuClient` 的 `unit_scaling` 双档（`standard` = raw × unit24 × 1e-5；`none` = 原值）；**不改 simulator** | simulator 的 ANUNIT 已是 100000（×1e-5 下恒等，源码注释自证），PHUNIT 仍是 1；两者语义是否一致未取证，默认档留待 T6 用实测帧定论（§九 开放问题） |
 
 ## 二、代码事实（逐项核对，非文档转述）
 
@@ -63,7 +64,7 @@
 | S-3 | ASDU 头 5 字节 `[TI,VSQ,COT,OA,CA]` = **COT 宽 2（OA 是 COT 的第二字节）+ CA 宽 1 + IOA 宽 3**，属 IEC 60870-5-101 允许的合法宽度组合（标准允许 COT 1/2、CA 1/2、IOA 1/2/3） | `asdu101.rs:11,33,67`、README:501；互通性由 §2.5 正向证明；`iec60870` 的 `CotWidth::Two` 注释同样写明「第二字节就是 originator address」（`asdu/profile.rs:10`） |
 | S-4 | 支持总召（C_IC_NA_1）：ActCon → COT=20 全点 → ActTerm，全部进 class-1 队列 | `../simulator/src/iec101/slave.rs:326` |
 | S-5 | 支持对时（C_CS_NA_1）：接受则回 COT=7 并原样回显 CP56；拒绝走伪 cause | `slave.rs:305` |
-| S-6 | **命令方向 Phase A 一律否定确认**（45–51、58–64 → `7|NEG`），不执行写 | `slave.rs:316` |
+| S-6 | **（S1 前的状态，现已改）**命令方向曾一律否定确认（45–64 → `7\|NEG`）、不执行写；S1 之后七类非时标命令（45–51）在 `access: read_write` 的点上执行，时标型 58–64 仍负确认 | 原态 `slave.rs:316`；现态 simulator `dc4cc5b` |
 | S-7 | 只有 master 轮询才发送；从站从不主动上送 | `slave.rs` 模块注释 |
 
 ### 2.3 simulator 的 PMU 从站（对端事实）
@@ -75,7 +76,7 @@
 | P-3 | 命令集：OpenData `0x0002`、Close `0x0001`、GetCfg1 `0x0004`、GetCfg2 `0x0005`、Heartbeat `0x4000`、Trigger `0xA000`（`0x8000` 为 CFG-2 下载） | `server.rs:52` |
 | P-4 | CFG-1 体：TIME_BASE(4) NUM_PMU(2) + STN(16) IDCODE(8) FORMAT(2) PHNMR(2) ANNMR(2) DGNMR(2) + CHNAM(16×N) + PHUNIT/ANUNIT/DIGUNIT(4×N) + FNOM(2) + PERIOD(2)；`FORMAT=0`（矩形 int16） | `../simulator/src/pmu/config.rs:79` |
 | P-5 | DATA 体：STAT(2) + 相量 `(re,im)` i16×PHNMR + FREQ `(v−50)×1000` i16 + DFREQ `v×100` i16 + 模拟量 i16×ANNMR + 数字字 u16×ceil(DGNMR/16) + CRC(2) | `server.rs:209` |
-| P-6 | 单位字当前写死：PHUNIT=`0x00000001`、ANUNIT 同、DIGUNIT=1 | `../simulator/src/pmu/config.rs:17` |
+| P-6 | 单位字写死三值：`PHUNIT_WORD = 0x0000_0001`、`ANUNIT_WORD = 100_000`（源码注释：低 24 位是 ×0.00001 系数，100000 在标准换算下恰为恒等）、`DIGUNIT_WORD = 0x0000_0000` | `../simulator/src/pmu/config.rs:17,18,20-24,27`（2026-12-14 重读源码；方案第一稿误记为「ANUNIT 同 =1、DIGUNIT=1」，据此作废 S2） |
 | P-7 | 管理口串行接受（第二个 master 排队）；OpenData 后数据口才出流；master 断开即停流 | `server.rs` 模块注释与 `stream_task` |
 
 ### 2.4 本机探针证据（2026-12-14，已验证）
@@ -363,7 +364,7 @@ loop {
 | `idcode` | 空 | 非空则校验 CFG-1 的 IDCODE，不匹配拒绝会话 |
 | `heartbeat_secs` | 0 | >0 时周期发 `0x4000` |
 | `reconnect_secs` | 2 | 任一管道断开后的重连间隔 |
-| `unit_scaling` | `standard` | `standard` = raw × unit24 × 1e-5；`none` = raw 原值 |
+| `unit_scaling` | 暂 `none`，默认档由 T6 用实测帧定 | `standard` = raw × unit24 × 1e-5；`none` = raw 原值。默认档不在设计期拍：simulator 的 ANUNIT=100000（standard 下恒等）与 PHUNIT=1（standard 下缩 1e5）语义并不一致，见 P-6 与 §九 |
 
 **点表地址**（通道名来自 CFG-1，大小写敏感）：
 
@@ -403,20 +404,19 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 - `model/migrate.rs` 的 `ADDR_VALUE_APPS` 增加 `"iec101Client"`、`"pmuClient"`。
 - `/api/v1/plugins` 自动列出（`inventory`），无需改路由。
 
-## 五、simulator 配套改动（先于插件 e2e：S1、S2；S0 已撤销、S3 可选）
+## 五、simulator 配套改动（先于插件 e2e：S1 已完成；S0、S2 已撤销，S3 可选）
 
 | 任务 | 改动 | 验收 |
 |---|---|---|
 | ~~S0~~ | **撤销（二次修订）**：5 字节头是合法的双字节 COT 配置，不需要改；由插件的 `cot_width / ca_width / ioa_width` 三配置承接（§4.2、T1） | §2.5 探针已证明互通：240 帧 0 错 + 总召完整 |
-| **S1** | 101 命令执行对齐 104：七类命令（45–51）× `access: read_write` × SBO；把 104 的 `handle_control` 值映射/权限/类型配对外提为共享纯函数，104/101 共用（避免复制 200 行） | simulator 单测：正向 ActCon + 生效值回读；只读点/未映射点/类型不匹配 → 7|NEG；`integration_iec101` 增加命令写场景 |
-| **S2** | PMU unit word：PHUNIT/ANUNIT 改 `100000`（标准 ×1e-5 下恒等），DIGUNIT 语义写注释；更新 CFG golden 偏移断言 | CFG-1 344B 不变，PHUNIT 偏移处为 `00 01 86 A0`；DATA 值不变；`integration_pmu` 全绿 |
-
+| **S1** ✅ **已完成**（simulator `dc4cc5b`，2026-12-14） | 101 命令执行对齐 104：七类命令（45–51）× `access: read_write` × SBO；`Control::monitor_ti` 与 `apply_control`/`CommandOutcome` 已提为 104/101 共享的应用层判据 | 已验证：simulator 单测 373 passed、23 个测试二进制全绿、0 失败；`iec101_control_direction_executes_commands` 线级 e2e 真跑（正向 ActCon + 后续总召读回生效值；只读/未映射/类型不匹配/DCS 未定义 → 负确认且值不变；SBO select 不写值、execute 补 ACTTERM） |
+| ~~S2~~ | **撤销（2026-12-14 三次修订）**：前提是错的——`ANUNIT_WORD` **已经是 `100_000`**，源码注释写明「低 24 位 ×0.00001 系数，100000 即恒等」；`DIGUNIT_WORD = 0`。照原计划去改会把一个已经正确的值改错 | 不再改动 simulator；PMU 换算语义只在 `pmuClient` 侧用 `unit_scaling` 双档处理（§4.3） |
 | **S3（可选，本期不做）** | 给 101 加 `cot_width`（1 或 2，默认 2 保持现状），使 simulator 能以单字节 COT 与第三方主站对测 | 仅在真要接第三方 101 主站时启用；默认行为与既有测试不变 |
 
-> S1 是**功能补齐**（101 命令方向尚未实现执行），不是协议纠错；~~S0~~ 已证伪（§2.5）。
-> S2 的语义需与 GB/T 26865.2 对照后落定，
-> 若确认 GB/T 用「系数 1=恒等」而非 ×1e-5，则保留 simulator 现值，插件默认改 `none`——
-> 该判定在 S2 红灯测试里用标准条文与第三方 PMU 抓包二者之一作为证据，不靠猜。
+> 结论：**simulator 侧本期已无待办**。S1 是为写路径补的功能（已完成）；~~S0~~、~~S2~~
+> 两项都是我对协议的误判（分别见 §2.5 与 P-6），撤销而非修代码。PMU 的单位换算语义
+> 只在 `pmuClient` 侧用 `unit_scaling` 双档承担；PHUNIT 在标准下的确切含义仍未取证，
+> 属 pmuClient 的开放问题（§九），不靠猜、也不改 simulator 现值。
 
 ## 六、测试策略（TDD + simulator 端到端）
 
@@ -424,8 +424,17 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 
 | 协议 | 工装 | 说明 |
 |---|---|---|
-| 101 | Linux `socat` PTY 对（已验证） | 测试启动 `socat pty,raw,echo=0 pty,raw,echo=0`，从日志取两个 `/dev/pts/N`；slave 侧写进临时 simulator 配置，master 侧给插件。CI ubuntu job `apt-get install -y socat`；Windows 无 com0com → `skip_or_fail()` 跳过（严格模式只在 Linux CI 开） |
+| 101 | Linux `socat` PTY 对（已验证） | 启动 `socat -d -d pty,raw,echo=0 pty,raw,echo=0`，从 stderr 抓 `PTY is /dev/pts/N`：每端 1 行、共 2 行（实测）；slave 侧写进临时 simulator 配置，master 侧给插件。CI ubuntu job `apt-get install -y socat`；Windows 无 com0com → `skip_or_fail()` 跳过 |
 | PMU | 本机回环 TCP | 测试先绑 `127.0.0.1:0` 取空闲端口再释放，simulator 用该端口起管理口（数据口 +1）；无外部依赖 |
+
+**101 工装的两条硬约束（本机踩坑实录，写代码前照此实现）**
+
+1. **每个用例自己新建一对 PTY，结束即 kill。** PTY 号会被内核回收，跨用例或跨轮
+   复用已失效的号，症状是对端永远不起、恰好卡满就绪超时（实测 5.01s 报
+   `never answered`，一度被我误判成测试 flaky）。
+2. **`socat -d -d` 的 stderr 每端恰好 1 行 `PTY is /dev/pts/N`（实测 `grep -c` = 2）**，
+   按行取即可；且 `socat` 在两端都关闭后立即退出，脚本里跨轮复用同一 pid 必踩坑。
+   simulator 侧 `integration_iec101` 已按此拆成三对独立串口（主链路 / 缓存 / 控制）。
 
 ### 6.2 用例矩阵（每格至少一条断言）
 
@@ -470,8 +479,8 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 | # | 任务 | 红测（预期失败输出） | 验收 |
 |---|---|---|---|
 | ~~S0~~ | **撤销**（§2.5 证伪：双字节 COT 合法且已互通） | — | 判据移交 T1 的三宽度配置 + golden 帧 |
-| S1 | simulator 101 命令执行 + SBO | 正向 ActCon/生效值测试失败（当前恒 `7|NEG`） | 七类命令单测 + `integration_iec101` 写场景绿 |
-| S2 | simulator PMU unit word | CFG golden 的 PHUNIT 断言失败（当前 1） | `integration_pmu` 全绿；探针值不变 |
+| ~~S1~~ ✅ **已完成** | simulator 101 命令执行 + SBO（simulator `dc4cc5b`） | 当时红测：6 例恒回 `71`(=`7|NEG`) | 已验证：simulator 373 单测 + 23 二进制全绿；101 线级 e2e 真跑（执行/拒绝/SBO/回读） |
+| ~~S2~~ | **撤销**：前提错——`ANUNIT_WORD` 已是 `100_000`（P-6） | — | 不改 simulator；换算语义归 T6 的 `unit_scaling` + golden |
 | T0 | 脚手架：feature、`ADDR_VALUE_APPS`、e2e helper（PTY/端口）、`proto-extra-all` | `ADDR_VALUE_APPS` 内嵌用例失败；feature 不存在导致编译失败 | `cargo check` 两档通过；迁移用例绿 |
 | T1 | 101 配置/地址解析（纯函数），含 **`profile_of(cot_width, ca_width, ioa_width)`** | 地址表驱动用例全红；**默认档断言 COT2/CA1/IOA3**（漏了就和 simulator 差一字节） | 解析/默认/边界单测绿；默认 profile 能解 §2.5 的 golden 原始帧 `01 01 03 00 01 01 00 00 00` |
 | T2 | 101 读到 rtdata + GI（simulator e2e） | e2e 无样本 | GI 全点、自发上送、坏值 Null 绿 |
@@ -513,8 +522,10 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 | `Profile::IEC101` 默认宽度与目标设备不一致（COT1/CA1/IOA2 vs simulator 的 COT2/CA1/IOA3） | 字节错位、静默解错值 | 三宽度全部显式配置、默认对齐 simulator；T1 用 §2.5 的 golden 原始帧断言默认档 |
 | 101 真实设备对 GI/命令的 Qu/SBO 语义差异 | 现场行为不同 | `select_before_operate` 可配；e2e 覆盖两种；真机未验（明示） |
 | PMU 厂商方言（V2、极坐标、不同 unit 语义） | 部分表不兼容 | `FORMAT!=0` 直接拒绝；`unit_scaling` 双档；V2 不支持（明示） |
+| PMU 单位字语义未取证：simulator 内 ANUNIT=100000 与 PHUNIT=1 并不一致，GB/T 26865.2 下 PHUNIT 的确切含义我没有可靠依据 | 相量通道可能整体缩 1e5 或恒等，取决于取哪一档 | **不在设计期拍默认档**（这是 S2 犯过的错）：`unit_scaling` 保留双档，默认档由 T6 用实测帧 + 标准条文/第三方抓包定论，取证不到就在文档明示"按对端实况配置" |
 | PMU 100 fps 高负载 | hub 背压/丢帧 | 有界队列 + 计数；30s 长跑验收 |
 | Windows 无 PTY | 101 e2e 不能跑 | CI Linux 严格、Windows 跳过；本机 Linux 已实证 |
+| simulator 的 `integration_security`（OPC UA 加密端点，端口 5511）在全量套件里偶发 `port 5511 never came up` | 与本协议工作无关，但会让「跑全量」偶发红，容易被误算成新增 e2e 的回归 | **已观测 1 次**（2026-12-14，S1 提交 `dc4cc5b` 后的第 1 轮全量）；定向复现未成功：父提交 `c0a798c` 全量 3/3 绿、HEAD 全量 9/10 绿，`iec101`+`security` 紧邻对跑两版各 4/4 绿，`security` 单跑 5/5 绿。机制上 cargo 串行跑测试二进制（日志中 iec101 结束在第 423 行、security 起于第 534 行），新增第三个 simulator 不与之重叠且 ChildGuard 无泄漏；该用例的 `wait_port` 是 100×100 ms 固定窗口，对机器负载敏感。**处置**：不并入本方案改动，T2/T3 计时判据不依赖它；若再次出现，按既有 flaky 流程隔离并放宽该窗口，不靠重跑掩盖 |
 | PMU 无点位写 | 与「读写覆盖」目标不符 | 协议事实如此；文档明示，不造假写 |
 
 ## 十、决策记录
