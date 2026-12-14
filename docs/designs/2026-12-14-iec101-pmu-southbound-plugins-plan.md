@@ -1,7 +1,11 @@
 # IEC 60870-5-101 与 PMU 南向采集插件方案
 
 > 日期：2026-12-14
-> **状态**：accepted
+> **状态**：implemented（T0a–T8 全部执行；2026-12-14）
+> **实施**：`8e38bfa`（两个插件、e2e、feature/CI/门禁）
+> **代码**：`src/plugin/builtin/iec101_client/`（mod/points/asdu/write）、`src/plugin/builtin/pmu_client/`（mod/codec）、`Cargo.toml`（`iec101`/`pmu`/`proto-extra-all`）、`src/plugin/builtin/mod.rs`、`src/model/migrate.rs`、`tests/iec101_client_sim_e2e.rs`、`tests/pmu_client_sim_e2e.rs`、`tests/plugin_nonblocking_probe.rs`、`tests/feature_gate_e2e.rs`、`tests/common/mod.rs`（PTY/过期守卫）、`justfile`、`.github/workflows/ci.yml`
+> **测试**：101 e2e 9 例（含 30s 速率长跑）、PMU e2e 6 例（含 100fps×8 通道 30s 长跑）、非阻塞探针 2 例（心跳最大间隔 ~52ms < 200ms）；`--lib`（`lua,iec101,pmu`）全绿；`cargo tree --features lua,iec101 \| grep -c chronix` = 0；`just check` 全绿
+> **遗留**：101 平衡模式、2 字节链路地址、真实设备 Qu/SBO 语义未对真机验证；PMU V2/极坐标/CFG-2 速率下载未做；Windows 101 e2e 因无 PTY 跳过；simulator `integration_security` 偶发红按 §九 处置
 > **上位文档**：[南向协议扩容计划](2026-12-10-southbound-protocol-plugins-plan.md)（§五曾把 101 划为「不做」，理由是本仓 `iec104` 库不含 101、且 104 尚未上线；两条前提现已消失，本方案正式取代该划界）
 > **规范**：[`plugin-development-guide.md`](../guides/plugin-development-guide.md) §4 全节（含 §4.13 同步/阻塞库接入）
 > **对端**：`../simulator`（101 从站 `src/iec101/`；PMU V3 从站 `src/pmu/`）
@@ -488,6 +492,8 @@ proto-extra-all = ["proto-extra", "iec101", "pmu"]
 
 ## 七、任务清单（每个任务先写失败测试）
 
+**执行状态（2026-12-14）**：T0a、T0–T8 全部完成；逐项交付与验证见 §十一。
+
 | # | 任务 | 红测（预期失败输出） | 验收 |
 |---|---|---|---|
 | ~~S0~~ | **撤销**（§2.5 证伪：双字节 COT 合法且已互通） | — | 判据移交 T1 的三宽度配置 + golden 帧 |
@@ -539,7 +545,7 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 | `Profile::IEC101` 默认宽度与目标设备不一致（COT1/CA1/IOA2 vs simulator 的 COT2/CA1/IOA3） | 字节错位、静默解错值 | 三宽度全部显式配置、默认对齐 simulator；T1 用 §2.5 的 golden 原始帧断言默认档 |
 | 101 真实设备对 GI/命令的 Qu/SBO 语义差异 | 现场行为不同 | `select_before_operate` 可配；e2e 覆盖两种；真机未验（明示） |
 | PMU 厂商方言（V2、极坐标、不同 unit 语义） | 部分表不兼容 | `FORMAT!=0` 直接拒绝；`unit_scaling` 双档；V2 不支持（明示） |
-| PMU 单位字语义未取证：simulator 内 ANUNIT=100000 与 PHUNIT=1 并不一致，GB/T 26865.2 下 PHUNIT 的确切含义我没有可靠依据 | 相量通道可能整体缩 1e5 或恒等，取决于取哪一档 | **不在设计期拍默认档**（这是 S2 犯过的错）：`unit_scaling` 保留双档，默认档由 T6 用实测帧 + 标准条文/第三方抓包定论，取证不到就在文档明示"按对端实况配置" |
+| PMU 单位字语义：simulator 的 ANUNIT=100000（standard 下恒等）与 PHUNIT=1（standard 下缩 1e5）不自洽；GB/T 26865.2 的 PHUNIT 确切语义仍无可靠条文依据 | 相量通道按 `standard` 会整体缩 1e5，与 simulator DATA 中的原值（220 等）不符 | **T6 实测定档**：默认取 `none`（与对端实况一致）；`standard` 保留为配置项（unit=100000 恒等、unit=1 缩 1e5）。接第三方 PMU 时按其 CFG-1 单位字实测配置，不靠猜 |
 | PMU 100 fps 高负载 | hub 背压/丢帧 | 有界队列 + 计数；30s 长跑验收 |
 | Windows 无 PTY | 101 e2e 不能跑 | CI Linux 严格、Windows 跳过；本机 Linux 已实证 |
 | simulator 的 `integration_security`（OPC UA 加密端点，端口 5511）在全量套件里偶发 `port 5511 never came up` | 与本协议工作无关，但会让「跑全量」偶发红，容易被误算成新增 e2e 的回归 | **已观测 1 次**（2026-12-14，S1 提交 `dc4cc5b` 后的第 1 轮全量）；定向复现未成功：父提交 `c0a798c` 全量 3/3 绿、HEAD 全量 9/10 绿，`iec101`+`security` 紧邻对跑两版各 4/4 绿，`security` 单跑 5/5 绿。机制上 cargo 串行跑测试二进制（日志中 iec101 结束在第 423 行、security 起于第 534 行），新增第三个 simulator 不与之重叠且 ChildGuard 无泄漏；该用例的 `wait_port` 是 100×100 ms 固定窗口，对机器负载敏感。**处置**：不并入本方案改动，T2/T3 计时判据不依赖它；若再次出现，按既有 flaky 流程隔离并放宽该窗口，不靠重跑掩盖 |
@@ -559,3 +565,28 @@ cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --test plugin_
 | D9 | **撤销 S0**：simulator 的 101 双字节 COT 头合法，改为插件侧 COT/CA/IOA 三宽度可配 | 2026-12-14 第二次探针证伪第一稿（§2.5）。教训：「删一字节即可解码」不能证明对端有缺陷 —— OA=0 时两种布局本就等价；定论要用「合法 profile 端到端跑通总召」这类判据 |
 | D10 | **撤销 S2**：simulator 的 `ANUNIT_WORD` 已是 `100_000`、`DIGUNIT_WORD = 0`，第一稿记成「都是 1」 | 2026-12-14 开工前重读 `pmu/config.rs:17-27` 证伪。教训同 S0：**动对端前先读源码，别信自己的笔记**；照原文执行会把正确值改错 |
 | D8 | 版本策略的第一稿（「锁 `=0.6.0`、明确反对跟最新」）**作废并留痕** | 该结论当时未做源码对比，属推断；纠正过程与数据保留在本节，避免后人重蹈同一处未经检验的判断 |
+
+## 十一、实施结果（2026-12-14）
+
+| 任务 | 交付 | 验证（本机实测） |
+|---|---|---|
+| T0a | `tests/common/mod.rs` 的 `simulator_stale_reason()` / `require_fresh_simulator()`；simulator release 按 HEAD 重建 | 12-13 的旧二进制被守卫识别为过期；重建后 101 e2e 9/9 |
+| T0 | `Cargo.toml` 的 `iec101`/`pmu`/`proto-extra-all`；`ADDR_VALUE_APPS` 登记；`tests/common` 的 PTY 对（每用例新建、结束 kill、解析 2 行 `PTY is`） | `cargo check` 两档；`feature_gate_e2e` 新增 101/PMU 降级用例；PTY helper 连续多轮 e2e 不重号 |
+| T1 | `iec101_client/points.rs`（地址/profile）、`mod.rs`（配置解析） | 单测：默认 COT2/CA1/IOA3；§2.5 golden 帧 `01 01 03 00 01 01 00 00 00` 解码 |
+| T2 | 101 读路径 + 总召/自发 | `iec101_gi_and_spontaneous_to_rtdata` |
+| T3 | 101 写命令 + 回执 + SBO | `iec101_write_positive_and_readback` / `..._negative_confirmation_yields_err` / `..._sbo_select_then_execute...`（含 ACTTERM 不得作陈旧确认的回归） |
+| T4 | 对时（`cmd="clock_sync"`）、断链重连、停机 | `..._clock_sync_gets_positive_echo` / `..._reconnects_after_link_loss` / `..._shutdown_finishes_within_two_seconds` |
+| T4b | 帧级 golden（ActCon → COT20×3 → ActTerm 逐字节） | `..._golden_asdu_bytes_for_gi`；篡改一个元素字节后 golden 必失配 |
+| T5 | `pmu_client/codec.rs`（CRC/头/CMD/CFG-1/DATA/流式取帧） | 单测：CRC-16/XMODEM 公开校验值 0x31C3、CFG/DATA roundtrip、坏 CRC 后重同步 |
+| T6 | PMU 会话读（CFG 闸门 → OpenData → DATA） | `pmu_cfg_and_data_stream_map_every_channel` / `..._skips_unknown_channel...` |
+| T7 | 坏帧重同步、重建、停机 | `..._bad_frame_resyncs...`（透明中继翻转一帧）/ `..._reconnects_after_substation_restart` / `..._shutdown...` |
+| T8 | 非阻塞探针、§6.3 速率档（101 `push_ms=50` 30s；PMU 100fps×8 通道 30s）、`just check-southbound-extra`、CI 步骤、README/指南/本方案回写 | 探针心跳最大间隔 101≈51.5ms、PMU≈51.8ms（阈值 200ms）；长跑 samples_out 与帧数守恒、错误计数 0、RSS 增长 < 128 MiB；`just check` 全绿 |
+
+**实现期发现的、已用测试锁住的行为细节（四个）**
+
+1. **ACTTERM 不是执行确认**：simulator 对 execute-after-select 先回 ActCon 再回 ActTerm；若把 ActTerm 当确认，下一条写会提前成功。101 的写状态机忽略 ACTTERM，SBO e2e 用连续两次写做回归。
+2. **M_ME_NC_1 的线上长度含 QDS**：short float 4B + QDS 1B；首版 golden 漏了 QDS（测试变红后修正），golden 现在锁住 9 字节 sp 帧与 13 字节 nc 帧。
+3. **PMU 的 `standard` 换算先除后乘**：`raw × (unit24 / 100000)`，使 unit=100000 恰为恒等（避免 `×1e-5` 的浮点尾差）。
+4. **§6.3 的 101 压测判据**：simulator 的 class-1 队列溢出计数不在其 REST/日志的可断言面内；测试以插件侧 `decode_errors` / `unknown_updates` / `unconfirmed` / `link_stopped` 全 0 + 样本持续产出为判据，不声称"零丢点"这一不可观测事实。
+
+**验收命令**（本节全部在本机执行过）：`just check-southbound-extra`、`just check-protocols`、`just test`、`just lint`、`just docs`、`just layers`、`just check`。

@@ -110,7 +110,7 @@ UpperCamelCase（首字母大写）。
 
 如果必须改，只能新增别名映射（`find_source` 兼容老名），不得直接 rename。
 
-### 2.3 现状清单与偏差（15 个，2026-12-13）
+### 2.3 现状清单与偏差（17 个，2026-12-14）
 
 | 注册名 | 目录名 | struct | feature | 状态 |
 |---|---|---|---|---|
@@ -125,9 +125,11 @@ UpperCamelCase（首字母大写）。
 | `luaTransform` | `lua_transform/` | `LuaTransform` | lua（默认开） | ✓（Source 订阅型，非 Processor） |
 | `luaNorth` | `lua_north/` | `LuaNorth` | lua（默认开） | ✓（唯一 Sink；旧 mqttPub 已删，见 §5） |
 | `iec104Client` | `iec104_client/` | `Iec104Client` | iec104（默认关） | ✓（总召/自发/命令矩阵：`sp`/`dp`/`st`（方向）/`bo`（无 S/E）/`na`/`nb`/`nc` 七型 + SBO + 拒绝路径/生命周期/停机中断写；simulator e2e 9 例） |
+| `iec101Client` | `iec101_client/` | `Iec101Client` | iec101（默认关） | ✓（FT1.2 非平衡主站：总召/自发 + 七类命令 + SBO + 对时 + 断链重连 + 停机；COT/CA/IOA 三宽度可配且编解码共用同一 profile；帧级 golden 锁 wire；simulator PTY e2e 9 例） |
 | `melsecClient` | `melsec_client/` | `MelsecClient` | melsec（默认关） | ✓（3E/4E 读写 + 六类型读写矩阵 + verify_write + 可配置合并空洞/停机中断写；simulator e2e 8 例） |
 | `dlmsClient` | `dlms_client/` | `DlmsClient` | dlms（默认关） | ✓（关联/with-list/写/重关联/GBT 重组/secret 引用；simulator e2e 6 例） |
 | `finsClient` | `fins_client/` | `FinsClient` | fins（默认关） | ✓（UDP/TCP 读写/六类型读写矩阵/双字序/可配置合并空洞/停机；simulator e2e 10 例） |
+| `pmuClient` | `pmu_client/` | `PmuClient` | pmu（默认关） | ✓（GB/T 26865.2-2011 V3 双管道：CFG-1 闸门/通道映射/单位双档/坏帧重同步/重连/停机；只读，不声明写回执；simulator e2e 6 例） |
 | `ethercatClient` | `ethercat_client/` | `EthercatClient` | ethercat（默认关，Linux-only、不并入 proto-extra） | ✓（PDO 位级映射/读写矩阵 + SDO expedited/normal/segmented 读写 + 看门狗/重连/停机；KickCAT Lane B e2e 32 例（含 WKC/超时/背压/拒绝进 OP 四类故障注入）+ C++ 主站差分 1 例；Lane A 未跑） |
 
 新增插件必须从注册名严格派生目录名与 struct 名（存量偏差 `EipClientPlugin` 不作为先例）。
