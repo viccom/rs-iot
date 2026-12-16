@@ -3,6 +3,8 @@
 pub mod data_sim;
 #[cfg(feature = "dlms")]
 pub mod dlms_client;
+#[cfg(feature = "dlt645")]
+pub mod dlt645_client;
 #[cfg(feature = "eip")]
 pub mod eip_client;
 #[cfg(feature = "ethercat")]

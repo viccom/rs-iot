@@ -120,3 +120,16 @@ async fn gated_s7ppi_plugin_degrades_gracefully_when_feature_off() {
     );
     gate_stop(env).await;
 }
+
+/// dlt645Client 同为独立 feature（默认关）：关闭时必须优雅降级。
+#[cfg(not(feature = "dlt645"))]
+#[tokio::test]
+async fn gated_dlt645_plugin_degrades_gracefully_when_feature_off() {
+    let env = gate_env("feature-gate-dlt645").await;
+    let msg = start_gated(&env, "dlt645Client").await;
+    assert!(
+        msg.contains("source plugin not found"),
+        "关 dlt645 feature 时 dlt645Client 应返回 'source plugin not found'，实际: {msg}"
+    );
+    gate_stop(env).await;
+}

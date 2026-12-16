@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 /// value=协议地址的插件（children[].value 原样进模板 addr；其余视为纯软设备：
 /// value=tag 名、addr=None——dataSim/lua 等）。
-const ADDR_VALUE_APPS: [&str; 12] = [
+const ADDR_VALUE_APPS: [&str; 13] = [
     "modbusClient",
     "opcuaClient",
     "s7Client",
@@ -32,6 +32,7 @@ const ADDR_VALUE_APPS: [&str; 12] = [
     "dlmsClient",
     "finsClient",
     "ethercatClient",
+    "dlt645Client",
 ];
 
 /// legacy 实例宽松形态（只解析迁移需要的字段；旧 lux instances JSON）。

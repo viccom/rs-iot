@@ -115,7 +115,7 @@ function setBind(b: { bind: Record<string, string> }, key: string, raw: string) 
 }
 
 /** T1.1/T1.5：采集组/周期仅内置轮询插件生效（`DeviceBinding.bind` 保留键）。 */
-const GROUPED_APP_CODES = ['modbusClient', 's7Client', 'eipClient', 'opcuaClient']
+const GROUPED_APP_CODES = ['modbusClient', 's7Client', 's7ppiClient', 'eipClient', 'opcuaClient', 'dlt645Client']
 const supportsCollectGroup = computed(() => GROUPED_APP_CODES.includes(form.value.app_code))
 
 /** 选中设备的模型标签数预览（绑定行下展示点表来源概览）。 */

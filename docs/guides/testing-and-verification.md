@@ -11,6 +11,7 @@
 just check          # fmt + docs + layers + clippy 三档 + 单测/e2e（本机实测基线：全绿）
 just check-s7-eip   # s7/eip 裁剪档 e2e（出默认 feature，需显式档）
 just check-s7ppi    # S7-200 PPI 独立插件（s7ppi feature；进程内 mock + 非阻塞探针）
+just check-dlt645   # DL/T 645-2007 独立插件（dlt645 feature；进程内 TCP/PTY mock + 非阻塞探针）
 ```
 
 分步：
@@ -46,6 +47,9 @@ just test                    # cargo test --lib + cargo test --tests --no-defaul
     S/SM/I/Q/M/V 各 8 型读写；S 区 8 字节窗口分主矩阵 + 32 位宽类型两段覆盖）。
   - 跨仓异常路径：未映射读、越界写被拒且保持会话、从站进程重启后重连、从站暂停触发超时后恢复。
   - 进程内 `s7ppi_e2e` 另覆盖：只读拒写、写后校验不一致、写后校验超时、断链重连、Setup/读超时。
+- **改 `dlt645Client`（feature `dlt645`）**：`just check-dlt645`（15 单测 + 6 进程内 TCP/PTY e2e + 1 非阻塞探针）。
+  e2e 用独立手写的 645-2007 TCP/串口从站 mock，覆盖多 DI 家族读、写后回读、只读拒写、
+  ERR=0x04 密码异常保留会话、坏校验码重连；simulator-v2 645 从站（T3.2f）落地前不记真对端。
 
 ### 历史存储（feature `history`，需同级 `../chronix-fork`）
 
@@ -72,6 +76,7 @@ RSIOT_BENCH_HISTORY=on RSIOT_BENCH_SUB=poll|ksub cargo run --release --features 
 | `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备 | 同上；serial 需 `libudev-dev`（Linux） |
 | `s7Client` | 西门子 S7（CI 内 `tests/s7_e2e.rs` 有 mock server 覆盖协议链路） | REST 建实例 → 采点 |
 | `s7ppiClient` | S7-200 PPI 串口（`--features s7ppi`；CI 内 `tests/s7ppi_e2e.rs` 进程内 mock；跨仓对 `../simulator-v2` 的 `s7ppi` 从站见 `tests/s7ppi_sim_e2e.rs`，覆盖区域×类型×读写完整矩阵与异常路径，需 socat + 带 `s7-ppi` 构建的 simulator-v2） | REST 建实例 → 采点/写回读 |
+| `dlt645Client` | DL/T 645-2007 电能表（`--features dlt645`；串口/TCP；进程内 mock 见 `tests/dlt645_e2e.rs`；simulator-v2 645 从站尚未落地） | REST 建实例 → 采点/写参数 + 写后回读 |
 | `eipClient` | 罗克韦尔 AB PLC（**需 `--features eip`**，已出默认） | REST 建实例 → 采点；位寻址写 tag 路径 `.N` |
 | `sidecarClient` | 无（CI 内 `tests/sidecar_e2e.rs` 进程内模拟外部客户端） | bridge 握手/配置推送/数据上行/写命令闭环；改 bridge 协议跑 `cargo test --test sidecar_e2e` |
 

@@ -5,7 +5,8 @@
     feature = "iec104",
     feature = "iec101",
     feature = "pmu",
-    feature = "s7ppi"
+    feature = "s7ppi",
+    feature = "dlt645"
 ))]
 //! T12 不阻塞 worker 断言（规范 §4.13.6）。
 //!
@@ -565,4 +566,42 @@ async fn s7ppi_does_not_block_worker() {
     );
     env.stop().await;
     assert_not_blocking(gap, "s7ppi");
+}
+
+/// DL/T 645：TCP 对端沉默时，读等待与超时都必须是 async，不能阻塞 worker。
+#[cfg(feature = "dlt645")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn dlt645_does_not_block_worker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent peer");
+    let addr = listener.local_addr().expect("local addr");
+    let _hold = tokio::spawn(async move {
+        let mut conns = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            conns.push(stream);
+        }
+    });
+    let env = start_plugin(
+        "nb-dlt645",
+        "dlt645Client",
+        json!({
+            "transport": "tcp",
+            "endpoint": format!("127.0.0.1:{}", addr.port()),
+            "station": "111111111111",
+            "period": 1,
+            "timeout_ms": 200,
+        }),
+        device("devM", vec![child("voltage", "02010100:f32", "f32")]),
+    )
+    .await;
+    let gap = measure("dlt645").await;
+    assert!(
+        common::rtdata_f64(&env.client, "devM", "voltage")
+            .await
+            .is_none(),
+        "沉默从站不应产出数据"
+    );
+    env.stop().await;
+    assert_not_blocking(gap, "dlt645");
 }

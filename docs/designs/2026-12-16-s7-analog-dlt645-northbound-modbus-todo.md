@@ -1,10 +1,10 @@
 # 协议面缺口 TODO：S7 模拟量区 / DL-T 645 / 北向 Modbus Slave
 
-> **状态**：partially-implemented（T3.1a/T3.1b/T3.1c 已落地；T3.2/T3.3 待实施）
+> **状态**：partially-implemented（T3.1a/T3.1b/T3.1c + T3.2a–T3.2e 已落地；T3.2f/T3.3 待实施）
 > **日期**：2026-12-16
-> **实施**：2026-12-16（T3.1a/T3.1b 同批落地；同日 T3.1c 以独立插件 `s7ppiClient` 落地，feature `s7ppi`；T3.2/T3.3 未开工）
-> **代码**：`src/plugin/builtin/s7_client/address.rs`、`src/plugin/builtin/s7ppi_client/`、`tests/s7ppi_e2e.rs`、`tests/s7ppi_sim_e2e.rs`
-> **遗留**：T3.2 DL/T 645-2007（+1997）、T3.3 北向 Modbus TCP/RTU Slave；T3.1c 批量读合并（从站与参考客户端均单 item/PDU，待从站扩展或真机证据）与真机电气验证
+> **实施**：2026-12-16（T3.1a/T3.1b 同批落地；同日 T3.1c 以独立插件 `s7ppiClient` 落地，feature `s7ppi`；T3.2a–T3.2e 以独立插件 `dlt645Client` 落地，feature `dlt645`；T3.2f/T3.3 未开工）
+> **代码**：`src/plugin/builtin/s7_client/address.rs`、`src/plugin/builtin/s7ppi_client/`、`src/plugin/builtin/dlt645_client/`、`tests/s7ppi_e2e.rs`、`tests/s7ppi_sim_e2e.rs`、`tests/dlt645_e2e.rs`
+> **遗留**：T3.2f simulator-v2 DL/T 645 从站（真跨仓 e2e 前置）、1997 版、T3.3 北向 Modbus TCP/RTU Slave；T3.1c 批量读合并与真机电气验证
 > **来源**：ThingsGateway（Apache-2.0）借鉴评估的第二轮。第一轮（采集组调度 + 写后回读）已收口，见 [2026-12-16-thingsgateway-borrowings-todo.md](2026-12-16-thingsgateway-borrowings-todo.md)。
 > **参考源**：`../Protocol-Research/Foundation/src/`（ThingsGateway 驱动库，已 clone）、`../Protocol-Research/ThingsGateway/`、`../simulator/`（v1）、`../simulator-v2/`
 > **裁决编号**：本文的 **D1–D6 是文内局部编号**，与第一轮文档的 D1–D5 无关。
@@ -157,6 +157,12 @@ simulator-v2 新增 `protocol: s7ppi` 从站（提交 `89d7022` / `88a7d9c`，�
 
 ## 2. T3.2 — DL/T 645 电表规约
 
+> **实施状态（2026-12-16）**：T3.2a–T3.2e 已落地——`src/plugin/builtin/dlt645_client/`
+> （`frame.rs` / `address.rs` / `link.rs` / `mod.rs`），feature `dlt645 = []` 独立开关（按 D1 只做
+> 2007、按 D2 不并入 `proto-extra`），串口 8E1 与 TCP 均支持，`WriteAcl`/`verify_write`/写回执接入
+> 双总线。单测 15、进程内 TCP/PTY 从站 e2e 6、非阻塞探针 1 全绿。**T3.2f（simulator-v2 645 从站）
+> 仍待另立**，因此下面的 e2e 只能记作「测试内手写从站 mock 通过」，不得记成真 simulator 对端通过。
+
 ### 2.1 Rust 生态调研（已验证，2026-12-16）
 
 | 渠道 | 检索 | 结果 |
@@ -195,11 +201,11 @@ ThingsGateway 只有 **2007**：`Foundation/src/ThingsGateway.Foundation.Dlt645/
 
 | ID | 任务 | 验收 |
 |---|---|---|
-| T3.2a | `frame.rs` 纯编解码（读数据 0x11、写数据 0x14、地址、BCD+0x33、CS） | 单测 + **golden 帧**（照 2007 附录或 TG 用例逐字节）；变异：改 CS/去 0x33 → 断言红 |
-| T3.2b | `address.rs` DI 解析（电能量/最大需量/电压电流功率/频率/表号/费率） | 合法/非法 DI 各若干；未知 DI 配置期拒绝（不带病运行，同 S7 S-12/S-13 纪律） |
-| T3.2c | `link.rs` 串口 + TCP 客户端、超时、异常应答帧（ERR=01/02/04…） | 对 mock 从站跑通；`stop` 3s 内退出（对齐既有 D-2/C-6 纪律） |
-| T3.2d | `Source` 装配 + `WriteAcl` + `verify_write` | 拟新增 `tests/dlt645_client_sim_e2e.rs`：读多数据标识、写 setpoint、只读拒写、密码权限 0x04、坏 CRC |
-| T3.2e | 文档/前端/schema/feature 表 | `docs/reference/` 或 `docs/guides/plugin-development-guide.md` 补面；`pluginSchemas.ts` 增 `dlt645Client` |
+| T3.2a | `frame.rs` 纯编解码（读数据 0x11、写数据 0x14、地址、BCD+0x33、CS） | **已实施**：`frame.rs` 含读请求/读响应/写请求 golden（按 2007 国标字节推导）、坏 CS 重同步、前导 FE 与分片解码测试；回显码表按附录 C |
+| T3.2b | `address.rs` DI 解析（电能量/最大需量/电压电流功率/频率/表号/费率） | **已实施**：能量/费率/结算日、最大需量及时间、电压/电流/功率/功率因数/频率、表号/通信地址/ASCII 参数、常用可写参变量；未知 DI 与 FF 数据块在装配期 warn 跳过 |
+| T3.2c | `link.rs` 串口 + TCP 客户端、超时、异常应答帧（ERR=01/02/04…） | **已实施**：串口（8E1，缺省 2400）与 TCP 共用帧交换；超时/EOF/坏帧拆链重连，ERR 异常应答保留链路；`CancellationToken` 可中断读写 |
+| T3.2d | `Source` 装配 + `WriteAcl` + `verify_write` | **已实施**：`tests/dlt645_e2e.rs` 6 例（多 DI 读、写回读、只读拒写、密码 0x04 异常保留会话、坏 CRC 重连、PTY 串口读写）；`verify_write` 缺省 false、超时/失败分类入 `VerifyMetrics` |
+| T3.2e | 文档/前端/schema/feature 表 | **已实施**：`pluginSchemas.ts` 增 `dlt645Client`、默认值镜像锁、`just check-dlt645`、插件清单/测试手册/README/AGENTS 同步；`ADDR_VALUE_APPS` 已登记 |
 | T3.2f（另立） | **simulator-v2 增 DL/T 645 从站面** | 跨仓任务。当前两个仿真器**均无 645**（`simulator/`、`simulator-v2/` 目录零命中）→ 与 DLMS 面（`simulator/src/dlms/`）互补，是 645 真 e2e 的前置 |
 
 **注**：T3.2d 的 e2e 在 T3.2f 之前只能对**测试内 mock 从站**（照 `tests/modbus_write_verify_e2e.rs` 的裸字节 mock 范式），不得记成真对端通过。

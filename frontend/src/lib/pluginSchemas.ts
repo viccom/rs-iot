@@ -79,6 +79,23 @@ export const PLUGIN_SCHEMAS: Record<string, PluginField[]> = {
     { key: 'auto_reconnect', label: '自动重连', type: 'bool', default: true },
     { key: 'verify_write', label: '写后读回校验', type: 'bool', default: true, hint: '写成功后再读回比对（缺省开启；现场可按需关闭省一次读回）' },
   ],
+  // DL/T 645-2007 电能表（dlt645_client）
+  dlt645Client: [
+    { key: 'transport', label: '传输类型', type: 'select', options: ['serial', 'tcp'], default: 'serial' },
+    { key: 'endpoint', label: 'TCP 端点', type: 'string', hint: 'host:port（tcp 用；缺省端口 2404，可带 tcp:// 前缀）' },
+    { key: 'serial', label: '串口', type: 'string', hint: '如 COM3 / /dev/ttyUSB0（serial 用）' },
+    { key: 'baud', label: '波特率', type: 'number', default: 2400 },
+    { key: 'data_bits', label: '数据位', type: 'number', default: 8 },
+    { key: 'parity', label: '校验', type: 'select', options: ['none', 'even', 'odd'], default: 'even' },
+    { key: 'stop_bits', label: '停止位', type: 'number', default: 1 },
+    { key: 'station', label: '表地址', type: 'string', required: true, hint: '1..=12 位十进制数字，左补 0 为 12 位 BCD' },
+    { key: 'period', label: '采集周期(秒)', type: 'number', default: 2, hint: '全插件统一秒（非毫秒）；缺省 2s' },
+    { key: 'timeout_ms', label: '超时(ms)', type: 'number', default: 1000 },
+    { key: 'preamble', label: '发送 FE 前导', type: 'bool', default: true, hint: '国标 5.3.1：主站帧前发 4 个 FE 唤醒从站' },
+    { key: 'password', label: '写密码', type: 'string', default: '00000000', hint: '8 位十六进制 PA P0 P1 P2，如 04000000' },
+    { key: 'operator', label: '操作者代码', type: 'string', default: '00000000', hint: '8 位十六进制 C0..C3' },
+    { key: 'verify_write', label: '写后读回校验', type: 'bool', default: false, hint: '写成功后再读回比对（多一次 RTT）；缺省关闭' },
+  ],
   // Lua 脚本（lua_client/config.rs）
   // 注意：luaClient 沙箱无 os/io 库（脚本勿用 os.time()，随机数用 math.random 即可）；
   // collect 返回 {tag=val} 扁平模式（单设备）或 {devid={tag=val}} 嵌套模式（多设备，
@@ -122,7 +139,7 @@ export const DATASIM_SCHEMA: PluginField[] = [
 
 /** 内置 app_code 选项（新建实例下拉）。北向 luaNorth 不在此（实例管理聚焦南向采集）；
  * luaTransform 是订阅型 Source（South），数据加工实例在此列。 */
-export const SOUTH_APP_CODES = ['modbusClient', 'opcuaClient', 's7Client', 'luaClient', 'luaTransform', 'dataSim']
+export const SOUTH_APP_CODES = ['modbusClient', 'opcuaClient', 's7Client', 'dlt645Client', 'luaClient', 'luaTransform', 'dataSim']
 
 /** 取某 app_code 的 schema；未匹配返空数组（InstanceForm 回退 JSON 文本框）。 */
 export function schemaFor(appCode: string): PluginField[] {

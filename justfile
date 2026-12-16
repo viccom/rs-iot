@@ -12,7 +12,7 @@ default:
 
 # 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip、四协议、101/PMU、S7 PPI 显式档
 [group('quality')]
-check: fmt docs layers lint test check-s7-eip check-protocols check-southbound-extra check-s7ppi check-ecat
+check: fmt docs layers lint test check-s7-eip check-protocols check-southbound-extra check-s7ppi check-dlt645 check-ecat
     @echo "✅ rs-iot 本地门禁全过"
 
 # 全 workspace 门禁（含 crates/rsiot-mcp 与 crates/rsiot-gateway）
@@ -92,6 +92,15 @@ check-s7ppi:
     cargo test -j 2 --no-default-features --features "lua,s7ppi" --lib s7ppi_client
     cargo test -j 2 --no-default-features --features "lua,s7ppi" --test s7ppi_e2e -- --test-threads=1
     cargo test -j 2 --no-default-features --features "lua,s7ppi" --test plugin_nonblocking_probe
+
+# DL/T 645-2007 电能表插件（feature dlt645；不含 history/chronix）。
+# 默认对进程内手写 TCP/PTY 从站跑通读多 DI、写回读、只读拒写、密码异常与坏 CRC 重连；
+# 跨仓真对端（simulator-v2 dlt645 面）落地后再单独加入。
+[group('quality')]
+check-dlt645:
+    cargo test -j 2 --no-default-features --features "lua,dlt645" --lib dlt645_client
+    cargo test -j 2 --no-default-features --features "lua,dlt645" --test dlt645_e2e -- --test-threads=1
+    cargo test -j 2 --no-default-features --features "lua,dlt645" --test plugin_nonblocking_probe
 
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
 # 三档都过真跑门禁：夹具缺失时用例走 `return`，libtest 视同通过（日志照样

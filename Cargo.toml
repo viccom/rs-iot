@@ -206,6 +206,9 @@ eip = ["dep:rust-ethernet-ip"]
 # S7-200 PPI 串口插件（2026-12-16，ADR 2026-12-16-s7-ppi-mpi-separate-protocol）：
 # 自研 clean-room codec + 现有 tokio-serial，无新增依赖；独立开关、不进 default。
 s7ppi = []
+# DL/T 645-2007 电能表南向插件（2026-12-16，TODO T3.2）：自研 sans-I/O 帧/DI 编解码，
+# 零新增依赖（串口复用 tokio-serial、TCP 用 tokio::net）；独立开关、不进 default 与 proto-extra（D2）。
+dlt645 = []
 # 四协议扩容（2026-12-12）：独立开关，均不进 default。关闭某开关 → 该 app_code 建实例
 # 报 "source plugin not found"（find_source 优雅降级），/api/v1/plugins 不列出。
 # 开发/测试期用 `--no-default-features --features "lua,<plugin>"`：不启用 history

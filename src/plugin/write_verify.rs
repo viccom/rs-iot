@@ -67,7 +67,13 @@ impl VerifyMetrics {
     }
 
     /// 累计失败次数（含超时），供写回执错误文本使用。
-    #[cfg(any(feature = "s7", feature = "s7ppi", feature = "melsec", test))]
+    #[cfg(any(
+        feature = "s7",
+        feature = "s7ppi",
+        feature = "dlt645",
+        feature = "melsec",
+        test
+    ))]
     pub(crate) fn fail_count(&self) -> u64 {
         self.fail_count
     }
