@@ -120,7 +120,7 @@ UpperCamelCase（首字母大写）。
 | `modbusClient` | `modbus_client/` | `ModbusClient` | modbus（默认开） | ✓（拆子模块，见 [§3.1](#31-子目录结构目标态)） |
 | `opcuaClient` | `opcua_client/` | `OpcuaClient` | opcua（默认开） | ✓ |
 | `s7Client` | `s7_client/` | `S7Client` | s7（默认关） | ✓ |
-| `dlt645Client` | `dlt645_client/` | `Dlt645Client` | dlt645（默认关，不并入 proto-extra） | ✓（645-2007 串口/TCP、DI 家族表、WriteAcl/write-verify、异常应答与坏 CRC 重连；进程内 TCP/PTY mock e2e 6 例；simulator-v2 645 从站 T3.2f 待另立） |
+| `dlt645Client` | `dlt645_client/` | `Dlt645Client` | dlt645（默认关，不并入 proto-extra） | ✓（645-2007 串口/TCP、DI 家族表、WriteAcl/write-verify、异常应答与坏 CRC 重连；进程内 TCP/PTY mock e2e 6 例；跨仓对 simulator-v2 `dlt645` 从站 e2e 5 例） |
 | `eipClient` | `eip_client/` | `EipClientPlugin` | eip（默认关） | ⚠ struct 带.Plugin 后缀，是唯一偏离三层派生的存量偏差（保留不改，记录在案） |
 | `luaClient` | `lua_client/` | `LuaClient` | lua（默认开） | ✓ |
 | `luaTransform` | `lua_transform/` | `LuaTransform` | lua（默认开） | ✓（Source 订阅型，非 Processor） |

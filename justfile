@@ -95,12 +95,20 @@ check-s7ppi:
 
 # DL/T 645-2007 电能表插件（feature dlt645；不含 history/chronix）。
 # 默认对进程内手写 TCP/PTY 从站跑通读多 DI、写回读、只读拒写、密码异常与坏 CRC 重连；
-# 跨仓真对端（simulator-v2 dlt645 面）落地后再单独加入。
+# 跨仓真对端见 tests/dlt645_sim_e2e.rs（需带 dlt645 feature 的 simulator-v2
+# 二进制；缺失按 skip_or_fail 规则 SKIP，RS_IOT_REQUIRE_TEST_FIXTURE=1 时判红）。
 [group('quality')]
 check-dlt645:
     cargo test -j 2 --no-default-features --features "lua,dlt645" --lib dlt645_client
     cargo test -j 2 --no-default-features --features "lua,dlt645" --test dlt645_e2e -- --test-threads=1
     cargo test -j 2 --no-default-features --features "lua,dlt645" --test plugin_nonblocking_probe
+
+# 跨仓真对端：simulator-v2 的 protocol: dlt645 从站。先
+# `cd ../simulator-v2 && cargo build -j 2 --features dlt645`。缺二进制/feature 时
+# 打印 SKIP 并通过；严格模式必须真跑。
+[group('quality')]
+check-dlt645-sim:
+    cargo test -j 2 --no-default-features --features "lua,dlt645" --test dlt645_sim_e2e -- --test-threads=1
 
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
 # 三档都过真跑门禁：夹具缺失时用例走 `return`，libtest 视同通过（日志照样
