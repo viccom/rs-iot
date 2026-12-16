@@ -107,3 +107,16 @@ async fn gated_iec101_and_pmu_plugins_degrade_gracefully_when_features_off() {
     }
     gate_stop(env).await;
 }
+
+/// s7ppiClient 同为独立 feature（默认关）：关闭时必须优雅降级。
+#[cfg(not(feature = "s7ppi"))]
+#[tokio::test]
+async fn gated_s7ppi_plugin_degrades_gracefully_when_feature_off() {
+    let env = gate_env("feature-gate-s7ppi").await;
+    let msg = start_gated(&env, "s7ppiClient").await;
+    assert!(
+        msg.contains("source plugin not found"),
+        "关 s7ppi feature 时 s7ppiClient 应返回 'source plugin not found'，实际: {msg}"
+    );
+    gate_stop(env).await;
+}

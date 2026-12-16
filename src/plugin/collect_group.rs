@@ -33,7 +33,13 @@ pub const MAX_INTERVAL_MS: u64 = 86_400_000;
 /// 组名最大字符数。
 const MAX_GROUP_NAME_CHARS: usize = 64;
 /// 支持采集组调度的内置轮询插件（`routes_inst` 保存期校验与前端共用口径）。
-pub const GROUPED_APP_CODES: [&str; 4] = ["modbusClient", "s7Client", "eipClient", "opcuaClient"];
+pub const GROUPED_APP_CODES: [&str; 5] = [
+    "modbusClient",
+    "s7Client",
+    "s7ppiClient",
+    "eipClient",
+    "opcuaClient",
+];
 
 /// 解析后的采集组（按组名排序，调度顺序确定）。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,6 +10,7 @@
 ```bash
 just check          # fmt + docs + layers + clippy 三档 + 单测/e2e（本机实测基线：全绿）
 just check-s7-eip   # s7/eip 裁剪档 e2e（出默认 feature，需显式档）
+just check-s7ppi    # S7-200 PPI 独立插件（s7ppi feature；进程内 mock + 非阻塞探针）
 ```
 
 分步：
@@ -38,6 +39,9 @@ just test                    # cargo test --lib + cargo test --tests --no-defaul
 - **改 pipeline/dispatcher/worker/write_batch**：额外跑 `cargo test --test throughput_e2e`
   + `cargo run --release --example bench_pipeline_e2e`（吞吐基线对照）
 - **改 rtdata 写路径**：`cargo test --lib db::rtdata`（含 per-devid 容错与旁路过滤语义）
+- **改 `s7ppiClient`（feature `s7ppi`）**：`just check-s7ppi`；对 simulator-v2 从站的插件级互通：
+  `RS_IOT_REQUIRE_TEST_FIXTURE=1 cargo test -j 2 --no-default-features --features "lua,s7ppi" --test s7ppi_sim_e2e -- --test-threads=1`
+  （先 `cd ../simulator-v2 && cargo build -j 2 --features s7-ppi`）
 
 ### 历史存储（feature `history`，需同级 `../chronix-fork`）
 
@@ -63,6 +67,7 @@ RSIOT_BENCH_HISTORY=on RSIOT_BENCH_SUB=poll|ksub cargo run --release --features 
 | `opcuaClient` | 本机 UA Server `opc.tcp://127.0.0.1:49320` | REST 建实例 → `/rtdatas` 见点 → 写命令闭环 |
 | `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备 | 同上；serial 需 `libudev-dev`（Linux） |
 | `s7Client` | 西门子 S7（CI 内 `tests/s7_e2e.rs` 有 mock server 覆盖协议链路） | REST 建实例 → 采点 |
+| `s7ppiClient` | S7-200 PPI 串口（`--features s7ppi`；CI 内 `tests/s7ppi_e2e.rs` 进程内 mock；跨仓对 `../simulator-v2` 的 `s7ppi` 从站见 `tests/s7ppi_sim_e2e.rs`，需 socat + 带 `s7-ppi` 构建的 simulator-v2） | REST 建实例 → 采点/写回读 |
 | `eipClient` | 罗克韦尔 AB PLC（**需 `--features eip`**，已出默认） | REST 建实例 → 采点；位寻址写 tag 路径 `.N` |
 | `sidecarClient` | 无（CI 内 `tests/sidecar_e2e.rs` 进程内模拟外部客户端） | bridge 握手/配置推送/数据上行/写命令闭环；改 bridge 协议跑 `cargo test --test sidecar_e2e` |
 

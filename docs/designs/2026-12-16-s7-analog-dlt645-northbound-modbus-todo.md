@@ -1,7 +1,10 @@
 # 协议面缺口 TODO：S7 模拟量区 / DL-T 645 / 北向 Modbus Slave
 
-> **状态**：accepted（**待实施**，本文只立项不动代码）
+> **状态**：partially-implemented（T3.1a/T3.1b/T3.1c 已落地；T3.2/T3.3 待实施）
 > **日期**：2026-12-16
+> **实施**：2026-12-16（T3.1a/T3.1b 同批落地；同日 T3.1c 以独立插件 `s7ppiClient` 落地，feature `s7ppi`；T3.2/T3.3 未开工）
+> **代码**：`src/plugin/builtin/s7_client/address.rs`、`src/plugin/builtin/s7ppi_client/`、`tests/s7ppi_e2e.rs`、`tests/s7ppi_sim_e2e.rs`
+> **遗留**：T3.2 DL/T 645-2007（+1997）、T3.3 北向 Modbus TCP/RTU Slave；T3.1c 批量读合并（从站与参考客户端均单 item/PDU，待从站扩展或真机证据）与真机电气验证
 > **来源**：ThingsGateway（Apache-2.0）借鉴评估的第二轮。第一轮（采集组调度 + 写后回读）已收口，见 [2026-12-16-thingsgateway-borrowings-todo.md](2026-12-16-thingsgateway-borrowings-todo.md)。
 > **参考源**：`../Protocol-Research/Foundation/src/`（ThingsGateway 驱动库，已 clone）、`../Protocol-Research/ThingsGateway/`、`../simulator/`（v1）、`../simulator-v2/`
 > **裁决编号**：本文的 **D1–D6 是文内局部编号**，与第一轮文档的 D1–D5 无关。
@@ -22,9 +25,11 @@
 
 ## 1. T3.1 — S7 模拟量区：跨语言调研后**降级**（原 P1 → 暂缓）
 
-> **实施状态（2026-12-16）**：T3.1a（提示更正）+ T3.1b（PI/PQ 0x80 只读）**已落地**；T3.1c（PPI 串口）与 T3.1d（200Smart 寻址查证）**不做**——已固化为决策 [S7-200 PPI/MPI 属独立协议](../decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md)。证据见 §1.4 与 `docs/designs/2026-11-01-protocol-semantics-audit.md` §9.2 的 S-13 行。
+> **实施状态（2026-12-16）**：T3.1a（提示更正）+ T3.1b（PI/PQ 0x80 只读）**已落地**；T3.1c（PPI 串口）**已按方案 A 以独立插件 `s7ppiClient` 落地**（feature `s7ppi`，见 [S7-200 PPI/MPI 属独立协议](../decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md)）；T3.1d（200Smart 寻址查证）**不做**（仍未验证）。证据见 §1.4 与 `docs/designs/2026-11-01-protocol-semantics-audit.md` §9.2 的 S-13 行。
 > **2026-12-16 第二轮补充**：T3.1c 的一条依据（「Rust 无 PPI 实现」）已被推翻，且 simulator-v2 已建成
-> PPI 从站并通过 python-snap7 / rs-snap7 两套客户端互认——**裁决不变，成本结构与验证手段已变**，见 §1.3b。
+> PPI 从站并通过 python-snap7 / rs-snap7 两套客户端互认，见 §1.3b。
+> **2026-12-16 第三轮（方案 A）**：决定不 fork `rs-snap7`，把 simulator-v2 已三方互认的自研 clean-room codec
+> 移植进 rs-iot 新插件 `s7ppiClient`；位访问、`AIW/AQW` 上界、写后回读与插件级 e2e 均已落地，批量读合并仍待（见 §1.3b）。
 
 ### 1.1 现状（已验证）
 
@@ -62,7 +67,7 @@ rs-iot 在**配置期**直接拒绝这些区（`src/plugin/builtin/s7_client/add
 |---|---|---|---|
 | **T3.1a** | **只修错误提示**（把 AI/AQ/SM 的拒绝理由改准确：说明属 S7-200 PPI 语义 / 需串口，并指向 `%IW`/`%QW`（S7-1200/1500 模拟量的正确入口）与 DB 镜像） | 零协议风险，纯文本；现有提示对 200 系现场是误导 | **做**（0.2 天）。这是本轮唯一无争议的产出 |
 | **T3.1b** | `PIW/PQW` → `DirectPeripheralAccess = 0x80` 直读外设 | **0x80 是 S7comm/TCP 的合法区码**：`snap7-client` 与我们的 fork 都定义它（`header.rs:32`、`types.rs:102`） | **可做**（0.5 天含测试）。老 300/400 模块直读有需求；仿真器侧 `snap7-server/src/store.rs:129 register_area(area_code: u8, size)` 是**通用的**，注册 0x80 面即可自测 |
-| **T3.1c** | S7-200 系（含 AI/AQ/SM/V）**PPI 串口**支持 | 需要新 transport + 新协议（PPI 帧、总线仲裁、SD1/SD2），与现有 tokio-s7 TCP 插件**不同物种**。**验证前提已变化**：Rust 有 `rs-snap7` 的 PPI 模块，simulator-v2 也已建成 PPI 从站（§1.3b） | **裁决不变（仍不立项），但成本结构已变**：不再是「自研整套帧」，而是「**fork `rs-snap7` 的 ppi 模块** + 写插件壳」。决策：[2026-12-16-s7-ppi-mpi-separate-protocol.md](../decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md)；证据与四条待补项见 §1.3b。短期出路仍是 CP243-1/Modbus 网关或 PLC 侧搬运 DB/V（零代码）。且先须回答「现场是否真有只走 PPI 的 200 存量」——若有，优先做 **Modbus 网关旁路**（200 侧挂 CP243-1/第三方网关转 Modbus）通常比自研 PPI 划算 |
+| **T3.1c** | S7-200 系（含 AI/AQ/SM/V）**PPI 串口**支持 | 需要新 transport + 新协议（PPI 帧、总线仲裁、SD1/SD2），与现有 tokio-s7 TCP 插件**不同物种**。**验证前提已变化**：Rust 有 `rs-snap7` 的 PPI 模块，simulator-v2 也已建成 PPI 从站（§1.3b） | **已实施（2026-12-16，方案 A）**：新插件 `s7ppiClient`（feature `s7ppi`）移植 simulator-v2 自研 clean-room codec（不依赖/fork `rs-snap7`），覆盖 `AI/AQ/SM/V/I/Q/M/S/C/T` 读写、位访问、`AIW/AQW` 上界、写后回读；插件级 e2e 对 simulator-v2 `s7ppi` 从站通过（`tests/s7ppi_e2e.rs` + `tests/s7ppi_sim_e2e.rs`）。**批量读合并未做**（simulator-v2 从站与 python-snap7/rs-snap7 两套参考客户端均按单 item/PDU 收发）。决策：[2026-12-16-s7-ppi-mpi-separate-protocol.md](../decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md) |
 | **T3.1d** | S7-200 **Smart**（有以太网、走 S7comm）的模拟量寻址到底是 `%IW`（过程映像，rs-iot 现在就能读）还是 `AIW`+0x06 | **未验证**（配额耗尽，未取得权威寻址表） | **前置调研项**（0.5 天，读文档/借设备）。**这一条决定 T3.1 整块要不要复活** |
 
 ### 1.3b T3.1c 后续调研结论（2026-12-16 第二轮，推翻 ADR 初稿的一条依据）
@@ -91,7 +96,7 @@ S7 crate 的 git tree（`fieldr`/`turbos7`/`rust7`/`s7-comm`/`s7`），串口相
 一处**比上游更安全**：`exchange(pdu, replay_safe)` 让写请求永不重传，上游 `ppi.py` 不区分读写、
 ACK 丢失时会重发写。
 
-不足以「直接当依赖」的部分（决定采用形态是 fork，而不是 crates.io 依赖）：
+不足以「直接当依赖」的部分（最终决定：既不依赖也不 fork，仅作第三方互认/协议对照；rs-iot 采用 simulator-v2 自研 clean-room codec）：
 - **R2 作者孤岛**：1 star / 0 fork / 1 contributor / 52 commits，created 2026-11-08、last push **2026-11-09（两天活动后沉寂至今）**。
 - **R1 零真机验证**：5 个测试全是 `Fake` mock port。
 - **R4 同步串口**：PPI 路径用 blocking `serialport`（全模块无 tokio）；rs-iot 插件面是 tokio，需 `spawn_blocking` 包裹（已有先例 `src/api/routes_history.rs:237`）。
@@ -119,15 +124,16 @@ simulator-v2 新增 `protocol: s7ppi` 从站（提交 `89d7022` / `88a7d9c`，�
 
 **对 ADR 的三处修正**（详见 ADR 同步更新）
 1. §3 依据表：删「未见现成 Rust PPI 实现」，替换为上表。
-2. §4 出路表：sidecar 首选由 `libnodave`(C) 改为**直接评估 fork `rs-snap7` 的 ppi 模块**
-   （同语言、同 tokio 生态、零进程边界、MIT）；`gos7`/`python-snap7` 桥接降为次选。
+2. §4 出路表：sidecar 首选由 `libnodave`(C) 改为**移植 simulator-v2 已三方互认的自研 clean-room codec**
+   （同语言、tokio 生态、零新增依赖；不依赖/fork `rs-snap7`）；`gos7`/`python-snap7` 桥接降为次选。
 3. §5 触发条件：「出现**可信的** Rust PPI 实现」记为**弱命中**（代码存在且质量可用，真机证据缺失）；
    强触发条件改为「拿到 PPI 真机，或以 simulator-v2 的 `s7ppi` 从站完成 rs-iot 插件级互通」。
 
-**T3.1c 若要立项，还需补的四件**（都不在 ADR 原始决策里，是实测出来的）
-① 批量读合并（R5）② `SM`/`I`/`Q`/`M`/`V` 的位访问（R5）③ `AIW0..AIW62` / `AQW0..AQW30`
-配置期上界（R6）④ 用 `s7ppi` 从站做 **rs-iot 插件级** e2e（目前只验证到「从站 ↔ 第三方客户端」，
-**尚未**验证「从站 ↔ rs-iot 未来的 `s7PpiClient`」）。
+**T3.1c 立项时列出的四件**（都不在 ADR 原始决策里，是实测出来的；方案 A 落地时逐项处置）
+① 批量读合并（R5）——**未做**：simulator-v2 从站与 python-snap7 / rs-snap7 两套参考客户端都按单 item/PDU 收发，合并需先扩展从站或取得真机证据；
+② `SM`/`I`/`Q`/`M`/`V`/`S` 的位访问（R5）——**已做**（配置期校验位号 0..=7 与区窗口）；
+③ `AIW0..AIW62` / `AQW0..AQW30` 配置期上界（R6）——**已做**（越界/奇数/非 16 位类型配置期拒绝）；
+④ 用 `s7ppi` 从站做 **rs-iot 插件级** e2e——**已做**（`tests/s7ppi_e2e.rs` 进程内 mock + `tests/s7ppi_sim_e2e.rs` 对 simulator-v2 从站）。
 
 **仍未验证**：T3.1d（200 Smart 走 S7comm/TCP 时模拟量寻 `%IW` 还是 `AIW`）——两轮都没拿到
 西门子寻址表原文，仍是 T3.1 整块是否复活的闸门。
@@ -137,6 +143,10 @@ simulator-v2 新增 `protocol: s7ppi` 从站（提交 `89d7022` / `88a7d9c`，�
 - T3.1a：`validate_address` 的拒绝文本含「PPI / 串口」与替代方案；新增/更新单测断言错误文案（防漂移）；模块头地址语法节（`src/plugin/builtin/s7_client/mod.rs` kind 与地址语法）同步。注：`pluginSchemas.ts` 的 s7Client 段**没有**地址字段（地址在设备模型点表里），无需改前端。
 - T3.1b：`PIW<n>`/`PQW<n>` 解析出 `(0x80, byte, count)`；**golden 字节**逐字节断言请求项（区码 0x01 段的 `address_bits = byte<<3`，同 I/Q）；`simulator-v2` 补 0x80 面后跑通读；既有 `tests/s7_e2e.rs` 不回归。
 - 不做 T3.1c/T3.1d 前，**不得**在文档/前端宣称支持 S7-200 AI/AQ。
+
+**T3.1c（已落地）验收**：`s7ppiClient` 独立 feature `s7ppi`（`Cargo.toml`）；地址/类型/区窗口单测见
+`src/plugin/builtin/s7ppi_client/points.rs`；进程内从站 e2e 见 `tests/s7ppi_e2e.rs`（读全区/写回读/条目错误/只读拒写/断链重连）；
+对 simulator-v2 `s7ppi` 从站的插件级互通见 `tests/s7ppi_sim_e2e.rs`；非阻塞探针见 `tests/plugin_nonblocking_probe.rs`。
 
 ### 1.5 关键风险：无对端（已核实；PPI 部分已被 §1.3b 更新）
 
@@ -251,7 +261,7 @@ src/plugin/instance.rs:225   let (_sample_tx, sample_rx) = mpsc::channel::<Sampl
 | D3 | 北向 slave 取数形态：pull 现算 vs 自建寄存器快照 | **pull 现算**（rtdata 仍是唯一真相） |
 | D4 | 北向写：先 ACK 后下发 vs 等南向 ack | **默认异步 ACK + 计数**，可配同步（超时须 ≤ 主站超时） |
 | D5 | 北向坏值/未采到的呈现 | 回 `Illegal Data Address`（0x02）+ `extra` 计数，不伪造 0 |
-| D6 | S7 AI/AQ 是否继续做 | **默认不做**（成本已降为「fork + 插件壳」，见 §1.3b，但仍需现场需求才立项）（§1.2：0x06/0x07 疑为 PPI 区码，TCP 上无主流实现佐证）。先做 T3.1a 修提示 + T3.1b 的 0x80 直读；T3.1d（200Smart 寻址）有结论后再决定是否复活 |
+| D6 | S7 AI/AQ 是否继续做 | **已实施（2026-12-16 方案 A）**：T3.1a 修提示 + T3.1b 的 PIW/PQW(0x80) 只读 + T3.1c 独立插件 `s7ppiClient`（移植 simulator-v2 自研 clean-room codec，覆盖 AI/AQ/SM/V/I/Q/M/S/C/T 与位访问，见 §1.3b）；T3.1d（200Smart 寻址）仍未验证，不并入 `s7Client` |
 
 ## 5. 证据与验证状态
 

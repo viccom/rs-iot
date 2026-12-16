@@ -29,5 +29,7 @@ pub mod opcua_client;
 pub mod pmu_client;
 #[cfg(feature = "s7")]
 pub mod s7_client;
+#[cfg(feature = "s7ppi")]
+pub mod s7ppi_client;
 pub mod self_monitor;
 pub mod sidecar_client;

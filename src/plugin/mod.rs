@@ -11,6 +11,7 @@ pub mod traits;
     feature = "modbus",
     feature = "opcua",
     feature = "s7",
+    feature = "s7ppi",
     feature = "eip",
     feature = "melsec",
     feature = "fins",

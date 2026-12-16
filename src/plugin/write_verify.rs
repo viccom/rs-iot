@@ -67,7 +67,7 @@ impl VerifyMetrics {
     }
 
     /// 累计失败次数（含超时），供写回执错误文本使用。
-    #[cfg(any(feature = "s7", feature = "melsec", test))]
+    #[cfg(any(feature = "s7", feature = "s7ppi", feature = "melsec", test))]
     pub(crate) fn fail_count(&self) -> u64 {
         self.fail_count
     }
@@ -170,7 +170,7 @@ pub(crate) fn verify_value(want: &SampleValue, got: &SampleValue, rtol: f64) -> 
 }
 
 /// 位写比较：`want_bit` 与 `got_bit` 都是**已解出的目标位**，不是整寄存器。
-#[cfg(any(feature = "s7", feature = "melsec", test))]
+#[cfg(any(feature = "s7", feature = "s7ppi", feature = "melsec", test))]
 pub(crate) fn verify_bit(want_bit: bool, got_bit: bool) -> VerifyOutcome {
     if want_bit == got_bit {
         VerifyOutcome::Match

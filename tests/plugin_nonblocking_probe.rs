@@ -4,7 +4,8 @@
     feature = "dlms",
     feature = "iec104",
     feature = "iec101",
-    feature = "pmu"
+    feature = "pmu",
+    feature = "s7ppi"
 ))]
 //! T12 不阻塞 worker 断言（规范 §4.13.6）。
 //!
@@ -527,4 +528,41 @@ points:
     let gap = measure("pmu").await;
     env.stop().await;
     assert_not_blocking(gap, "pmu");
+}
+
+/// S7 PPI：从站不响应时，串口/TCP 读与超时等待都不得阻塞 worker。
+#[cfg(feature = "s7ppi")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn s7ppi_does_not_block_worker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent peer");
+    let addr = listener.local_addr().expect("local addr");
+    let _hold = tokio::spawn(async move {
+        let mut conns = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            conns.push(stream);
+        }
+    });
+    let env = start_plugin(
+        "nb-s7ppi",
+        "s7ppiClient",
+        json!({
+            "serial": format!("tcp://{addr}"),
+            "period": 1,
+            "timeout_ms": 200,
+            "retries": 1,
+        }),
+        device("devP", vec![child("ai", "AIW0", "i16")]),
+    )
+    .await;
+    let gap = measure("s7ppi").await;
+    assert!(
+        common::rtdata_f64(&env.client, "devP", "ai")
+            .await
+            .is_none(),
+        "沉默从站不应产出数据"
+    );
+    env.stop().await;
+    assert_not_blocking(gap, "s7ppi");
 }

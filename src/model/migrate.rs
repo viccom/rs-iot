@@ -19,10 +19,11 @@ use serde::Deserialize;
 
 /// value=协议地址的插件（children[].value 原样进模板 addr；其余视为纯软设备：
 /// value=tag 名、addr=None——dataSim/lua 等）。
-const ADDR_VALUE_APPS: [&str; 11] = [
+const ADDR_VALUE_APPS: [&str; 12] = [
     "modbusClient",
     "opcuaClient",
     "s7Client",
+    "s7ppiClient",
     "eipClient",
     "iec104Client",
     "iec101Client",
@@ -307,6 +308,7 @@ mod tests {
             "dlmsClient",
             "finsClient",
             "ethercatClient",
+            "s7ppiClient",
         ] {
             let mut legacy = legacy_inst("x", app);
             legacy.devices.push(LegacyDevice {
