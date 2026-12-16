@@ -143,6 +143,27 @@ const devicesError = computed(() => {
     if (ids.has(id)) return `重复绑定设备：${id}`
     ids.add(id)
   }
+  // T1.5：采集组保留键前端校验（后端 routes_inst::set 同样校验；此处提前提示）。
+  if (supportsCollectGroup.value) {
+    const groupInterval = new Map<string, { ms: number; devid: string }>()
+    for (const b of form.value.devices) {
+      const groupRaw = b.bind.collect_group ?? ''
+      const group = groupRaw.trim()
+      if (groupRaw.length > 0 && !group) return 'collect_group 不能为空白'
+      if (group.length > 64) return `设备 ${b.devid} 的 collect_group 超过 64 字符`
+      const raw = (b.bind.interval_ms ?? '').trim()
+      if (!raw) continue
+      if (!/^\d+$/.test(raw)) return `设备 ${b.devid} 的 interval_ms 必须是整数毫秒`
+      const ms = Number(raw)
+      if (ms < 10 || ms > 86_400_000) return `设备 ${b.devid} 的 interval_ms 超出范围 10–86400000`
+      const key = group || 'default'
+      const prev = groupInterval.get(key)
+      if (prev && prev.ms !== ms) {
+        return `采集组 ${key} 的 interval_ms 冲突（${prev.devid}=${prev.ms}ms，${b.devid}=${ms}ms）`
+      }
+      groupInterval.set(key, { ms, devid: b.devid })
+    }
+  }
   return ''
 })
 

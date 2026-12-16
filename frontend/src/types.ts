@@ -30,6 +30,20 @@ export interface InstanceHealth {
   last_err: string
   /** 运行时上报设备清单（luaClient stat extra；旧后端无此字段 → 前端按空集降级）。 */
   runtime_devices?: string[]
+  /** 采集组计数（T1.5：GroupScheduler 写 stat extra.collect_groups；旧后端无此字段）。 */
+  collect_groups?: Record<string, CollectGroupHealth>
+}
+
+/** 采集组健康（T1.5：stat `extra.collect_groups` 的单组计数）。 */
+export interface CollectGroupHealth {
+  /** 组采集周期（毫秒）。 */
+  interval_ms: number
+  /** 成功采集拍数（counter）。 */
+  tick_count: number
+  /** 失败拍数（counter）。 */
+  fail_count: number
+  /** 最近一次组采集耗时（毫秒）。 */
+  last_duration_ms: number
 }
 
 /** SSE `log` 事件 payload（与 `/api/v1/logs/recent` 同构）。ts 为 ISO8601 字符串。 */

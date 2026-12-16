@@ -8,6 +8,7 @@ import { useWorkspacePage } from '../composables/useWorkspacePage'
 import { useLuaStore } from '../stores/lua'
 import { useMonitorStore } from '../stores/monitor'
 import type { InstConfig, InstanceStat } from '../types'
+import { collectGroupRows } from '../lib/collectGroups'
 import InstanceForm from '../components/monitor/InstanceForm.vue'
 
 const monitor = useMonitorStore()
@@ -46,6 +47,8 @@ const selectedConfig = computed<InstConfig | null>(() => {
 const selectedStat = computed(() =>
   monitor.roster.find(i => i.inst_id === monitor.selectedInstance) ?? null,
 )
+/** 采集组健康行（T1.5：per-group 计数/耗时；无 collect_groups 时为空）。 */
+const groupRows = computed(() => collectGroupRows(selectedStat.value?.health))
 
 /** lua 实例引用的脚本名（app_config.script；列表第 2 列与详情"脚本"卡数据源，
  *  配置缺失/字段缺失回退 "luaClient" 占位——分组内 app_code 恒为 luaClient，是死信息）。 */
@@ -92,12 +95,22 @@ function onEdit() {
   editing.value = selectedConfig.value
   showForm.value = true
 }
+
+/** 采集组保留键快照（T1.5：collect_group/interval_ms 变更同属启动期配置，需重启生效）。 */
+function collectGroupKey(cfg: InstConfig | null): string {
+  if (!cfg) return ''
+  return cfg.devices
+    .map(d => `${d.devid}:${d.bind.collect_group ?? ''}:${d.bind.interval_ms ?? ''}`)
+    .join('|')
+}
+
 /** 保存（来自 InstanceForm）→ store.saveInstance 整包写。
- *  D 修复：period 改了且实例运行中 → 提示重启（period 无热加载，各插件 run 时一次性读取）。
+ *  D 修复：period/采集组改了且实例运行中 → 提示重启（启动期配置无热加载）。
  *  旧 period/运行态必须在 saveInstance **之前**捕获——saveInstance 内部重拉配置与状态，
  *  之后 selectedConfig/selectedStat 已是新值，对比恒相等（重启提示永不触发的时序 bug）。 */
 async function onSave(cfg: InstConfig) {
   const oldPeriod = selectedConfig.value?.app_config?.period
+  const oldGroups = collectGroupKey(selectedConfig.value)
   const wasRunning = selectedStat.value?.state === 'running'
   saving.value = true
   opError.value = ''
@@ -110,12 +123,14 @@ async function onSave(cfg: InstConfig) {
   showForm.value = false
   notify('已保存')
   const newPeriod = cfg.app_config?.period
-  if (oldPeriod !== undefined && oldPeriod !== newPeriod && wasRunning && monitor.selectedInstance) {
-    if (confirm('采集周期已修改，需重启实例才生效。是否立即重启？')) {
+  const periodChanged = oldPeriod !== undefined && oldPeriod !== newPeriod
+  const groupsChanged = oldGroups !== collectGroupKey(cfg)
+  if ((periodChanged || groupsChanged) && wasRunning && monitor.selectedInstance) {
+    if (confirm('采集周期/采集组已修改，需重启实例才生效。是否立即重启？')) {
       const stopped = await monitor.stopInstance(monitor.selectedInstance)
       if (stopped) {
         await monitor.startInstance(monitor.selectedInstance)
-        notify('已重启（周期生效）')
+        notify('已重启（采集调度生效）')
       } else {
         opError.value = '重启失败（实例停止失败）'
       }
@@ -287,6 +302,25 @@ useWorkspacePage(() => ({
           <div class="detail-card"><span>宿主类型</span><strong>{{ selectedStat.host_kind }}</strong></div>
           <div class="detail-card"><span>健康</span><strong>{{ selectedStat.health?.status || 'unknown' }}</strong></div>
           <div class="detail-card"><span>最近失败</span><strong class="err">{{ selectedStat.health?.last_err || '无' }}</strong></div>
+        </div>
+
+        <!-- 采集组（T1.5：内置轮询插件按组调度时的 per-group 计数/最后耗时）-->
+        <div v-if="groupRows.length" class="group-preview">
+          <p class="preview-label">采集组</p>
+          <table class="group-table">
+            <thead>
+              <tr><th>组</th><th>周期</th><th>成功</th><th>失败</th><th>最近耗时</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="g in groupRows" :key="g.name">
+                <td>{{ g.name }}</td>
+                <td>{{ g.intervalMs }} ms</td>
+                <td>{{ g.tickCount }}</td>
+                <td :class="{ err: g.failCount > 0 }">{{ g.failCount }}</td>
+                <td>{{ g.lastDurationMs }} ms</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
         <!-- 运行参数预览（app_config 关键字段）-->
@@ -477,6 +511,16 @@ useWorkspacePage(() => ({
 .script-name { color: var(--color-primary); }
 
 .cfg-preview { display: flex; flex-direction: column; gap: 6px; }
+.group-preview { display: flex; flex-direction: column; gap: 6px; }
+.group-table {
+  width: 100%; border-collapse: collapse; font-size: 12px;
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+  overflow: hidden;
+}
+.group-table th, .group-table td { padding: 6px 10px; text-align: left; }
+.group-table th { color: var(--color-ink-dim); font-weight: 500; font-size: 11px; }
+.group-table td { font-family: Consolas, monospace; color: var(--color-ink-secondary); }
+.group-table td.err { color: var(--color-danger); }
 .preview-label { margin: 0; font-size: 11px; color: var(--color-ink-muted); }
 .preview-json {
   margin: 0; padding: 12px; border-radius: 10px;
