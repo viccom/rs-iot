@@ -1035,43 +1035,40 @@ async fn read_single(c: &S7Conn, addr: &str, kind: Kind, arg: u16) -> Result<Sam
 }
 
 /// 写后读回比较（S-1）：布尔/整数精确比较、浮点相对误差 ≤ 1e-6、字符串精确。
+///
+/// 比较口径统一走 [`crate::plugin::write_verify`]（T2.1）；本函数只负责按 `kind`
+/// 选择比较方式——`Kind` 决定语义（如 `Kind::F32` 下 `Int` 值也按数值比，
+/// `Kind::Bool` 下 `Int(1)` 不等于 `Bool(true)`），这一层语义留在插件内。
 fn value_matches(kind: Kind, want: &SampleValue, got: &SampleValue) -> bool {
+    use crate::plugin::write_verify::{verify_bit, verify_value, DEFAULT_FLOAT_RTOL};
     match kind {
-        Kind::Bool => matches!((want, got), (SampleValue::Bool(a), SampleValue::Bool(b)) if a == b),
+        Kind::Bool => match (want, got) {
+            (SampleValue::Bool(a), SampleValue::Bool(b)) => verify_bit(*a, *b).is_match(),
+            _ => false,
+        },
         Kind::String | Kind::WString | Kind::Raw(_) => {
             matches!((want, got), (SampleValue::Str(a), SampleValue::Str(b)) if a == b)
         }
-        Kind::F32 | Kind::F64 => match (as_f64(want), as_f64(got)) {
-            // 相对误差 1e-6（下限 1 避免 0 附近除零式误判）
-            (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0),
-            _ => false,
-        },
-        _ => match (as_i128(want), as_i128(got)) {
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        },
+        Kind::F32 | Kind::F64 => verify_value(want, got, DEFAULT_FLOAT_RTOL).is_match(),
+        // 整数类：走 i128 精确比较（u64 全量不经 f64，避免精度丢失）
+        _ => verify_int_exact(want, got),
     }
 }
 
-/// 数值视图（浮点比较用）。
-fn as_f64(v: &SampleValue) -> Option<f64> {
-    match v {
-        SampleValue::Float(f) => Some(*f),
-        SampleValue::Int(i) => Some(*i as f64),
-        SampleValue::UInt(u) => Some(*u as f64),
-        SampleValue::Bool(b) => Some(u8::from(*b) as f64),
-        _ => None,
+/// 整数精确比较（u64 全量装得下 i128；不与浮点混比）。
+fn verify_int_exact(want: &SampleValue, got: &SampleValue) -> bool {
+    fn as_i128(v: &SampleValue) -> Option<i128> {
+        match v {
+            SampleValue::Int(i) => Some(*i as i128),
+            SampleValue::UInt(u) => Some(*u as i128),
+            SampleValue::Bool(b) => Some(*b as i128),
+            SampleValue::Float(f) if f.is_finite() && f.fract() == 0.0 => Some(*f as i128),
+            _ => None,
+        }
     }
-}
-
-/// 整数视图（精确比较用；i128 装得下 u64 全量）。
-fn as_i128(v: &SampleValue) -> Option<i128> {
-    match v {
-        SampleValue::Int(i) => Some(*i as i128),
-        SampleValue::UInt(u) => Some(*u as i128),
-        SampleValue::Bool(b) => Some(*b as i128),
-        SampleValue::Float(f) if f.is_finite() && f.fract() == 0.0 => Some(*f as i128),
-        _ => None,
+    match (as_i128(want), as_i128(got)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 

@@ -317,7 +317,10 @@ async fn opcua_subscription_write_command_receipt() {
         ],
         slave_id: None,
     }];
-    let mut h = start_instance("opcsub2", sub_app(&endpoint), devices).await;
+    // T2.2：本例开启写后读回校验，写回执成功即代表“写 + 读回一致”。
+    let mut app = sub_app(&endpoint);
+    app["verify_write"] = serde_json::json!(true);
+    let mut h = start_instance("opcsub2", app, devices).await;
 
     // 等首值（确认订阅已建立再发写命令）
     let want0: HashMap<String, String> = HashMap::from([

@@ -6,3 +6,11 @@ pub mod registry;
 pub mod sample_sender;
 pub mod stat_tracker;
 pub mod traits;
+#[cfg(any(
+    feature = "modbus",
+    feature = "opcua",
+    feature = "s7",
+    feature = "eip",
+    feature = "melsec"
+))]
+pub(crate) mod write_verify;

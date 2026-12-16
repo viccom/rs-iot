@@ -1,11 +1,11 @@
 # ThingsGateway 借鉴项评估与 rs-iot TODO
 
-> **状态**：draft（2026-12-16 复审修订：补插件写能力全表、更正指标出口与行号、增补风险清单；未决策、未实施）
+> **状态**：partially-implemented（T2.1 + T2.2 已本地实施、未提交；T1.x 采集组调度与 T2.3–T2.5 待实施）
 > **日期**：2026-12-16
-> **实施**：未开始
-> **代码**：现状基线见 `src/plugin/traits.rs`、`src/plugin/instance.rs`、`src/plugin/builtin/modbus_client/merge.rs`、`src/host.rs`
-> **测试**：现状基线见 `tests/modbus_multi_slave_e2e.rs`、`tests/api_flow.rs`、`tests/s7_e2e.rs`
-> **遗留**：全部（采集组/按包调度、写后回读校验、TagRw 兼容迁移）
+> **实施**：2026-12-16 本地实施（未提交）：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 写后回读 + S7/MELSEC 收敛
+> **代码**：`src/plugin/write_verify.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`frontend/src/lib/pluginSchemas.ts`
+> **测试**：`src/plugin/write_verify.rs`（6 单测）、`tests/modbus_write_verify_e2e.rs`（4 e2e）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`
+> **遗留**：T1.x（采集组/按包独立调度）、T2.3（FINS/DLMS/104/101 语义）、T2.4（TagRw 兼容迁移）、T2.5（指标）
 
 ## 1. 结论
 
@@ -35,15 +35,15 @@
 
 `POST /api/v1/command/send` → `CtlMessage` → `CtlRegistry::send`（`src/host.rs:133`）→ 实例 `cmd_rx` → 插件 `handle_write` → `CtlRegistry::finish_write`（`src/host.rs:111`）。REST 在 12s 窗口内等待结果（`src/api/routes_command.rs:30`），返回 200/422/504；未声明回执能力的实例保持“投递即 200”。
 
-各插件写能力现状：
+各插件写能力（T2.2 实施后）：
 
 | 插件 | 写后回读 | 现状 |
 |---|---|---|
 | S7 | **有**，`verify_write` 缺省 true | `src/plugin/builtin/s7_client/mod.rs:1948`；写成功后再按同地址读回比对，浮点相对误差 1e-6 |
 | MELSEC | **有**，`verify_write` 缺省 true | `src/plugin/builtin/melsec_client/mod.rs:47`、`:772`；`write_verify_fail_count` 进 stat |
-| Modbus | 无 | `handle_write` 只检查从站响应，不读回（`src/plugin/builtin/modbus_client/mod.rs:847`） |
-| OPC UA | 无 | 只检查写响应 StatusCode（`src/plugin/builtin/opcua_client/mod.rs:1299`） |
-| EIP | 无 | 写成功即返回；位写/BOOL 数组元素是库内读-改-写（`src/plugin/builtin/eip_client/mod.rs:1435`） |
+| Modbus | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 func/addr/type 读回并比较（`src/plugin/builtin/modbus_client/mod.rs`）；`tests/modbus_write_verify_e2e.rs` 覆盖一致/不一致/超时/关闭 |
+| OPC UA | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 NodeId/index_range 读回并比较（`src/plugin/builtin/opcua_client/mod.rs`）；e2e 见 `tests/opcua_subscription_e2e.rs` |
+| EIP | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 CIP 路径读回并比较（`src/plugin/builtin/eip_client/mod.rs`）；e2e 见 `tests/eip_client_e2e.rs`；位写/BOOL 数组元素仍是库内读-改-写 |
 | FINS | 无 | 写命令成功即返回 |
 | DLMS | 无 | 写成功即返回（`src/plugin/builtin/dlms_client/mod.rs:807`） |
 | IEC104 | 协议级确认，不是回读 | 等待对端 `ActCon` 后才算成功；不额外读监视方向 |
@@ -141,6 +141,8 @@
 | T2.5 | 指标：`write_verify_fail_count`、回读耗时、回读超时分类 | `/inst/stats` 的 `extra` 可见（现状 `extra` 不进 `/metrics`；是否提升为 Prometheus family 需按埋点规范单独立项） |
 
 **默认值建议**：S7/MELSEC 保持 `verify_write=true`（兼容现状）；Modbus/OPC UA/EIP/FINS/DLMS 先按实例级 `verify_write=false` 落地，验证稳定后再评估是否默认开启。真正的 per-tag `RpcWriteCheck` 作为 T2.4/T2.5 的后续增强，不要求 v1 一次到位。
+
+**实施状态（2026-12-16）**：T2.1/T2.2 已本地实施（未提交）；T2.3–T2.5 待实施。
 
 **回读失败的处理纪律**：回读不一致时设备可能已处于“部分写入”状态（多寄存器写部分生效、或 PLC 程序改写了值）。回执必须是 `Err` 且文本带“写入已发出、读回不一致、期望值/实际值”；**不得自动回滚**——工业现场自动回滚可能引发二次事故，是否补偿由上层业务决定。
 

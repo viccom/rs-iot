@@ -638,7 +638,11 @@ async fn verify_single(
     match data {
         WriteData::Bits(want) => {
             let got = client.read_bits(spec.addr, 1).await.map_err(to_err)?;
-            if got.first().copied() == want.first().copied() {
+            let ok = match (got.first(), want.first()) {
+                (Some(g), Some(w)) => crate::plugin::write_verify::verify_bit(*w, *g).is_match(),
+                _ => false,
+            };
+            if ok {
                 Ok(())
             } else {
                 Err(WriteErr::biz(format!(
@@ -650,8 +654,24 @@ async fn verify_single(
         WriteData::Words(want) => {
             let got = client.read_words(spec.addr, 1).await.map_err(to_err)?;
             let ok = match spec.kind {
-                Kind::U16 => got.first().copied() == want.first().copied(),
-                Kind::I16 => got.first().map(|&w| w as i16) == want.first().map(|&w| w as i16),
+                Kind::U16 => match (want.first(), got.first()) {
+                    (Some(w), Some(g)) => crate::plugin::write_verify::verify_value(
+                        &SampleValue::Int(i64::from(*w)),
+                        &SampleValue::Int(i64::from(*g)),
+                        crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                    )
+                    .is_match(),
+                    _ => false,
+                },
+                Kind::I16 => match (want.first(), got.first()) {
+                    (Some(w), Some(g)) => crate::plugin::write_verify::verify_value(
+                        &SampleValue::Int(i64::from(*w as i16)),
+                        &SampleValue::Int(i64::from(*g as i16)),
+                        crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                    )
+                    .is_match(),
+                    _ => false,
+                },
                 _ => false,
             };
             if ok {
@@ -667,8 +687,24 @@ async fn verify_single(
         WriteData::DWords(want) => {
             let got = client.read_dwords(spec.addr, 1).await.map_err(to_err)?;
             let ok = match spec.kind {
-                Kind::U32 => got.first().copied() == want.first().copied(),
-                Kind::I32 => got.first().map(|&d| d as i32) == want.first().map(|&d| d as i32),
+                Kind::U32 => match (want.first(), got.first()) {
+                    (Some(w), Some(g)) => crate::plugin::write_verify::verify_value(
+                        &SampleValue::Int(i64::from(*w)),
+                        &SampleValue::Int(i64::from(*g)),
+                        crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                    )
+                    .is_match(),
+                    _ => false,
+                },
+                Kind::I32 => match (want.first(), got.first()) {
+                    (Some(w), Some(g)) => crate::plugin::write_verify::verify_value(
+                        &SampleValue::Int(i64::from(*w as i32)),
+                        &SampleValue::Int(i64::from(*g as i32)),
+                        crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                    )
+                    .is_match(),
+                    _ => false,
+                },
                 _ => false,
             };
             if ok {
@@ -684,7 +720,12 @@ async fn verify_single(
         WriteData::Floats(want) => {
             let got = client.read_float32s(spec.addr, 1).await.map_err(to_err)?;
             let ok = match (got.first(), want.first()) {
-                (Some(g), Some(w)) => (*g - *w).abs() <= 1e-6 * w.abs().max(1.0),
+                (Some(g), Some(w)) => crate::plugin::write_verify::verify_value(
+                    &SampleValue::Float(f64::from(*w)),
+                    &SampleValue::Float(f64::from(*g)),
+                    crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                )
+                .is_match(),
                 _ => false,
             };
             if ok {

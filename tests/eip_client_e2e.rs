@@ -422,7 +422,10 @@ async fn eip_collects_multi_type_tags() {
         ("MSG_TAG".to_string(), TagValue::Str("hello-eip".into())),
     ])));
     let addr = spawn_mock_server(tags).await;
-    let app = serde_json::json!({ "endpoint": addr.to_string(), "period": 1 });
+    // T2.2：开启写后读回校验——写回执 success 即代表“写 + 读回一致”。
+    let app = serde_json::json!({
+        "endpoint": addr.to_string(), "period": 1, "verify_write": true
+    });
     let devices = vec![
         DeviceSpec {
             label: "plcA".into(),
@@ -486,7 +489,9 @@ async fn eip_write_command_round_trip() {
         "初始值未到: {got:?}"
     );
 
-    // 发写命令（plc_type 显式 dint——CIP 类型化写入）
+    // 发写命令（plc_type 显式 dint——CIP 类型化写入），等写回执确认读回一致。
+    let req_id = "eip2-verify-1";
+    let ack_rx = h.mgr.begin_write_ack(req_id);
     let ok = h.mgr.send_ctl(
         "eip2",
         CtlMessage {
@@ -494,10 +499,15 @@ async fn eip_write_command_round_trip() {
             devid: "plc".into(),
             cmd: "write".into(),
             data: r#"{"tag":"SP_TAG","value":777,"plc_type":"dint"}"#.into(),
-            request_id: None,
+            request_id: Some(req_id.into()),
         },
     );
     assert!(ok, "send_ctl 应投递成功（实例运行中）");
+    let ack = tokio::time::timeout(Duration::from_secs(12), ack_rx)
+        .await
+        .expect("12s 内应收到写回执")
+        .expect("回执通道不应关闭");
+    assert!(ack.is_ok(), "verify_write=true 写回执应为成功: {ack:?}");
 
     // 下轮采集应读到 777（写→mock 表更新→读回）
     let want1: HashMap<String, String> =

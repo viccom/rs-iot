@@ -22,14 +22,17 @@ describe('pluginSchemas 默认值镜像锁（后端 DEFAULT_* 常量逐值锚定
     expect(def('modbusClient', 'max_regs')).toBe(100)
     expect(def('modbusClient', 'baud_rate')).toBe(9600)
     expect(def('modbusClient', 'slave_id')).toBe(1)
+    expect(def('modbusClient', 'verify_write')).toBe(false)
   })
   it('opcuaClient：period 3（mod.rs DEFAULT_PERIOD_SECS）', () => {
     expect(def('opcuaClient', 'period')).toBe(3)
+    expect(def('opcuaClient', 'verify_write')).toBe(false)
   })
   it('s7Client：period 2 / timeout 5000（mod.rs DEFAULT_*）', () => {
     expect(def('s7Client', 'period')).toBe(2)
     expect(def('s7Client', 'timeout_ms')).toBe(5000)
     expect(def('s7Client', 'plc_type')).toBe('s1200')
+    expect(def('s7Client', 'verify_write')).toBe(true)
   })
   it('luaClient：period 3 / timeout 200 / recv_idle 50 / reconnect 5（lua_core/config.rs）', () => {
     expect(def('luaClient', 'period')).toBe(3)

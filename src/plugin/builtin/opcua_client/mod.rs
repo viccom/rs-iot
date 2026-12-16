@@ -51,7 +51,8 @@ use crate::plugin::traits::Source;
 use crate::types::{CtlMessage, InstConfig, Sample, SampleValue};
 use async_trait::async_trait;
 use convert::{
-    data_value_bad_status, data_value_to_sample, json_to_sample_value, variant_with_type,
+    data_value_bad_status, data_value_to_sample, json_to_sample_value, variant_to_sample,
+    variant_with_type,
 };
 use node::{parse_node_spec, resolve_write_target, NodeSpec, RawDevice, RawPoint};
 use opcua::client::{Client, ClientBuilder, IdentityToken, Password, Session};
@@ -120,6 +121,10 @@ struct OpcuaCfg {
     /// 便于用 IP/loopback 连接（server 证书常不含这些 alt name）。
     /// 生产环境（server 证书与 endpoint 匹配）建议设 true。
     verify_server: bool,
+    /// 写后读回校验（T2.2，对标 ThingsGateway `RpcWriteCheck`）：写成功后按同一
+    /// NodeId 读回比对。缺省 **false**（保守：多一次读回 RTT；部分服务端写后
+    /// 异步落值，立即读回可能读到旧值）。
+    verify_write: bool,
 }
 
 fn parse_cfg(app: &serde_json::Value) -> Result<OpcuaCfg, String> {
@@ -169,6 +174,10 @@ fn parse_cfg(app: &serde_json::Value) -> Result<OpcuaCfg, String> {
         .get("verify_server")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let verify_write = app
+        .get("verify_write")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok(OpcuaCfg {
         endpoint,
         security_policy,
@@ -180,6 +189,7 @@ fn parse_cfg(app: &serde_json::Value) -> Result<OpcuaCfg, String> {
         request_timeout_ms,
         trust_server_certs,
         verify_server,
+        verify_write,
     })
 }
 
@@ -762,7 +772,10 @@ impl Source for OpcuaClient {
                             &m.devid,
                             &raw_devices,
                             namespaces.as_ref(),
-                            request_timeout,
+                            WriteOpts {
+                                request_timeout,
+                                verify_write: cfg.verify_write,
+                            },
                         )
                         .await;
                         if outcome.timed_out {
@@ -1274,13 +1287,22 @@ struct WriteOutcome {
 ///
 /// `data` = JSON `{"tag":"点位显示名","value":1.5,"opc_type":"Int32"}`（或旧
 /// `{"node_id":"ns=2;s=v1",…}`）。返回 `Err` 时调用方把失败文本经写回执送回 REST。
+/// 写命令的运行时选项（T2.2：把超时与写后校验开关收在一起，避免参数过多）。
+#[derive(Clone, Copy)]
+struct WriteOpts {
+    /// 单次读写请求超时。
+    request_timeout: Duration,
+    /// 写成功后是否读回校验。
+    verify_write: bool,
+}
+
 async fn handle_write(
     session: &mut Option<Arc<Session>>,
     data: &str,
     msg_devid: &str,
     devices: &[RawDevice],
     namespaces: Option<&NamespaceMap>,
-    request_timeout: Duration,
+    opts: WriteOpts,
 ) -> WriteOutcome {
     let mut timed_out = false;
     let result = handle_write_inner(
@@ -1289,7 +1311,7 @@ async fn handle_write(
         msg_devid,
         devices,
         namespaces,
-        request_timeout,
+        opts,
         &mut timed_out,
     )
     .await;
@@ -1302,7 +1324,7 @@ async fn handle_write_inner(
     msg_devid: &str,
     devices: &[RawDevice],
     namespaces: Option<&NamespaceMap>,
-    request_timeout: Duration,
+    opts: WriteOpts,
     timed_out: &mut bool,
 ) -> Result<(), String> {
     let Some(s) = session.as_ref().cloned() else {
@@ -1312,9 +1334,13 @@ async fn handle_write_inner(
         serde_json::from_str(data).map_err(|e| format!("write 命令 JSON 解析失败: {e}"))?;
     // 命令层契约（F-1 目标解析 / OPC-6 类型校验 / OPC-7 点表默认类型 /
     // OPC-15 下标范围 / OPC-17 null 拒写）：纯函数，单测覆盖。
-    let wv = build_write_request(&req, msg_devid, devices, namespaces)?;
+    let PreparedWrite {
+        write_value: wv,
+        spec,
+        value,
+    } = build_write_request(&req, msg_devid, devices, namespaces)?;
     let node = wv.node_id.clone();
-    match tokio::time::timeout(request_timeout, s.write(&[wv])).await {
+    match tokio::time::timeout(opts.request_timeout, s.write(&[wv])).await {
         Ok(Ok(results)) => {
             let mut failures: Vec<String> = Vec::new();
             for (i, st) in results.iter().enumerate() {
@@ -1327,7 +1353,60 @@ async fn handle_write_inner(
                 failures.push(format!("响应项数 {} != 1", results.len()));
             }
             if failures.is_empty() {
-                Ok(())
+                if !opts.verify_write {
+                    return Ok(());
+                }
+                // T2.2：写回执成功不等于服务端值已更新。按同一 NodeId 读回比对；
+                // 读回失败/超时按写入已发出处理（不自动重写）。
+                let rv = read_value_id(&spec);
+                match tokio::time::timeout(
+                    opts.request_timeout,
+                    s.read(&[rv], TimestampsToReturn::Neither, 0.0),
+                )
+                .await
+                {
+                    Ok(Ok(vals)) => {
+                        let Some(dv) = vals.first() else {
+                            return Err(format!("写后校验失败（节点 {node}）：读回无结果"));
+                        };
+                        if data_value_bad_status(dv).is_some() || dv.value.is_none() {
+                            return Err(format!(
+                                "写后校验失败（节点 {node}）：读回坏质量或无值（写入已发出，服务端状态未知）"
+                            ));
+                        }
+                        let got = data_value_to_sample(dv);
+                        let outcome = crate::plugin::write_verify::verify_value(
+                            &value,
+                            &got,
+                            crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                        );
+                        if !outcome.is_match() {
+                            let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
+                            return Err(format!(
+                                "写后校验失败（节点 {node}）：{reason}（写入已发出，服务端状态未知）"
+                            ));
+                        }
+                        Ok(())
+                    }
+                    Ok(Err(e)) => {
+                        if is_transport_status(e.status()) {
+                            disconnect_session(&s).await;
+                            *session = None;
+                        }
+                        Err(format!(
+                            "写后校验失败（节点 {node}）：读回失败 {e:?}（写入已发出，服务端状态未知）"
+                        ))
+                    }
+                    Err(_) => {
+                        *timed_out = true;
+                        disconnect_session(&s).await;
+                        *session = None;
+                        Err(format!(
+                            "写后校验超时（{}ms，节点 {node}）：写入已发出但读回无响应，会话作废下拍重连",
+                            opts.request_timeout.as_millis()
+                        ))
+                    }
+                }
             } else {
                 Err(format!(
                     "write 失败（节点 {node}）：{}",
@@ -1350,7 +1429,7 @@ async fn handle_write_inner(
             *session = None;
             Err(format!(
                 "write 超时（{}ms，节点 {node}），会话作废下拍重连",
-                request_timeout.as_millis()
+                opts.request_timeout.as_millis()
             ))
         }
     }
@@ -1360,12 +1439,22 @@ async fn handle_write_inner(
 ///
 /// 契约：`{"tag":显示名,"value":…,"opc_type":可选}`（旧 `{"node_id":…}` 优先）。
 /// `opc_type` 缺省用点表声明类型（[`node::resolve_write_target`]），再无则按值推断。
+/// 已准备好的写请求（T2.2：保留 spec/value 供写后读回比较）。
+struct PreparedWrite {
+    /// 写给服务端的 Wire 请求。
+    write_value: WriteValue,
+    /// 目标节点规约（读回用同一 NodeId / index_range）。
+    spec: NodeSpec,
+    /// 写入的期望值（JSON 解析后的 SampleValue）。
+    value: SampleValue,
+}
+
 fn build_write_request(
     req: &serde_json::Value,
     msg_devid: &str,
     devices: &[RawDevice],
     namespaces: Option<&NamespaceMap>,
-) -> Result<WriteValue, String> {
+) -> Result<PreparedWrite, String> {
     let target = resolve_write_target(
         devices,
         msg_devid,
@@ -1390,7 +1479,14 @@ fn build_write_request(
         .map(str::to_string)
         .or_else(|| target.opc_type.clone());
     let variant = variant_with_type(&value, opc_type.as_deref())?;
-    Ok(write_value(&target.spec, variant))
+    // T2.2：期望值取“实际写给服务端的 Variant”的读回口径（如 "off" → Boolean(false)），
+    // 而不是原始 JSON SampleValue——否则 Str("off") 与读回 Bool(false) 会误报不一致。
+    let expected = variant_to_sample(&variant);
+    Ok(PreparedWrite {
+        write_value: write_value(&target.spec, variant),
+        spec: target.spec,
+        value: expected,
+    })
 }
 
 // 静态注册到 inventory（编译期，编进单一二进制）

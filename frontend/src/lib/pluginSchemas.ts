@@ -58,6 +58,7 @@ export const PLUGIN_SCHEMAS: Record<string, PluginField[]> = {
     { key: 'reconnect_secs', label: '重连间隔(秒)', type: 'number', default: 2 },
     { key: 'poll_strategy', label: '轮询策略', type: 'select', options: ['round_robin', 'sequential'], default: 'round_robin' },
     { key: 'request_timeout_secs', label: '请求超时(秒)', type: 'number', default: 2 },
+    { key: 'verify_write', label: '写后读回校验', type: 'bool', default: false, hint: '写成功后再读回比对（多一次 RTT）；缺省关闭' },
   ],
   // OPC UA（opcua_client）
   opcuaClient: [
@@ -65,6 +66,7 @@ export const PLUGIN_SCHEMAS: Record<string, PluginField[]> = {
     { key: 'security_policy', label: '安全策略', type: 'select', options: ['none', 'Basic256Sha256'], default: 'none' },
     { key: 'period', label: '采集周期(秒)', type: 'number', default: 3, hint: '全插件统一秒（非毫秒）；缺省 3s；修改后需重启实例生效' },
     { key: 'verify_server', label: '校验服务器证书', type: 'bool', default: false, hint: '生产环境建议开' },
+    { key: 'verify_write', label: '写后读回校验', type: 'bool', default: false, hint: '写成功后再读回比对；部分服务端写后异步落值，缺省关闭' },
   ],
   // 西门子 S7（s7_client）
   s7Client: [
@@ -75,6 +77,7 @@ export const PLUGIN_SCHEMAS: Record<string, PluginField[]> = {
     { key: 'period', label: '采集周期(秒)', type: 'number', default: 2, hint: '全插件统一秒（非毫秒）；缺省 2s；修改后需重启实例生效' },
     { key: 'timeout_ms', label: '超时(ms)', type: 'number', default: 5000 },
     { key: 'auto_reconnect', label: '自动重连', type: 'bool', default: true },
+    { key: 'verify_write', label: '写后读回校验', type: 'bool', default: true, hint: '写成功后再读回比对（缺省开启；现场可按需关闭省一次读回）' },
   ],
   // Lua 脚本（lua_client/config.rs）
   // 注意：luaClient 沙箱无 os/io 库（脚本勿用 os.time()，随机数用 math.random 即可）；

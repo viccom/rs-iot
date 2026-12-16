@@ -613,6 +613,7 @@ impl Source for ModbusClient {
                             &write_index,
                             &devid_to_slave,
                             req_timeout,
+                            cfg.verify_write,
                         )
                         .await
                     } else {
@@ -851,6 +852,7 @@ async fn handle_write(
     index: &WriteIndex,
     devid_to_slave: &HashMap<String, u8>,
     req_timeout: Duration,
+    verify_write: bool,
 ) -> Result<(), String> {
     let req: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("写命令 data 非 JSON: {e}"))?;
@@ -909,6 +911,16 @@ async fn handle_write(
     }
     let payload =
         encode_value(&value, &p, current_reg).map_err(|e| format!("写值编码失败: {e}"))?;
+    // T2.2：期望值取实际编码后的 wire 值（如 "on" → true、字符串数字 → 整数），
+    // 避免输入形态与读回形态不同造成误报。
+    let expected = match &payload {
+        WritePayload::Coils(c) => c
+            .first()
+            .map_or_else(|| value.clone(), |b| SampleValue::Bool(*b)),
+        WritePayload::Regs(r) => {
+            decode_point(&p, &Buf::Regs(r.clone()), p.addr).unwrap_or_else(|| value.clone())
+        }
+    };
     let result = match payload {
         WritePayload::Coils(c) if c.len() == 1 => {
             tokio::time::timeout(req_timeout, sess.write_single_coil(p.addr, c[0])).await
@@ -934,6 +946,79 @@ async fn handle_write(
     };
     if drop_sess {
         *session = None;
+    }
+    // T2.2（借鉴 RpcWriteCheck）：写应答成功不等于从站真的接受了值。按同一
+    // func/addr/type 读回并与写入值比较；读回不一致 → Err（写入已发出，状态未知，
+    // 不自动回滚）。读回与写共用 session：本函数在 run 的 select! 单分支内串行
+    // 执行，不会与采集 tick 并发。
+    if verify_write && res.is_ok() {
+        let sess = session
+            .as_mut()
+            .ok_or_else(|| "写后校验失败：写成功但会话已断开".to_string())?;
+        let len = p.width();
+        let buf = match tokio::time::timeout(req_timeout, async {
+            match p.func {
+                Func::Coil => sess.read_coils(p.addr, len).await.map(|r| r.map(Buf::Bits)),
+                Func::Discrete => sess
+                    .read_discrete_inputs(p.addr, len)
+                    .await
+                    .map(|r| r.map(Buf::Bits)),
+                Func::Holding => sess
+                    .read_holding_registers(p.addr, len)
+                    .await
+                    .map(|r| r.map(Buf::Regs)),
+                Func::Input => sess
+                    .read_input_registers(p.addr, len)
+                    .await
+                    .map(|r| r.map(Buf::Regs)),
+            }
+        })
+        .await
+        {
+            // tokio-modbus 读返回 `Result<Result<Buf, ExceptionCode>, Error>`（嵌套）
+            Ok(Ok(Ok(buf))) => buf,
+            Ok(Ok(Err(exc))) => {
+                // 读回失败不拆 session（与采集读的 exception 分支同口径）；
+                // 写入已发出，结果未知。
+                return Err(format!(
+                    "写后校验失败：读回 {} 异常 {exc:?}（写入已发出，从站状态未知）",
+                    addr_func_name(p.func)
+                ));
+            }
+            Ok(Err(e)) => {
+                *session = None;
+                return Err(format!(
+                    "写后校验失败：读回 {} transport 错误 {e:?}（写入已发出，从站状态未知），已拆 session",
+                    addr_func_name(p.func)
+                ));
+            }
+            Err(_) => {
+                *session = None;
+                return Err(format!(
+                    "写后校验超时（{req_timeout:?}）：写入已发出但读回无响应，已拆 session"
+                ));
+            }
+        };
+        let got = decode_point(&p, &buf, p.addr).ok_or_else(|| {
+            format!(
+                "写后校验失败：读回 {} 解码失败（地址/宽度不匹配）",
+                addr_func_name(p.func)
+            )
+        })?;
+        let outcome = crate::plugin::write_verify::verify_value(
+            &expected,
+            &got,
+            crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+        );
+        if !outcome.is_match() {
+            let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
+            return Err(format!(
+                "写后校验失败：{}(FC0{} addr {}) {reason}（写入已发出，从站状态未知）",
+                addr_func_name(p.func),
+                addr_fc(p.func),
+                p.addr
+            ));
+        }
     }
     res
 }
@@ -1909,14 +1994,22 @@ mod tests {
 
         // data 不是 JSON
         assert!(
-            handle_write(&mut none, "not-json", "devA", &index, &mapped, t)
+            handle_write(&mut none, "not-json", "devA", &index, &mapped, t, false)
                 .await
                 .is_err()
         );
         // 缺 address/tag
-        let e = handle_write(&mut none, r#"{"value":1}"#, "devA", &index, &mapped, t)
-            .await
-            .unwrap_err();
+        let e = handle_write(
+            &mut none,
+            r#"{"value":1}"#,
+            "devA",
+            &index,
+            &mapped,
+            t,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("address") || e.contains("tag"), "{e}");
         // tag 未命中
         assert!(handle_write(
@@ -1925,7 +2018,8 @@ mod tests {
             "devA",
             &index,
             &mapped,
-            t
+            t,
+            false
         )
         .await
         .is_err());
@@ -1937,14 +2031,23 @@ mod tests {
             &index,
             &mapped,
             t,
+            false,
         )
         .await
         .unwrap_err();
         assert!(e.contains("只读"), "{e}");
         // 缺 value
-        let e = handle_write(&mut none, r#"{"tag":"temp"}"#, "devA", &index, &mapped, t)
-            .await
-            .unwrap_err();
+        let e = handle_write(
+            &mut none,
+            r#"{"tag":"temp"}"#,
+            "devA",
+            &index,
+            &mapped,
+            t,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("value"), "{e}");
         // slave_id 越权（MB-5 经 handle_write 生效）
         let e = handle_write(
@@ -1954,6 +2057,7 @@ mod tests {
             &index,
             &mapped,
             t,
+            false,
         )
         .await
         .unwrap_err();
@@ -1966,6 +2070,7 @@ mod tests {
             &index,
             &mapped,
             t,
+            false,
         )
         .await
         .unwrap_err();

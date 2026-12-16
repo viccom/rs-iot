@@ -555,8 +555,13 @@ fn build_write_request_composes_tag_type_and_index_range() {
         None,
     )
     .unwrap();
-    assert_eq!(wv.node_id, NodeId::new(2, "Temp"));
-    assert_eq!(wv.value.value, Some(Variant::Double(42.0)));
+    assert_eq!(wv.write_value.node_id, NodeId::new(2, "Temp"));
+    assert_eq!(wv.write_value.value.value, Some(Variant::Double(42.0)));
+    assert_eq!(
+        wv.value,
+        SampleValue::Float(42.0),
+        "期望值取写入 Variant 的读回口径"
+    );
 
     // 布尔串经点表 bool 类型（on/off 别名）
     let wv = build_write_request(
@@ -566,7 +571,12 @@ fn build_write_request_composes_tag_type_and_index_range() {
         None,
     )
     .unwrap();
-    assert_eq!(wv.value.value, Some(Variant::Boolean(false)));
+    assert_eq!(wv.write_value.value.value, Some(Variant::Boolean(false)));
+    assert_eq!(
+        wv.value,
+        SampleValue::Bool(false),
+        "\"off\" 转 Boolean(false)"
+    );
 
     // 命令 opc_type 覆盖点表类型
     let wv = build_write_request(
@@ -576,7 +586,8 @@ fn build_write_request_composes_tag_type_and_index_range() {
         None,
     )
     .unwrap();
-    assert_eq!(wv.value.value, Some(Variant::Int32(7)));
+    assert_eq!(wv.write_value.value.value, Some(Variant::Int32(7)));
+    assert_eq!(wv.value, SampleValue::Int(7));
 
     // 数组下标范围透传到 WriteValue（OPC-15）
     let wv = build_write_request(
@@ -586,7 +597,7 @@ fn build_write_request_composes_tag_type_and_index_range() {
         None,
     )
     .unwrap();
-    assert_eq!(wv.index_range, NumericRange::Range(1, 3));
+    assert_eq!(wv.write_value.index_range, NumericRange::Range(1, 3));
 
     // null 值 / 缺目标 / 越界值：命令层即拒（不产生网络写）
     assert!(build_write_request(
@@ -656,6 +667,10 @@ fn parse_cfg_defaults_and_timeout_range() {
     assert_eq!(cfg.request_timeout_ms, 10_000);
     // OPC-11：trust_server_certs 默认 true（兼容旧行为）
     assert!(cfg.trust_server_certs);
+    // T2.2：写后读回校验缺省关闭
+    assert!(!cfg.verify_write, "verify_write defaults to false");
+    let cfg_v = parse_cfg(&serde_json::json!({"endpoint":"x","verify_write":true})).unwrap();
+    assert!(cfg_v.verify_write, "verify_write=true 可开启");
 
     let cfg2 = parse_cfg(&serde_json::json!({"endpoint":"x","period":0})).unwrap();
     assert_eq!(cfg2.period, 1, "period 0 clamped to 1");

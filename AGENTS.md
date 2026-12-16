@@ -32,7 +32,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **架构优化评估**：9 项议题与实施顺序见 [docs/designs/2026-10-27-architecture-optimization-review.md](docs/designs/2026-10-27-architecture-optimization-review.md)。
 
-**ThingsGateway 借鉴评估（讨论中）**：按设备打包/按包独立调度、写后回读校验（对标 `RpcWriteCheck`）两项 TODO 与现有 `Source`/采集组/写命令链的冲突矩阵见 [docs/designs/2026-12-16-thingsgateway-borrowings-todo.md](docs/designs/2026-12-16-thingsgateway-borrowings-todo.md)。
+**ThingsGateway 借鉴评估（部分实施）**：T2.1/T2.2 写后回读校验已落地（Modbus/OPC UA/EIP 接入、S7/MELSEC 收敛）；按设备打包/按包独立调度（T1.x）与 T2.3–T2.5 仍待实施。冲突矩阵见 [docs/designs/2026-12-16-thingsgateway-borrowings-todo.md](docs/designs/2026-12-16-thingsgateway-borrowings-todo.md)。
 
 **三层速记**：`api/`（28 个 routes + JWT + SSE）· `plugin/`（Source/Sink 契约 + 16 builtin + lua_core）·
 `pipeline.rs`（dispatcher + N worker + 攒批）；数据面与业务域见 `model/`（物模型）· `db/`（lux 封装）· `history/`（旁路）。

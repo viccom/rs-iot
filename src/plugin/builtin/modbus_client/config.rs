@@ -74,6 +74,11 @@ pub(super) struct ModbusCfg {
     /// region 请求之间的帧间静默（毫秒）。RTU 类建议 4（t3.5）；0 = 关闭。
     /// 仅 rtu_serial/rtu_tcp/rtu_udp 生效（TCP 无帧间静默语义）。
     pub(super) request_gap_ms: u64,
+    /// 写后读回校验（T2.2，借鉴 ThingsGateway `RpcWriteCheck`）：写成功后按同地址
+    /// 读回并与写入值比较，不一致回报业务失败（422）。缺省 **false**（保守：多一次
+    /// 读回的 RTT，且部分从站对紧随写的读有响应延迟）；S7/MELSEC 因库丢弃写应答
+    /// 细节缺省 true，Modbus 从站正常返回异常码，故不强制。
+    pub(super) verify_write: bool,
 }
 
 // ---------- 表单默认值（单一事实源；前端 pluginSchemas.ts modbusClient 镜像
@@ -93,6 +98,8 @@ pub(super) const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 2;
 pub(super) const DEFAULT_REQUEST_GAP_MS: u64 = 0;
 /// region 请求间隔上界：超过 1s 已不是帧间静默而是停采（配置错也钳住）。
 pub(super) const MAX_REQUEST_GAP_MS: u64 = 1000;
+/// 写后读回校验缺省值（T2.2）：关闭。
+pub(super) const DEFAULT_VERIFY_WRITE: bool = false;
 // match None 分支的默认（parity/flow_control/poll_strategy 无 unwrap_or
 // 字面量，语义即缺省）：parity=none / flow=none / poll=round_robin。
 
@@ -236,6 +243,10 @@ pub(super) fn parse_cfg(app: &serde_json::Value) -> Result<ModbusCfg, String> {
         .and_then(|v| v.as_u64())
         .unwrap_or(DEFAULT_REQUEST_GAP_MS)
         .min(MAX_REQUEST_GAP_MS);
+    let verify_write = app
+        .get("verify_write")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(DEFAULT_VERIFY_WRITE);
     Ok(ModbusCfg {
         transport,
         endpoint,
@@ -253,6 +264,7 @@ pub(super) fn parse_cfg(app: &serde_json::Value) -> Result<ModbusCfg, String> {
         poll_strategy,
         request_timeout_secs,
         request_gap_ms,
+        verify_write,
     })
 }
 
@@ -279,6 +291,23 @@ mod tests {
         assert!(matches!(cfg.parity, super::ParityKind::None));
         assert!(matches!(cfg.flow_control, super::FlowKind::None));
         assert!(matches!(cfg.poll_strategy, super::PollStrategy::RoundRobin));
+        assert!(!cfg.verify_write, "verify_write 缺省关闭（T2.2）");
+    }
+
+    /// T2.2：`verify_write` 可显式开启；非布尔值回退缺省（与其他 bool 键一致，
+    /// 不因配置手误让实例拒启）。
+    #[test]
+    fn verify_write_defaults_false_and_can_enable() {
+        let cfg = parse_cfg(&serde_json::json!({
+            "endpoint": "127.0.0.1:502", "verify_write": true
+        }))
+        .unwrap();
+        assert!(cfg.verify_write);
+        let cfg = parse_cfg(&serde_json::json!({
+            "endpoint": "127.0.0.1:502", "verify_write": "yes"
+        }))
+        .unwrap();
+        assert!(!cfg.verify_write, "非布尔值回退缺省 false");
     }
 
     /// MB-3（2026-11-01 协议语义审查）：实例级 slave_id 只允许单播地址 1..=247。

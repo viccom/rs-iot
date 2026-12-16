@@ -105,6 +105,10 @@ struct EipCfg {
     batch_packet_timeout_ms: Option<u64>,
     batch_continue_on_error: Option<bool>,
     batch_optimize_packing: Option<bool>,
+    /// 写后读回校验（T2.2，对标 ThingsGateway `RpcWriteCheck`）：写成功后按同一 CIP
+    /// 路径读回比对。缺省 **false**（保守：多一次读回 RTT；PLC 扫描周期可能让立即
+    /// 读回拿到旧值）。
+    verify_write: bool,
 }
 
 /// 默认单包字符串字节预算。
@@ -177,6 +181,10 @@ fn parse_cfg(app: &serde_json::Value) -> Result<EipCfg, String> {
         batch_packet_timeout_ms: app.get("batch_packet_timeout_ms").and_then(|v| v.as_u64()),
         batch_continue_on_error: app.get("batch_continue_on_error").and_then(|v| v.as_bool()),
         batch_optimize_packing: app.get("batch_optimize_packing").and_then(|v| v.as_bool()),
+        verify_write: app
+            .get("verify_write")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -1264,7 +1272,8 @@ impl Source for EipClientPlugin {
                     // select 立即重 Poll 进入热循环（与 modbus/opcua 的 D-2 修复对齐）。
                     let Some(m) = msg else { break };
                     let result = if m.cmd == "write" {
-                        handle_write(&mut client, &m.data, &m.devid, &write_index).await
+                        handle_write(&mut client, &m.data, &m.devid, &write_index, cfg.verify_write)
+                            .await
                     } else {
                         Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd))
                     };
@@ -1437,6 +1446,7 @@ async fn handle_write(
     data: &str,
     devid: &str,
     index: &WriteIndex,
+    verify_write: bool,
 ) -> Result<(), String> {
     let Some(c) = client.as_mut() else {
         return Err("实例未连接 PLC，写命令丢弃".to_string());
@@ -1472,23 +1482,55 @@ async fn handle_write(
 
     // A-1（2026-11-01 审查）：`plc_type=string` + 非 Str 值此前走 `unreachable!`
     // 直接 panic 杀实例——改为可读串化后正常写 STRING tag；未知 plc_type 拒写（A-6）。
-    let result = if wants_string {
-        c.write_string_tag(&path, &sample_to_string_repr(&value))
-            .await
+    // T2.2：记录“实际写给 PLC 的期望值”（转换成 PlcValue 后的读回口径），
+    // 供写后校验用——避免 Str("5")/Int(5) 这类输入形态与读回形态不一致的误报。
+    let (result, expected) = if wants_string {
+        let s = sample_to_string_repr(&value);
+        let expected = SampleValue::Str(s.clone());
+        (c.write_string_tag(&path, &s).await, expected)
     } else if route::needs_single_read(&path) {
         // 位路径（`Tag.5`）：库只接受 `PlcValue::Bool`（E-4；位写是读-改-写，E-9 非原子）。
         // HMI 推按钮发 `1`/`0` 也走这条 conversion（checked，非法串/缺值仍拒写）。
         match value::to_bool(&value) {
-            Ok(b) => c.write_tag(&path, PlcValue::Bool(b)).await,
+            Ok(b) => (
+                c.write_tag(&path, PlcValue::Bool(b)).await,
+                SampleValue::Bool(b),
+            ),
             Err(e) => return Err(format!("写 '{path}' 拒写：{e}")),
         }
     } else {
         // E-7：转换失败（越界/非法串）即拒写，不回绕不静默写 0
         let pv = plc_with_type(&value, plc_type)?;
-        c.write_tag(&path, pv).await
+        let expected = plc_to_sample(&pv);
+        (c.write_tag(&path, pv).await, expected)
     };
     match result {
         Ok(()) => {
+            if verify_write {
+                let got = match c.read_tag(&path).await {
+                    Ok(pv) => plc_to_sample(&pv),
+                    Err(e) => {
+                        let cls = classify_error(&e);
+                        if cls == FailureClass::Transport {
+                            *client = None;
+                        }
+                        return Err(format!(
+                            "写后校验失败：读回 '{path}' 失败 {e}（写入已发出，PLC 状态未知）"
+                        ));
+                    }
+                };
+                let outcome = crate::plugin::write_verify::verify_value(
+                    &expected,
+                    &got,
+                    crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+                );
+                if !outcome.is_match() {
+                    let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
+                    return Err(format!(
+                        "写后校验失败：'{path}' {reason}（写入已发出，PLC 状态未知）"
+                    ));
+                }
+            }
             tracing::debug!("[eipClient] write '{path}' ok（devid {devid}, tag '{tag}'）");
             Ok(())
         }
@@ -1631,6 +1673,7 @@ mod tests {
         assert_eq!(cfg.endpoint, "192.168.1.10:44818");
         assert_eq!(cfg.period, 3);
         assert!(cfg.slot.is_none());
+        assert!(!cfg.verify_write, "verify_write 缺省关闭（T2.2）");
         assert_eq!(cfg.reconnect_secs, 5);
         assert_eq!(cfg.health_check_secs, 0);
         assert!(cfg.health_tag.is_none());
@@ -1647,6 +1690,7 @@ mod tests {
             "round_timeout_ms": 0, "batch_max_operations": 20,
             "batch_max_packet_size": 504, "batch_packet_timeout_ms": 2000,
             "batch_continue_on_error": true, "batch_optimize_packing": false
+            , "verify_write": true
         }))
         .unwrap();
         assert_eq!(full.period, 1, "period 0 clamped to 1");
@@ -1662,6 +1706,7 @@ mod tests {
         assert_eq!(full.batch_packet_timeout_ms, Some(2000));
         assert_eq!(full.batch_continue_on_error, Some(true));
         assert_eq!(full.batch_optimize_packing, Some(false));
+        assert!(full.verify_write, "verify_write=true 可开启");
 
         assert!(
             parse_cfg(&serde_json::json!({})).is_err(),
