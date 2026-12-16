@@ -1067,3 +1067,79 @@ fn group_device_indices_partitions_by_group() {
         vec![vec![0], vec![1]]
     );
 }
+
+/// T3.1b golden 字节：PI/PQ 自建请求项必须逐字节符合 S7 ReadVar 项布局。
+///
+/// 布局 [spec, len, syntax, vtype, count(2), db(2), area, addr(3)]；地址 = byte<<3。
+#[test]
+fn peripheral_request_golden_bytes() {
+    // PIW256 / u16 → count=2, db=0, area=0x80, addr=256*8=2048=0x000800
+    let item = peripheral_request("PIW256", Kind::U16).expect("PIW256 合法");
+    assert_eq!(
+        item.to_be_bytes(),
+        vec![0x12, 0x0A, 0x10, 0x02, 0x00, 0x02, 0x00, 0x00, 0x80, 0x00, 0x08, 0x00]
+    );
+    // PID8 / f32 → count=4, addr=8*8=64
+    assert_eq!(
+        peripheral_request("PID8", Kind::F32).unwrap().to_be_bytes()[8..],
+        [0x80, 0x00, 0x00, 0x40]
+    );
+    // 裸形态 PI256 与 PIB0（count=1）
+    assert_eq!(peripheral_request("PI256", Kind::U16).unwrap().count, 2);
+    assert_eq!(peripheral_request("PIB0", Kind::UByte).unwrap().count, 1);
+    assert_eq!(
+        peripheral_request("PQD16", Kind::I32).unwrap().area,
+        S7Area::DirectPeripheralAccess
+    );
+}
+
+/// T3.1b 编码等价证明：自建 PI 项与库解析 `IW256` 的产物**只差区码一字节**。
+///
+/// 不用库的 `RequestItem::from_be_bytes_offset` 做回读断言——它在 12 字节输入上会
+/// panic（`buf.get(9).unwrap()` 在游标推进后返回 None，`tokio-s7/src/item.rs:266`），
+/// 该缺陷 `tests/s7_e2e.rs` 早已记录并绕开。这里按同一套位运算手工解码。
+#[test]
+fn peripheral_request_matches_library_encoding_except_area() {
+    let mine = peripheral_request("PIW256", Kind::U16).unwrap();
+    let bytes = mine.to_be_bytes();
+
+    // 手工解码（与 tests/s7_e2e.rs::parse_item 同口径）：area=bytes[8]，addr=bytes[9..12]。
+    assert_eq!(bytes[8], 0x80, "区码必须是 DirectPeripheralAccess");
+    let raw_addr = ((bytes[9] as u32) << 16) | ((bytes[10] as u32) << 8) | (bytes[11] as u32);
+    assert_eq!(raw_addr >> 3, 256, "地址应还原为字节粒度 256");
+    assert_eq!(raw_addr & 0x07, 0, "位号必须为 0");
+    assert_eq!(
+        u16::from_be_bytes([bytes[4], bytes[5]]),
+        2,
+        "count 必须是 kind 宽度"
+    );
+    assert_eq!(
+        u16::from_be_bytes([bytes[6], bytes[7]]),
+        0,
+        "db_number 必须为 0"
+    );
+
+    // 与库解析同地址的 I 区相比：除区码外逐字节相同 ⇒ 编码口径一致。
+    let via_lib = RequestItem::parse_byte("IW256", 2).unwrap();
+    let mut expected = via_lib.to_be_bytes();
+    assert_eq!(expected.len(), bytes.len());
+    assert_ne!(expected[8], 0x80, "I 区本身不该是 0x80");
+    expected[8] = 0x80;
+    assert_eq!(bytes, expected, "PI 与 I 只应差区码一字节");
+}
+
+/// T3.1b：非法/位形态/宽度为 0 的 kind 一律 Err，不静默发错请求。
+#[test]
+fn peripheral_request_rejects_bad_inputs() {
+    assert!(
+        peripheral_request("PIW0.3", Kind::U16).is_err(),
+        "位形态应拒"
+    );
+    assert!(
+        peripheral_request("IW0", Kind::U16).is_err(),
+        "非 PI/PQ 前缀应拒"
+    );
+    assert!(peripheral_request("PIW", Kind::U16).is_err(), "缺数字应拒");
+    // string/wstring 宽度为 0（kind_byte_count）→ 防发 count=0 的非法项
+    assert!(peripheral_request("PIW0", Kind::String).is_err());
+}

@@ -753,3 +753,104 @@ async fn s7_read_batching_over_20_items() {
 
     teardown(env).await;
 }
+
+/// T3.1b：PI/PQ 外设直读端到端——插件自建请求项（区码 0x80）→ mock 应答 → rtdata。
+///
+/// 库的 `parse_*` 对 0x80 无入口，因此这条用例同时证明：自建项能被真实帧往返
+/// （mock 用 `S7Area::from(b[8])` 解区码），且与 I 区共享同一套地址编码。
+#[tokio::test]
+async fn s7_peripheral_read_roundtrip() {
+    let devices = vec![DeviceSpec {
+        label: "plc".into(),
+        value: "devS7".into(),
+        children: vec![
+            ChildSpec {
+                label: "ai1".into(),
+                // PIW256：外设输入区，字节地址 256，u16
+                value: "PIW256".into(),
+                r#type: "u16".into(),
+                props: None,
+            },
+            ChildSpec {
+                label: "pid".into(),
+                // PID8：4 字节 i32
+                value: "PID8".into(),
+                r#type: "i32".into(),
+                props: None,
+            },
+        ],
+        slave_id: None,
+    }];
+    let state = ServerState::new();
+    {
+        let mut mem = state.mem.lock().expect("mem lock");
+        mem.write(S7Area::DirectPeripheralAccess.code(), 0, 256, &[0x12, 0x34]);
+        mem.write(
+            S7Area::DirectPeripheralAccess.code(),
+            0,
+            8,
+            &(-123456i32).to_be_bytes(),
+        );
+    }
+    let env = setup("s7periph", devices, state).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    let ai1 = hget_cell(&env.client, "rtdata:devS7", "devS7.ai1").await;
+    assert!(
+        ai1.contains("4660"),
+        "PIW256 应解码为 0x1234=4660，得到 '{ai1}'"
+    );
+    let pid = hget_cell(&env.client, "rtdata:devS7", "devS7.pid").await;
+    assert!(
+        pid.contains("-123456"),
+        "PID8 应解码为 -123456，得到 '{pid}'"
+    );
+    teardown(env).await;
+}
+
+/// T3.1b：PI/PQ 写必须被拒（只读区），且不产生任何对端写请求。
+#[tokio::test]
+async fn s7_peripheral_write_is_rejected() {
+    let devices = vec![DeviceSpec {
+        label: "plc".into(),
+        value: "devS7".into(),
+        children: vec![ChildSpec {
+            label: "ai1".into(),
+            value: "PIW256".into(),
+            r#type: "u16".into(),
+            props: None,
+        }],
+        slave_id: None,
+    }];
+    let state = ServerState::new();
+    {
+        let mut mem = state.mem.lock().expect("mem lock");
+        mem.write(S7Area::DirectPeripheralAccess.code(), 0, 256, &[0x12, 0x34]);
+    }
+    let env = setup("s7periphw", devices, state).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let ok = env.mgr.send_ctl(
+        "s7periphw",
+        CtlMessage {
+            instance: InstId::new("s7periphw"),
+            devid: "devS7".into(),
+            cmd: "write".into(),
+            data: json!({"address":"PIW256","value":7,"kind":"u16"}).to_string(),
+            request_id: None,
+        },
+    );
+    assert!(ok, "send_ctl 应投递成功");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    // 在 teardown 前取快照（scoped 块释放锁，避免跨 await 持锁）。
+    let write_count = {
+        let writes = env.state.writes.lock().expect("writes lock");
+        writes.len()
+    };
+    assert_eq!(
+        write_count, 0,
+        "PI/PQ 写必须在发请求前被拒，实际收到 {write_count} 条写"
+    );
+    teardown(env).await;
+}

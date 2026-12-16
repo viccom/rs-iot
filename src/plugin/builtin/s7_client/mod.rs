@@ -58,10 +58,16 @@
 //! - `DB<n>.DBX<b>.<bit>`（仅 `bool`）、`DB<n>.DBB<b>` / `DB<n>.DBW<b>` / `DB<n>.DBD<b>`
 //!   （非位 kind，宽度由 kind 决定——`DB1.DBW0` + `i32` = 从字地址起读 4 字节）
 //! - `I/Q/M/V` 区：`<A>[B|W|D]<b>`（非位）与 `<A><b>.<bit>`（`bool`）；`V` 经库固定映射到 DB1
+//! - `PI`/`PQ` 区（直接外设访问，区码 `0x80`）：`PI[B|W|D]<b>` / `PQ[B|W|D]<b>`，也接受裸
+//!   `PI256`。**只读**（写会绕过 PLC 过程映像，写命令明确拒绝），不支持位形态与
+//!   `bool`/`string`/`wstring`。库的 `parse_*` 无 0x80 入口，故走插件自建请求项（T3.1b）
 //!
 //! 不支持（配置期明确报错，不留运行期怪错）：`%DB1.DBX0.0`（TIA 前缀，提示去掉）、
 //! `DB1.DBX0.5` + 数值 kind（库会读 `DB1.DBW0`）、`DB1.0`（缺尺寸字母）、
-//! `T`/`C` 区（BCD 语义）、`P`/`PIW`/`PQW`（外设区）、`AI`/`AQ`/`SM`（S7-200 区）。
+//! `T`/`C` 区（BCD 语义）、`PB`/`PE`/`DI`（非法/歧义前缀）、
+//! `AI`/`AQ`/`SM`（属 **S7-200 PPI 串口**区码 0x06/0x07/0x05，本插件只走 S7comm/TCP；
+//! 模拟量请用过程映像 `IW`/`QW`，或在 PLC 侧搬运到 DB/V 区——T3.1a，证据见
+//! `docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md` §1.2）。
 //!
 //! | kind | 位宽 | 示例地址 | 说明 |
 //! |---|---|---|---|
@@ -75,7 +81,7 @@
 //! | `f64` | 8 字节 | `DB1.DBD0` | IEEE754 大端 |
 //! | `string[N]` | N+2 字节 | `DB1.DBB0` | S7 STRING（2B 头：max+actual；ISO-8859-1）。**必须写 `[N]`**（与 PLC 声明一致），缺 `[N]` 的点位启动期拒绝（S-8：库按 254 全长读，240B PDU 必失败） |
 //! | `wstring[N]` | 2N+4 字节 | `DB1.DBB0` | S7 WSTRING（UTF-16BE，4B 头）。同上，**必须写 `[N]`** |
-//! | `raw:N`/`bytes:N` | N 字节 | `DB1.DBB0` | 读 N 字节编码成十六进制串（`"DEADBEEF"`），失败/长度不符 → Null（S-14/S-21） |
+//! | `raw:N`/`bytes:N` | N 字节 | `DB1.DBB0` / `PIB0`（外设直读，只读） | 读 N 字节编码成十六进制串（`"DEADBEEF"`），失败/长度不符 → Null（S-14/S-21） |
 //!
 //! string/wstring/raw 走单点读路径（不进批量——大对象会顶爆协商 PDU 的响应空间）。
 //!
@@ -111,7 +117,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_s7::client::{S7Client as S7Conn, S7Config};
 use tokio_s7::error::S7Error;
 use tokio_s7::item::{DataItem, RequestItem};
-use tokio_s7::types::{PlcType, S7ReturnCode};
+use tokio_s7::types::{PlcType, S7Area, S7ParamVariableType, S7ReturnCode, SyntaxID};
 
 /// S7 采集插件（注册名 `s7Client`）。
 #[derive(Debug, Default)]
@@ -571,6 +577,9 @@ fn effective_items_per_request(pdu_len: u16, cfg: &S7Cfg) -> usize {
 /// kind → 批量 read 的 `RequestItem`（bool 走 `parse_bit`，其余 `parse_byte(count)`）。
 /// string/wstring/raw 走单点读写路径（`read_string` 等），不进批量——返回错误防误用。
 fn build_request(addr: &str, kind: Kind) -> Result<RequestItem, S7Error> {
+    if address::is_peripheral(addr) {
+        return peripheral_request(addr, kind);
+    }
     match kind {
         Kind::Bool => RequestItem::parse_bit(addr),
         Kind::Byte | Kind::UByte => RequestItem::parse_byte(addr, 1),
@@ -581,6 +590,61 @@ fn build_request(addr: &str, kind: Kind) -> Result<RequestItem, S7Error> {
             "string/wstring/raw not in batch path".into(),
         )),
     }
+}
+
+/// 自建 PI/PQ 外设直读请求项（T3.1b，区码 0x80）。
+///
+/// 字段与库的私有 RequestItem::new 逐一对齐（specification_type=0x12、
+/// length_of_following=0x0A、syntax_id=S7Any、variable_type=Byte、db_number=0）。
+/// 地址编码沿用库与 snap7-client 共同的 (byte<<3)|bit——两者独立实现一致
+/// （tokio-s7/src/item.rs:233-240、snap7-client/src/proto/s7/read_var.rs:51-56）。
+/// 位形态已在 validate_address 拒，这里 bit_address 恒 0。
+fn peripheral_request(addr: &str, kind: Kind) -> Result<RequestItem, S7Error> {
+    let byte_address = address::peripheral_byte_address(addr)
+        .map_err(|e| S7Error::Error(format!("PI/PQ 地址非法: {e}")))?;
+    let count = kind_byte_count(kind) as u16;
+    if count == 0 {
+        return Err(S7Error::Error(format!(
+            "PI/PQ 不支持 kind={kind:?}（宽度为 0）"
+        )));
+    }
+    Ok(RequestItem {
+        specification_type: 0x12,
+        length_of_following: 0x0A,
+        syntax_id: SyntaxID::S7Any,
+        variable_type: S7ParamVariableType::Byte,
+        count,
+        db_number: 0,
+        area: S7Area::DirectPeripheralAccess,
+        byte_address,
+        bit_address: 0,
+    })
+}
+
+/// 按自建请求项读字节（PI/PQ 专用：库的 read_bytes 会重新解析地址串而失败）。
+///
+/// S-21 同款防御：库不校验 item 级 return_code，失败时 data 为空——这里显式检查
+/// return_code 与长度，不把空数据当合法零值上报。
+async fn read_peripheral_bytes(c: &S7Conn, addr: &str, kind: Kind) -> Result<Vec<u8>, S7Error> {
+    let item = peripheral_request(addr, kind)?;
+    let want = item.count as usize;
+    let mut items = c.read(vec![item]).await?;
+    let got = items
+        .pop()
+        .ok_or_else(|| S7Error::Error("PI/PQ 读无响应项".into()))?;
+    if got.return_code != S7ReturnCode::Success {
+        return Err(S7Error::Error(format!(
+            "PI/PQ 读 {addr} 被 PLC 拒绝: {}",
+            got.return_code.description()
+        )));
+    }
+    if got.data.len() != want {
+        return Err(S7Error::Error(format!(
+            "PI/PQ 读 {addr} 长度不符：期望 {want} 字节，实际 {}",
+            got.data.len()
+        )));
+    }
+    Ok(got.data)
 }
 
 /// kind 所需的最小字节数（bool/byte/ubyte=1，i16/u16=2，i32/u32/f32=4，
@@ -1041,7 +1105,12 @@ async fn read_single(c: &S7Conn, addr: &str, kind: Kind, arg: u16) -> Result<Sam
         Kind::String => c.read_string(addr, arg).await.map(SampleValue::Str),
         Kind::WString => c.read_wstring(addr, arg).await.map(SampleValue::Str),
         Kind::Raw(n) => {
-            let b = c.read_bytes(addr, n).await?;
+            // T3.1b：PI/PQ 的 raw 读走自建请求项（库的 read_bytes 会重解析地址串）。
+            let b = if address::is_peripheral(addr) {
+                read_peripheral_bytes(c, addr, kind).await?
+            } else {
+                c.read_bytes(addr, n).await?
+            };
             // S-21：库不校验 item return_code，失败时 data 为空——长度不符即本拍无值。
             if b.len() != n as usize {
                 return Err(S7Error::Error(format!(
@@ -1358,6 +1427,13 @@ impl PreparedWrite {
             }
         };
         address::validate_address(&addr, kind).map_err(|e| format!("写命令地址非法: {e}"))?;
+        // T3.1b：PI/PQ 只读。写外设寄存器会绕过过程映像（PLC 扫描周期外直写），
+        // 现场风险不可控，且主流 TCP 实现不佐证其写语义——装配期放行、写期明确拒。
+        if address::is_peripheral(&addr) {
+            return Err(format!(
+                "写命令目标 '{addr}' 是 PI/PQ 外设直读区：本插件只读，不支持写入"
+            ));
+        }
         let arg = resolve_write_len(&req, kind, spec.as_ref(), explicit)?;
         let value = convert_write(kind, &value_sv)?;
         Ok(Self {
