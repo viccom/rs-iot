@@ -108,11 +108,15 @@ function addDevice() {
 function removeDevice(i: number) {
   form.value.devices.splice(i, 1)
 }
-/** slave_id 绑定参数写入（空 = 删键走后端缺省；DeviceBinding.bind 值统一字符串）。 */
-function setBindSlave(b: { bind: Record<string, string> }, raw: string) {
-  if (raw === '') delete b.bind.slave_id
-  else b.bind.slave_id = raw
+/** 绑定参数写入（空 = 删键走后端缺省；DeviceBinding.bind 值统一字符串）。 */
+function setBind(b: { bind: Record<string, string> }, key: string, raw: string) {
+  if (raw === '') delete b.bind[key]
+  else b.bind[key] = raw
 }
+
+/** T1.1/T1.5：采集组/周期仅内置轮询插件生效（`DeviceBinding.bind` 保留键）。 */
+const GROUPED_APP_CODES = ['modbusClient', 's7Client', 'eipClient', 'opcuaClient']
+const supportsCollectGroup = computed(() => GROUPED_APP_CODES.includes(form.value.app_code))
 
 /** 选中设备的模型标签数预览（绑定行下展示点表来源概览）。 */
 function deviceTagsPreview(devid: string): string {
@@ -264,7 +268,25 @@ function submit() {
                 <input
                   :value="b.bind.slave_id ?? ''"
                   type="number" placeholder="默认"
-                  @input="setBindSlave(b, ($event.target as HTMLInputElement).value)"
+                  @input="setBind(b, 'slave_id', ($event.target as HTMLInputElement).value)"
+                >
+              </label>
+              <label v-if="supportsCollectGroup" class="slave">
+                <span>collect_group</span>
+                <input
+                  :value="b.bind.collect_group ?? ''"
+                  type="text" placeholder="默认"
+                  title="采集组名（同组设备共享到期计划；缺省 default）"
+                  @input="setBind(b, 'collect_group', ($event.target as HTMLInputElement).value)"
+                >
+              </label>
+              <label v-if="supportsCollectGroup" class="slave">
+                <span>interval_ms</span>
+                <input
+                  :value="b.bind.interval_ms ?? ''"
+                  type="number" placeholder="默认"
+                  title="组采集周期（毫秒，≥10；同组一致；缺省回退实例 period）"
+                  @input="setBind(b, 'interval_ms', ($event.target as HTMLInputElement).value)"
                 >
               </label>
               <button class="btn-del" @click="removeDevice(di)">解绑</button>

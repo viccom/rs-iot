@@ -106,6 +106,13 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<se
             }));
         }
     };
+    // T1.1：内置轮询插件的采集组保留键在保存期校验（启动期会再校验一次，避免
+    // 存进去的非法 collect_group/interval_ms 到 startinst 才暴露）。
+    if crate::plugin::collect_group::GROUPED_APP_CODES.contains(&inst.app_code.as_str()) {
+        if let Err(e) = crate::plugin::collect_group::validate_bindings(&inst.devices) {
+            return Json(serde_json::json!({"status": "error", "msg": e}));
+        }
+    }
     let s = serde_json::to_string(&obj).unwrap_or_default();
     let _ = st
         .lux

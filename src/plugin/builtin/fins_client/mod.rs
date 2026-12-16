@@ -943,7 +943,10 @@ async fn handle_write(
                             Ok(c) => c,
                             Err(e) => {
                                 verify_metrics.record_fail(verify_started.elapsed());
-                                return (Err(format!("写后校验：构造 FINS 读命令失败: {e}")), false);
+                                return (
+                                    Err(format!("写后校验：构造 FINS 读命令失败: {e}")),
+                                    false,
+                                );
                             }
                         };
                     cmd.to_bytes()

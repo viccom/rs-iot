@@ -129,6 +129,7 @@ struct Harness {
     hub_rx: tokio::sync::mpsc::Receiver<Sample>,
     shutdown: CancellationToken,
     lux: lux::ServerHandle,
+    client: lux::EmbeddedClient,
     ctl: Arc<CtlRegistry>,
 }
 
@@ -137,13 +138,29 @@ async fn start_instance(
     app: serde_json::Value,
     devices: Vec<DeviceSpec>,
 ) -> Harness {
+    start_instance_with(inst_id, app, devices, &[]).await
+}
+
+/// `extra_bind`：`(devid, key, value)`——为设备绑定追加 `bind` 保留键（如采集组）。
+async fn start_instance_with(
+    inst_id: &str,
+    app: serde_json::Value,
+    devices: Vec<DeviceSpec>,
+    extra_bind: &[(&str, &str, &str)],
+) -> Harness {
     let data_dir = common::test_data_dir(&format!("opcua-sub-{inst_id}"));
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
-    let bindings =
+    let mut bindings =
         common::register_devices_as_models(&client, inst_id, "opcuaClient", devices).await;
+    for (devid, key, value) in extra_bind {
+        if let Some(b) = bindings.iter_mut().find(|b| b.devid == *devid) {
+            b.bind.insert((*key).to_string(), (*value).to_string());
+        }
+    }
+    let client_for_test = client.clone();
 
     let shutdown = CancellationToken::new();
     let ctl = Arc::new(CtlRegistry::new(Arc::new(
@@ -178,6 +195,7 @@ async fn start_instance(
         hub_rx,
         shutdown,
         lux: handle,
+        client: client_for_test,
         ctl,
     }
 }
@@ -367,4 +385,83 @@ async fn opcua_subscription_write_command_receipt() {
     common::stop_lux(h.lux).await;
     srv.handle.cancel();
     assert!(notified, "写入后订阅未回推新值 sp=7.5");
+}
+
+/// T1.4：轮询模式按采集组调度——两组设备各按自身到期被轮询到，且
+/// `stat.extra.collect_groups` 记录组配置与计数（订阅模式不走精确 group）。
+#[tokio::test]
+async fn opcua_polling_groups_collect_and_report_metrics() {
+    let srv = spawn_server("pollgrp").await;
+    let endpoint = format!("opc.tcp://{}", srv.addr);
+    let devices = vec![
+        DeviceSpec {
+            label: "a".into(),
+            value: "devA".into(),
+            children: vec![mk_child("temp", &format!("ns={};s=v1", srv.ns), "f64")],
+            slave_id: None,
+        },
+        DeviceSpec {
+            label: "b".into(),
+            value: "devB".into(),
+            children: vec![mk_child("sp", &format!("ns={};s=v4", srv.ns), "f64")],
+            slave_id: None,
+        },
+    ];
+    let app = serde_json::json!({
+        "endpoint": endpoint,
+        "acquisition_mode": "polling",
+        "period": 5,
+        "request_timeout_ms": 2000,
+    });
+    let mut h = start_instance_with(
+        "opcpollgrp",
+        app,
+        devices,
+        &[
+            ("devA", "collect_group", "fast"),
+            ("devA", "interval_ms", "200"),
+            ("devB", "collect_group", "slow"),
+            ("devB", "interval_ms", "800"),
+        ],
+    )
+    .await;
+
+    let want: HashMap<String, String> = HashMap::from([
+        ("devA.temp".to_string(), "Float(1.5)".to_string()),
+        ("devB.sp".to_string(), "Float(0.0)".to_string()),
+    ]);
+    let got = collect_until(&mut h.hub_rx, &want, 15).await;
+    for (k, v) in &want {
+        assert_eq!(got.get(k), Some(v), "轮询按组采集未入库: got {got:?}");
+    }
+
+    // 再跑若干组拍，停实例（退出路径无条件 flush stat）后读 extra。
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    h.mgr.stop("opcpollgrp").await.expect("stop opcpollgrp");
+    let stat = rs_iot::db::stat::read(&h.client, "opcpollgrp")
+        .await
+        .expect("read stat")
+        .expect("stat should exist");
+    h.shutdown.cancel();
+    h.mgr.stop_all().await;
+    common::stop_lux(h.lux).await;
+    srv.handle.cancel();
+
+    let groups = stat
+        .extra
+        .get("collect_groups")
+        .and_then(|v| v.as_object())
+        .unwrap_or_else(|| panic!("stat.extra 缺 collect_groups: {:?}", stat.extra));
+    let fast = groups.get("fast").expect("fast 组统计");
+    let slow = groups.get("slow").expect("slow 组统计");
+    assert_eq!(fast.get("interval_ms").and_then(|v| v.as_u64()), Some(200));
+    assert_eq!(slow.get("interval_ms").and_then(|v| v.as_u64()), Some(800));
+    assert!(
+        fast.get("tick_count").and_then(|v| v.as_u64()).unwrap_or(0) >= 1,
+        "fast 组应有成功拍: {fast:?}"
+    );
+    assert!(
+        slow.get("tick_count").and_then(|v| v.as_u64()).unwrap_or(0) >= 1,
+        "slow 组应有成功拍: {slow:?}"
+    );
 }

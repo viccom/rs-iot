@@ -723,6 +723,19 @@ impl Source for OpcuaClient {
             std::time::Duration::from_millis(crate::ticker::phase_ms(inst_id.as_str(), period));
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + phase, period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // T1.1/T1.4（D1/D2）：轮询模式按设备级采集组到期调度；订阅模式仍由实例级
+        // ticker 心跳/看门狗驱动（订阅只有一个 publishing interval，不是精确 group）。
+        let mut scheduler = match crate::plugin::collect_group::GroupScheduler::from_bindings(
+            inst_id.as_str(),
+            &inst.devices,
+            period,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("[opcuaClient] inst {inst_id} 采集组配置非法: {e}");
+                return;
+            }
+        };
 
         // StatTracker（M4 实例指标）+ flush ticker（周期落 lux stat:<inst>）。
         let mut tracker = crate::plugin::stat_tracker::StatTracker::new(
@@ -763,7 +776,15 @@ impl Source for OpcuaClient {
         let mut prepared: Option<Prepared> = None;
 
         loop {
+            // 仅轮询模式且已有会话时按组到期唤醒；订阅/未连接靠 ticker 维护。
+            let poll_deadline = if session.is_some() && sub.is_none() {
+                scheduler.next_deadline()
+            } else {
+                None
+            };
+            let mut poll_group: Option<usize> = None;
             tokio::select! {
+                biased;
                 _ = token.cancelled() => {
                     tracing::info!("[opcuaClient] inst {inst_id} stopping");
                     break;
@@ -906,8 +927,10 @@ impl Source for OpcuaClient {
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
+                _ = crate::plugin::collect_group::wait_until(poll_deadline) => {
+                    poll_group = scheduler.take_due(Instant::now());
+                }
                 _ = ticker.tick() => {
-                    let started = Instant::now();
                     if session.is_none() {
                         match connect(&cfg).await {
                             Ok((s, h)) => {
@@ -1122,49 +1145,59 @@ impl Source for OpcuaClient {
                         }
                         continue;
                     }
-                    let Some(s) = session.clone() else { continue };
-                    let mut total_points = 0usize;
-                    let mut good_points = 0usize;
-                    let mut round_err: Option<String> = None;
-                    let mut session_lost = false;
-                    let mut send_failed = false;
-                    if let Some(prep) = prepared.as_ref() {
-                        'read: for dev in &prep.devices {
-                            if dev.points.is_empty() {
-                                continue;
-                            }
-                            total_points += dev.points.len();
-                            let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
-                            let mut dev_good = 0usize;
-                            for chunk in chunk_nodes(dev.points.len(), prep.max_nodes_per_read) {
-                                let batch = &dev.points[chunk.clone()];
-                                let nodes: Vec<ReadValueId> =
-                                    batch.iter().map(|(_, spec)| read_value_id(spec)).collect();
-                                // OPC-3：不请求时间戳（Both→Neither）——Sample.timestamp
-                                // 明确为**接收时刻**，省带宽也消除"请求了源时间戳却不用"的矛盾。
-                                let res = tokio::time::timeout(
-                                    request_timeout,
-                                    s.read(&nodes, TimestampsToReturn::Neither, 0.0),
-                                )
-                                .await;
-                                match res {
-                                    Ok(Ok(results)) => {
-                                        if results.len() != nodes.len() {
-                                            tracing::warn!(
+                }
+            }
+            let Some(gi) = poll_group else {
+                continue;
+            };
+            let group_interval = scheduler.interval(gi);
+            let started = Instant::now();
+            let Some(s) = session.clone() else { continue };
+            let mut total_points = 0usize;
+            let mut good_points = 0usize;
+            let mut round_err: Option<String> = None;
+            let mut session_lost = false;
+            let mut send_failed = false;
+            if let Some(prep) = prepared.as_ref() {
+                'read: for dev in &prep.devices {
+                    if dev.points.is_empty() {
+                        continue;
+                    }
+                    if scheduler.group_of(&dev.devid) != Some(gi) {
+                        continue;
+                    }
+                    total_points += dev.points.len();
+                    let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
+                    let mut dev_good = 0usize;
+                    for chunk in chunk_nodes(dev.points.len(), prep.max_nodes_per_read) {
+                        let batch = &dev.points[chunk.clone()];
+                        let nodes: Vec<ReadValueId> =
+                            batch.iter().map(|(_, spec)| read_value_id(spec)).collect();
+                        // OPC-3：不请求时间戳（Both→Neither）——Sample.timestamp
+                        // 明确为**接收时刻**，省带宽也消除"请求了源时间戳却不用"的矛盾。
+                        let res = tokio::time::timeout(
+                            request_timeout,
+                            s.read(&nodes, TimestampsToReturn::Neither, 0.0),
+                        )
+                        .await;
+                        match res {
+                            Ok(Ok(results)) => {
+                                if results.len() != nodes.len() {
+                                    tracing::warn!(
                                                 "[opcuaClient] inst {inst_id} dev {} 读响应项数不符: 请求 {} 返回 {}（多余/缺失项按坏质量处理）",
                                                 dev.devid,
                                                 nodes.len(),
                                                 results.len()
                                             );
-                                        }
-                                        for ((field, _), dv) in batch.iter().zip(results.iter()) {
-                                            let bad_status = data_value_bad_status(dv);
-                                            if bad_status.is_some() || dv.value.is_none() {
-                                                // OPC-1：坏质量/无值不再静默丢弃 → 显式 Null；
-                                                // OPC-16：每点位 60s 只 warn 一条。
-                                                bad_quality_total += 1;
-                                                if bad_warn.allow(&format!("{}.{field}", dev.devid)) {
-                                                    match bad_status {
+                                }
+                                for ((field, _), dv) in batch.iter().zip(results.iter()) {
+                                    let bad_status = data_value_bad_status(dv);
+                                    if bad_status.is_some() || dv.value.is_none() {
+                                        // OPC-1：坏质量/无值不再静默丢弃 → 显式 Null；
+                                        // OPC-16：每点位 60s 只 warn 一条。
+                                        bad_quality_total += 1;
+                                        if bad_warn.allow(&format!("{}.{field}", dev.devid)) {
+                                            match bad_status {
                                                         Some(st) => tracing::warn!(
                                                             "[opcuaClient] inst {inst_id} dev {} 点 {field} 坏质量 {st}（同点位 60s 内仅记一条）",
                                                             dev.devid
@@ -1174,109 +1207,109 @@ impl Source for OpcuaClient {
                                                             dev.devid
                                                         ),
                                                     }
-                                                }
-                                                values.insert(field.clone(), SampleValue::Null);
-                                            } else {
-                                                dev_good += 1;
-                                                good_points += 1;
-                                                values.insert(field.clone(), data_value_to_sample(dv));
-                                            }
                                         }
+                                        values.insert(field.clone(), SampleValue::Null);
+                                    } else {
+                                        dev_good += 1;
+                                        good_points += 1;
+                                        values.insert(field.clone(), data_value_to_sample(dv));
                                     }
-                                    Ok(Err(e)) => {
-                                        let st = e.status();
-                                        if is_transport_status(st) {
-                                            // 传输层错误才拆会话（OPC-2）
-                                            round_err = Some(format!("read failed: {e:?}"));
-                                            session_lost = true;
-                                            break 'read;
-                                        }
-                                        // 单批业务失败：本批记 Null，不拆会话
-                                        tracing::warn!(
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                let st = e.status();
+                                if is_transport_status(st) {
+                                    // 传输层错误才拆会话（OPC-2）
+                                    round_err = Some(format!("read failed: {e:?}"));
+                                    session_lost = true;
+                                    break 'read;
+                                }
+                                // 单批业务失败：本批记 Null，不拆会话
+                                tracing::warn!(
                                             "[opcuaClient] inst {inst_id} dev {} 读批失败（{} 点，保留会话）: {e:?}",
                                             dev.devid,
                                             batch.len()
                                         );
-                                        round_err = Some(format!("read batch failed: {e:?}"));
-                                        for (field, _) in batch {
-                                            values.insert(field.clone(), SampleValue::Null);
-                                        }
-                                    }
-                                    Err(_) => {
-                                        // OPC-10：超时视为会话失效（下拍重连）并计数
-                                        request_timeouts_total += 1;
-                                        round_err = Some(format!(
-                                            "read timeout ({}ms)",
-                                            cfg.request_timeout_ms
-                                        ));
-                                        session_lost = true;
-                                        break 'read;
-                                    }
+                                round_err = Some(format!("read batch failed: {e:?}"));
+                                for (field, _) in batch {
+                                    values.insert(field.clone(), SampleValue::Null);
                                 }
                             }
-                            // F-9：设备内全部点位坏质量 → 不投递（空/全 Null Sample 无信息量）
-                            if dev_good == 0 {
-                                tracing::debug!(
-                                    "[opcuaClient] inst {inst_id} dev {} 本拍无有效值（全部坏质量），不投递 Sample",
-                                    dev.devid
-                                );
-                                continue;
-                            }
-                            let sample = Sample {
-                                hwid: ctx.hwid.clone(),
-                                devid: dev.devid.clone(),
-                                values,
-                                // OPC-3：接收时刻（服务端时间戳未请求，客户端时钟即口径）
-                                timestamp: chrono::Local::now().timestamp(),
-                            };
-                            if tx.send(sample).await.is_err() {
-                                send_failed = true;
+                            Err(_) => {
+                                // OPC-10：超时视为会话失效（下拍重连）并计数
+                                request_timeouts_total += 1;
+                                round_err =
+                                    Some(format!("read timeout ({}ms)", cfg.request_timeout_ms));
+                                session_lost = true;
                                 break 'read;
                             }
                         }
                     }
-                    if session_lost {
-                        close_session(&mut session, &mut ev_handle, &inst_id).await;
-                        prepared = None;
-                        namespaces = None;
+                    // F-9：设备内全部点位坏质量 → 不投递（空/全 Null Sample 无信息量）
+                    if dev_good == 0 {
+                        tracing::debug!(
+                                    "[opcuaClient] inst {inst_id} dev {} 本拍无有效值（全部坏质量），不投递 Sample",
+                                    dev.devid
+                                );
+                        continue;
                     }
-                    if send_failed {
-                        // hub 已关闭：实例应退出（与 modbus/s7 同口径）
-                        break;
-                    }
-                    // 汇总指标
-                    tracker.extra_insert("bad_quality", serde_json::json!(bad_quality_total));
-                    tracker.extra_insert(
-                        "request_timeouts",
-                        serde_json::json!(request_timeouts_total),
-                    );
-                    let elapsed = started.elapsed();
-                    if is_over_period(elapsed, period) {
-                        over_period_total += 1;
-                        if over_warn.allow("tick_over_period") {
-                            tracing::warn!(
-                                "[opcuaClient] inst {inst_id} 一轮耗时 {elapsed:?} 超过采集周期 {period:?}（MissedTickBehavior::Skip 会丢拍：请检查点表规模/服务端响应/request_timeout_ms）"
-                            );
-                        }
-                    }
-                    tracker.extra_insert(
-                        "tick_over_period_count",
-                        serde_json::json!(over_period_total),
-                    );
-                    let outcome = if session_lost {
-                        // 会话已因传输错误/超时作废：本轮失败（错误文本优先）
-                        Err(round_err.unwrap_or_else(|| "session lost".to_string()))
-                    } else {
-                        round_status(total_points, good_points, round_err.as_deref())
+                    let sample = Sample {
+                        hwid: ctx.hwid.clone(),
+                        devid: dev.devid.clone(),
+                        values,
+                        // OPC-3：接收时刻（服务端时间戳未请求，客户端时钟即口径）
+                        timestamp: chrono::Local::now().timestamp(),
                     };
-                    match outcome {
-                        Ok(()) => tracker.tick_ok(elapsed.as_millis() as u64),
-                        Err(e) => tracker.tick_fail(&e),
-                    }
-                    if tracker.should_flush() {
-                        tracker.flush().await;
+                    if tx.send(sample).await.is_err() {
+                        send_failed = true;
+                        break 'read;
                     }
                 }
+            }
+            if session_lost {
+                close_session(&mut session, &mut ev_handle, &inst_id).await;
+                prepared = None;
+                namespaces = None;
+            }
+            if send_failed {
+                // hub 已关闭：实例应退出（与 modbus/s7 同口径）
+                break;
+            }
+            // 汇总指标
+            tracker.extra_insert("bad_quality", serde_json::json!(bad_quality_total));
+            tracker.extra_insert(
+                "request_timeouts",
+                serde_json::json!(request_timeouts_total),
+            );
+            let elapsed = started.elapsed();
+            if is_over_period(elapsed, group_interval) {
+                over_period_total += 1;
+                if over_warn.allow("tick_over_period") {
+                    tracing::warn!(
+                                "[opcuaClient] inst {inst_id} 采集组 '{}' 一轮耗时 {elapsed:?} 超过组周期 {group_interval:?}（MissedTickBehavior::Skip 会丢拍：请检查点表规模/服务端响应/request_timeout_ms）",
+                                scheduler.name(gi)
+                            );
+                }
+            }
+            tracker.extra_insert(
+                "tick_over_period_count",
+                serde_json::json!(over_period_total),
+            );
+            let outcome = if session_lost {
+                // 会话已因传输错误/超时作废：本轮失败（错误文本优先）
+                Err(round_err.unwrap_or_else(|| "session lost".to_string()))
+            } else {
+                round_status(total_points, good_points, round_err.as_deref())
+            };
+            let group_ok = outcome.is_ok();
+            scheduler.record(gi, group_ok, elapsed);
+            scheduler.sync_extra(&mut tracker);
+            match outcome {
+                Ok(()) => tracker.tick_ok(elapsed.as_millis() as u64),
+                Err(e) => tracker.tick_fail(&e),
+            }
+            if tracker.should_flush() {
+                tracker.flush().await;
             }
         }
 

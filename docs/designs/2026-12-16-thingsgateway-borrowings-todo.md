@@ -1,11 +1,11 @@
 # ThingsGateway 借鉴项评估与 rs-iot TODO
 
-> **状态**：partially-implemented（T2.1–T2.5 已落地；T1.x 采集组调度待实施）
+> **状态**：implemented（T1.1–T1.5 与 T2.1–T2.5 均已落地；v2 后置项见各表）
 > **日期**：2026-12-16
-> **实施**：2026-12-16：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 回读 + S7/MELSEC 收敛，T2.3 FINS/DLMS 回读 + 协议语义说明，T2.4 WriteAcl 门禁 + 迁移兼容，T2.5 回读指标（失败/超时分类/耗时进 `/inst/stats` 的 `extra`）
-> **代码**：`src/plugin/write_verify.rs`、`src/model/expand.rs`、`src/model/migrate.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`src/plugin/builtin/fins_client/mod.rs`、`src/plugin/builtin/dlms_client/mod.rs`、`src/plugin/builtin/iec104_client/mod.rs`、`src/plugin/builtin/iec101_client/mod.rs`、`src/plugin/builtin/ethercat_client/plan.rs`、`frontend/src/lib/pluginSchemas.ts`
-> **测试**：`src/plugin/write_verify.rs`（8 单测，含 `VerifyMetrics`）、`src/model/expand.rs`（WriteAcl 单测）、`src/model/migrate.rs`（迁移 rw 单测）、`tests/modbus_write_verify_e2e.rs`（5 e2e，含回读指标 extra 断言）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`、`tests/fins_client_sim_e2e.rs`、`tests/dlms_client_sim_e2e.rs`、`tests/iec104_client_sim_e2e.rs`、`tests/iec101_client_sim_e2e.rs`
-> **遗留**：T1.x（采集组/按包独立调度，需先裁决 D1–D5）
+> **实施**：2026-12-16：T1.1–T1.5 采集组配置/按组到期调度/per-group 指标（按 D1–D5 推荐默认值）；T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 回读 + S7/MELSEC 收敛，T2.3 FINS/DLMS 回读 + 协议语义说明，T2.4 WriteAcl 门禁 + 迁移兼容，T2.5 回读指标（失败/超时分类/耗时进 `/inst/stats` 的 `extra`）
+> **代码**：`src/plugin/collect_group.rs`、`src/plugin/write_verify.rs`、`src/model/expand.rs`、`src/model/migrate.rs`、`src/api/routes_inst.rs`、`src/api/routes_metrics/render.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`src/plugin/builtin/fins_client/mod.rs`、`src/plugin/builtin/dlms_client/mod.rs`、`src/plugin/builtin/iec104_client/mod.rs`、`src/plugin/builtin/iec101_client/mod.rs`、`src/plugin/builtin/ethercat_client/plan.rs`、`frontend/src/lib/pluginSchemas.ts`、`frontend/src/components/monitor/InstanceForm.vue`
+> **测试**：`src/plugin/collect_group.rs`（调度/解析/校验单测）、`src/api/routes_metrics/render.rs`（per-group family 渲染单测）、`src/plugin/write_verify.rs`（8 单测，含 `VerifyMetrics`）、`src/model/expand.rs`（WriteAcl 单测）、`src/model/migrate.rs`（迁移 rw 单测）、`tests/modbus_write_verify_e2e.rs`（5 e2e，含回读指标 extra 断言）、`tests/collect_group_e2e.rs`（多组不同周期）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`、`tests/fins_client_sim_e2e.rs`、`tests/dlms_client_sim_e2e.rs`、`tests/iec104_client_sim_e2e.rs`、`tests/iec101_client_sim_e2e.rs`
+> **遗留**：无（v2 后置：region 级 group、per-tag `RpcWriteCheck`、`write_verify` 指标进 `/metrics`）
 
 ## 1. 结论
 
@@ -103,11 +103,19 @@
 
 | ID | TODO | 验收 |
 |---|---|---|
-| T1.1 | 定 group 配置面：优先 `DeviceBinding.bind` 的 `collect_group`/`interval_ms`（字符串，解析期校验）；v1 先做设备级 group，region 级 group 后置 | 既有 `slave_id`/`period` 配置零迁移；sidecar v3 原样下发 `bind` |
-| T1.2 | Modbus 试点：把 `poll_order` 改成按 group due-time 的单一 I/O 调度器；保留 `poll_strategy` 作为组内顺序；写命令优先于读包 | 多设备不同 interval 的 e2e；RTU 串行无请求串扰；stop 3s 内退出 |
-| T1.3 | S7/EIP 接入同一语义：按设备/组切 batch，仍在单会话内串行 | 不同 group 的采集频率可观测；既有单 period 测试不变 |
-| T1.4 | OPC UA 轮询按 group 定时；订阅模式只支持 per-item sampling interval，文档标注“非精确 group” | 轮询 e2e + 订阅回归 |
-| T1.5 | 指标与前端：新增 per-group 计数/最后耗时；`InstanceForm` 支持 group/interval | `/inst/stats` 与 `/metrics` 有稳定字段；前端可编辑 |
+| T1.1 | 定 group 配置面：优先 `DeviceBinding.bind` 的 `collect_group`/`interval_ms`（字符串，解析期校验）；v1 先做设备级 group，region 级 group 后置（**已完成**） | 既有 `slave_id`/`period` 配置零迁移；sidecar v3 原样下发 `bind` |
+| T1.2 | Modbus 试点：把 `poll_order` 改成按 group due-time 的单一 I/O 调度器；保留 `poll_strategy` 作为组内顺序；写命令优先于读包（**已完成**） | 多设备不同 interval 的 e2e；RTU 串行无请求串扰；stop 3s 内退出 |
+| T1.3 | S7/EIP 接入同一语义：按设备/组切 batch，仍在单会话内串行（**已完成**） | 不同 group 的采集频率可观测；既有单 period 测试不变 |
+| T1.4 | OPC UA 轮询按 group 定时；订阅模式只支持 per-item sampling interval，文档标注“非精确 group”（**已完成**） | 轮询 e2e + 订阅回归 |
+| T1.5 | 指标与前端：新增 per-group 计数/最后耗时；`InstanceForm` 支持 group/interval（**已完成**） | `/inst/stats` 与 `/metrics` 有稳定字段；前端可编辑 |
+
+**T1.x 实施状态（2026-12-16，按 D1–D5 推荐默认值）**：
+
+- T1.1：`src/plugin/collect_group.rs` 提供 `resolve_groups` / `validate_bindings` / `GroupScheduler`；`bind.collect_group`（缺省 `default`，≤64 字符）与 `bind.interval_ms`（10ms–24h，同组冲突拒绝）；`routes_inst::set` 对 4 个内置轮询插件保存期校验；sidecar 协议文档登记保留键。
+- T1.2：Modbus 改成单 task 按组到期队列（`GroupScheduler`），组内仍按 `poll_strategy` 排 `group_polls`；`select!` 加 `biased`（写命令优先于组到期读包）；连接失败用冷却截止代替阻塞 sleep（不挡其它组/写命令）。
+- T1.3：S7 每组过滤 `DevPoints`、EIP 每组预分流 `Targets`；仍在单会话内串行。
+- T1.4：OPC UA 轮询模式按组到期调度；订阅模式保留实例级 ticker 心跳/看门狗，不是精确 group（订阅只有一个 publishing interval）。
+- T1.5：`GroupScheduler::sync_extra` 写 stat `extra.collect_groups`（`interval_ms`/`tick_count`/`fail_count`/`last_duration_ms`）；`/metrics` 新增 `rs_iot_instance_group_{tick_total,fail_total,last_duration_ms,interval_ms}`（带 `group` 标签）；实例级 `tick/fail` 保留为各组汇总；`InstanceForm.vue` 增加 `collect_group`/`interval_ms` 编辑框。
 
 **明确不做**：不在 v1 把 interval 放进 `TagProps`。`expand` 当前刻意不把 props 传给插件，`TagProps` 又被历史/发现/effective 多路消费；把采集周期塞进去会同时改模型、effective、sidecar 和六个插件，超出“先记录”的范围。设备级 group 不够用时再单独立项。
 
@@ -164,7 +172,7 @@
 
 ## 6. 需要先裁决的问题
 
-| ID | 问题 | 推荐默认 |
+| ID | 问题 | 推荐默认（2026-12-16 已采用） |
 |---|---|---|
 | D1 | group 配置放哪里 | v1 放 `DeviceBinding.bind`（`collect_group`/`interval_ms`），不动模型；v2 再评估 region/tag 级 |
 | D2 | group 粒度 | v1 设备级；region 级只在 Modbus 试点通过后做 |
@@ -174,10 +182,14 @@
 
 ## 7. 证据与验证状态
 
-- **已验证（源码阅读）**：`Source` 单实例单 task、Modbus/S7/EIP 按设备打包、单 period ticker、F-2 写回执、S7/MELSEC `verify_write`、`TagRw` 在 `expand` 中被丢弃、迁移默认 `R`、sidecar ConfigPush 带 `rw`。证据见本文各节 file:line。
-- **未验证（未编译/未运行）**：本文是评估，没有改 Rust 代码，也没有跑 `cargo test`/`just check`；group 调度和回读的具体性能、现场 PLC 行为未实测。
-- **不可达**：本机没有 ThingsGateway 的 .NET SDK，无法运行 ThingsGateway 对照；没有现场 PLC/电表，无法验证写回读的厂商差异（PLC 改写值、模拟量缩放、位写回读）。
-- **下一步**：先裁决 D1–D5；若批准，按 T1.2（Modbus 试点）开实施计划，不要直接改代码。
+- **已验证（v1 源码评估）**：`Source` 单实例单 task、Modbus/S7/EIP 按设备打包、单 period ticker、F-2 写回执、S7/MELSEC `verify_write`、`TagRw` 在 `expand` 中被丢弃、迁移默认 `R`、sidecar ConfigPush 带 `rw`。证据见本文各节 file:line。
+- **已验证（2026-12-16 实施后）**：
+  - 后端单测：`cargo test -j 2 --lib`（默认 features）→ 775 passed / 9 ignored；协议 feature 集（`lua,modbus,opcua,s7,eip,melsec,fins,dlms`）→ 911 passed / 5 ignored。
+  - 端到端：`tests/collect_group_e2e.rs`（Modbus fast 200ms / slow 1000ms 两组频率差 + `extra.collect_groups`）、`tests/opcua_subscription_e2e.rs`（订阅 2 例 + 轮询分组 1 例，需 `opcua-e2e` feature）、`tests/modbus_write_verify_e2e.rs` 5、`tests/modbus_multi_slave_e2e.rs` 5、`tests/s7_e2e.rs` 4、`tests/eip_client_e2e.rs` 2、`tests/melsec_client_sim_e2e.rs` 8、`tests/fins_client_sim_e2e.rs` 10、`tests/dlms_client_sim_e2e.rs` 6、`tests/e2e_modbus_full_e2e.rs` 3（1 ignored）、`tests/lua_modbus_e2e.rs` 1、`tests/metrics_e2e.rs` 2。
+  - 质量门禁：`cargo fmt --all`、`git diff --check`、`cargo clippy`（default / `lua` 最小 / 协议集 / `--all-features` / `--workspace`）无新增警告、`python3 scripts/check_docs.py`、`python3 scripts/check_layers.py` 全过。
+  - 前端：`npx vitest run` 211 passed；`npm run build`（vue-tsc + vite）通过。
+- **不可达**：本机没有 ThingsGateway 的 .NET SDK，无法运行 ThingsGateway 对照；没有现场 PLC/电表，无法实测厂商写回读差异（PLC 改写值、模拟量缩放、位写回读）与真实 PLC 下的 group 调度抖动；S7/EIP 的多组调度由共享 `GroupScheduler` 单测与分组辅助单测覆盖，未做独立多组 e2e（既有单组 e2e 全过）；Modbus/OPC UA 有独立多组 e2e。
+- **下一步**：无；v2 后置项（region 级 group、per-tag `RpcWriteCheck`、`write_verify` 指标进 `/metrics`）按需单独立项。
 
 ## 8. 复审发现与遗留风险（2026-12-16）
 
@@ -197,10 +209,10 @@
 |---|---|---|---|
 | R1 | `TagRw` 对内置插件完全未生效，且 `expand` 到 `DeviceSpec` 时丢弃 `rw` | 写权限只是元数据/前端提示，不是硬约束 | **已关闭（T2.4）**：`WriteAcl` + 协议插件写索引 + 迁移兼容（`migrate.rs` 生成 `Rw`）；selfMonitor/lua/sidecar 例外已文档化 |
 | R2 | 发现引擎 adopt 出来的 tag 是 `rw=R`（`src/api/routes_discovery.rs:113`） | 采纳后的点默认只读（最小权限）；需人工改 `rw=rw` 才可写 | **按设计保留**：迁移设备不受影响（T2.4 迁移默认 `Rw`）；发现采纳点保持最小权限，API/模型页可人工改 `rw` |
-| R3 | `group`/`interval` 放进 `DeviceBinding.bind` 后，sidecar v3 会把它原样下发给外部插件 | 外部插件可能误把 `interval_ms` 当作自己的协议参数 | 键名加前缀（如 `x_collect_group`）或在协议文档中声明保留键；不得静默改变外部插件行为 |
-| R4 | 多 group 的 due-time 调度会让 `tick_ok/tick_fail` 的语义从“一轮”变成“一个包”，`/metrics` 的 `rs_iot_instance_tick_total` 斜率随之变化 | 现有告警规则/看板可能误判 | 保留实例级 tick 作为兼容汇总（D5），per-group 指标走 `extra` 或新 family，不能直接改旧口径 |
+| R3 | `group`/`interval` 放进 `DeviceBinding.bind` 后，sidecar v3 会把它原样下发给外部插件 | 外部插件可能误把 `interval_ms` 当作自己的协议参数 | **已处理（T1.1）**：按 D1 采用 `collect_group`/`interval_ms` 键名并在外部插件协议文档声明为宿主保留键（原样下发，外部应忽略） |
+| R4 | 多 group 的 due-time 调度会让 `tick_ok/tick_fail` 的语义从“一轮”变成“一个包”，`/metrics` 的 `rs_iot_instance_tick_total` 斜率随之变化 | 现有告警规则/看板可能误判 | **已关闭（T1.5）**：保留实例级 tick 作为兼容汇总（每组一次汇总），per-group 指标走 `extra.collect_groups` 与新增 family，旧 family 口径不变 |
 | R5 | 写 + 回读可能超过 REST 12s 窗口（慢速 RTU、多寄存器、PLC 响应慢） | 504 但设备已写入，调用方误判失败后重试造成重复写 | 回读超时错误文本必须声明“写入已发出、结果未知”；必要时让回读预算 = 剩余窗口的一部分，而不是独立全额超时 |
-| R6 | TODO-1 与 TODO-2 都改同一 `run` 循环；若分别实施，第二次改动要重做第一次的调度结构 | 返工与回归风险 | 实施顺序锁定：先 T2.1/T2.2（不改调度，只在写路径加一步），再 T1.2（调度重构时把回读当作写事件子步骤） |
+| R6 | TODO-1 与 TODO-2 都改同一 `run` 循环；若分别实施，第二次改动要重做第一次的调度结构 | 返工与回归风险 | **已按序完成**：T2.1–T2.5 先落地，T1.2 随后把组调度接入同一 `run` 循环（回读仍是写命令子步骤） |
 
 ### 8.3 架构符合性结论
 

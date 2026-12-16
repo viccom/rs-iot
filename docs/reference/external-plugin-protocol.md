@@ -142,7 +142,7 @@ v3 = v2 全部字段 **+ 两处新增**（`devices[]` 其余字段与 v2 逐字�
 ```
 
 - **`app_config`**：实例的 `app_config` 原样（自由 JSON，各协议自行解释）——连接级参数（服务器地址、账号、协议私有键）**集中在 rs-iot 管理**，外部进程无需本地配置文件。**宿主内部键不下发**：`secrets`（脚本侧授权清单）、`heartbeat_timeout_secs`（已由 `HelloAck.heartbeat_secs` 下发）。非对象 `app_config` 统一为 `{}`。
-- **`devices[].bind`**：设备级协议参数（`DeviceBinding.bind` 原样，`BTreeMap<String,String>`）——OPC DA 的 group/更新速率、Modbus 的 unit id 等。空 bind 下发 `{}`（形态稳定，外部按存在性判断能力）。
+- **`devices[].bind`**：设备级协议参数（`DeviceBinding.bind` 原样，`BTreeMap<String,String>`）——OPC DA 的 group/更新速率、Modbus 的 unit id 等。空 bind 下发 `{}`（形态稳定，外部按存在性判断能力）。**宿主保留键**：`collect_group` / `interval_ms` 是 rs-iot 内置轮询插件（Modbus/S7/EIP/OPC UA）的采集组调度配置（T1.x），随 bind 原样下发，外部插件应忽略这两个键（不改变 v3 报文形态）。
 - **凭证**：`app_config.password` 若为 `secret:<ref>` 形式，宿主在组装 ConfigPush 前解析成**明文**下发（复用 north 的同一解析函数）。引用未写入或解析失败 → 下发 `null` + 宿主 warn，**不拒连**（外部按"无凭证"自行处理）。字面值原样下发。
 
 **配置变更生效**：重启实例（REST `stopinst` + `startinst`），外部重连拿新 ConfigPush。不做自动 notify（增量推送需 diff 协议 + 版本序号 + 回执三件套；重启是秒级操作，且外部本就要处理重连）。

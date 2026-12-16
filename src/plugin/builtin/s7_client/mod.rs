@@ -437,6 +437,27 @@ struct DevPoints {
     singles: Vec<(String, String, Kind, u16)>,
 }
 
+/// 按采集组把设备列表映射为每组 `Vec<设备下标>`（T1.3；devid 不在点表则跳过）。
+fn group_device_indices(
+    devices: &[DevPoints],
+    groups: &[crate::plugin::collect_group::CollectGroup],
+) -> Vec<Vec<usize>> {
+    let idx_by_devid: BTreeMap<&str, usize> = devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.devid.as_str(), i))
+        .collect();
+    groups
+        .iter()
+        .map(|g| {
+            g.devids
+                .iter()
+                .filter_map(|id| idx_by_devid.get(id.as_str()).copied())
+                .collect()
+        })
+        .collect()
+}
+
 /// `parse_kind` 的完整结果：**是否显式声明了 `[N]`** 决定点位能否采集。
 ///
 /// S-8：string/wstring 缺 `[N]` 时库按 254 全长读（`max_len + 2` 字节），在 240B
@@ -1550,17 +1571,22 @@ impl Source for S7Client {
         }
         // S-9：`connection_type` 是 tokio-s7 的死配置，显式配了非默认值只 warn。
         warn_ignored_connection_type(&cfg, inst_id.as_str());
+        let period = Duration::from_secs(cfg.period);
+        // T1.1/T1.3（D1/D2）：设备级采集组 → 按组到期调度（单会话串行）。
+        let groups = match crate::plugin::collect_group::resolve_groups(&inst.devices, period) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!("[s7Client] inst {inst_id} 采集组配置非法: {e}");
+                return;
+            }
+        };
+        let group_devs = group_device_indices(&devices, &groups);
+        let mut scheduler =
+            crate::plugin::collect_group::GroupScheduler::new(inst_id.as_str(), groups);
         // F-2：声明本实例支持写回执——REST 写入口据此在窗口内等待 handle_write 的
         // 业务结果（成功 200 / 明确失败 422 / 无回报 504）。放在装配成功之后：配置/
         // 绑定失败直接 return 的实例不声明能力（避免写入口白等）。
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
-
-        let period = Duration::from_secs(cfg.period);
-        // jitter 相位：FNV-1a(inst_id) % period，多实例首次 tick 散布，削整点脉冲。
-        let phase =
-            std::time::Duration::from_millis(crate::ticker::phase_ms(inst_id.as_str(), period));
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + phase, period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         // StatTracker（M4 实例指标）+ flush ticker（周期落 lux stat:<inst>）。
         let mut tracker = crate::plugin::stat_tracker::StatTracker::new(
@@ -1595,6 +1621,7 @@ impl Source for S7Client {
 
         loop {
             tokio::select! {
+                biased;
                 _ = token.cancelled() => {
                     tracing::info!("[s7Client] inst {inst_id} stopping");
                     break;
@@ -1634,7 +1661,11 @@ impl Source for S7Client {
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
-                _ = ticker.tick() => {
+                _ = crate::plugin::collect_group::wait_until(scheduler.next_deadline()) => {
+                    let Some(gi) = scheduler.take_due(std::time::Instant::now()) else {
+                        continue;
+                    };
+                    let group_interval = scheduler.interval(gi);
                     let tick_started = std::time::Instant::now();
                     // S-2：上拍残留的"待拆连接"先拆干净再谈重连。拆不干净（库 actor
                     // 正在 2s 退避重连，Disconnect 还没被消费）时保留 client——保住
@@ -1647,6 +1678,8 @@ impl Source for S7Client {
                                     shutdown_pending = false;
                                 } else {
                                     tracker.tick_fail("disconnect pending (actor reconnecting)");
+                                    scheduler.record(gi, false, tick_started.elapsed());
+                                    scheduler.sync_extra(&mut tracker);
                                     if tracker.should_flush() {
                                         tracker.flush().await;
                                     }
@@ -1686,6 +1719,8 @@ impl Source for S7Client {
                             Err(e) => {
                                 tracker.tick_fail(&format!("connect failed: {e}"));
                                 tracing::warn!("[s7Client] inst {inst_id} connect failed: {e}");
+                                scheduler.record(gi, false, tick_started.elapsed());
+                                scheduler.sync_extra(&mut tracker);
                                 if tracker.should_flush() {
                                     tracker.flush().await;
                                 }
@@ -1695,12 +1730,17 @@ impl Source for S7Client {
                     }
                     let c = match &client {
                         Some(c) => c,
-                        None => continue,
+                        None => {
+                            scheduler.record(gi, false, tick_started.elapsed());
+                            scheduler.sync_extra(&mut tracker);
+                            continue;
+                        }
                     };
                     let mut tick_ok = true;
                     // 连接丢失标志（借用结束后统一拆连接——c 借用期间不能改 client）。
                     let mut conn_lost = false;
-                    for dev in &devices {
+                    for &di in &group_devs[gi] {
+                        let dev = &devices[di];
                         if dev.batch.is_empty() && dev.singles.is_empty() {
                             continue;
                         }
@@ -1887,8 +1927,9 @@ impl Source for S7Client {
                             }
                         }
                     }
+                    let elapsed = tick_started.elapsed();
                     if tick_ok {
-                        tracker.tick_ok(tick_started.elapsed().as_millis() as u64);
+                        tracker.tick_ok(elapsed.as_millis() as u64);
                         consec_read_fails = 0;
                     } else {
                         // B-2 兜底：错误形态不可判别（`Error(_)` 字符串类，如 actor
@@ -1911,6 +1952,8 @@ impl Source for S7Client {
                             }
                         }
                     }
+                    scheduler.record(gi, tick_ok, elapsed);
+                    scheduler.sync_extra(&mut tracker);
                     // S-15/S-17 计数并入 stat extra（只在有累计时写，避免每拍覆盖）。
                     if point_bad > 0 {
                         tracker.extra_insert("point_bad_count", serde_json::json!(point_bad));
@@ -1921,9 +1964,8 @@ impl Source for S7Client {
                             serde_json::json!(item_mismatch),
                         );
                     }
-                    // F-7：一轮采集慢于 period → Skip 静默丢拍，这里限流 warn + 计数。
-                    let elapsed = tick_started.elapsed();
-                    if elapsed > period {
+                    // F-7：本组采集慢于组周期 → Skip 静默丢拍，这里限流 warn + 计数。
+                    if elapsed > group_interval {
                         let warn_now = overrun.record(std::time::Instant::now());
                         tracker.extra_insert(
                             "tick_overrun_count",
@@ -1931,7 +1973,8 @@ impl Source for S7Client {
                         );
                         if warn_now {
                             tracing::warn!(
-                                "[s7Client] inst {inst_id} 本拍耗时 {elapsed:?} 超过采集周期 {period:?}（MissedTickBehavior::Skip 会丢拍；累计 {} 次）",
+                                "[s7Client] inst {inst_id} 采集组 '{}' 本拍耗时 {elapsed:?} 超过组周期 {group_interval:?}（MissedTickBehavior::Skip 会丢拍；累计 {} 次）",
+                                scheduler.name(gi),
                                 overrun.count
                             );
                         }

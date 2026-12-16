@@ -214,22 +214,37 @@ fn plan_devices(
 ///   （单 slave 多点时间一致，但 slave 间有延迟）
 ///
 /// 半双工 RS485 物理串行，两种都是顺序遍历，差别仅在排列。
+#[cfg(test)]
 fn build_poll_order(plans: &[SlavePlan], strategy: PollStrategy) -> Vec<(usize, usize)> {
-    let max_regions = plans.iter().map(|p| p.regions.len()).max().unwrap_or(0);
+    let indices: Vec<usize> = (0..plans.len()).collect();
+    build_poll_order_for(plans, &indices, strategy)
+}
+
+/// 按给定 plan 下标集合构造轮询序列（T1.2：组内按 `poll_strategy` 排序）。
+fn build_poll_order_for(
+    plans: &[SlavePlan],
+    indices: &[usize],
+    strategy: PollStrategy,
+) -> Vec<(usize, usize)> {
+    let max_regions = indices
+        .iter()
+        .map(|&pi| plans[pi].regions.len())
+        .max()
+        .unwrap_or(0);
     let mut order = Vec::new();
     match strategy {
         PollStrategy::RoundRobin => {
             for r in 0..max_regions {
-                for (pi, plan) in plans.iter().enumerate() {
-                    if r < plan.regions.len() {
+                for &pi in indices {
+                    if r < plans[pi].regions.len() {
                         order.push((pi, r));
                     }
                 }
             }
         }
         PollStrategy::Sequential => {
-            for (pi, plan) in plans.iter().enumerate() {
-                for r in 0..plan.regions.len() {
+            for &pi in indices {
+                for r in 0..plans[pi].regions.len() {
                     order.push((pi, r));
                 }
             }
@@ -573,11 +588,41 @@ impl Source for ModbusClient {
                 return;
             }
         };
+        let period = Duration::from_secs(cfg.period);
+        // T1.1/T1.2（D1/D2）：设备级采集组 → 按组到期调度（单会话串行，组只决定到期时间）。
+        let mut scheduler = match crate::plugin::collect_group::GroupScheduler::from_bindings(
+            inst_id.as_str(),
+            &inst.devices,
+            period,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("[modbusClient] inst {inst_id} 采集组配置非法: {e}");
+                return;
+            }
+        };
         // 预解析 devices → SlavePlan（每 slave 独立 regions + slave_id）+ 轮询顺序。
-        // plans/poll_order 可变：MB-7 的 IllegalDataAddress 降级会在运行期把一个 region
-        // 拆成两个并重建轮询顺序。
+        // plans/group_polls 可变：MB-7 的 IllegalDataAddress 降级会在运行期把一个 region
+        // 拆成两个并重建轮询顺序（组内仍按 poll_strategy 排序）。
         let mut plans = plan_devices(&devices, cfg.gap_threshold, cfg.max_regs, cfg.slave_id);
-        let mut poll_order = build_poll_order(&plans, cfg.poll_strategy);
+        let plan_of_devid: HashMap<String, usize> = plans
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.devid.clone(), i))
+            .collect();
+        let group_plan_idxs: Vec<Vec<usize>> = (0..scheduler.len())
+            .map(|gi| {
+                scheduler
+                    .devids(gi)
+                    .iter()
+                    .filter_map(|d| plan_of_devid.get(d).copied())
+                    .collect()
+            })
+            .collect();
+        let mut group_polls: Vec<Vec<(usize, usize)>> = group_plan_idxs
+            .iter()
+            .map(|idxs| build_poll_order_for(&plans, idxs, cfg.poll_strategy))
+            .collect();
         let req_timeout = Duration::from_secs(cfg.request_timeout_secs);
         // MB-8（2026-11-01 协议语义审查）：RTU 类传输的 region 间帧间静默（上游库无 t3.5）。
         // 0 或 TCP 不插 sleep（TCP 无帧间静默语义）。
@@ -607,13 +652,6 @@ impl Source for ModbusClient {
         // 直接返回的实例不声明能力（避免写入口白等）。
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
-        let period = Duration::from_secs(cfg.period);
-        // jitter 相位：FNV-1a(inst_id) % period，多实例首次 tick 散布，削整点脉冲。
-        let phase =
-            std::time::Duration::from_millis(crate::ticker::phase_ms(inst_id.as_str(), period));
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + phase, period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
         let mut tracker = crate::plugin::stat_tracker::StatTracker::new(
             inst.inst_id.to_string(),
             ctx.lux.clone(),
@@ -629,16 +667,19 @@ impl Source for ModbusClient {
         tracker.flush().await;
 
         let mut session: Option<Context> = None;
+        // 连接失败冷却截止时刻（替代阻塞 sleep：不挡其它采集组/写命令）。
+        let mut connect_backoff_until: Option<std::time::Instant> = None;
 
         loop {
             let evt = tokio::select! {
+                biased;
                 _ = token.cancelled() => break,
                 msg = cmd_rx.recv() => Evt::Cmd(msg),
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                     continue;
                 }
-                _ = ticker.tick() => Evt::Tick,
+                _ = crate::plugin::collect_group::wait_until(scheduler.next_deadline()) => Evt::Tick,
             };
             match evt {
                 Evt::Cmd(Some(m)) => {
@@ -673,7 +714,13 @@ impl Source for ModbusClient {
                 }
                 Evt::Cmd(None) => break,
                 Evt::Tick => {
+                    let Some(gi) = scheduler.take_due(std::time::Instant::now()) else {
+                        continue;
+                    };
                     if session.is_none() {
+                        if connect_backoff_until.is_some_and(|t| std::time::Instant::now() < t) {
+                            continue; // 重连冷却窗口内跳过本组到期拍（不阻塞其它组/写命令）
+                        }
                         match connect(&cfg, inst_id.as_str(), ctx.trace_registry.clone()).await {
                             Ok(c) => {
                                 tracing::info!(
@@ -682,15 +729,16 @@ impl Source for ModbusClient {
                                     cfg.slave_id
                                 );
                                 session = Some(c);
+                                connect_backoff_until = None;
                             }
                             Err(e) => {
                                 tracing::warn!("[modbusClient] inst {inst_id} connect failed: {e}");
-                                // C-6（2026-11-01 审查）：退避 sleep 与 token 竞争——
-                                // 此前裸 sleep 最长把停机延迟 reconnect_secs（可配 86400）。
-                                tokio::select! {
-                                    _ = token.cancelled() => break,
-                                    _ = tokio::time::sleep(Duration::from_secs(cfg.reconnect_secs)) => {}
-                                }
+                                // T1.2：用冷却截止代替阻塞 sleep——多组调度下 sleep 会挡住
+                                // 其它组的到期拍与写命令。
+                                connect_backoff_until = Some(
+                                    std::time::Instant::now()
+                                        + Duration::from_secs(cfg.reconnect_secs),
+                                );
                                 continue;
                             }
                         }
@@ -699,6 +747,7 @@ impl Source for ModbusClient {
                         Some(s) => s,
                         None => continue,
                     };
+                    let group_interval = scheduler.interval(gi);
                     // 单 tick 内所有 devid 共用一个 timestamp（点间一致，对标 opcua/s7 批量读语义）。
                     let now = chrono::Local::now().timestamp();
                     // tick 计时（tick_ok 上报耗时；一轮轮询=从首个 region read 到 acc 发送完）。
@@ -713,14 +762,14 @@ impl Source for ModbusClient {
                     // MB-7：本 tick 命中 IllegalDataAddress 且还能拆的 region（tick 末统一应用，
                     // 避免遍历 poll_order 期间改 plans 造成借用冲突）。
                     let mut split_requests: Vec<(usize, usize)> = Vec::new();
-                    for (step, (pi, ri)) in poll_order.iter().enumerate() {
-                        if timed_out_slave.is_some_and(|s| s == *pi) {
+                    for (step, &(pi, ri)) in group_polls[gi].iter().enumerate() {
+                        if timed_out_slave.is_some_and(|s| s == pi) {
                             // F-3：该 slave 已超时，本 region 不再发请求——点位同样没有可信值，
                             // 一并标 Null（否则这些点静默保留旧值，正是 F-3 的问题）。
                             mark_region_null(
                                 &mut acc,
-                                plans[*pi].devid.as_str(),
-                                &plans[*pi].regions[*ri],
+                                plans[pi].devid.as_str(),
+                                &plans[pi].regions[ri],
                             );
                             continue;
                         }
@@ -733,8 +782,8 @@ impl Source for ModbusClient {
                                 }
                             }
                         }
-                        let plan = &plans[*pi];
-                        let reg = &plan.regions[*ri];
+                        let plan = &plans[pi];
+                        let reg = &plan.regions[ri];
                         sess.set_slave(Slave(plan.slave_id));
                         let outcome =
                             match tokio::time::timeout(req_timeout, read_region(sess, reg)).await {
@@ -743,7 +792,7 @@ impl Source for ModbusClient {
                             };
                         match outcome {
                             ReadOutcome::Ok(buf) => {
-                                timeout_streak[*pi] = 0;
+                                timeout_streak[pi] = 0;
                                 for (field, p) in &reg.points {
                                     if let Some(v) = decode_point(p, &buf, reg.start) {
                                         acc.entry(plan.devid.clone())
@@ -754,7 +803,7 @@ impl Source for ModbusClient {
                             }
                             ReadOutcome::Exception(exc) => {
                                 // exception = slave 在应答（活性证明），超时计数归零。
-                                timeout_streak[*pi] = 0;
+                                timeout_streak[pi] = 0;
                                 exceptions += 1;
                                 tracker
                                     .extra_insert("exception_count", serde_json::json!(exceptions));
@@ -769,11 +818,11 @@ impl Source for ModbusClient {
                                 // MB-7：IllegalDataAddress = 请求区间超出从站实际点表，对半拆
                                 // 后退让；其他异常码不是地址问题，拆了也没用（保持计数+warn）。
                                 if exc == ExceptionCode::IllegalDataAddress {
-                                    split_requests.push((*pi, *ri));
+                                    split_requests.push((pi, ri));
                                 }
                             }
                             ReadOutcome::Timeout => {
-                                timed_out_slave = Some(*pi);
+                                timed_out_slave = Some(pi);
                                 tracing::warn!(
                                     "[modbusClient] inst {inst_id} slave {} read {}+{} timeout ({}s)，跳过该 slave 剩余 region",
                                     plan.slave_id,
@@ -785,13 +834,13 @@ impl Source for ModbusClient {
                                 mark_region_null(&mut acc, &plan.devid, reg);
                                 // C-3：连续 2 次超时拆 session——迟到响应串扰下一请求
                                 // 的风险只在「超时后继续复用同一 session」时存在。
-                                timeout_streak[*pi] = timeout_streak[*pi].saturating_add(1);
-                                if timeout_streak[*pi] >= TIMEOUT_STREAK_DROP {
+                                timeout_streak[pi] = timeout_streak[pi].saturating_add(1);
+                                if timeout_streak[pi] >= TIMEOUT_STREAK_DROP {
                                     transport_failed = true;
                                     tracing::warn!(
                                         "[modbusClient] inst {inst_id} slave {} 连续 {} 次超时，拆 session 重连（防 RTU 迟到响应串扰）",
                                         plan.slave_id,
-                                        timeout_streak[*pi]
+                                        timeout_streak[pi]
                                     );
                                 }
                             }
@@ -814,7 +863,9 @@ impl Source for ModbusClient {
                     if !split_requests.is_empty()
                         && apply_region_splits(&mut plans, split_requests, inst_id.as_str())
                     {
-                        poll_order = build_poll_order(&plans, cfg.poll_strategy);
+                        for (gi, idxs) in group_plan_idxs.iter().enumerate() {
+                            group_polls[gi] = build_poll_order_for(&plans, idxs, cfg.poll_strategy);
+                        }
                     }
                     if transport_failed {
                         // transport 失败可能因断连：drop Context，下 tick 重连。
@@ -835,21 +886,25 @@ impl Source for ModbusClient {
                             break;
                         }
                     }
-                    // tick 语义=「一轮轮询」：transport_failed→fail（拆 session，下 tick 重连），
-                    // 否则 ok（含 exception/timeout——故障隔离不拆总线，仍计入 exception_count）。
+                    // 组 + 实例两层计数（D5：实例 tick 保留为各组汇总）：
+                    // transport_failed→fail（拆 session，下拍重连）；否则 ok（含 exception/
+                    // timeout——故障隔离不拆总线，仍计入 exception_count）。
+                    let elapsed = tick_started.elapsed();
                     if transport_failed {
+                        scheduler.record(gi, false, elapsed);
                         tracker.tick_fail("transport failed");
                     } else {
-                        let elapsed = tick_started.elapsed();
+                        scheduler.record(gi, true, elapsed);
                         tracker.tick_ok(elapsed.as_millis() as u64);
-                        // F-7：一轮轮询超过 period（MissedTickBehavior::Skip 已静默丢拍）——
+                        // F-7：本组轮询超过组周期（MissedTickBehavior::Skip 已静默丢拍）——
                         // warn 限流 60s 一条，计数进 extra 供运维观察采集频率是否达标。
-                        if elapsed > period {
+                        if elapsed > group_interval {
                             if overrun.record(std::time::Instant::now()) {
                                 tracing::warn!(
-                                    "[modbusClient] inst {inst_id} tick 耗时 {}ms > period {}ms（MissedTickBehavior::Skip 已丢拍，采集频率低于配置），累计 {} 次",
+                                    "[modbusClient] inst {inst_id} 采集组 '{}' 耗时 {}ms > interval {}ms（MissedTickBehavior::Skip 已丢拍，采集频率低于配置），累计 {} 次",
+                                    scheduler.name(gi),
                                     elapsed.as_millis(),
-                                    period.as_millis(),
+                                    group_interval.as_millis(),
                                     overrun.count
                                 );
                             }
@@ -859,6 +914,7 @@ impl Source for ModbusClient {
                             );
                         }
                     }
+                    scheduler.sync_extra(&mut tracker);
                     if tracker.should_flush() {
                         tracker.flush().await;
                     }

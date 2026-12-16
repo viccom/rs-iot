@@ -485,6 +485,25 @@ fn parse_targets(devices: &[DeviceSpec]) -> Result<Targets, String> {
     Ok(t)
 }
 
+/// 按采集组把展开设备分流成每组一份 [`Targets`]（T1.3）。
+fn build_group_targets(
+    expanded: &[DeviceSpec],
+    groups: &[crate::plugin::collect_group::CollectGroup],
+) -> Result<Vec<Targets>, String> {
+    let mut out = Vec::with_capacity(groups.len());
+    for g in groups {
+        let subset: Vec<DeviceSpec> = expanded
+            .iter()
+            .filter(|d| g.devids.iter().any(|id| id == &d.value))
+            .cloned()
+            .collect();
+        let targets =
+            parse_targets(&subset).map_err(|e| format!("采集组 '{}' 点位配置非法: {e}", g.name))?;
+        out.push(targets);
+    }
+    Ok(out)
+}
+
 /// tick 耗时超过 period 的告警限流窗口（F-7，2026-11-01 协议语义审查）。
 const OVERRUN_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -1218,25 +1237,31 @@ impl Source for EipClientPlugin {
                     return;
                 }
             };
-        // 点位分流 + 支持表校验（E-2/E-3/E-4/E-5/E-6/E-14/E-16）：非法配置实例启动失败。
-        let targets = match parse_targets(&expanded) {
-            Ok(t) => t,
+        let period = Duration::from_secs(cfg.period);
+        // T1.1/T1.3（D1/D2）：设备级采集组 → 按组到期调度（单会话串行）。
+        let groups = match crate::plugin::collect_group::resolve_groups(&inst.devices, period) {
+            Ok(g) => g,
             Err(e) => {
-                tracing::error!("[eipClient] inst {inst_id} 点位配置非法: {e}");
+                tracing::error!("[eipClient] inst {inst_id} 采集组配置非法: {e}");
                 return;
             }
         };
+        // 点位分流 + 支持表校验（E-2/E-3/E-4/E-5/E-6/E-14/E-16）：非法配置实例启动失败。
+        // 每组预先分流为一份 Targets（组内采集只跑本组设备）。
+        let group_targets = match build_group_targets(&expanded, &groups) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!("[eipClient] inst {inst_id} {e}");
+                return;
+            }
+        };
+        let mut scheduler =
+            crate::plugin::collect_group::GroupScheduler::new(inst_id.as_str(), groups);
         // F-1：写目标索引（显示名 → CIP 路径）。
         let write_index = WriteIndex::from_devices(&expanded, &acl);
         // F-2：声明本实例支持写回执——REST 写入口据此在窗口内等待 handle_write 的业务
         // 结果（成功 200 / 明确失败 422 / 无回报 504）。装配失败提前返回的实例不声明能力。
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
-
-        let period = Duration::from_secs(cfg.period);
-        // jitter 相位：FNV-1a(inst_id) % period，多实例首次 tick 散布，削整点脉冲。
-        let phase = Duration::from_millis(crate::ticker::phase_ms(inst_id.as_str(), period));
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + phase, period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         // StatTracker（M4 实例指标）+ flush ticker。
         let mut tracker = crate::plugin::stat_tracker::StatTracker::new(
@@ -1266,6 +1291,7 @@ impl Source for EipClientPlugin {
 
         loop {
             tokio::select! {
+                biased;
                 _ = token.cancelled() => {
                     tracing::info!("[eipClient] inst {inst_id} stopping");
                     break;
@@ -1302,7 +1328,11 @@ impl Source for EipClientPlugin {
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
-                _ = ticker.tick() => {
+                _ = crate::plugin::collect_group::wait_until(scheduler.next_deadline()) => {
+                    let Some(gi) = scheduler.take_due(std::time::Instant::now()) else {
+                        continue;
+                    };
+                    let group_interval = scheduler.interval(gi);
                     if client.is_none() {
                         let now = tokio::time::Instant::now();
                         if now.duration_since(last_connect_attempt)
@@ -1328,6 +1358,8 @@ impl Source for EipClientPlugin {
                             Err(e) => {
                                 tracker.tick_fail(&format!("connect failed: {e}"));
                                 tracing::warn!("[eipClient] inst {inst_id} connect failed: {e}");
+                                scheduler.record(gi, false, Duration::ZERO);
+                                scheduler.sync_extra(&mut tracker);
                                 if tracker.should_flush() {
                                     tracker.flush().await;
                                 }
@@ -1350,7 +1382,7 @@ impl Source for EipClientPlugin {
                         healthy = health_check(
                             c,
                             cfg.health_tag.as_deref(),
-                            &targets,
+                            &group_targets[gi],
                             inst_id.as_str(),
                             &mut warned,
                         )
@@ -1371,28 +1403,29 @@ impl Source for EipClientPlugin {
                             counters: &mut counters,
                             probes: &mut array_probes,
                         };
-                        round.collect_batch(c, &targets).await;
+                        round.collect_batch(c, &group_targets[gi]).await;
                         if round.transport.is_none() {
-                            round.collect_strings(c, &targets).await;
+                            round.collect_strings(c, &group_targets[gi]).await;
                         }
                         if round.transport.is_none() {
-                            round.collect_bits(c, &targets).await;
+                            round.collect_bits(c, &group_targets[gi]).await;
                         }
                         if round.transport.is_none() {
-                            round.collect_arrays(c, &targets).await;
+                            round.collect_arrays(c, &group_targets[gi]).await;
                         }
                         round.finish(&ctx, &tx).await
                     } else {
                         RoundOutcome::Transport("健康检查判定连接失效".to_string())
                     };
 
-                    // F-7：一轮超过 period（MissedTickBehavior::Skip 会静默丢拍）限流告警
+                    // F-7：本组一轮超过组周期（MissedTickBehavior::Skip 会静默丢拍）限流告警
                     let elapsed = started.elapsed();
-                    if elapsed >= period {
+                    if elapsed >= group_interval {
                         if overrun.record(std::time::Instant::now()) {
                             tracing::warn!(
-                                "[eipClient] inst {inst_id} 本轮采集 {elapsed:?} ≥ period {period:?}：\
+                                "[eipClient] inst {inst_id} 采集组 '{}' 本轮采集 {elapsed:?} ≥ 组周期 {group_interval:?}：\
                                  MissedTickBehavior::Skip 会静默丢拍，实际频率低于配置（累计 {} 次）",
+                                scheduler.name(gi),
                                 overrun.count
                             );
                         }
@@ -1402,6 +1435,12 @@ impl Source for EipClientPlugin {
                         );
                     }
 
+                    scheduler.record(
+                        gi,
+                        !matches!(&outcome, RoundOutcome::Transport(_)),
+                        elapsed,
+                    );
+                    scheduler.sync_extra(&mut tracker);
                     match outcome {
                         RoundOutcome::Ok => tracker.tick_ok(elapsed.as_millis() as u64),
                         RoundOutcome::Truncated => {
@@ -1791,5 +1830,40 @@ mod tests {
         assert!(!o.record(t0), "窗口内不重复告警");
         assert_eq!(o.count, 2, "计数不受限流影响");
         assert!(o.record(t0 + OVERRUN_WARN_INTERVAL), "窗口到期后再次告警");
+    }
+
+    /// T1.3：按采集组分流 Targets——每组只包含本组设备的点位。
+    #[test]
+    fn build_group_targets_partitions_devices_by_group() {
+        let expanded = vec![
+            DeviceSpec {
+                value: "devA".into(),
+                children: vec![child("a", "TagA", "dint")],
+                ..Default::default()
+            },
+            DeviceSpec {
+                value: "devB".into(),
+                children: vec![child("b", "TagB", "real")],
+                ..Default::default()
+            },
+        ];
+        let groups = vec![
+            crate::plugin::collect_group::CollectGroup {
+                name: "fast".into(),
+                interval: Duration::from_millis(200),
+                devids: vec!["devA".into()],
+            },
+            crate::plugin::collect_group::CollectGroup {
+                name: "slow".into(),
+                interval: Duration::from_millis(1000),
+                devids: vec!["devB".into()],
+            },
+        ];
+        let t = build_group_targets(&expanded, &groups).expect("分组合法");
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].batch.len(), 1);
+        assert_eq!(t[0].batch[0].0, "devA");
+        assert_eq!(t[1].batch.len(), 1);
+        assert_eq!(t[1].batch[0].0, "devB");
     }
 }

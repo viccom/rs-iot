@@ -379,6 +379,60 @@ pub(crate) fn render_instances(rows: &[InstanceRow]) -> String {
         }
     }
 
+    // T1.5（D5）：per-group 采集指标——数据来自插件 GroupScheduler 写入的
+    // `extra.collect_groups`（组名 → interval_ms/tick_count/fail_count/last_duration_ms）。
+    // 实例级 tick/fail 保留为兼容汇总；per-group 用新 family（带 group 标签）。
+    let group_families: &[(&str, &str, &str, &str)] = &[
+        (
+            "rs_iot_instance_group_tick_total",
+            "实例采集组活动成功累计次数",
+            "counter",
+            "tick_count",
+        ),
+        (
+            "rs_iot_instance_group_fail_total",
+            "实例采集组活动失败累计次数",
+            "counter",
+            "fail_count",
+        ),
+        (
+            "rs_iot_instance_group_last_duration_ms",
+            "实例采集组最近一次活动耗时(毫秒)",
+            "gauge",
+            "last_duration_ms",
+        ),
+        (
+            "rs_iot_instance_group_interval_ms",
+            "实例采集组采集周期(毫秒)",
+            "gauge",
+            "interval_ms",
+        ),
+    ];
+    for (name, help, ty, field) in group_families {
+        family_header(&mut s, name, help, ty);
+        for (r, h) in &with_stat {
+            let Some(groups) = h
+                .extra
+                .get("collect_groups")
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            for (gname, gval) in groups {
+                let labels = format!(
+                    "{{inst_id=\"{}\",group=\"{}\"}}",
+                    escape_label(&r.inst_id),
+                    escape_label(gname)
+                );
+                let value = gval
+                    .get(*field)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                metric_line(&mut s, name, &labels, &value.to_string());
+            }
+        }
+    }
+
     s
 }
 
@@ -946,16 +1000,52 @@ mod tests {
 
     #[test]
     fn render_instances_empty_has_family_headers_only() {
-        // 空输入:5 个 instance family 头(info/tick/fail/duration/ts),无数据行。
+        // 空输入:9 个 instance family 头(info/tick/fail/duration/ts + 4 个 per-group),无数据行。
         let out = render_instances(&[]);
         assert_eq!(
             out.lines()
                 .filter(|l| l.starts_with("# TYPE rs_iot_instance"))
                 .count(),
-            5,
-            "空输入应有 5 个 instance family 头"
+            9,
+            "空输入应有 9 个 instance family 头"
         );
         assert!(!out.contains("{inst_id="), "空输入无数据行");
+    }
+
+    /// T1.5：`extra.collect_groups` → per-group Prometheus families（带 group 标签，
+    /// 组名特殊字符要 escape；无 collect_groups 的实例不产出组行）。
+    #[test]
+    fn render_instances_group_families() {
+        let mut stat = stat_running();
+        stat.extra.insert(
+            "collect_groups".into(),
+            serde_json::json!({
+                "fast": {"interval_ms": 200, "tick_count": 10, "fail_count": 1, "last_duration_ms": 7},
+                "slow\"g": {"interval_ms": 5000, "tick_count": 2, "fail_count": 0, "last_duration_ms": 3}
+            }),
+        );
+        let rows = vec![row(
+            "modbus-1",
+            InstState::Running,
+            "modbusClient",
+            "builtin",
+            Some(stat),
+        )];
+        let out = render_instances(&rows);
+        assert!(
+            out.contains(r#"rs_iot_instance_group_tick_total{inst_id="modbus-1",group="fast"} 10"#)
+        );
+        assert!(
+            out.contains(r#"rs_iot_instance_group_fail_total{inst_id="modbus-1",group="fast"} 1"#)
+        );
+        assert!(out.contains(
+            r#"rs_iot_instance_group_last_duration_ms{inst_id="modbus-1",group="fast"} 7"#
+        ));
+        assert!(out.contains(
+            r#"rs_iot_instance_group_interval_ms{inst_id="modbus-1",group="slow\"g"} 5000"#
+        ));
+        // 实例级兼容汇总保持不变。
+        assert!(out.contains(r#"rs_iot_instance_tick_total{inst_id="modbus-1"} 100"#));
     }
 
     #[test]

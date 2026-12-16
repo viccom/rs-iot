@@ -1034,3 +1034,36 @@ async fn connect_reads_negotiated_pdu_and_shutdown_stops_actor() {
     assert_eq!(accepts.load(Ordering::SeqCst), 2, "重连只应新建 1 条连接");
     token.cancel();
 }
+
+/// T1.3：采集组 → 设备下标分区（未在点表的 devid 跳过）。
+#[test]
+fn group_device_indices_partitions_by_group() {
+    let devices = vec![
+        DevPoints {
+            devid: "devA".into(),
+            batch: vec![],
+            singles: vec![],
+        },
+        DevPoints {
+            devid: "devB".into(),
+            batch: vec![],
+            singles: vec![],
+        },
+    ];
+    let groups = vec![
+        crate::plugin::collect_group::CollectGroup {
+            name: "g1".into(),
+            interval: Duration::from_millis(100),
+            devids: vec!["devA".into()],
+        },
+        crate::plugin::collect_group::CollectGroup {
+            name: "g2".into(),
+            interval: Duration::from_millis(500),
+            devids: vec!["missing".into(), "devB".into()],
+        },
+    ];
+    assert_eq!(
+        group_device_indices(&devices, &groups),
+        vec![vec![0], vec![1]]
+    );
+}

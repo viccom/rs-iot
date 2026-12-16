@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod collect_group;
 pub mod instance;
 #[cfg(feature = "lua")]
 pub mod lua_core;
