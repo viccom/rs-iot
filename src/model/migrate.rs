@@ -12,7 +12,7 @@
 
 use crate::error::RsIotError;
 use crate::model::store;
-use crate::model::types::{DeviceEntry, DeviceModel, TagTemplate};
+use crate::model::types::{DeviceEntry, DeviceModel, TagRw, TagTemplate};
 use crate::types::{ChildSpec, DeviceBinding};
 use lux::EmbeddedClient;
 use serde::Deserialize;
@@ -123,7 +123,9 @@ pub fn convert(inst: &LegacyInst) -> ConvertOutcome {
                 } else {
                     None
                 },
-                rw: Default::default(),
+                // T2.4：旧内联点表没有 rw 概念——按旧行为迁移，避免升级后历史
+                // 可写点突然只读；新建设备模型仍默认 rw=r（最小权限）。
+                rw: legacy_rw(&inst.app_code, &ch.value, is_addr_app),
                 props: ch.props.clone().unwrap_or_default(),
                 ..Default::default()
             });
@@ -149,6 +151,29 @@ pub fn convert(inst: &LegacyInst) -> ConvertOutcome {
         });
     }
     out
+}
+
+/// 迁移期 rw 默认（T2.4）：保持旧插件写入口的可写行为。
+///
+/// - Modbus：holding/coil 可写，input/discrete 只读（与协议功能码一致）；
+/// - 其他地址类/纯软：默认 Rw（旧实现不检查 rw，写入口由协议/脚本自行判定）。
+fn legacy_rw(app_code: &str, value: &str, is_addr_app: bool) -> TagRw {
+    if !is_addr_app {
+        return TagRw::Rw;
+    }
+    if app_code == "modbusClient" {
+        let func = value
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        return match func.as_str() {
+            "holding" | "holdings" | "fc03" | "coil" | "coils" | "fc01" => TagRw::Rw,
+            _ => TagRw::R,
+        };
+    }
+    TagRw::Rw
 }
 
 /// model_id 非法字符（`valid_id` 口径）替换为 `_`（迁移生成的 id 必须合法）。
@@ -341,6 +366,7 @@ mod tests {
         assert_eq!(m1.tags.len(), 2);
         assert_eq!(m1.tags[0].name, "温度");
         assert_eq!(m1.tags[0].addr.as_deref(), Some("holding:0:f32"));
+        assert_eq!(m1.tags[0].rw, TagRw::Rw, "holding 迁移为可写（保持旧行为）");
         assert!(m1.tags[0].props.history, "props 初值带入模板默认");
         assert_eq!(m1.tags[0].props.deadband, Some(0.5));
         assert_eq!(m1.tags[1].name, "电压");
@@ -368,6 +394,7 @@ mod tests {
         let out = convert(&inst);
         assert_eq!(out.models[0].tags[0].name, "temp", "纯软设备 tag 名=value");
         assert_eq!(out.models[0].tags[0].addr, None, "纯软设备无地址");
+        assert_eq!(out.models[0].tags[0].rw, TagRw::Rw, "纯软设备迁移为可写");
         assert_eq!(out.devices[0].devid, "devA");
     }
 
@@ -421,6 +448,37 @@ mod tests {
         let out = convert(&inst);
         assert_eq!(out.models[0].model_id, "_inline_mb_1_vx_1");
         assert_eq!(out.devices[0].devid, "vx*1");
+    }
+
+    /// T2.4：Modbus 迁移按功能码区分可写/只读；其他协议保持旧可写行为。
+    #[test]
+    fn legacy_rw_modbus_funcs_and_other_protocols() {
+        let mut inst = legacy_inst("mb2", "modbusClient");
+        inst.devices = vec![LegacyDevice {
+            value: "vx3".into(),
+            children: vec![
+                child("hr", "holding:0:u16", "u16"),
+                child("coil", "coil:1:bool", "bool"),
+                child("ir", "input:2:u16", "u16"),
+                child("di", "discrete:3:bool", "bool"),
+            ],
+            slave_id: None,
+        }];
+        let out = convert(&inst);
+        let rws: Vec<TagRw> = out.models[0].tags.iter().map(|t| t.rw).collect();
+        assert_eq!(
+            rws,
+            vec![TagRw::Rw, TagRw::Rw, TagRw::R, TagRw::R],
+            "holding/coil 可写，input/discrete 只读"
+        );
+
+        let mut s7 = legacy_inst("s7m", "s7Client");
+        s7.devices = vec![LegacyDevice {
+            value: "plc".into(),
+            children: vec![child("db", "DB1.DBD0", "f32")],
+            slave_id: None,
+        }];
+        assert_eq!(convert(&s7).models[0].tags[0].rw, TagRw::Rw);
     }
 
     /// devices 已是绑定形态的判定（幂等改写守卫）。

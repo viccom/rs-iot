@@ -34,7 +34,14 @@ impl VerifyOutcome {
     }
 
     /// 不一致时取出原因（一致返回 `None`）。
-    #[cfg(any(feature = "modbus", feature = "opcua", feature = "eip", test))]
+    #[cfg(any(
+        feature = "modbus",
+        feature = "opcua",
+        feature = "eip",
+        feature = "fins",
+        feature = "dlms",
+        test
+    ))]
     pub(crate) fn mismatch_reason(&self) -> Option<&str> {
         match self {
             Self::Match => None,

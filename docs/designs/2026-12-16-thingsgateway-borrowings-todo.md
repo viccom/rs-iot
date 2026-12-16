@@ -1,11 +1,11 @@
 # ThingsGateway 借鉴项评估与 rs-iot TODO
 
-> **状态**：partially-implemented（T2.1 + T2.2 已本地实施、未提交；T1.x 采集组调度与 T2.3–T2.5 待实施）
+> **状态**：partially-implemented（T2.1–T2.4 已本地实施、未提交；T1.x 采集组调度与 T2.5 指标待实施）
 > **日期**：2026-12-16
-> **实施**：2026-12-16 本地实施（未提交）：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 写后回读 + S7/MELSEC 收敛
-> **代码**：`src/plugin/write_verify.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`frontend/src/lib/pluginSchemas.ts`
-> **测试**：`src/plugin/write_verify.rs`（6 单测）、`tests/modbus_write_verify_e2e.rs`（4 e2e）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`
-> **遗留**：T1.x（采集组/按包独立调度）、T2.3（FINS/DLMS/104/101 语义）、T2.4（TagRw 兼容迁移）、T2.5（指标）
+> **实施**：2026-12-16 本地实施（未提交）：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 回读 + S7/MELSEC 收敛，T2.3 FINS/DLMS 回读 + 协议语义说明，T2.4 WriteAcl 门禁 + 迁移兼容
+> **代码**：`src/plugin/write_verify.rs`、`src/model/expand.rs`、`src/model/migrate.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`src/plugin/builtin/fins_client/mod.rs`、`src/plugin/builtin/dlms_client/mod.rs`、`src/plugin/builtin/iec104_client/mod.rs`、`src/plugin/builtin/iec101_client/mod.rs`、`src/plugin/builtin/ethercat_client/plan.rs`、`frontend/src/lib/pluginSchemas.ts`
+> **测试**：`src/plugin/write_verify.rs`（6 单测）、`src/model/expand.rs`（WriteAcl 单测）、`src/model/migrate.rs`（迁移 rw 单测）、`tests/modbus_write_verify_e2e.rs`（5 e2e）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`、`tests/fins_client_sim_e2e.rs`、`tests/dlms_client_sim_e2e.rs`、`tests/iec104_client_sim_e2e.rs`、`tests/iec101_client_sim_e2e.rs`
+> **遗留**：T1.x（采集组/按包独立调度）、T2.5（指标）
 
 ## 1. 结论
 
@@ -57,14 +57,13 @@
 
 **适用范围收敛**：跨插件统一的 `verify_write` 只对**“变量型、写后可读回”的协议**成立——Modbus、OPC UA、S7、EIP、MELSEC、FINS、DLMS。IEC104/IEC101 是命令-确认型，EtherCAT 的 PDO 是周期刷新型，selfMonitor 是软设备，luaClient 是脚本自定，PMU 无写路径。**不要给这些协议硬套同一个布尔开关**；它们“写入已生效”各有独立判据。
 
-### 2.3 `TagRw` 现状（写权限的既有缺口）
+### 2.3 `TagRw` 现状（T2.4 后）
 
 - 模型侧有 `TagTemplate.rw`（`src/model/types.rs:62`、`:75`），默认 `R`（只读）。
-- 但绑定展开到插件视图时，`ExpandedDevice::to_device_spec` 只合成 label/value/type，**丢掉了 `rw`**（`src/model/expand.rs:37`）。内置插件的 `WriteIndex` 从采集计划构建，包含所有可解析点位，不再检查模型 `rw`。
-- 结果是：对内置插件而言，`rw=r` 目前只是元数据/前端提示，不是硬约束；只有 sidecar 的 ConfigPush 会把 `rw` 下发给外部插件（`src/plugin/builtin/sidecar_client/mod.rs:250`），外部插件可自行执行。
-- 迁移路径把旧内联点表统一写成 `rw: Default::default()`，即 `R`（`src/model/migrate.rs:126`）。如果现在直接把 `TagRw` 变成硬门禁，**所有历史迁移设备都会突然不可写**。
-
-这是 TODO-2 的前置兼容问题，也是写安全链路上比“是否回读”更重要的缺口。
+- T2.4 新增 `model::expand::WriteAcl` 与 `expand_with_acl`：绑定展开时从 `model.tags[].rw` 构建 `devid → tag → rw` 表，不改 `DeviceSpec`/`ChildSpec` 线格式（sidecar v2 与既有测试零扰动）。协议插件装配期把 `rw` 带入各自 `WriteIndex`，写入口在 `resolve_tag`/`resolve_addr` 对显式 `rw=r` 返回错误；未登记的合成点表/旧原始地址按兼容策略放行。
+- 迁移路径（`src/model/migrate.rs`）不再统一写 `R`，而是按旧行为生成可写默认：Modbus `holding`/`coil` → `Rw`，`input`/`discrete` → `R`；其他地址类/纯软 → `Rw`，避免历史迁移设备升级后突然只读。
+- 发现引擎 adopt 仍按最小权限写 `R`（`src/api/routes_discovery.rs:113`），由用户人工改成 `rw=rw` 后才可写。
+- 例外（已写入各插件模块头）：selfMonitor 为代码内显式白名单（watchdog/note/report_period）；luaClient 由脚本 `on_write` 自行决定；sidecar 由 ConfigPush 下发 `tags[].rw`、外部插件执行；PMU 无写路径；IEC104/IEC101 以 `ActCon` 为业务确认、不走统一回读。
 
 ## 3. TODO-1：采集组 + 按包独立调度
 
@@ -125,7 +124,7 @@
 | REST 12s 窗口 | **需要预算** | 写 + 回读必须落在 12s 内；慢速 RTU/多寄存器写可能不够，需要 per-request timeout 或调整窗口 |
 | 插件 trait | **兼容** | 回读是插件私有逻辑，不需要给 `Source` 增加新方法；但建议抽一个共享的类型化比较 helper，避免 S7/MELSEC/Modbus/OPC UA 各写一份 |
 | 采集/写入并发 | **强约束** | 当前 `handle_write` 与采集 tick 共用 `&mut session`；如果 TODO-1 改成多 timer，回读必须走同一个 I/O arbiter，不能和采集读并发 |
-| `TagRw` | **既有缺口，必须先处理** | 内置插件当前不检查 `rw`；迁移设备默认 `R`。若把 `rw` 变成硬门禁，历史可写点会断。建议先做兼容迁移，再启用 ACL；回读本身可以先不依赖 ACL |
+| `TagRw` | **已处理（T2.4）** | 原缺口是内置插件不检查 `rw` 且迁移默认 `R`；T2.4 已用 `WriteAcl` + 迁移兼容关闭：协议插件写索引带 `rw`，`rw=r` 拒绝，迁移设备默认 `Rw`；selfMonitor/lua/sidecar 例外已文档化 |
 | sidecar | **能力下放** | ConfigPush 已带 `rw`；外部插件可实现回读，但 rs-iot 核心无法强制。文档写清“外部插件自行实现，核心只保证回执语义” |
 | 协议差异 | **需要逐协议声明** | Modbus/OPC UA/EIP/FINS/DLMS 可读回；S7/MELSEC 已有；IEC104 用 `ActCon`，IEC101 不主动回读。不能用一个 `verify_write=true` 覆盖所有协议 |
 | 每条命令的 override | **建议后置** | 给 `CtlMessage` 加 `verify` 会波及 REST、MQTT、bridge 协议和所有插件；v1 先做实例/设备级配置 |
@@ -134,15 +133,15 @@
 
 | ID | TODO | 验收 |
 |---|---|---|
-| T2.1 | 抽共享的 `write verify` 纯函数：类型化比较、浮点容差、位掩码、raw/string 精确 | 单测覆盖 int/float/bool/bit/string/raw；无设备 I/O |
-| T2.2 | Modbus/OPC UA/EIP 接入回读；S7/MELSEC 改用同一 helper（保留各自默认 true） | 写成功 + 回读一致；人为写错值/断连/超时 → 422/504；既有 S7/MELSEC 测试不回归 |
-| T2.3 | FINS/DLMS 接入；IEC104 明确 `ActCon` 即业务确认，可选监视方向回读；IEC101 明确不主动回读；EtherCAT/selfMonitor/luaClient/PMU 明确不走统一回读 | 各协议 e2e 断言“对端真的生效”或“协议确认语义” |
-| T2.4 | `TagRw` 兼容：把 `rw` 带入插件写索引；迁移设备先按协议地址/点位类型生成可写默认，或提供一次性迁移；不得让历史 `rw=R` 静默锁死 | 新建 `rw=rw` 可写；`rw=r` 拒写；迁移设备写入回归 |
+| T2.1 | 抽共享的 `write verify` 纯函数：类型化比较、浮点容差、位掩码、raw/string 精确（**已完成**） | 单测覆盖 int/float/bool/bit/string/raw；无设备 I/O |
+| T2.2 | Modbus/OPC UA/EIP 接入回读；S7/MELSEC 改用同一 helper（保留各自默认 true）（**已完成**） | 写成功 + 回读一致；人为写错值/断连/超时 → 422/504；既有 S7/MELSEC 测试不回归 |
+| T2.3 | FINS/DLMS 接入；IEC104 明确 `ActCon` 即业务确认，可选监视方向回读；IEC101 明确不主动回读；EtherCAT/selfMonitor/luaClient/PMU 明确不走统一回读（**已完成**） | 各协议 e2e 断言“对端真的生效”或“协议确认语义” |
+| T2.4 | `TagRw` 兼容：把 `rw` 带入插件写索引；迁移设备先按协议地址/点位类型生成可写默认，或提供一次性迁移；不得让历史 `rw=R` 静默锁死（**已完成**） | 新建 `rw=rw` 可写；`rw=r` 拒写；迁移设备写入回归 |
 | T2.5 | 指标：`write_verify_fail_count`、回读耗时、回读超时分类 | `/inst/stats` 的 `extra` 可见（现状 `extra` 不进 `/metrics`；是否提升为 Prometheus family 需按埋点规范单独立项） |
 
 **默认值建议**：S7/MELSEC 保持 `verify_write=true`（兼容现状）；Modbus/OPC UA/EIP/FINS/DLMS 先按实例级 `verify_write=false` 落地，验证稳定后再评估是否默认开启。真正的 per-tag `RpcWriteCheck` 作为 T2.4/T2.5 的后续增强，不要求 v1 一次到位。
 
-**实施状态（2026-12-16）**：T2.1/T2.2 已本地实施（未提交）；T2.3–T2.5 待实施。
+**实施状态（2026-12-16）**：T2.1–T2.4 已本地实施（未提交）；T2.5 与 T1.x 待实施。
 
 **回读失败的处理纪律**：回读不一致时设备可能已处于“部分写入”状态（多寄存器写部分生效、或 PLC 程序改写了值）。回执必须是 `Err` 且文本带“写入已发出、读回不一致、期望值/实际值”；**不得自动回滚**——工业现场自动回滚可能引发二次事故，是否补偿由上层业务决定。
 
@@ -188,8 +187,8 @@
 
 | ID | 风险 | 影响 | 处置 |
 |---|---|---|---|
-| R1 | `TagRw` 对内置插件完全未生效，且 `expand` 到 `DeviceSpec` 时丢弃 `rw`。这不是本文新引入的缺陷，但 T2.4 之前它持续存在：任何能解析到的点位都可写 | 写权限只是元数据/前端提示，不是硬约束 | 不在本 TODO 内顺手修；T2.4 必须以“兼容迁移 + 硬门禁”一起交付，不能只开其一 |
-| R2 | 发现引擎 adopt 出来的 tag 也是 `rw=R`（`src/api/routes_discovery.rs:113`） | 若直接启用硬门禁，发现后采纳的可写点会被锁死 | 与 R1 同一迁移方案覆盖；迁移时需要区分“迁移默认 R”与“人工显式 R” |
+| R1 | `TagRw` 对内置插件完全未生效，且 `expand` 到 `DeviceSpec` 时丢弃 `rw` | 写权限只是元数据/前端提示，不是硬约束 | **已关闭（T2.4）**：`WriteAcl` + 协议插件写索引 + 迁移兼容（`migrate.rs` 生成 `Rw`）；selfMonitor/lua/sidecar 例外已文档化 |
+| R2 | 发现引擎 adopt 出来的 tag 是 `rw=R`（`src/api/routes_discovery.rs:113`） | 采纳后的点默认只读（最小权限）；需人工改 `rw=rw` 才可写 | **按设计保留**：迁移设备不受影响（T2.4 迁移默认 `Rw`）；发现采纳点保持最小权限，API/模型页可人工改 `rw` |
 | R3 | `group`/`interval` 放进 `DeviceBinding.bind` 后，sidecar v3 会把它原样下发给外部插件 | 外部插件可能误把 `interval_ms` 当作自己的协议参数 | 键名加前缀（如 `x_collect_group`）或在协议文档中声明保留键；不得静默改变外部插件行为 |
 | R4 | 多 group 的 due-time 调度会让 `tick_ok/tick_fail` 的语义从“一轮”变成“一个包”，`/metrics` 的 `rs_iot_instance_tick_total` 斜率随之变化 | 现有告警规则/看板可能误判 | 保留实例级 tick 作为兼容汇总（D5），per-group 指标走 `extra` 或新 family，不能直接改旧口径 |
 | R5 | 写 + 回读可能超过 REST 12s 窗口（慢速 RTU、多寄存器、PLC 响应慢） | 504 但设备已写入，调用方误判失败后重试造成重复写 | 回读超时错误文本必须声明“写入已发出、结果未知”；必要时让回读预算 = 剩余窗口的一部分，而不是独立全额超时 |

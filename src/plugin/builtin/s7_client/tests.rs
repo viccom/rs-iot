@@ -658,6 +658,26 @@ fn write_prepare_tag_contract_resolves_kind_from_point_table() {
     assert_eq!((p.addr.as_str(), p.kind), ("DB2.DBW0", Kind::I16));
 }
 
+/// T2.4：rw=r 的 tag 与地址拒写；rw=rw 放行。
+#[test]
+fn write_prepare_rejects_readonly_tag_and_address() {
+    let mut idx = test_index();
+    idx.acl
+        .insert("devA", "temp", crate::model::types::TagRw::R);
+    let e = PreparedWrite::build(r#"{"tag":"temp","value":1.0}"#, "devA", &idx).unwrap_err();
+    assert!(e.contains("rw=r"), "{e}");
+    let e = PreparedWrite::build(
+        r#"{"address":"DB1.DBD0","value":1.0,"kind":"f32"}"#,
+        "devA",
+        &idx,
+    )
+    .unwrap_err();
+    assert!(e.contains("rw=r"), "{e}");
+    idx.acl
+        .insert("devA", "flag", crate::model::types::TagRw::Rw);
+    assert!(PreparedWrite::build(r#"{"tag":"flag","value":true}"#, "devA", &idx).is_ok());
+}
+
 #[test]
 fn write_prepare_rejects_missing_or_mismatched_kind() {
     let idx = test_index();
@@ -775,12 +795,18 @@ fn write_index_addr_lookup_prefers_devid_and_checks_ambiguity() {
         },
     );
     // 本设备命中优先
-    assert_eq!(idx.by_addr("devA", "DB1.DBD0").unwrap().kind, Kind::F32);
-    assert_eq!(idx.by_addr("devB", "DB1.DBD0").unwrap().kind, Kind::I16);
+    assert_eq!(
+        idx.by_addr("devA", "DB1.DBD0").unwrap().unwrap().kind,
+        Kind::F32
+    );
+    assert_eq!(
+        idx.by_addr("devB", "DB1.DBD0").unwrap().unwrap().kind,
+        Kind::I16
+    );
     // 跨设备同址且 kind 不一致 → 不推断（None），避免按错宽度写
-    assert_eq!(idx.by_addr("devC", "DB1.DBD0"), None);
+    assert_eq!(idx.by_addr("devC", "DB1.DBD0"), Ok(None));
     // 未登记地址 → None
-    assert_eq!(idx.by_addr("devA", "DB9.DBD0"), None);
+    assert_eq!(idx.by_addr("devA", "DB9.DBD0"), Ok(None));
 }
 
 // ---------- S-1：写后校验比较 ----------

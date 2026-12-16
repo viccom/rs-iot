@@ -145,6 +145,7 @@ fn push_write_resp(resp: &mut Vec<u8>, tid: u16, uid: u8, fc: u8, echo: &[u8]) {
 async fn setup(
     verify_write: bool,
     mode: MockMode,
+    readonly: bool,
 ) -> (
     Arc<InstanceManager>,
     String,
@@ -186,6 +187,21 @@ async fn setup(
     }];
     let bindings =
         common::register_devices_as_models(&client, &inst_id, "modbusClient", devices).await;
+    if readonly {
+        // T2.4：把模型标签改为 rw=r，验证完整 CtlMessage 写链路被拒。
+        let dev = rs_iot::model::store::get_device(&client, "d1")
+            .await
+            .expect("get_device")
+            .expect("devreg d1");
+        let mut model = rs_iot::model::store::get_model(&client, &dev.model)
+            .await
+            .expect("get_model")
+            .expect("model d1");
+        model.tags[0].rw = rs_iot::model::types::TagRw::R;
+        rs_iot::model::store::set_model(&client, &model)
+            .await
+            .expect("set_model");
+    }
     let mut app = serde_json::json!({
         "kind": "tcp",
         "endpoint": addr.to_string(),
@@ -247,6 +263,7 @@ async fn verify_write_ok_when_readback_matches() {
             apply_write: true,
             ignore_reads_after_write: false,
         },
+        false,
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
@@ -265,6 +282,7 @@ async fn verify_write_err_when_readback_lies() {
             apply_write: false,
             ignore_reads_after_write: false,
         },
+        false,
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
@@ -289,6 +307,7 @@ async fn verify_write_disabled_keeps_legacy_ok() {
             apply_write: false,
             ignore_reads_after_write: false,
         },
+        false,
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
@@ -307,6 +326,7 @@ async fn verify_write_timeout_after_write_applied() {
             apply_write: true,
             ignore_reads_after_write: true,
         },
+        false,
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
@@ -316,4 +336,24 @@ async fn verify_write_timeout_after_write_applied() {
     let e = r.expect_err("读回超时必须 Err");
     assert!(e.contains("写后校验超时"), "{e}");
     assert!(e.contains("写入已发出"), "{e}");
+}
+
+/// ⑤ 模型标签 rw=r：完整 CtlMessage 写链路必须拒写（T2.4）。
+#[tokio::test]
+async fn write_rejected_when_model_tag_readonly() {
+    let (mgr, inst, shutdown, handle) = setup(
+        false,
+        MockMode {
+            apply_write: true,
+            ignore_reads_after_write: false,
+        },
+        true,
+    )
+    .await;
+    let r = write_and_ack(&mgr, &inst, 4321).await;
+    shutdown.cancel();
+    mgr.stop_all().await;
+    common::stop_lux(handle).await;
+    let e = r.expect_err("rw=r 必须拒写");
+    assert!(e.contains("rw=r"), "{e}");
 }

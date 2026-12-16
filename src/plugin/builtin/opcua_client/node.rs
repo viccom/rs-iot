@@ -10,6 +10,8 @@
 
 use opcua::types::{Identifier, NamespaceMap, NodeId, NumericRange};
 
+use crate::model::types::TagRw;
+
 /// 一个点位地址：NodeId + 可选的数组下标范围。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NodeSpec {
@@ -28,6 +30,8 @@ pub(super) struct RawPoint {
     pub(super) raw: String,
     /// 点表声明类型（`ChildSpec.type`；写命令未带 `opc_type` 时的默认类型，OPC-7）。
     pub(super) declared_type: String,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    pub(super) rw: TagRw,
 }
 
 /// 一台设备的原始点表。
@@ -46,6 +50,8 @@ pub(super) struct WriteTarget {
     pub(super) spec: NodeSpec,
     /// 默认 OPC 类型（点表声明）；命令带 `opc_type` 时被覆盖。
     pub(super) opc_type: Option<String>,
+    /// T2.4：目标点位写权限。
+    pub(super) rw: TagRw,
 }
 
 /// 解析 NodeId 串（含可选的尾部下标范围）。
@@ -191,7 +197,8 @@ pub(super) fn resolve_write_target(
     if let Some(nid) = node_id.map(str::trim).filter(|s| !s.is_empty()) {
         let spec = parse_node_spec(nid, namespaces)?;
         let opc_type = declared_type_for_raw(devices, nid);
-        return Ok(WriteTarget { spec, opc_type });
+        let rw = rw_for_raw(devices, nid);
+        return Ok(WriteTarget { spec, opc_type, rw });
     }
     let Some(tag) = tag.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(
@@ -237,6 +244,7 @@ fn target_from_point(
     Ok(WriteTarget {
         spec,
         opc_type: (!p.declared_type.trim().is_empty()).then(|| p.declared_type.clone()),
+        rw: p.rw,
     })
 }
 
@@ -257,4 +265,27 @@ fn declared_type_for_raw(devices: &[RawDevice], raw: &str) -> Option<String> {
         }
     }
     found.map(str::to_string)
+}
+
+/// 按原始地址回查写权限（T2.4）：任一命中点可写则放行；全部只读 → R；
+/// 未登记（原始 node_id 未在点表）按兼容策略放行（Rw）。
+fn rw_for_raw(devices: &[RawDevice], raw: &str) -> TagRw {
+    let raw = raw.trim();
+    let mut matches = 0usize;
+    let mut any_rw = false;
+    for dev in devices {
+        for p in &dev.points {
+            if p.raw.trim() == raw {
+                matches += 1;
+                if p.rw == TagRw::Rw {
+                    any_rw = true;
+                }
+            }
+        }
+    }
+    if matches == 0 || any_rw {
+        TagRw::Rw
+    } else {
+        TagRw::R
+    }
 }

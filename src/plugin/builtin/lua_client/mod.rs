@@ -2,6 +2,8 @@
 //!
 //! 实例加载 `scripts/<name>/main.lua`，脚本定义 `collect(ctx)`/`on_write(ctx,cmd)`。
 //! 详见 `docs/designs/2026-08-06-lua-script-collector-design.md`。
+//! 写确认语义（T2.3）：写命令交给脚本 `on_write`，是否回读由脚本决定，核心不强制。
+//! 写权限（T2.4）：`TagRw` 同样由脚本自行决定（`on_write`），核心不代脚本拦截。
 
 use crate::host::HostContext;
 use crate::plugin::lua_core as core_;

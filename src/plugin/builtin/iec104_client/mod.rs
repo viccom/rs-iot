@@ -2,6 +2,8 @@
 //!
 //! 事件推送型：库的接收 task 回调 → `Bridge` → 主 task；总召用 `Asdu` 直构
 //! （库无 `send_interrogation` 且 `Asdu::parse` 不适用于无 IOA 的系统命令）。
+//! 写确认语义（T2.3）：等待对端 `ActCon`（COT=7）即业务确认，不做监视方向回读；
+//! 监视方向回读属可选增强，不在统一 `verify_write` 范围内。
 
 mod asdu;
 mod points;
@@ -494,10 +496,12 @@ struct WriteEntry {
     ca: u16,
     ioa: u32,
     kind: PointType,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    rw: crate::model::types::TagRw,
 }
 
 impl WriteIndex {
-    fn build(devices: &[DevPoints]) -> Self {
+    fn build(devices: &[DevPoints], acl: &crate::model::expand::WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in devices {
             for p in &dev.points {
@@ -508,6 +512,9 @@ impl WriteIndex {
                     ca: p.ca,
                     ioa: p.ioa,
                     kind: p.kind,
+                    rw: acl
+                        .get(&dev.devid, &p.field)
+                        .unwrap_or(crate::model::types::TagRw::Rw),
                 });
                 idx.by_tag.entry(p.field.clone()).or_default().push(i);
                 idx.by_addr
@@ -549,6 +556,12 @@ impl WriteIndex {
                 ))
             }
         };
+        if self.entries[pick].rw == crate::model::types::TagRw::R {
+            return Err(format!(
+                "写命令 tag '{tag}' 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[pick].devid
+            ));
+        }
         Ok(self.entries[pick].clone())
     }
 
@@ -562,7 +575,15 @@ impl WriteIndex {
                 "写命令地址 ca={} ioa={} 不在点表中（未配置为采集点，拒绝写）",
                 addr.ca, addr.ioa
             )),
-            Some([i]) => Ok(self.entries[*i].clone()),
+            Some([i]) => {
+                if self.entries[*i].rw == crate::model::types::TagRw::R {
+                    return Err(format!(
+                        "写命令地址 ca={} ioa={} 在设备 {} 为只读（rw=r），拒绝写入",
+                        addr.ca, addr.ioa, self.entries[*i].devid
+                    ));
+                }
+                Ok(self.entries[*i].clone())
+            }
             Some(hits) => Err(format!(
                 "写命令地址 ca={} ioa={} 在点表中重复 {} 处，无法确定目标",
                 addr.ca,
@@ -883,7 +904,9 @@ impl Source for Iec104Client {
                 return;
             }
         };
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[iec104Client] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -892,7 +915,7 @@ impl Source for Iec104Client {
         };
         let devices = build_devices(&expanded, inst_id.as_str());
         let index = PointIndex::build(&devices);
-        let write_index = WriteIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices, &acl);
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
         let (event_tx, mut event_rx) = mpsc::channel::<Event>(1024);
@@ -1159,15 +1182,18 @@ mod tests {
 
     #[test]
     fn write_index_resolves_tag_and_addr() {
-        let idx = WriteIndex::build(&[DevPoints {
-            devid: "devI".into(),
-            points: vec![PointSpec {
-                field: "sw".into(),
-                ca: 1,
-                ioa: 7,
-                kind: PointType::Sp,
+        let idx = WriteIndex::build(
+            &[DevPoints {
+                devid: "devI".into(),
+                points: vec![PointSpec {
+                    field: "sw".into(),
+                    ca: 1,
+                    ioa: 7,
+                    kind: PointType::Sp,
+                }],
             }],
-        }]);
+            &crate::model::expand::WriteAcl::default(),
+        );
         assert_eq!(idx.resolve_tag("devI", "sw").unwrap().ioa, 7);
         assert_eq!(
             idx.resolve_addr(points::PointAddr {

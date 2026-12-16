@@ -337,7 +337,7 @@ async fn dlms_write_denied_yields_422() {
     let Some(_sim) = common::spawn_simulator("dlms-wr", &sim_config(port, rest), rest).await else {
         return;
     };
-    let env = setup_with(
+    let env = setup_full(
         "dwr",
         port,
         vec![ChildSpec {
@@ -346,6 +346,8 @@ async fn dlms_write_denied_yields_422() {
             r#type: "u32".into(),
             props: None,
         }],
+        json!({"verify_write": true}),
+        None,
     )
     .await;
     common::wait_hget_contains(

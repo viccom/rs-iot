@@ -12,10 +12,10 @@
 use crate::error::RsIotError;
 use crate::model::addr;
 use crate::model::store;
-use crate::model::types::{DeviceEntry, DeviceModel};
+use crate::model::types::{DeviceEntry, DeviceModel, TagRw};
 use crate::types::{ChildSpec, DeviceBinding, DeviceSpec};
 use lux::EmbeddedClient;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// 展开产物（含设备实体与模型引用，供 props/覆盖消费方使用）。
 #[derive(Debug, Clone)]
@@ -146,6 +146,73 @@ pub async fn expand_devices(
         out.push(expand_binding(c, b).await?);
     }
     Ok(out)
+}
+
+/// 写权限表（T2.4）：devid → (tag 名 → TagRw)。
+///
+/// 由展开产物构建，供插件写索引在装配期消费——不改 `DeviceSpec`/`ChildSpec`
+/// 线格式（sidecar v2 与既有测试零扰动）。未登记的 tag 按兼容策略放行
+/// （旧配置/测试构造的合成点表没有模型条目）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriteAcl {
+    by_dev: HashMap<String, HashMap<String, TagRw>>,
+}
+
+impl WriteAcl {
+    /// 从展开产物构建权限表（tag 名 → rw）。
+    #[must_use]
+    pub fn from_expanded(expanded: &[ExpandedDevice]) -> Self {
+        let mut by_dev = HashMap::with_capacity(expanded.len());
+        for ex in expanded {
+            let tags = ex
+                .model
+                .tags
+                .iter()
+                .map(|t| (t.name.clone(), t.rw))
+                .collect();
+            by_dev.insert(ex.devid.clone(), tags);
+        }
+        Self { by_dev }
+    }
+
+    /// 显式登记一条（测试/工具用；生产走 [`Self::from_expanded`]）。
+    pub fn insert(&mut self, devid: &str, tag: &str, rw: TagRw) {
+        self.by_dev
+            .entry(devid.to_string())
+            .or_default()
+            .insert(tag.to_string(), rw);
+    }
+
+    /// 取某设备某 tag 的 rw；未登记返回 `None`。
+    #[must_use]
+    pub fn get(&self, devid: &str, tag: &str) -> Option<TagRw> {
+        self.by_dev.get(devid).and_then(|m| m.get(tag)).copied()
+    }
+
+    /// 写门禁：显式 `rw=r` 拒绝；`rw=rw` 或未登记放行。
+    pub fn check(&self, devid: &str, tag: &str) -> Result<(), String> {
+        match self.get(devid, tag) {
+            Some(TagRw::R) => Err(format!(
+                "写命令 tag '{tag}' 在设备 {devid} 为只读（rw=r），拒绝写入"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// 展开绑定并同时构建写权限表（T2.4）——与 [`expand_to_specs`] 同一次查询，
+/// 不增加设备/模型读取。
+pub async fn expand_with_acl(
+    c: &EmbeddedClient,
+    bindings: &[DeviceBinding],
+) -> Result<(Vec<DeviceSpec>, WriteAcl), RsIotError> {
+    let expanded = expand_devices(c, bindings).await?;
+    let acl = WriteAcl::from_expanded(&expanded);
+    let specs = expanded
+        .iter()
+        .map(ExpandedDevice::to_device_spec)
+        .collect();
+    Ok((specs, acl))
 }
 
 #[cfg(test)]
@@ -359,5 +426,45 @@ mod tests {
             .unwrap();
             assert_eq!(specs[0].slave_id, ok.parse::<u8>().ok());
         }
+    }
+
+    /// T2.4：WriteAcl 从展开产物取 rw；rw=r 拒绝、rw=rw/未登记放行。
+    #[tokio::test]
+    async fn write_acl_rejects_r_and_allows_rw_and_unknown() {
+        let c = test_client("acl").await;
+        let mut m = model();
+        m.model_id = "macl".into();
+        m.tags[0].rw = TagRw::Rw; // va 可写
+        m.tags[1].rw = TagRw::R; // vb 只读
+        store::set_model(&c, &m).await.unwrap();
+        store::set_device(
+            &c,
+            &DeviceEntry {
+                devid: "dacl".into(),
+                model: "macl".into(),
+                params: [("base".to_string(), "100".to_string())].into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let (_, acl) = expand_with_acl(
+            &c,
+            &[DeviceBinding {
+                devid: "dacl".into(),
+                bind: BTreeMap::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(acl.get("dacl", "va"), Some(TagRw::Rw));
+        assert_eq!(acl.get("dacl", "vb"), Some(TagRw::R));
+        assert!(acl.check("dacl", "va").is_ok());
+        let err = acl.check("dacl", "vb").unwrap_err();
+        assert!(err.contains("rw=r") && err.contains("vb"), "{err}");
+        assert!(
+            acl.check("dacl", "not-in-model").is_ok(),
+            "未登记 tag 按兼容策略放行"
+        );
     }
 }

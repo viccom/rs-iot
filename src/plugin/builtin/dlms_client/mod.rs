@@ -48,6 +48,8 @@ pub(crate) struct DlmsCfg {
     batch_size: usize,
     reassociate_every: u64,
     max_apdu: u16,
+    /// 写后读回校验（T2.3）：写成功后读回同一 OBIS 属性比对。缺省 **false**。
+    verify_write: bool,
 }
 
 impl DlmsCfg {
@@ -143,6 +145,10 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<DlmsCfg, String> {
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(u64::from(MAX_APDU))
         .clamp(64, 2048) as u16;
+    let verify_write = app
+        .get("verify_write")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok(DlmsCfg {
         host,
         port,
@@ -155,6 +161,7 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<DlmsCfg, String> {
         batch_size,
         reassociate_every,
         max_apdu,
+        verify_write,
     })
 }
 
@@ -620,10 +627,12 @@ struct WriteEntry {
     field: String,
     addr: ObisAddr,
     kind: ValueKind,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    rw: crate::model::types::TagRw,
 }
 
 impl WriteIndex {
-    fn build(devices: &[DevPoints]) -> Self {
+    fn build(devices: &[DevPoints], acl: &crate::model::expand::WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in devices {
             for p in &dev.points {
@@ -633,6 +642,9 @@ impl WriteIndex {
                     field: p.field.clone(),
                     addr: p.addr,
                     kind: p.kind,
+                    rw: acl
+                        .get(&dev.devid, &p.field)
+                        .unwrap_or(crate::model::types::TagRw::Rw),
                 });
                 idx.by_tag.entry(p.field.clone()).or_default().push(i);
                 idx.by_addr.entry(p.addr).or_default().push(i);
@@ -671,7 +683,18 @@ impl WriteIndex {
                 ))
             }
         };
+        self.check_rw(pick, &format!("tag '{tag}'"))?;
         Ok(self.entries[pick].clone())
+    }
+
+    fn check_rw(&self, idx: usize, what: &str) -> Result<(), String> {
+        if self.entries[idx].rw == crate::model::types::TagRw::R {
+            return Err(format!(
+                "写命令 {what} 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[idx].devid
+            ));
+        }
+        Ok(())
     }
 
     fn resolve_addr(&self, addr: ObisAddr) -> Result<WriteEntry, String> {
@@ -680,7 +703,13 @@ impl WriteIndex {
                 "写命令地址 {}:{}:{} 不在点表中（未配置为采集点，拒绝写）",
                 addr.class_id, addr.obis, addr.attr
             )),
-            Some([i]) => Ok(self.entries[*i].clone()),
+            Some([i]) => {
+                self.check_rw(
+                    *i,
+                    &format!("地址 {}:{}:{}", addr.class_id, addr.obis, addr.attr),
+                )?;
+                Ok(self.entries[*i].clone())
+            }
             Some(hits) => Err(format!(
                 "写命令地址 {}:{}:{} 在点表中重复 {} 处（{}），无法确定类型",
                 addr.class_id,
@@ -836,8 +865,79 @@ async fn handle_write(
             false,
         );
     };
-    match link.write_value(target.addr, typed, cfg.io_timeout()).await {
-        Ok(()) => (Ok(()), false),
+    match link
+        .write_value(target.addr, typed, cfg.io_timeout())
+        .await
+    {
+        Ok(()) => {
+            if !cfg.verify_write {
+                return (Ok(()), false);
+            }
+            // T2.3：写应答成功后读回同一 OBIS 属性，与写入值比较。
+            let spec = PointSpec {
+                field: target.field.clone(),
+                addr: target.addr,
+                kind: target.kind,
+            };
+            let got = match link.read_values(&[spec], cfg.io_timeout()).await {
+                Ok(mut items) => match items.pop() {
+                    Some((_, Ok(v))) => v,
+                    Some((_, Err(e))) => {
+                        return (
+                            Err(format!(
+                                "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
+                                target.addr.class_id, target.addr.obis, target.addr.attr
+                            )),
+                            false,
+                        )
+                    }
+                    None => {
+                        return (
+                            Err("写后校验失败：读回无结果（写入已发出，电表状态未知）".to_string()),
+                            false,
+                        )
+                    }
+                },
+                Err(DlmsErr::Biz(e)) => {
+                    return (
+                        Err(format!(
+                            "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
+                            target.addr.class_id, target.addr.obis, target.addr.attr
+                        )),
+                        false,
+                    )
+                }
+                Err(DlmsErr::Conn(e)) => {
+                    return (
+                        Err(format!(
+                            "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
+                            target.addr.class_id, target.addr.obis, target.addr.attr
+                        )),
+                        true,
+                    )
+                }
+            };
+            let expected = match data_to_sample(typed, target.kind) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("写后校验失败：期望值转换失败: {e}")), false),
+            };
+            let outcome = crate::plugin::write_verify::verify_value(
+                &expected,
+                &got,
+                crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+            );
+            if !outcome.is_match() {
+                let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
+                return (
+                    Err(format!(
+                        "写后校验失败：{}:{}:{} {reason}（写入已发出，电表状态未知）",
+                        target.addr.class_id, target.addr.obis, target.addr.attr
+                    )),
+                    false,
+                );
+            }
+            (Ok(()), false)
+        }
         Err(DlmsErr::Biz(e)) => (Err(e), false),
         Err(DlmsErr::Conn(e)) => (Err(e), true),
     }
@@ -887,7 +987,9 @@ impl Source for DlmsClient {
             tracing::warn!("[dlmsClient] inst {inst_id} bad config: {e}");
             return;
         }
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[dlmsClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -895,7 +997,7 @@ impl Source for DlmsClient {
             }
         };
         let devices = build_devices(&expanded, inst_id.as_str());
-        let write_index = WriteIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices, &acl);
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
         let period = Duration::from_secs(cfg.period_secs);
@@ -1194,6 +1296,9 @@ mod tests {
         assert_eq!(c.batch_size, 32);
         assert_eq!(c.reassociate_every, 0);
         assert_eq!(c.max_apdu, MAX_APDU);
+        assert!(!c.verify_write, "verify_write 缺省关闭（T2.3）");
+        let c = parse_cfg(&json!({"endpoint": "127.0.0.1", "verify_write": true})).unwrap();
+        assert!(c.verify_write);
     }
 
     #[test]
@@ -1264,14 +1369,17 @@ mod tests {
     #[test]
     fn write_index_resolves_tag_and_addr() {
         let addr = address::parse("3:1-0:2.8.0*255:2").unwrap();
-        let idx = WriteIndex::build(&[DevPoints {
-            devid: "devD".into(),
-            points: vec![PointSpec {
-                field: "setp".into(),
-                addr,
-                kind: ValueKind::U32,
+        let idx = WriteIndex::build(
+            &[DevPoints {
+                devid: "devD".into(),
+                points: vec![PointSpec {
+                    field: "setp".into(),
+                    addr,
+                    kind: ValueKind::U32,
+                }],
             }],
-        }]);
+            &crate::model::expand::WriteAcl::default(),
+        );
         assert_eq!(
             idx.resolve_tag("devD", "setp").unwrap().kind,
             ValueKind::U32
@@ -1281,6 +1389,30 @@ mod tests {
             .resolve_addr(address::parse("3:1-0:9.9.9*255:2").unwrap())
             .is_err());
         assert!(idx.resolve_tag("devD", "nope").is_err());
+    }
+
+    /// T2.4：rw=r 的 tag 与地址都拒写。
+    #[test]
+    fn write_index_rejects_readonly_tag_and_addr() {
+        let addr = address::parse("3:1-0:2.8.0*255:2").unwrap();
+        let mut acl = crate::model::expand::WriteAcl::default();
+        acl.insert("devD", "setp", crate::model::types::TagRw::R);
+        let idx = WriteIndex::build(
+            &[DevPoints {
+                devid: "devD".into(),
+                points: vec![PointSpec {
+                    field: "setp".into(),
+                    addr,
+                    kind: ValueKind::U32,
+                }],
+            }],
+            &acl,
+        );
+        assert!(idx
+            .resolve_tag("devD", "setp")
+            .unwrap_err()
+            .contains("rw=r"));
+        assert!(idx.resolve_addr(addr).unwrap_err().contains("rw=r"));
     }
 
     #[test]

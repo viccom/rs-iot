@@ -1,6 +1,8 @@
 //! `ethercatClient` 插件主体（T4–T7）。
 //!
 //! 设计依据：`docs/designs/2026-12-13-ethercat-integration-design.md` §三。
+//! 写确认语义（T2.3）：SDO 写以总线应答为确认、PDO 写依赖下一周期刷新；
+//! 不走统一 `verify_write` 回读。
 //!
 //! ## 任务划分
 //!
@@ -609,7 +611,10 @@ fn resolve_write<'a>(
         .get("value")
         .ok_or_else(|| "写命令缺少 value".to_string())?;
     let raw: &str = match (req.get("address"), req.get("tag")) {
-        (Some(Value::String(a)), _) => a.as_str(),
+        (Some(Value::String(a)), _) => {
+            index.check_raw(a)?;
+            a.as_str()
+        }
         (None | Some(Value::Null), Some(Value::String(t))) => {
             // tag 形态必须能在点表里唯一定位；反查到的原文再走一遍 parse，保证两条
             // 契约的语义完全一致（包括「输入点不可写」）。
@@ -2169,15 +2174,16 @@ impl Source for EthercatClient {
             );
             return;
         }
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!(
-                    "[ethercatClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}"
-                );
-                return;
-            }
-        };
+        let (expanded, acl) =
+            match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::error!(
+                        "[ethercatClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}"
+                    );
+                    return;
+                }
+            };
         let base_plan = plan::parse_points(&expanded, &inst_id);
         if !base_plan.rejected.is_empty() {
             tracing::warn!(
@@ -2190,7 +2196,7 @@ impl Source for EthercatClient {
             tracing::error!("[ethercatClient] inst {inst_id} 无可用点位，实例不启动采集循环");
             return;
         }
-        let write_index = WriteIndex::build(&base_plan);
+        let write_index = WriteIndex::build(&base_plan, &acl);
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
         // --- 存储租约（整个实例一份）---
@@ -2698,7 +2704,7 @@ mod tests {
             by_dev.into_iter().map(|(d, c)| dev(&d, c)).collect()
         };
         let plan = plan::parse_points(&specs, "t");
-        WriteIndex::build(&plan)
+        WriteIndex::build(&plan, &crate::model::expand::WriteAcl::default())
     }
 
     #[test]
@@ -2731,7 +2737,10 @@ mod tests {
     /// 按 label 建写索引（tag 契约的正面路径）。
     fn idx_tagged(devs: &[(&str, Vec<ChildSpec>)]) -> WriteIndex {
         let specs: Vec<DeviceSpec> = devs.iter().map(|(d, c)| dev(d, c.clone())).collect();
-        WriteIndex::build(&plan::parse_points(&specs, "t"))
+        WriteIndex::build(
+            &plan::parse_points(&specs, "t"),
+            &crate::model::expand::WriteAcl::default(),
+        )
     }
 
     #[test]

@@ -1210,13 +1210,14 @@ impl Source for EipClientPlugin {
             }
         };
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对 tag 路径）。
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!("[eipClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
-                return;
-            }
-        };
+        let (expanded, acl) =
+            match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::error!("[eipClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
+                    return;
+                }
+            };
         // 点位分流 + 支持表校验（E-2/E-3/E-4/E-5/E-6/E-14/E-16）：非法配置实例启动失败。
         let targets = match parse_targets(&expanded) {
             Ok(t) => t,
@@ -1226,7 +1227,7 @@ impl Source for EipClientPlugin {
             }
         };
         // F-1：写目标索引（显示名 → CIP 路径）。
-        let write_index = WriteIndex::from_devices(&expanded);
+        let write_index = WriteIndex::from_devices(&expanded, &acl);
         // F-2：声明本实例支持写回执——REST 写入口据此在窗口内等待 handle_write 的业务
         // 结果（成功 200 / 明确失败 422 / 无回报 504）。装配失败提前返回的实例不声明能力。
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());

@@ -4,6 +4,8 @@
 //! 插件自管 Protocol 循环（`handle_timeout` + `poll_output` 排空 + 非阻塞读）。
 //! 读方向含总召与自发上送；写方向覆盖七类非时标命令（45–51）与可选 SBO；
 //! 另有对时（C_CS_NA_1，`cmd="clock_sync"`）与断链重连。
+//! 写确认语义（T2.3）：以 `ActCon` 为业务确认，**不主动回读**——101 的读回依赖
+//! GI/自发上送，不能假定对端立即回显。
 //!
 //! **不要用 `iec60870` 的 `tokio` feature 找 101 异步客户端**：该 feature 的
 //! 高层 station 只覆盖 104（`tokio_station.rs` 只引 `Cs104Link`）；101 侧只有
@@ -343,10 +345,12 @@ struct WriteEntry {
     ca: u16,
     ioa: u32,
     kind: points::PointType,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    rw: crate::model::types::TagRw,
 }
 
 impl WriteIndex {
-    fn build(devices: &[DevPoints]) -> Self {
+    fn build(devices: &[DevPoints], acl: &crate::model::expand::WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in devices {
             for p in &dev.points {
@@ -357,6 +361,9 @@ impl WriteIndex {
                     ca: p.ca,
                     ioa: p.ioa,
                     kind: p.kind,
+                    rw: acl
+                        .get(&dev.devid, &p.field)
+                        .unwrap_or(crate::model::types::TagRw::Rw),
                 });
                 idx.by_tag.entry(p.field.clone()).or_default().push(i);
                 idx.by_addr
@@ -398,6 +405,12 @@ impl WriteIndex {
                 ))
             }
         };
+        if self.entries[pick].rw == crate::model::types::TagRw::R {
+            return Err(format!(
+                "写命令 tag '{tag}' 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[pick].devid
+            ));
+        }
         Ok(self.entries[pick].clone())
     }
 
@@ -411,7 +424,15 @@ impl WriteIndex {
                 "写命令地址 ca={} ioa={} 不在点表中（未配置为采集点，拒绝写）",
                 addr.ca, addr.ioa
             )),
-            Some([i]) => Ok(self.entries[*i].clone()),
+            Some([i]) => {
+                if self.entries[*i].rw == crate::model::types::TagRw::R {
+                    return Err(format!(
+                        "写命令地址 ca={} ioa={} 在设备 {} 为只读（rw=r），拒绝写入",
+                        addr.ca, addr.ioa, self.entries[*i].devid
+                    ));
+                }
+                Ok(self.entries[*i].clone())
+            }
             Some(hits) => Err(format!(
                 "写命令地址 ca={} ioa={} 在点表中重复 {} 处，无法确定目标",
                 addr.ca,
@@ -792,7 +813,9 @@ impl Source for Iec101Client {
                 return;
             }
         };
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[iec101Client] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -801,7 +824,7 @@ impl Source for Iec101Client {
         };
         let devices = build_devices(&expanded, inst_id.as_str());
         let index = PointIndex::build(&devices);
-        let write_index = WriteIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices, &acl);
         let profile = match points::profile_of(cfg.cot_width, cfg.ca_width, cfg.ioa_width) {
             Ok(p) => p,
             Err(e) => {

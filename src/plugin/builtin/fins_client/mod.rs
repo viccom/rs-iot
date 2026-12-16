@@ -54,6 +54,8 @@ pub(crate) struct FinsCfg {
     word_order: WordOrder,
     /// 相邻字点合并的最大空洞（0 = 不合并，每点一段）。
     max_merge_gap: u16,
+    /// 写后读回校验（T2.3）：写成功后按同区/字/位读回比对。缺省 **false**。
+    verify_write: bool,
 }
 
 impl FinsCfg {
@@ -107,6 +109,10 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<FinsCfg, String> {
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(u64::from(DEFAULT_MAX_MERGE_GAP))
         .min(u64::from(u16::MAX)) as u16;
+    let verify_write = app
+        .get("verify_write")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     Ok(FinsCfg {
         host,
         port,
@@ -117,6 +123,7 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<FinsCfg, String> {
         timeout_ms,
         word_order,
         max_merge_gap,
+        verify_write,
     })
 }
 
@@ -593,6 +600,8 @@ struct WriteEntry {
     devid: String,
     spec: Spec,
     field: String,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    rw: crate::model::types::TagRw,
 }
 
 fn addr_key(spec: &Spec) -> (MemoryArea, u16, Option<u8>) {
@@ -600,7 +609,7 @@ fn addr_key(spec: &Spec) -> (MemoryArea, u16, Option<u8>) {
 }
 
 impl WriteIndex {
-    fn build(devices: &[DevPoints]) -> Self {
+    fn build(devices: &[DevPoints], acl: &crate::model::expand::WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in devices {
             for plan in &dev.plans {
@@ -614,6 +623,9 @@ impl WriteIndex {
                         devid: dev.devid.clone(),
                         spec: m.spec,
                         field: m.field.clone(),
+                        rw: acl
+                            .get(&dev.devid, &m.field)
+                            .unwrap_or(crate::model::types::TagRw::Rw),
                     });
                     idx.by_tag.entry(m.field.clone()).or_default().push(i);
                     idx.by_addr.entry(addr_key(&m.spec)).or_default().push(i);
@@ -657,7 +669,18 @@ impl WriteIndex {
                 ))
             }
         };
+        self.check_rw(pick, &format!("tag '{tag}'"))?;
         Ok(self.entries[pick].spec)
+    }
+
+    fn check_rw(&self, idx: usize, what: &str) -> Result<(), String> {
+        if self.entries[idx].rw == crate::model::types::TagRw::R {
+            return Err(format!(
+                "写命令 {what} 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[idx].devid
+            ));
+        }
+        Ok(())
     }
 
     fn resolve_addr(&self, area: MemoryArea, word: u16, bit: Option<u8>) -> Result<Spec, String> {
@@ -666,7 +689,10 @@ impl WriteIndex {
                 "写命令地址 {area}:{word}{} 不在点表中（未配置为采集点，拒绝写）",
                 bit.map_or(String::new(), |b| format!(".{b}"))
             )),
-            Some([i]) => Ok(self.entries[*i].spec),
+            Some([i]) => {
+                self.check_rw(*i, &format!("地址 {area}:{word}"))?;
+                Ok(self.entries[*i].spec)
+            }
             Some(hits) => Err(format!(
                 "写命令地址 {area}:{word}{} 在点表中重复 {} 处（{}），无法确定类型",
                 bit.map_or(String::new(), |b| format!(".{b}")),
@@ -876,7 +902,127 @@ async fn handle_write(
         Err(e) => return (Err(e), false),
     };
     match link.transact(&bytes, s, cfg.io_timeout()).await {
-        Ok(_) => (Ok(()), false),
+        Ok(_) => {
+            if !cfg.verify_write {
+                return (Ok(()), false);
+            }
+            // T2.3：写应答成功后再读回同区/字/位，与写入值比较。
+            let (dest, src) = link.nodes(cfg);
+            let rsid = next_sid(sid);
+            let read_bytes = match &typed {
+                WriteData::Bit(_) => {
+                    let bit = spec.bit.unwrap_or(0);
+                    let cmd = match ReadBitCommand::new(dest, src, rsid, spec.area, spec.word, bit)
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            return (Err(format!("写后校验：构造 FINS 位读命令失败: {e}")), false)
+                        }
+                    };
+                    match cmd.to_bytes() {
+                        Ok(b) => b,
+                        Err(e) => {
+                            return (
+                                Err(format!("写后校验：序列化 FINS 位读命令失败: {e}")),
+                                false,
+                            )
+                        }
+                    }
+                }
+                WriteData::Words(_) => {
+                    let count = match spec.kind {
+                        Kind::U32 | Kind::I32 | Kind::F32 => 2,
+                        _ => 1,
+                    };
+                    let cmd =
+                        match ReadWordCommand::new(dest, src, rsid, spec.area, spec.word, count) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                return (Err(format!("写后校验：构造 FINS 读命令失败: {e}")), false)
+                            }
+                        };
+                    cmd.to_bytes()
+                }
+            };
+            let resp = match link.transact(&read_bytes, rsid, cfg.io_timeout()).await {
+                Ok(r) => r,
+                Err(RespErr::Biz(e)) => {
+                    return (
+                        Err(format!(
+                            "写后校验失败：读回 {}:{} 失败: {e}（写入已发出，PLC 状态未知）",
+                            spec.area, spec.word
+                        )),
+                        false,
+                    )
+                }
+                Err(RespErr::Conn(e)) => {
+                    return (
+                        Err(format!(
+                            "写后校验失败：读回 {}:{} 失败: {e}（写入已发出，PLC 状态未知）",
+                            spec.area, spec.word
+                        )),
+                        true,
+                    )
+                }
+            };
+            let expected = match &typed {
+                WriteData::Bit(b) => SampleValue::Bool(*b),
+                WriteData::Words(w) => match words_to_value(w, spec.kind, cfg.word_order) {
+                    Ok(v) => v,
+                    Err(e) => return (Err(format!("写后校验失败：期望值转换失败: {e}")), false),
+                },
+            };
+            let got = match &typed {
+                WriteData::Bit(_) => match resp.to_bit() {
+                    Ok(b) => SampleValue::Bool(b),
+                    Err(e) => {
+                        return (
+                            Err(format!(
+                                "写后校验失败：位读响应无效: {e}（写入已发出，PLC 状态未知）"
+                            )),
+                            true,
+                        )
+                    }
+                },
+                WriteData::Words(_) => match resp.to_words() {
+                    Ok(words) => match words_to_value(&words, spec.kind, cfg.word_order) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return (
+                                Err(format!(
+                                    "写后校验失败：读回值转换失败: {e}（写入已发出，PLC 状态未知）"
+                                )),
+                                false,
+                            )
+                        }
+                    },
+                    Err(e) => {
+                        return (
+                            Err(format!(
+                                "写后校验失败：读响应转字失败: {e}（写入已发出，PLC 状态未知）"
+                            )),
+                            true,
+                        )
+                    }
+                },
+            };
+            let outcome = crate::plugin::write_verify::verify_value(
+                &expected,
+                &got,
+                crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
+            );
+            if !outcome.is_match() {
+                let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
+                return (
+                    Err(format!(
+                        "写后校验失败：{}:{} {reason}（写入已发出，PLC 状态未知）",
+                        spec.area, spec.word
+                    )),
+                    false,
+                );
+            }
+            (Ok(()), false)
+        }
         Err(RespErr::Biz(e)) => (
             Err(format!("写 {}:{} 失败: {e}", spec.area, spec.word)),
             false,
@@ -928,7 +1074,9 @@ impl Source for FinsClient {
                 return;
             }
         };
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[finsClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -936,7 +1084,7 @@ impl Source for FinsClient {
             }
         };
         let devices = build_devices(&expanded, inst_id.as_str(), cfg.max_merge_gap);
-        let write_index = WriteIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices, &acl);
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
         let period = Duration::from_secs(cfg.period_secs);
@@ -1145,6 +1293,7 @@ mod tests {
         assert_eq!(c.timeout_ms, 2000);
         assert_eq!(c.word_order, WordOrder::LowHigh);
         assert_eq!(c.max_merge_gap, 16, "合并空洞缺省 16（兼容既有行为）");
+        assert!(!c.verify_write, "verify_write 缺省关闭（T2.3）");
         let c = parse_cfg(&json!({"endpoint": "h", "max_merge_gap": 0})).unwrap();
         assert_eq!(c.max_merge_gap, 0, "可配置为不合并");
     }
@@ -1158,7 +1307,8 @@ mod tests {
             "dest_network": 1,
             "dest_unit": 2,
             "src_node": 3,
-            "word_order": "high_low"
+            "word_order": "high_low",
+            "verify_write": true
         }))
         .unwrap();
         assert_eq!(c.port, 9601);
@@ -1166,6 +1316,7 @@ mod tests {
         assert_eq!(c.dest, NodeAddress::new(1, 7, 2));
         assert_eq!(c.src, NodeAddress::new(0, 3, 0));
         assert_eq!(c.word_order, WordOrder::HighLow);
+        assert!(c.verify_write);
     }
 
     #[test]
@@ -1243,16 +1394,19 @@ mod tests {
 
     #[test]
     fn write_index_resolves_tag_and_addr() {
-        let idx = WriteIndex::build(&[DevPoints {
-            devid: "devF".into(),
-            plans: plan_reads(
-                &[
-                    ps("setp", "fins:DM:200:u16"),
-                    ps("pump", "fins:CIO:0.5:bool"),
-                ],
-                DEFAULT_MAX_MERGE_GAP,
-            ),
-        }]);
+        let idx = WriteIndex::build(
+            &[DevPoints {
+                devid: "devF".into(),
+                plans: plan_reads(
+                    &[
+                        ps("setp", "fins:DM:200:u16"),
+                        ps("pump", "fins:CIO:0.5:bool"),
+                    ],
+                    DEFAULT_MAX_MERGE_GAP,
+                ),
+            }],
+            &crate::model::expand::WriteAcl::default(),
+        );
         assert_eq!(idx.resolve_tag("devF", "setp").unwrap().word, 200);
         let spec = idx
             .resolve_addr(MemoryArea::DM, 200, None)
@@ -1260,6 +1414,28 @@ mod tests {
         assert_eq!(spec.kind, Kind::U16);
         assert!(idx.resolve_addr(MemoryArea::DM, 300, None).is_err());
         assert!(idx.resolve_tag("devF", "nope").is_err());
+    }
+
+    /// T2.4：rw=r 的 tag 与地址都拒写。
+    #[test]
+    fn write_index_rejects_readonly_tag_and_addr() {
+        let mut acl = crate::model::expand::WriteAcl::default();
+        acl.insert("devF", "setp", crate::model::types::TagRw::R);
+        let idx = WriteIndex::build(
+            &[DevPoints {
+                devid: "devF".into(),
+                plans: plan_reads(&[ps("setp", "fins:DM:200:u16")], DEFAULT_MAX_MERGE_GAP),
+            }],
+            &acl,
+        );
+        assert!(idx
+            .resolve_tag("devF", "setp")
+            .unwrap_err()
+            .contains("rw=r"));
+        assert!(idx
+            .resolve_addr(MemoryArea::DM, 200, None)
+            .unwrap_err()
+            .contains("rw=r"));
     }
 
     #[test]

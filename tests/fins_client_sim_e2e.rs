@@ -536,7 +536,7 @@ async fn fins_write_lands_on_simulator_and_acks() {
     else {
         return;
     };
-    let env = setup_with(
+    let env = setup_with_cfg(
         "fwr",
         port,
         "udp",
@@ -554,6 +554,7 @@ async fn fins_write_lands_on_simulator_and_acks() {
                 props: None,
             },
         ],
+        json!({"verify_write": true}),
     )
     .await;
     common::wait_hget_contains(

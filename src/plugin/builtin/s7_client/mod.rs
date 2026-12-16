@@ -1173,6 +1173,8 @@ struct PointSpec {
 /// 建，支持 `tag` 反查绝对地址与 kind；`address` 契约保留（原生客户端/脚本）。
 #[derive(Debug, Default)]
 struct WriteIndex {
+    /// T2.4：模型写权限（devid → tag → rw）；未登记按兼容策略放行。
+    acl: crate::model::expand::WriteAcl,
     /// devid → 显示名 → 规约（本设备命中优先）。
     by_devid: std::collections::HashMap<String, std::collections::HashMap<String, PointSpec>>,
     /// 显示名 → [(devid, 规约)]（跨 devid 唯一 tag 兜底 + 歧义判定）。
@@ -1184,6 +1186,14 @@ struct WriteIndex {
 }
 
 impl WriteIndex {
+    /// 带写权限表构造（装配期）。
+    fn new(acl: crate::model::expand::WriteAcl) -> Self {
+        Self {
+            acl,
+            ..Self::default()
+        }
+    }
+
     /// 登记一个点位（装配期调用一次/点位）。
     fn insert(&mut self, devid: &str, spec: PointSpec) {
         self.by_devid
@@ -1207,10 +1217,14 @@ impl WriteIndex {
     /// 按显示名解析：本设备优先，未命中时仅当全表唯一才兜底（有歧义就拒）。
     fn by_tag(&self, devid: &str, tag: &str) -> Result<PointSpec, String> {
         if let Some(spec) = self.by_devid.get(devid).and_then(|m| m.get(tag)) {
+            self.acl.check(devid, &spec.field)?;
             return Ok(spec.clone());
         }
         match self.global.get(tag).map(Vec::as_slice) {
-            Some([(_, spec)]) => Ok(spec.clone()),
+            Some([(d, spec)]) => {
+                self.acl.check(d, &spec.field)?;
+                Ok(spec.clone())
+            }
             Some(hits) => Err(format!(
                 "写命令 tag '{tag}' 在设备 {devid} 不存在，且全表有 {} 处同名点位（{:?}），无法确定目标",
                 hits.len(),
@@ -1225,19 +1239,35 @@ impl WriteIndex {
     /// 按绝对地址解析（只用于取声明 kind/长度；未登记返回 None，不是错误）。
     ///
     /// 多设备同址（多台 PLC 同布局）时要求 kind 与长度一致才可推断，否则视为未登记。
-    fn by_addr(&self, devid: &str, addr: &str) -> Option<PointSpec> {
+    fn by_addr(&self, devid: &str, addr: &str) -> Result<Option<PointSpec>, String> {
         if let Some(spec) = self.addr_by_devid.get(devid).and_then(|m| m.get(addr)) {
-            return Some(spec.clone());
+            self.acl.check(devid, &spec.field)?;
+            return Ok(Some(spec.clone()));
         }
         match self.addr_global.get(addr).map(Vec::as_slice) {
-            Some([(_, spec)]) => Some(spec.clone()),
+            Some([(d, spec)]) => {
+                self.acl.check(d, &spec.field)?;
+                Ok(Some(spec.clone()))
+            }
             Some(hits) => {
                 let first = &hits[0].1;
-                hits.iter()
+                if hits
+                    .iter()
                     .all(|(_, s)| s.kind == first.kind && s.arg == first.arg)
-                    .then(|| first.clone())
+                {
+                    if hits.iter().all(|(d, s)| {
+                        self.acl.get(d, &s.field) == Some(crate::model::types::TagRw::R)
+                    }) {
+                        return Err(format!(
+                            "写命令地址 '{addr}' 在设备 {devid} 指向只读点位（rw=r），拒绝写入"
+                        ));
+                    }
+                    Ok(Some(first.clone()))
+                } else {
+                    Ok(None)
+                }
             }
-            None => None,
+            None => Ok(None),
         }
     }
 }
@@ -1266,7 +1296,7 @@ impl PreparedWrite {
             serde_json::from_str(data).map_err(|e| format!("写命令 data 非 JSON: {e}"))?;
         let (addr, spec) = if let Some(a) = req.get("address").and_then(|v| v.as_str()) {
             let a = a.trim().to_string();
-            let spec = index.by_addr(devid, &a);
+            let spec = index.by_addr(devid, &a)?;
             (a, spec)
         } else if let Some(tag) = req.get("tag").and_then(|v| v.as_str()) {
             let spec = index.by_tag(devid, tag)?;
@@ -1433,13 +1463,14 @@ impl Source for S7Client {
             }
         };
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对 S7 地址）。
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!("[s7Client] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
-                return;
-            }
-        };
+        let (expanded, acl) =
+            match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::error!("[s7Client] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
+                    return;
+                }
+            };
         // 预解析所有设备的点位分组（采集循环内不再重复 parse）：
         // 数值/位 → 批量读（按协商 PDU 分片）；string/wstring/raw → 单点读。
         //
@@ -1450,7 +1481,7 @@ impl Source for S7Client {
         let mut devices: Vec<DevPoints> = Vec::with_capacity(expanded.len());
         // F-1：写目标索引（devid → 显示名/地址 → 绝对地址 + kind），供 HMI 的
         // `{"tag","value"}` 写命令反查。
-        let mut write_index = WriteIndex::default();
+        let mut write_index = WriteIndex::new(acl);
         for dev in &expanded {
             let mut batch = Vec::new();
             let mut singles = Vec::new();

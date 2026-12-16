@@ -39,6 +39,7 @@ fn raw_device(devid: &str, points: &[(&str, &str, &str)]) -> RawDevice {
                 field: (*field).to_string(),
                 raw: (*raw).to_string(),
                 declared_type: (*ty).to_string(),
+                rw: crate::model::types::TagRw::Rw,
             })
             .collect(),
     }
@@ -616,6 +617,36 @@ fn build_write_request_composes_tag_type_and_index_range() {
         None
     )
     .is_err());
+}
+
+/// T2.4：rw=r 的 tag / node_id 都拒写；未登记 node_id 兼容放行。
+#[test]
+fn build_write_request_rejects_readonly_target() {
+    let mut devices = vec![raw_device("d1", &[("temp", "ns=2;s=Temp", "f64")])];
+    devices[0].points[0].rw = crate::model::types::TagRw::R;
+    let e = build_write_request(
+        &serde_json::json!({"tag":"temp","value":1.0}),
+        "d1",
+        &devices,
+        None,
+    )
+    .unwrap_err();
+    assert!(e.contains("rw=r"), "{e}");
+    let e = build_write_request(
+        &serde_json::json!({"node_id":"ns=2;s=Temp","value":1.0}),
+        "d1",
+        &devices,
+        None,
+    )
+    .unwrap_err();
+    assert!(e.contains("rw=r"), "{e}");
+    assert!(build_write_request(
+        &serde_json::json!({"node_id":"ns=2;s=Other","value":1.0}),
+        "d1",
+        &devices,
+        None
+    )
+    .is_ok());
 }
 
 // ---------- OPC-10/11/12 配置 ----------

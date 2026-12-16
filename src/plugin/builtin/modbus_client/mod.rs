@@ -245,6 +245,8 @@ fn build_poll_order(plans: &[SlavePlan], strategy: PollStrategy) -> Vec<(usize, 
 /// 即 `inst.devices` 经绑定展开后的绝对地址（含 `slave_id` 解析结果）。
 #[derive(Debug, Default)]
 struct WriteIndex {
+    /// T2.4：模型写权限（devid → tag → rw）；未登记按兼容策略放行。
+    acl: crate::model::expand::WriteAcl,
     /// devid → (tag → 点位规约)：本设备命中优先（防同名 tag 跨设备歧义）。
     by_devid: HashMap<String, HashMap<String, PointSpec>>,
     /// tag → [(devid, 点位规约)]：供"全表唯一 tag"跨 devid 兜底与歧义判定。
@@ -253,8 +255,11 @@ struct WriteIndex {
 
 impl WriteIndex {
     /// 从采集计划建索引：各 region 的 `(field, spec)` 即（Sample key = label, 绝对地址）。
-    fn from_plans(plans: &[SlavePlan]) -> Self {
-        let mut idx = Self::default();
+    fn from_plans(plans: &[SlavePlan], acl: &crate::model::expand::WriteAcl) -> Self {
+        let mut idx = Self {
+            acl: acl.clone(),
+            ..Self::default()
+        };
         for plan in plans {
             for reg in &plan.regions {
                 for (field, spec) in &reg.points {
@@ -275,16 +280,45 @@ impl WriteIndex {
     /// 按 devid + tag 解析目标；本设备未命中时，仅当 tag 全表唯一才兜底（有歧义就拒）。
     fn resolve(&self, devid: &str, tag: &str) -> Result<(String, PointSpec), String> {
         if let Some(spec) = self.by_devid.get(devid).and_then(|m| m.get(tag)) {
+            self.acl.check(devid, tag)?;
             return Ok((devid.to_string(), spec.clone()));
         }
         match self.global.get(tag).map(Vec::as_slice) {
-            Some([(d, spec)]) => Ok((d.clone(), spec.clone())),
+            Some([(d, spec)]) => {
+                self.acl.check(d, tag)?;
+                Ok((d.clone(), spec.clone()))
+            }
             Some(hits) => Err(format!(
                 "写命令 tag '{tag}' 在设备 {devid} 不存在，且全表有 {} 处同名点位（{:?}），无法确定目标",
                 hits.len(),
                 hits.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>()
             )),
             None => Err(format!("写命令 tag '{tag}' 在设备 {devid} 与全表均无此点位")),
+        }
+    }
+
+    /// 地址形态（原生 `address`）的只读门禁：若该地址在点表中有登记且全部
+    /// 为 rw=r 则拒绝；未登记（旧原始地址写法）按兼容策略放行。
+    fn check_addr(&self, devid: &str, p: &PointSpec) -> Result<(), String> {
+        let Some(m) = self.by_devid.get(devid) else {
+            return Ok(());
+        };
+        let mut first: Option<&str> = None;
+        for (field, spec) in m {
+            if spec == p {
+                first.get_or_insert(field);
+                if self.acl.get(devid, field) == Some(crate::model::types::TagRw::Rw) {
+                    return Ok(());
+                }
+            }
+        }
+        match first {
+            Some(field) if self.acl.get(devid, field) == Some(crate::model::types::TagRw::R) => {
+                Err(format!(
+                    "写命令地址目标 '{field}' 在设备 {devid} 为只读（rw=r），拒绝写入"
+                ))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -299,6 +333,7 @@ fn resolve_write_target(
 ) -> Result<(String, PointSpec), String> {
     if let Some(addr) = req.get("address").and_then(|v| v.as_str()) {
         let p = parse_point(addr).map_err(|e| format!("写命令 address '{addr}' 非法: {e}"))?;
+        index.check_addr(devid, &p)?;
         return Ok((devid.to_string(), p));
     }
     let tag = req.get("tag").and_then(|v| v.as_str()).ok_or_else(|| {
@@ -529,7 +564,9 @@ impl Source for ModbusClient {
         };
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对地址，
         // slave_id ← bind），后续 plan/轮询逻辑零改动。
-        let devices = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (devices, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[modbusClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -564,7 +601,7 @@ impl Source for ModbusClient {
             .map(|p| (p.devid.clone(), p.slave_id))
             .collect();
         // F-1：写目标索引（devid → tag → 绝对地址），供 HMI 的 {"tag","value"} 写命令反查。
-        let write_index = WriteIndex::from_plans(&plans);
+        let write_index = WriteIndex::from_plans(&plans, &acl);
         // F-2：声明本实例支持写回执——REST 写入口据此在窗口内等待 handle_write 的业务
         // 结果（成功 200 / 明确失败 422 / 无回报 504）。放在装配成功之后：配置/绑定失败
         // 直接返回的实例不声明能力（避免写入口白等）。
@@ -1878,7 +1915,7 @@ mod tests {
             mk_device("devB", Some(2), &[("level", "holding:2:f32")]),
         ];
         let plans = plan_devices(&devices, 16, 100, 1);
-        let index = WriteIndex::from_plans(&plans);
+        let index = WriteIndex::from_plans(&plans, &crate::model::expand::WriteAcl::default());
 
         // devid 命中（同名 tag 优先本设备）
         let (d, p) = resolve_write_target(
@@ -1927,7 +1964,7 @@ mod tests {
             mk_device("devB", Some(2), &[("temp", "holding:5:u16")]),
         ];
         let plans = plan_devices(&devices, 16, 100, 1);
-        let index = WriteIndex::from_plans(&plans);
+        let index = WriteIndex::from_plans(&plans, &crate::model::expand::WriteAcl::default());
         // 本设备命中照常
         let (d, p) =
             resolve_write_target(&serde_json::json!({"tag": "temp"}), "devB", &index).unwrap();
@@ -1936,6 +1973,43 @@ mod tests {
         let err =
             resolve_write_target(&serde_json::json!({"tag": "temp"}), "devX", &index).unwrap_err();
         assert!(err.contains("temp"), "{err}");
+    }
+
+    /// T2.4：rw=r 的 tag 与已登记地址拒写；rw=rw / 未登记地址放行。
+    #[test]
+    fn write_index_rejects_readonly_tag_and_address() {
+        let devices = vec![mk_device(
+            "devA",
+            Some(1),
+            &[("temp", "holding:0:u16"), ("sp", "holding:1:u16")],
+        )];
+        let plans = plan_devices(&devices, 16, 100, 1);
+        let mut acl = crate::model::expand::WriteAcl::default();
+        acl.insert("devA", "temp", crate::model::types::TagRw::R);
+        acl.insert("devA", "sp", crate::model::types::TagRw::Rw);
+        let index = WriteIndex::from_plans(&plans, &acl);
+
+        let err =
+            resolve_write_target(&serde_json::json!({"tag": "temp"}), "devA", &index).unwrap_err();
+        assert!(err.contains("rw=r"), "{err}");
+        assert!(
+            resolve_write_target(&serde_json::json!({"tag": "sp"}), "devA", &index).is_ok(),
+            "rw=rw 应放行"
+        );
+        // 地址形态：已登记且只读 → 拒；未登记原始地址 → 兼容放行
+        let err = resolve_write_target(
+            &serde_json::json!({"address": "holding:0:u16"}),
+            "devA",
+            &index,
+        )
+        .unwrap_err();
+        assert!(err.contains("rw=r"), "{err}");
+        assert!(resolve_write_target(
+            &serde_json::json!({"address": "holding:9:u16"}),
+            "devA",
+            &index
+        )
+        .is_ok());
     }
 
     /// MB-5（2026-11-01 协议语义审查）：`data.slave_id` 不得覆盖设备归属——
@@ -1987,7 +2061,7 @@ mod tests {
             mk_device("devR", Some(4), &[("di", "discrete:0:bool")]),
         ];
         let plans = plan_devices(&devices, 16, 100, 1);
-        let index = WriteIndex::from_plans(&plans);
+        let index = WriteIndex::from_plans(&plans, &crate::model::expand::WriteAcl::default());
         let mapped: HashMap<String, u8> = [("devA".to_string(), 3u8)].into_iter().collect();
         let mut none: Option<Context> = None;
         let t = Duration::from_millis(10);

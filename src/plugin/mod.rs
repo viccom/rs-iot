@@ -11,6 +11,8 @@ pub mod traits;
     feature = "opcua",
     feature = "s7",
     feature = "eip",
-    feature = "melsec"
+    feature = "melsec",
+    feature = "fins",
+    feature = "dlms"
 ))]
 pub(crate) mod write_verify;

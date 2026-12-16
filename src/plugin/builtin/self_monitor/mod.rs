@@ -3,6 +3,10 @@
 //! 自身识别/资源/统计标签周期上报 + 三可写标签（watchdog/note/report_period）；
 //! 编排层无条件自启（替换旧 sim1 demo）。
 //! 完整标签表见 docs/designs/2026-08-21-self-monitor-device-plan.md。
+//! 写确认语义（T2.3）：写通路是代码内显式白名单，写入内存后下个上报周期回显；
+//! 不走协议 `verify_write` 回读。
+//! 写权限（T2.4）：同样由该显式白名单（watchdog/note/report_period）约束，
+//! 不经过协议插件的 `WriteAcl`/`TagRw` 索引。
 
 use crate::host::HostContext;
 use crate::plugin::sample_sender::SampleSender;

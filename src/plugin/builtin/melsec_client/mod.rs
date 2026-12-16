@@ -355,10 +355,12 @@ struct WriteIndex {
 struct WriteEntry {
     devid: String,
     spec: PointSpec,
+    /// T2.4：模型写权限；rw=r 时拒绝写入。
+    rw: crate::model::types::TagRw,
 }
 
 impl WriteIndex {
-    fn build(devices: &[DevPoints]) -> Self {
+    fn build(devices: &[DevPoints], acl: &crate::model::expand::WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in devices {
             for plan in &dev.plans {
@@ -367,6 +369,9 @@ impl WriteIndex {
                     idx.entries.push(WriteEntry {
                         devid: dev.devid.clone(),
                         spec: m.clone(),
+                        rw: acl
+                            .get(&dev.devid, &m.field)
+                            .unwrap_or(crate::model::types::TagRw::Rw),
                     });
                     idx.by_tag.entry(m.field.clone()).or_default().push(i);
                     idx.by_addr.entry(m.addr).or_default().push(i);
@@ -411,7 +416,18 @@ impl WriteIndex {
                 ))
             }
         };
+        self.check_rw(pick, &format!("tag '{tag}'"))?;
         Ok(self.entries[pick].spec.clone())
+    }
+
+    fn check_rw(&self, idx: usize, what: &str) -> Result<(), String> {
+        if self.entries[idx].rw == crate::model::types::TagRw::R {
+            return Err(format!(
+                "写命令 {what} 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[idx].devid
+            ));
+        }
+        Ok(())
     }
 
     /// 按协议地址解析目标点位（原生命令）；地址不在点表或点表内重复都拒绝。
@@ -420,7 +436,10 @@ impl WriteIndex {
             None | Some([]) => Err(format!(
                 "写命令地址 {addr} 不在点表中（未配置为采集点，拒绝写）"
             )),
-            Some([i]) => Ok(self.entries[*i].spec.clone()),
+            Some([i]) => {
+                self.check_rw(*i, &format!("地址 {addr}"))?;
+                Ok(self.entries[*i].spec.clone())
+            }
             Some(hits) => Err(format!(
                 "写命令地址 {addr} 在点表中重复 {} 处（{}），无法确定类型",
                 hits.len(),
@@ -876,7 +895,9 @@ impl Source for MelsecClient {
                 return;
             }
         };
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[melsecClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -884,7 +905,7 @@ impl Source for MelsecClient {
             }
         };
         let devices = build_devices(&expanded, &cfg, inst_id.as_str());
-        let write_index = WriteIndex::build(&devices);
+        let write_index = WriteIndex::build(&devices, &acl);
         ctx.ctl_registry.declare_write_ack(inst_id.as_str());
 
         let period = Duration::from_secs(cfg.period_secs);
@@ -1197,10 +1218,13 @@ mod tests {
 
     #[test]
     fn write_index_prefers_local_tag_and_rejects_ambiguous_global() {
-        let idx = WriteIndex::build(&[
-            dp("dev1", &[("x", "D100", Kind::U16)]),
-            dp("dev2", &[("x", "D200", Kind::U16)]),
-        ]);
+        let idx = WriteIndex::build(
+            &[
+                dp("dev1", &[("x", "D100", Kind::U16)]),
+                dp("dev2", &[("x", "D200", Kind::U16)]),
+            ],
+            &crate::model::expand::WriteAcl::default(),
+        );
         assert_eq!(idx.resolve_tag("dev1", "x").unwrap().addr.number(), 100);
         assert_eq!(idx.resolve_tag("dev2", "x").unwrap().addr.number(), 200);
         let err = idx.resolve_tag("dev3", "x").unwrap_err();
@@ -1210,17 +1234,23 @@ mod tests {
 
     #[test]
     fn write_index_rejects_duplicate_tag_within_device() {
-        let idx = WriteIndex::build(&[dp(
-            "dev1",
-            &[("x", "D100", Kind::U16), ("x", "D101", Kind::U16)],
-        )]);
+        let idx = WriteIndex::build(
+            &[dp(
+                "dev1",
+                &[("x", "D100", Kind::U16), ("x", "D101", Kind::U16)],
+            )],
+            &crate::model::expand::WriteAcl::default(),
+        );
         let err = idx.resolve_tag("dev1", "x").unwrap_err();
         assert!(err.contains("重名"), "设备内重名必须报错: {err}");
     }
 
     #[test]
     fn write_index_resolves_addr_and_rejects_unknown() {
-        let idx = WriteIndex::build(&[dp("dev1", &[("x", "D100", Kind::U16)])]);
+        let idx = WriteIndex::build(
+            &[dp("dev1", &[("x", "D100", Kind::U16)])],
+            &crate::model::expand::WriteAcl::default(),
+        );
         let addr = SlmpAddress::parse("D100", SlmpPlcProfile::QnU).unwrap();
         assert_eq!(idx.resolve_addr(addr).unwrap().field, "x");
         let unknown = SlmpAddress::parse("D999", SlmpPlcProfile::QnU).unwrap();
@@ -1228,9 +1258,25 @@ mod tests {
         assert!(err.contains("不在点表"), "未配置地址必须拒绝: {err}");
     }
 
+    /// T2.4：rw=r 的 tag 与地址都拒写。
+    #[test]
+    fn write_index_rejects_readonly_tag_and_addr() {
+        let mut acl = crate::model::expand::WriteAcl::default();
+        acl.insert("dev1", "x", crate::model::types::TagRw::R);
+        let idx = WriteIndex::build(&[dp("dev1", &[("x", "D100", Kind::U16)])], &acl);
+        let e = idx.resolve_tag("dev1", "x").unwrap_err();
+        assert!(e.contains("rw=r"), "{e}");
+        let addr = SlmpAddress::parse("D100", SlmpPlcProfile::QnU).unwrap();
+        let e = idx.resolve_addr(addr).unwrap_err();
+        assert!(e.contains("rw=r"), "{e}");
+    }
+
     #[test]
     fn resolve_target_native_addr_type_must_match_point_table() {
-        let idx = WriteIndex::build(&[dp("dev1", &[("x", "D100", Kind::U16)])]);
+        let idx = WriteIndex::build(
+            &[dp("dev1", &[("x", "D100", Kind::U16)])],
+            &crate::model::expand::WriteAcl::default(),
+        );
         let ok = resolve_target(
             &json!({"address": "D100:u16", "value": 1}),
             "dev1",

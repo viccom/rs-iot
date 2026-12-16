@@ -674,7 +674,9 @@ impl Source for OpcuaClient {
             }
         };
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对 NodeId）。
-        let expanded = match crate::model::expand::expand_to_specs(&ctx.lux, &inst.devices).await {
+        let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 tracing::error!("[opcuaClient] inst {inst_id} 绑定展开失败（设备未注册？）: {e}");
@@ -690,14 +692,20 @@ impl Source for OpcuaClient {
                 points: dev
                     .children
                     .iter()
-                    .map(|c| RawPoint {
-                        field: if c.label.is_empty() {
+                    .map(|c| {
+                        let field = if c.label.is_empty() {
                             c.value.clone()
                         } else {
                             c.label.clone()
-                        },
-                        raw: c.value.clone(),
-                        declared_type: c.r#type.clone(),
+                        };
+                        RawPoint {
+                            rw: acl
+                                .get(&dev.value, &field)
+                                .unwrap_or(crate::model::types::TagRw::Rw),
+                            field,
+                            raw: c.value.clone(),
+                            declared_type: c.r#type.clone(),
+                        }
                     })
                     .collect(),
             })
@@ -1435,11 +1443,8 @@ async fn handle_write_inner(
     }
 }
 
-/// 命令 JSON → 写请求（不触碰网络，便于单测）。
-///
-/// 契约：`{"tag":显示名,"value":…,"opc_type":可选}`（旧 `{"node_id":…}` 优先）。
-/// `opc_type` 缺省用点表声明类型（[`node::resolve_write_target`]），再无则按值推断。
 /// 已准备好的写请求（T2.2：保留 spec/value 供写后读回比较）。
+#[derive(Debug)]
 struct PreparedWrite {
     /// 写给服务端的 Wire 请求。
     write_value: WriteValue,
@@ -1449,6 +1454,10 @@ struct PreparedWrite {
     value: SampleValue,
 }
 
+/// 命令 JSON → 写请求（不触碰网络，便于单测）。
+///
+/// 契约：`{"tag":显示名,"value":…,"opc_type":可选}`（旧 `{"node_id":…}` 优先）。
+/// `opc_type` 缺省用点表声明类型（[`node::resolve_write_target`]），再无则按值推断。
 fn build_write_request(
     req: &serde_json::Value,
     msg_devid: &str,
@@ -1462,6 +1471,12 @@ fn build_write_request(
         req.get("tag").and_then(|v| v.as_str()),
         namespaces,
     )?;
+    if target.rw == crate::model::types::TagRw::R {
+        return Err(format!(
+            "写命令目标 {} 为只读（rw=r），拒绝写入",
+            target.spec.node_id
+        ));
+    }
     let value_json = req
         .get("value")
         .ok_or_else(|| "write 缺少 value 字段".to_string())?;

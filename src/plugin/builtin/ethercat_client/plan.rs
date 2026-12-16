@@ -20,6 +20,8 @@
 use std::collections::BTreeMap;
 
 use super::address::{self, Addr, Kind, Segment};
+use crate::model::expand::WriteAcl;
+use crate::model::types::TagRw;
 use crate::types::DeviceSpec;
 
 /// 一个已解析的采集/可写点。
@@ -141,18 +143,19 @@ pub(crate) fn check_topology(plan: &mut Plan, topology: &[Segment]) {
 /// 而反查的危险是「同名多点」，所以这里的核心是**歧义必须报错而不是挑一个**。
 #[derive(Debug, Default)]
 pub(crate) struct WriteIndex {
-    entries: Vec<(String, Point)>,
+    entries: Vec<(String, Point, TagRw)>,
     by_tag: BTreeMap<String, Vec<usize>>,
 }
 
 impl WriteIndex {
     #[must_use]
-    pub(crate) fn build(plan: &Plan) -> Self {
+    pub(crate) fn build(plan: &Plan, acl: &WriteAcl) -> Self {
         let mut idx = Self::default();
         for dev in &plan.devices {
             for p in &dev.points {
                 let i = idx.entries.len();
-                idx.entries.push((dev.devid.clone(), p.clone()));
+                let rw = acl.get(&dev.devid, &p.field).unwrap_or(TagRw::Rw);
+                idx.entries.push((dev.devid.clone(), p.clone(), rw));
                 idx.by_tag.entry(p.field.clone()).or_default().push(i);
             }
         }
@@ -188,7 +191,31 @@ impl WriteIndex {
                 ))
             }
         };
+        if self.entries[pick].2 == TagRw::R {
+            return Err(format!(
+                "写命令 tag '{tag}' 在设备 {} 为只读（rw=r），拒绝写入",
+                self.entries[pick].0
+            ));
+        }
         Ok(&self.entries[pick].1)
+    }
+
+    /// 原始地址形态的只读门禁：已登记点全部 rw=r 则拒；未登记地址按兼容放行。
+    pub(crate) fn check_raw(&self, raw: &str) -> Result<(), String> {
+        let mut saw = false;
+        for (_, p, rw) in &self.entries {
+            if p.raw == raw {
+                saw = true;
+                if *rw == TagRw::Rw {
+                    return Ok(());
+                }
+            }
+        }
+        if saw {
+            Err(format!("写命令地址 '{raw}' 为只读（rw=r），拒绝写入"))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -320,7 +347,7 @@ mod tests {
             ],
             "i1",
         );
-        let idx = WriteIndex::build(&p);
+        let idx = WriteIndex::build(&p, &WriteAcl::default());
         assert_eq!(idx.resolve_tag("d1", "set").unwrap().raw, "ecat:0:o:0:u16");
         assert_eq!(idx.resolve_tag("d2", "set").unwrap().raw, "ecat:1:o:0:u16");
         assert!(
@@ -328,6 +355,24 @@ mod tests {
             "未知设备要报错而非猜一个"
         );
         assert!(idx.resolve_tag("d1", "nope").is_err());
+    }
+
+    /// T2.4：rw=r 的 tag 与原始地址都拒写。
+    #[test]
+    fn write_index_rejects_readonly_tag_and_raw() {
+        let p = parse_points(
+            &[dev("d1", vec![child("set", "ecat:0:o:0:u16", "u16")])],
+            "i1",
+        );
+        let mut acl = WriteAcl::default();
+        acl.insert("d1", "set", TagRw::R);
+        let idx = WriteIndex::build(&p, &acl);
+        assert!(idx.resolve_tag("d1", "set").unwrap_err().contains("rw=r"));
+        assert!(idx
+            .check_raw("ecat:0:o:0:u16")
+            .unwrap_err()
+            .contains("rw=r"));
+        assert!(idx.check_raw("ecat:9:o:0:u16").is_ok(), "未登记地址放行");
     }
 
     #[test]
