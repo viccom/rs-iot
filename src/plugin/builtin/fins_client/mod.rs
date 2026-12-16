@@ -858,6 +858,7 @@ async fn handle_write(
     devid: &str,
     index: &WriteIndex,
     cfg: &FinsCfg,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> (Result<(), String>, bool) {
     let req: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
@@ -907,6 +908,7 @@ async fn handle_write(
                 return (Ok(()), false);
             }
             // T2.3：写应答成功后再读回同区/字/位，与写入值比较。
+            let verify_started = std::time::Instant::now();
             let (dest, src) = link.nodes(cfg);
             let rsid = next_sid(sid);
             let read_bytes = match &typed {
@@ -916,16 +918,18 @@ async fn handle_write(
                     {
                         Ok(c) => c,
                         Err(e) => {
-                            return (Err(format!("写后校验：构造 FINS 位读命令失败: {e}")), false)
+                            verify_metrics.record_fail(verify_started.elapsed());
+                            return (Err(format!("写后校验：构造 FINS 位读命令失败: {e}")), false);
                         }
                     };
                     match cmd.to_bytes() {
                         Ok(b) => b,
                         Err(e) => {
+                            verify_metrics.record_fail(verify_started.elapsed());
                             return (
                                 Err(format!("写后校验：序列化 FINS 位读命令失败: {e}")),
                                 false,
-                            )
+                            );
                         }
                     }
                 }
@@ -938,7 +942,8 @@ async fn handle_write(
                         match ReadWordCommand::new(dest, src, rsid, spec.area, spec.word, count) {
                             Ok(c) => c,
                             Err(e) => {
-                                return (Err(format!("写后校验：构造 FINS 读命令失败: {e}")), false)
+                                verify_metrics.record_fail(verify_started.elapsed());
+                                return (Err(format!("写后校验：构造 FINS 读命令失败: {e}")), false);
                             }
                         };
                     cmd.to_bytes()
@@ -947,62 +952,76 @@ async fn handle_write(
             let resp = match link.transact(&read_bytes, rsid, cfg.io_timeout()).await {
                 Ok(r) => r,
                 Err(RespErr::Biz(e)) => {
+                    verify_metrics.record_fail(verify_started.elapsed());
                     return (
                         Err(format!(
                             "写后校验失败：读回 {}:{} 失败: {e}（写入已发出，PLC 状态未知）",
                             spec.area, spec.word
                         )),
                         false,
-                    )
+                    );
                 }
-                Err(RespErr::Conn(e)) => {
+                Err(err @ RespErr::Conn(_)) => {
+                    if err.is_timeout() {
+                        verify_metrics.record_timeout(verify_started.elapsed());
+                    } else {
+                        verify_metrics.record_fail(verify_started.elapsed());
+                    }
                     return (
                         Err(format!(
-                            "写后校验失败：读回 {}:{} 失败: {e}（写入已发出，PLC 状态未知）",
-                            spec.area, spec.word
+                            "写后校验失败：读回 {}:{} 失败: {}（写入已发出，PLC 状态未知）",
+                            spec.area,
+                            spec.word,
+                            err.msg()
                         )),
                         true,
-                    )
+                    );
                 }
             };
             let expected = match &typed {
                 WriteData::Bit(b) => SampleValue::Bool(*b),
                 WriteData::Words(w) => match words_to_value(w, spec.kind, cfg.word_order) {
                     Ok(v) => v,
-                    Err(e) => return (Err(format!("写后校验失败：期望值转换失败: {e}")), false),
+                    Err(e) => {
+                        verify_metrics.record_fail(verify_started.elapsed());
+                        return (Err(format!("写后校验失败：期望值转换失败: {e}")), false);
+                    }
                 },
             };
             let got = match &typed {
                 WriteData::Bit(_) => match resp.to_bit() {
                     Ok(b) => SampleValue::Bool(b),
                     Err(e) => {
+                        verify_metrics.record_fail(verify_started.elapsed());
                         return (
                             Err(format!(
                                 "写后校验失败：位读响应无效: {e}（写入已发出，PLC 状态未知）"
                             )),
                             true,
-                        )
+                        );
                     }
                 },
                 WriteData::Words(_) => match resp.to_words() {
                     Ok(words) => match words_to_value(&words, spec.kind, cfg.word_order) {
                         Ok(v) => v,
                         Err(e) => {
+                            verify_metrics.record_fail(verify_started.elapsed());
                             return (
                                 Err(format!(
                                     "写后校验失败：读回值转换失败: {e}（写入已发出，PLC 状态未知）"
                                 )),
                                 false,
-                            )
+                            );
                         }
                     },
                     Err(e) => {
+                        verify_metrics.record_fail(verify_started.elapsed());
                         return (
                             Err(format!(
                                 "写后校验失败：读响应转字失败: {e}（写入已发出，PLC 状态未知）"
                             )),
                             true,
-                        )
+                        );
                     }
                 },
             };
@@ -1012,6 +1031,7 @@ async fn handle_write(
                 crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
             );
             if !outcome.is_match() {
+                verify_metrics.record_fail(verify_started.elapsed());
                 let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
                 return (
                     Err(format!(
@@ -1021,6 +1041,7 @@ async fn handle_write(
                     false,
                 );
             }
+            verify_metrics.record_ok(verify_started.elapsed());
             (Ok(()), false)
         }
         Err(RespErr::Biz(e)) => (
@@ -1101,6 +1122,8 @@ impl Source for FinsClient {
         let mut sid: u8 = 0;
         let mut point_bad: u64 = 0;
         let mut reconnects: u64 = 0;
+        // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
 
         loop {
             tokio::select! {
@@ -1118,6 +1141,7 @@ impl Source for FinsClient {
                             &m.devid,
                             &write_index,
                             &cfg,
+                            &mut verify_metrics,
                         );
                         tokio::pin!(write);
                         tokio::select! {
@@ -1146,6 +1170,7 @@ impl Source for FinsClient {
                     if drop_conn {
                         link = None;
                     }
+                    verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
                 _ = flush_ticker.tick() => {

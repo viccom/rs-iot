@@ -839,6 +839,7 @@ async fn handle_write(
     devid: &str,
     index: &WriteIndex,
     cfg: &DlmsCfg,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> (Result<(), String>, bool) {
     let req: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
@@ -865,15 +866,13 @@ async fn handle_write(
             false,
         );
     };
-    match link
-        .write_value(target.addr, typed, cfg.io_timeout())
-        .await
-    {
+    match link.write_value(target.addr, typed, cfg.io_timeout()).await {
         Ok(()) => {
             if !cfg.verify_write {
                 return (Ok(()), false);
             }
             // T2.3：写应答成功后读回同一 OBIS 属性，与写入值比较。
+            let verify_started = std::time::Instant::now();
             let spec = PointSpec {
                 field: target.field.clone(),
                 addr: target.addr,
@@ -883,43 +882,57 @@ async fn handle_write(
                 Ok(mut items) => match items.pop() {
                     Some((_, Ok(v))) => v,
                     Some((_, Err(e))) => {
+                        verify_metrics.record_fail(verify_started.elapsed());
                         return (
                             Err(format!(
                                 "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
                                 target.addr.class_id, target.addr.obis, target.addr.attr
                             )),
                             false,
-                        )
+                        );
                     }
                     None => {
+                        verify_metrics.record_fail(verify_started.elapsed());
                         return (
                             Err("写后校验失败：读回无结果（写入已发出，电表状态未知）".to_string()),
                             false,
-                        )
+                        );
                     }
                 },
                 Err(DlmsErr::Biz(e)) => {
+                    verify_metrics.record_fail(verify_started.elapsed());
                     return (
                         Err(format!(
                             "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
                             target.addr.class_id, target.addr.obis, target.addr.attr
                         )),
                         false,
-                    )
+                    );
                 }
-                Err(DlmsErr::Conn(e)) => {
+                Err(err @ DlmsErr::Conn(_)) => {
+                    if err.is_timeout() {
+                        verify_metrics.record_timeout(verify_started.elapsed());
+                    } else {
+                        verify_metrics.record_fail(verify_started.elapsed());
+                    }
                     return (
                         Err(format!(
-                            "写后校验失败：读回 {}:{}:{} 失败: {e}（写入已发出，电表状态未知）",
-                            target.addr.class_id, target.addr.obis, target.addr.attr
+                            "写后校验失败：读回 {}:{}:{} 失败: {}（写入已发出，电表状态未知）",
+                            target.addr.class_id,
+                            target.addr.obis,
+                            target.addr.attr,
+                            err.msg()
                         )),
                         true,
-                    )
+                    );
                 }
             };
             let expected = match data_to_sample(typed, target.kind) {
                 Ok(v) => v,
-                Err(e) => return (Err(format!("写后校验失败：期望值转换失败: {e}")), false),
+                Err(e) => {
+                    verify_metrics.record_fail(verify_started.elapsed());
+                    return (Err(format!("写后校验失败：期望值转换失败: {e}")), false);
+                }
             };
             let outcome = crate::plugin::write_verify::verify_value(
                 &expected,
@@ -927,6 +940,7 @@ async fn handle_write(
                 crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
             );
             if !outcome.is_match() {
+                verify_metrics.record_fail(verify_started.elapsed());
                 let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
                 return (
                     Err(format!(
@@ -936,6 +950,7 @@ async fn handle_write(
                     false,
                 );
             }
+            verify_metrics.record_ok(verify_started.elapsed());
             (Ok(()), false)
         }
         Err(DlmsErr::Biz(e)) => (Err(e), false),
@@ -1014,6 +1029,8 @@ impl Source for DlmsClient {
         let mut point_bad: u64 = 0;
         let mut associates: u64 = 0;
         let mut rounds: u64 = 0;
+        // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
 
         loop {
             tokio::select! {
@@ -1024,8 +1041,14 @@ impl Source for DlmsClient {
                 msg = cmd_rx.recv() => {
                     let Some(m) = msg else { break };
                     let (result, drop_conn) = if m.cmd == "write" {
-                        let write =
-                            handle_write(link.as_mut(), &m.data, &m.devid, &write_index, &cfg);
+                        let write = handle_write(
+                            link.as_mut(),
+                            &m.data,
+                            &m.devid,
+                            &write_index,
+                            &cfg,
+                            &mut verify_metrics,
+                        );
                         tokio::pin!(write);
                         tokio::select! {
                             r = &mut write => r,
@@ -1053,6 +1076,7 @@ impl Source for DlmsClient {
                     if drop_conn {
                         link = None;
                     }
+                    verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
                 _ = flush_ticker.tick() => {

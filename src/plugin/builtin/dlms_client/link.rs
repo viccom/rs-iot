@@ -41,6 +41,11 @@ impl DlmsErr {
             Self::Conn(m) | Self::Biz(m) => m,
         }
     }
+
+    /// 是否为接收/交换超时（超时分支包进 `Conn` 文本；T2.5 超时分类用）。
+    pub(crate) fn is_timeout(&self) -> bool {
+        matches!(self, Self::Conn(m) if m.contains("超时"))
+    }
 }
 
 /// TCP 增量分帧：半帧等待、粘包排队、仅接受 server → client 方向。

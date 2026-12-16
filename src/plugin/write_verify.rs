@@ -1,9 +1,10 @@
 //! 写后回读比较（T2.1，借鉴 ThingsGateway `RpcWriteCheck`，设计见
 //! `docs/designs/2026-12-16-thingsgateway-borrowings-todo.md` §4）。
 //!
-//! 只做**纯比较**：设备 I/O、类型解码、超时都留在各插件。S7 的 `value_matches` 与
-//! MELSEC 的 `verify_single` 是既有先例，本模块把两者的比较口径统一，避免每个
-//! 协议插件各写一份。
+//! 只做**纯比较与计数**：设备 I/O、类型解码、超时都留在各插件。S7 的 `value_matches`
+//! 与 MELSEC 的 `verify_single` 是既有先例，本模块把两者的比较口径统一，避免每个
+//! 协议插件各写一份。T2.5 再收敛回读指标（失败/超时分类/耗时）的计数壳，插件只在
+//! 回读后调用 [`VerifyMetrics`] 并在写命令处理后 `apply` 到 stat extra。
 //!
 //! 比较口径：
 //! - 布尔/整数/字符串：精确；
@@ -13,10 +14,90 @@
 //! **不自动回滚**：读回不一致意味着写入已发出但设备状态未知，由调用方以 `Err`
 //! 回报上层（回滚策略属业务决策，工业现场自动回滚可能引发二次事故）。
 
+use crate::plugin::stat_tracker::StatTracker;
 use crate::types::SampleValue;
+use std::time::Duration;
 
 /// 浮点比较缺省相对误差（与 S7 `value_matches` 既有口径一致）。
 pub(crate) const DEFAULT_FLOAT_RTOL: f64 = 1e-6;
+
+/// 写后回读观测计数（T2.5）。
+///
+/// 由各协议插件的写路径在每次回读后记录；`run()` 在处理完写命令后调用
+/// [`Self::apply`] 写入 `/inst/stats` 的 `extra`（仅观测有变化时写）：
+/// - `write_verify_fail_count`：回读校验失败累计（不一致 / 读回失败 / 超时）；
+/// - `write_verify_timeout_count`：其中读回超时的累计（超时分类）；
+/// - `write_verify_duration_ms`：最近一次回读耗时（毫秒，含成功与失败）。
+#[derive(Debug, Default)]
+pub(crate) struct VerifyMetrics {
+    fail_count: u64,
+    timeout_count: u64,
+    duration_ms: u64,
+    dirty: bool,
+}
+
+/// [`VerifyMetrics`] 的一次性快照（仅有观测变化时产出）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VerifySnapshot {
+    fail_count: u64,
+    timeout_count: u64,
+    duration_ms: u64,
+}
+
+impl VerifyMetrics {
+    /// 回读完成且一致：刷新耗时。
+    pub(crate) fn record_ok(&mut self, elapsed: Duration) {
+        self.duration_ms = elapsed.as_millis() as u64;
+        self.dirty = true;
+    }
+
+    /// 回读完成但不一致 / 读回失败 / 解码失败。
+    pub(crate) fn record_fail(&mut self, elapsed: Duration) {
+        self.fail_count = self.fail_count.saturating_add(1);
+        self.duration_ms = elapsed.as_millis() as u64;
+        self.dirty = true;
+    }
+
+    /// 回读超时：同时计入失败总数与超时分类（保持既有失败口径）。
+    pub(crate) fn record_timeout(&mut self, elapsed: Duration) {
+        self.fail_count = self.fail_count.saturating_add(1);
+        self.timeout_count = self.timeout_count.saturating_add(1);
+        self.duration_ms = elapsed.as_millis() as u64;
+        self.dirty = true;
+    }
+
+    /// 累计失败次数（含超时），供写回执错误文本使用。
+    #[cfg(any(feature = "s7", feature = "melsec", test))]
+    pub(crate) fn fail_count(&self) -> u64 {
+        self.fail_count
+    }
+
+    /// 有观测变化时返回快照并清脏；无变化返回 `None`。
+    fn take_snapshot(&mut self) -> Option<VerifySnapshot> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        Some(VerifySnapshot {
+            fail_count: self.fail_count,
+            timeout_count: self.timeout_count,
+            duration_ms: self.duration_ms,
+        })
+    }
+
+    /// 把观测同步到 `/inst/stats` 的 `extra`（仅变化时写入，避免空转覆盖）。
+    pub(crate) fn apply(&mut self, tracker: &mut StatTracker) {
+        let Some(s) = self.take_snapshot() else {
+            return;
+        };
+        tracker.extra_insert("write_verify_fail_count", serde_json::json!(s.fail_count));
+        tracker.extra_insert(
+            "write_verify_timeout_count",
+            serde_json::json!(s.timeout_count),
+        );
+        tracker.extra_insert("write_verify_duration_ms", serde_json::json!(s.duration_ms));
+    }
+}
 
 /// 比较结果：一致，或带可读原因的不一致。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +314,48 @@ mod tests {
         assert!(
             reason.contains("true") && reason.contains("false"),
             "{reason}"
+        );
+    }
+
+    /// T2.5：未发生回读时不产生快照；成功只刷新耗时、不计失败。
+    #[test]
+    fn metrics_ok_only_updates_duration() {
+        let mut m = VerifyMetrics::default();
+        assert_eq!(m.take_snapshot(), None, "未回读不写 extra");
+        m.record_ok(Duration::from_millis(7));
+        assert_eq!(
+            m.take_snapshot(),
+            Some(VerifySnapshot {
+                fail_count: 0,
+                timeout_count: 0,
+                duration_ms: 7,
+            })
+        );
+        assert_eq!(m.take_snapshot(), None, "快照消费后清脏");
+    }
+
+    /// T2.5：失败与超时分类——超时同时计入 fail_count 与 timeout_count。
+    #[test]
+    fn metrics_classify_fail_and_timeout() {
+        let mut m = VerifyMetrics::default();
+        m.record_fail(Duration::from_millis(3));
+        assert_eq!(
+            m.take_snapshot(),
+            Some(VerifySnapshot {
+                fail_count: 1,
+                timeout_count: 0,
+                duration_ms: 3,
+            })
+        );
+        m.record_timeout(Duration::from_millis(1000));
+        assert_eq!(m.fail_count(), 2);
+        assert_eq!(
+            m.take_snapshot(),
+            Some(VerifySnapshot {
+                fail_count: 2,
+                timeout_count: 1,
+                duration_ms: 1000,
+            })
         );
     }
 }

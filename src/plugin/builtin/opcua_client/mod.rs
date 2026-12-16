@@ -734,6 +734,8 @@ impl Source for OpcuaClient {
         let mut connects: u64 = 0;
         let mut bad_quality_total: u64 = 0;
         let mut request_timeouts_total: u64 = 0;
+        // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         let mut over_period_total: u64 = 0;
         let mut bad_warn = RateLimit::new(BAD_QUALITY_WARN_WINDOW);
         let mut over_warn = RateLimit::new(OVER_PERIOD_WARN_WINDOW);
@@ -784,6 +786,7 @@ impl Source for OpcuaClient {
                                 request_timeout,
                                 verify_write: cfg.verify_write,
                             },
+                            &mut verify_metrics,
                         )
                         .await;
                         if outcome.timed_out {
@@ -793,6 +796,7 @@ impl Source for OpcuaClient {
                         if let Err(e) = &outcome.result {
                             tracing::warn!("[opcuaClient] inst {inst_id} write 失败: {e}");
                         }
+                        verify_metrics.apply(&mut tracker);
                         ctx.ctl_registry
                             .finish_write(m.request_id.as_deref(), outcome.result);
                         if session.is_none() {
@@ -1311,6 +1315,7 @@ async fn handle_write(
     devices: &[RawDevice],
     namespaces: Option<&NamespaceMap>,
     opts: WriteOpts,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> WriteOutcome {
     let mut timed_out = false;
     let result = handle_write_inner(
@@ -1321,11 +1326,14 @@ async fn handle_write(
         namespaces,
         opts,
         &mut timed_out,
+        verify_metrics,
     )
     .await;
     WriteOutcome { result, timed_out }
 }
 
+/// 参数是写命令的必要上下文（会话/点表/命名空间/超时选项/超时标记/回读指标）。
+#[expect(clippy::too_many_arguments)]
 async fn handle_write_inner(
     session: &mut Option<Arc<Session>>,
     data: &str,
@@ -1334,6 +1342,7 @@ async fn handle_write_inner(
     namespaces: Option<&NamespaceMap>,
     opts: WriteOpts,
     timed_out: &mut bool,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> Result<(), String> {
     let Some(s) = session.as_ref().cloned() else {
         return Err("write 失败：未连接（OPC UA 会话未建立）".to_string());
@@ -1366,6 +1375,7 @@ async fn handle_write_inner(
                 }
                 // T2.2：写回执成功不等于服务端值已更新。按同一 NodeId 读回比对；
                 // 读回失败/超时按写入已发出处理（不自动重写）。
+                let verify_started = std::time::Instant::now();
                 let rv = read_value_id(&spec);
                 match tokio::time::timeout(
                     opts.request_timeout,
@@ -1375,9 +1385,11 @@ async fn handle_write_inner(
                 {
                     Ok(Ok(vals)) => {
                         let Some(dv) = vals.first() else {
+                            verify_metrics.record_fail(verify_started.elapsed());
                             return Err(format!("写后校验失败（节点 {node}）：读回无结果"));
                         };
                         if data_value_bad_status(dv).is_some() || dv.value.is_none() {
+                            verify_metrics.record_fail(verify_started.elapsed());
                             return Err(format!(
                                 "写后校验失败（节点 {node}）：读回坏质量或无值（写入已发出，服务端状态未知）"
                             ));
@@ -1389,14 +1401,17 @@ async fn handle_write_inner(
                             crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
                         );
                         if !outcome.is_match() {
+                            verify_metrics.record_fail(verify_started.elapsed());
                             let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
                             return Err(format!(
                                 "写后校验失败（节点 {node}）：{reason}（写入已发出，服务端状态未知）"
                             ));
                         }
+                        verify_metrics.record_ok(verify_started.elapsed());
                         Ok(())
                     }
                     Ok(Err(e)) => {
+                        verify_metrics.record_fail(verify_started.elapsed());
                         if is_transport_status(e.status()) {
                             disconnect_session(&s).await;
                             *session = None;
@@ -1406,6 +1421,7 @@ async fn handle_write_inner(
                         ))
                     }
                     Err(_) => {
+                        verify_metrics.record_timeout(verify_started.elapsed());
                         *timed_out = true;
                         disconnect_session(&s).await;
                         *session = None;

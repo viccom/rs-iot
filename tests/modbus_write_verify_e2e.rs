@@ -148,6 +148,7 @@ async fn setup(
     readonly: bool,
 ) -> (
     Arc<InstanceManager>,
+    lux::EmbeddedClient,
     String,
     CancellationToken,
     lux::ServerHandle,
@@ -224,7 +225,26 @@ async fn setup(
     mgr.start_source(inst).await.expect("start modbus");
     // 等实例连上（首拍采集 tick 有相位延迟；写命令依赖 session 已建立）。
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    (mgr, inst_id, shutdown, handle)
+    (mgr, client, inst_id, shutdown, handle)
+}
+
+/// 停实例（退出路径无条件 flush stat）后读 `stat:<inst>`，断言 T2.5 回读指标。
+async fn stop_and_read_extra(
+    mgr: &InstanceManager,
+    client: &lux::EmbeddedClient,
+    inst: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    mgr.stop(inst).await.expect("stop inst");
+    let stat = rs_iot::db::stat::read(client, inst)
+        .await
+        .expect("read stat")
+        .expect("stat should exist");
+    stat.extra
+}
+
+/// 从 extra 取整数字段（缺失视为 0）。
+fn extra_u64(extra: &serde_json::Map<String, serde_json::Value>, key: &str) -> u64 {
+    extra.get(key).and_then(|v| v.as_u64()).unwrap_or(0)
 }
 
 async fn write_and_ack(mgr: &InstanceManager, inst: &str, value: u16) -> Result<(), String> {
@@ -257,7 +277,7 @@ async fn write_and_ack(mgr: &InstanceManager, inst: &str, value: u16) -> Result<
 /// ① 写成功 + 读回一致 → Ok。
 #[tokio::test]
 async fn verify_write_ok_when_readback_matches() {
-    let (mgr, inst, shutdown, handle) = setup(
+    let (mgr, client, inst, shutdown, handle) = setup(
         true,
         MockMode {
             apply_write: true,
@@ -267,16 +287,23 @@ async fn verify_write_ok_when_readback_matches() {
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
+    let extra = stop_and_read_extra(&mgr, &client, &inst).await;
     shutdown.cancel();
     mgr.stop_all().await;
     common::stop_lux(handle).await;
     assert!(r.is_ok(), "读回一致应 Ok: {r:?}");
+    assert_eq!(extra_u64(&extra, "write_verify_fail_count"), 0);
+    assert_eq!(extra_u64(&extra, "write_verify_timeout_count"), 0);
+    assert!(
+        extra.contains_key("write_verify_duration_ms"),
+        "成功回读也应记录耗时: {extra:?}"
+    );
 }
 
 /// ② 写成功 + 读回不一致 → Err，且文本必须声明“写入已发出”（不谎报、不回滚）。
 #[tokio::test]
 async fn verify_write_err_when_readback_lies() {
-    let (mgr, inst, shutdown, handle) = setup(
+    let (mgr, client, inst, shutdown, handle) = setup(
         true,
         MockMode {
             apply_write: false,
@@ -286,6 +313,7 @@ async fn verify_write_err_when_readback_lies() {
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
+    let extra = stop_and_read_extra(&mgr, &client, &inst).await;
     shutdown.cancel();
     mgr.stop_all().await;
     common::stop_lux(handle).await;
@@ -296,12 +324,23 @@ async fn verify_write_err_when_readback_lies() {
         e.contains("4321") && e.contains("0"),
         "应含期望/读回值: {e}"
     );
+    assert_eq!(
+        extra_u64(&extra, "write_verify_fail_count"),
+        1,
+        "不一致计入 fail_count: {extra:?}"
+    );
+    assert_eq!(
+        extra_u64(&extra, "write_verify_timeout_count"),
+        0,
+        "不一致不属于超时分类: {extra:?}"
+    );
+    assert!(extra.contains_key("write_verify_duration_ms"), "{extra:?}");
 }
 
 /// ③ 缺省 verify_write=false：即使读回撒谎也 Ok（旧行为，零回归）。
 #[tokio::test]
 async fn verify_write_disabled_keeps_legacy_ok() {
-    let (mgr, inst, shutdown, handle) = setup(
+    let (mgr, client, inst, shutdown, handle) = setup(
         false,
         MockMode {
             apply_write: false,
@@ -311,16 +350,23 @@ async fn verify_write_disabled_keeps_legacy_ok() {
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
+    let extra = stop_and_read_extra(&mgr, &client, &inst).await;
     shutdown.cancel();
     mgr.stop_all().await;
     common::stop_lux(handle).await;
     assert!(r.is_ok(), "verify_write=false 应保持旧行为 Ok: {r:?}");
+    assert!(
+        !extra.contains_key("write_verify_fail_count")
+            && !extra.contains_key("write_verify_timeout_count")
+            && !extra.contains_key("write_verify_duration_ms"),
+        "未开启回读不应写回读指标: {extra:?}"
+    );
 }
 
 /// ④ 写成功但读回无响应：校验超时 → Err，且声明“写入已发出”并拆 session。
 #[tokio::test]
 async fn verify_write_timeout_after_write_applied() {
-    let (mgr, inst, shutdown, handle) = setup(
+    let (mgr, client, inst, shutdown, handle) = setup(
         true,
         MockMode {
             apply_write: true,
@@ -330,18 +376,30 @@ async fn verify_write_timeout_after_write_applied() {
     )
     .await;
     let r = write_and_ack(&mgr, &inst, 4321).await;
+    let extra = stop_and_read_extra(&mgr, &client, &inst).await;
     shutdown.cancel();
     mgr.stop_all().await;
     common::stop_lux(handle).await;
     let e = r.expect_err("读回超时必须 Err");
     assert!(e.contains("写后校验超时"), "{e}");
     assert!(e.contains("写入已发出"), "{e}");
+    assert_eq!(
+        extra_u64(&extra, "write_verify_fail_count"),
+        1,
+        "超时计入 fail_count: {extra:?}"
+    );
+    assert_eq!(
+        extra_u64(&extra, "write_verify_timeout_count"),
+        1,
+        "超时分类计数: {extra:?}"
+    );
+    assert!(extra.contains_key("write_verify_duration_ms"), "{extra:?}");
 }
 
 /// ⑤ 模型标签 rw=r：完整 CtlMessage 写链路必须拒写（T2.4）。
 #[tokio::test]
 async fn write_rejected_when_model_tag_readonly() {
-    let (mgr, inst, shutdown, handle) = setup(
+    let (mgr, _client, inst, shutdown, handle) = setup(
         false,
         MockMode {
             apply_write: true,

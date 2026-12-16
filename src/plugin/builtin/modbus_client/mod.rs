@@ -622,6 +622,8 @@ impl Source for ModbusClient {
         let mut exceptions: u64 = 0;
         // F-7：tick 超 period 的告警限流状态。
         let mut overrun = OverrunWarn::default();
+        // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
@@ -651,6 +653,7 @@ impl Source for ModbusClient {
                             &devid_to_slave,
                             req_timeout,
                             cfg.verify_write,
+                            &mut verify_metrics,
                         )
                         .await
                     } else {
@@ -664,6 +667,7 @@ impl Source for ModbusClient {
                             m.devid
                         );
                     }
+                    verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
                 }
@@ -882,6 +886,8 @@ impl Source for ModbusClient {
 /// 缺 value/取值越界/slave 归属冲突/未连接/从站异常/超时）→ `Err(原因)`，由 run() 经
 /// `finish_write` 回给 REST 写入口（422）。技术细节只在此处返回、由 run() 统一记一条
 /// warn，避免双层重复日志。
+/// 参数为写命令的必要上下文（会话/点表/从站映射/超时/回读开关/回读指标）。
+#[expect(clippy::too_many_arguments)]
 async fn handle_write(
     session: &mut Option<Context>,
     data: &str,
@@ -890,6 +896,7 @@ async fn handle_write(
     devid_to_slave: &HashMap<String, u8>,
     req_timeout: Duration,
     verify_write: bool,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> Result<(), String> {
     let req: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("写命令 data 非 JSON: {e}"))?;
@@ -989,9 +996,11 @@ async fn handle_write(
     // 不自动回滚）。读回与写共用 session：本函数在 run 的 select! 单分支内串行
     // 执行，不会与采集 tick 并发。
     if verify_write && res.is_ok() {
-        let sess = session
-            .as_mut()
-            .ok_or_else(|| "写后校验失败：写成功但会话已断开".to_string())?;
+        let verify_started = std::time::Instant::now();
+        let Some(sess) = session.as_mut() else {
+            verify_metrics.record_fail(verify_started.elapsed());
+            return Err("写后校验失败：写成功但会话已断开".to_string());
+        };
         let len = p.width();
         let buf = match tokio::time::timeout(req_timeout, async {
             match p.func {
@@ -1015,6 +1024,7 @@ async fn handle_write(
             // tokio-modbus 读返回 `Result<Result<Buf, ExceptionCode>, Error>`（嵌套）
             Ok(Ok(Ok(buf))) => buf,
             Ok(Ok(Err(exc))) => {
+                verify_metrics.record_fail(verify_started.elapsed());
                 // 读回失败不拆 session（与采集读的 exception 分支同口径）；
                 // 写入已发出，结果未知。
                 return Err(format!(
@@ -1023,6 +1033,7 @@ async fn handle_write(
                 ));
             }
             Ok(Err(e)) => {
+                verify_metrics.record_fail(verify_started.elapsed());
                 *session = None;
                 return Err(format!(
                     "写后校验失败：读回 {} transport 错误 {e:?}（写入已发出，从站状态未知），已拆 session",
@@ -1030,24 +1041,27 @@ async fn handle_write(
                 ));
             }
             Err(_) => {
+                verify_metrics.record_timeout(verify_started.elapsed());
                 *session = None;
                 return Err(format!(
                     "写后校验超时（{req_timeout:?}）：写入已发出但读回无响应，已拆 session"
                 ));
             }
         };
-        let got = decode_point(&p, &buf, p.addr).ok_or_else(|| {
-            format!(
+        let Some(got) = decode_point(&p, &buf, p.addr) else {
+            verify_metrics.record_fail(verify_started.elapsed());
+            return Err(format!(
                 "写后校验失败：读回 {} 解码失败（地址/宽度不匹配）",
                 addr_func_name(p.func)
-            )
-        })?;
+            ));
+        };
         let outcome = crate::plugin::write_verify::verify_value(
             &expected,
             &got,
             crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
         );
         if !outcome.is_match() {
+            verify_metrics.record_fail(verify_started.elapsed());
             let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
             return Err(format!(
                 "写后校验失败：{}(FC0{} addr {}) {reason}（写入已发出，从站状态未知）",
@@ -1056,6 +1070,7 @@ async fn handle_write(
                 p.addr
             ));
         }
+        verify_metrics.record_ok(verify_started.elapsed());
     }
     res
 }
@@ -2065,10 +2080,11 @@ mod tests {
         let mapped: HashMap<String, u8> = [("devA".to_string(), 3u8)].into_iter().collect();
         let mut none: Option<Context> = None;
         let t = Duration::from_millis(10);
+        let mut vm = crate::plugin::write_verify::VerifyMetrics::default();
 
         // data 不是 JSON
         assert!(
-            handle_write(&mut none, "not-json", "devA", &index, &mapped, t, false)
+            handle_write(&mut none, "not-json", "devA", &index, &mapped, t, false, &mut vm)
                 .await
                 .is_err()
         );
@@ -2081,6 +2097,7 @@ mod tests {
             &mapped,
             t,
             false,
+            &mut vm,
         )
         .await
         .unwrap_err();
@@ -2093,7 +2110,8 @@ mod tests {
             &index,
             &mapped,
             t,
-            false
+            false,
+            &mut vm
         )
         .await
         .is_err());
@@ -2106,6 +2124,7 @@ mod tests {
             &mapped,
             t,
             false,
+            &mut vm,
         )
         .await
         .unwrap_err();
@@ -2119,6 +2138,7 @@ mod tests {
             &mapped,
             t,
             false,
+            &mut vm,
         )
         .await
         .unwrap_err();
@@ -2132,6 +2152,7 @@ mod tests {
             &mapped,
             t,
             false,
+            &mut vm,
         )
         .await
         .unwrap_err();
@@ -2145,6 +2166,7 @@ mod tests {
             &mapped,
             t,
             false,
+            &mut vm,
         )
         .await
         .unwrap_err();

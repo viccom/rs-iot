@@ -1,11 +1,11 @@
 # ThingsGateway 借鉴项评估与 rs-iot TODO
 
-> **状态**：partially-implemented（T2.1–T2.4 已本地实施、未提交；T1.x 采集组调度与 T2.5 指标待实施）
+> **状态**：partially-implemented（T2.1–T2.5 已落地；T1.x 采集组调度待实施）
 > **日期**：2026-12-16
-> **实施**：2026-12-16 本地实施（未提交）：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 回读 + S7/MELSEC 收敛，T2.3 FINS/DLMS 回读 + 协议语义说明，T2.4 WriteAcl 门禁 + 迁移兼容
+> **实施**：2026-12-16：T2.1 共享比较器，T2.2 Modbus/OPC UA/EIP 回读 + S7/MELSEC 收敛，T2.3 FINS/DLMS 回读 + 协议语义说明，T2.4 WriteAcl 门禁 + 迁移兼容，T2.5 回读指标（失败/超时分类/耗时进 `/inst/stats` 的 `extra`）
 > **代码**：`src/plugin/write_verify.rs`、`src/model/expand.rs`、`src/model/migrate.rs`、`src/plugin/builtin/modbus_client/mod.rs`、`src/plugin/builtin/opcua_client/mod.rs`、`src/plugin/builtin/eip_client/mod.rs`、`src/plugin/builtin/s7_client/mod.rs`、`src/plugin/builtin/melsec_client/mod.rs`、`src/plugin/builtin/fins_client/mod.rs`、`src/plugin/builtin/dlms_client/mod.rs`、`src/plugin/builtin/iec104_client/mod.rs`、`src/plugin/builtin/iec101_client/mod.rs`、`src/plugin/builtin/ethercat_client/plan.rs`、`frontend/src/lib/pluginSchemas.ts`
-> **测试**：`src/plugin/write_verify.rs`（6 单测）、`src/model/expand.rs`（WriteAcl 单测）、`src/model/migrate.rs`（迁移 rw 单测）、`tests/modbus_write_verify_e2e.rs`（5 e2e）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`、`tests/fins_client_sim_e2e.rs`、`tests/dlms_client_sim_e2e.rs`、`tests/iec104_client_sim_e2e.rs`、`tests/iec101_client_sim_e2e.rs`
-> **遗留**：T1.x（采集组/按包独立调度）、T2.5（指标）
+> **测试**：`src/plugin/write_verify.rs`（8 单测，含 `VerifyMetrics`）、`src/model/expand.rs`（WriteAcl 单测）、`src/model/migrate.rs`（迁移 rw 单测）、`tests/modbus_write_verify_e2e.rs`（5 e2e，含回读指标 extra 断言）、`tests/opcua_subscription_e2e.rs`、`tests/eip_client_e2e.rs`、`tests/s7_e2e.rs`、`tests/melsec_client_sim_e2e.rs`、`tests/fins_client_sim_e2e.rs`、`tests/dlms_client_sim_e2e.rs`、`tests/iec104_client_sim_e2e.rs`、`tests/iec101_client_sim_e2e.rs`
+> **遗留**：T1.x（采集组/按包独立调度，需先裁决 D1–D5）
 
 ## 1. 结论
 
@@ -35,7 +35,7 @@
 
 `POST /api/v1/command/send` → `CtlMessage` → `CtlRegistry::send`（`src/host.rs:133`）→ 实例 `cmd_rx` → 插件 `handle_write` → `CtlRegistry::finish_write`（`src/host.rs:111`）。REST 在 12s 窗口内等待结果（`src/api/routes_command.rs:30`），返回 200/422/504；未声明回执能力的实例保持“投递即 200”。
 
-各插件写能力（T2.2 实施后）：
+各插件写能力（T2.3 实施后）：
 
 | 插件 | 写后回读 | 现状 |
 |---|---|---|
@@ -44,8 +44,8 @@
 | Modbus | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 func/addr/type 读回并比较（`src/plugin/builtin/modbus_client/mod.rs`）；`tests/modbus_write_verify_e2e.rs` 覆盖一致/不一致/超时/关闭 |
 | OPC UA | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 NodeId/index_range 读回并比较（`src/plugin/builtin/opcua_client/mod.rs`）；e2e 见 `tests/opcua_subscription_e2e.rs` |
 | EIP | **有**（T2.2，`verify_write` 缺省 false） | 写成功后按同 CIP 路径读回并比较（`src/plugin/builtin/eip_client/mod.rs`）；e2e 见 `tests/eip_client_e2e.rs`；位写/BOOL 数组元素仍是库内读-改-写 |
-| FINS | 无 | 写命令成功即返回 |
-| DLMS | 无 | 写成功即返回（`src/plugin/builtin/dlms_client/mod.rs:807`） |
+| FINS | **有**（T2.3，`verify_write` 缺省 false） | 写成功后按同 area/word/bit 读回并比较（`src/plugin/builtin/fins_client/mod.rs`）；e2e 见 `tests/fins_client_sim_e2e.rs` |
+| DLMS | **有**（T2.3，`verify_write` 缺省 false） | 写成功后按同 OBIS 属性读回并比较（`src/plugin/builtin/dlms_client/mod.rs`）；e2e 见 `tests/dlms_client_sim_e2e.rs` |
 | IEC104 | 协议级确认，不是回读 | 等待对端 `ActCon` 后才算成功；不额外读监视方向 |
 | IEC101 | 不主动回读 | 设计已明确：101 的读回依赖 GI/自发，不能假定对端立即上送（见 `docs/designs/2026-12-14-iec101-pmu-southbound-plugins-plan.md`） |
 | EtherCAT | 无显式回读 | SDO 写入经总线请求-应答后即回执（`src/plugin/builtin/ethercat_client/client.rs` 的 `forward_write`）；PDO 写依赖下一周期刷新，不应承诺立即回读 |
@@ -54,6 +54,14 @@
 | PMU | 不支持写 | 测量流协议，写命令一律拒（`src/plugin/builtin/pmu_client/mod.rs:536`） |
 
 因此 TODO-2 不是“从零实现”，而是把 S7/MELSEC 的插件级 `verify_write` 提升为跨插件的一致语义，并明确各协议的例外。
+
+**T2.5 回读指标**：`VerifyMetrics`（`src/plugin/write_verify.rs`）由各插件写路径记录、`run()` 在处理完写命令后写入 `/inst/stats` 的 `extra`：
+
+- `write_verify_fail_count`：回读校验失败累计（不一致 / 读回失败 / 超时）；
+- `write_verify_timeout_count`：其中读回超时的累计（超时分类）；
+- `write_verify_duration_ms`：最近一次回读耗时（毫秒，含成功与失败）。
+
+仅当实例开启 `verify_write` 且实际发生回读时写入；`extra` 目前不进 `/metrics`（是否提升为 Prometheus family 按埋点规范单独立项）。
 
 **适用范围收敛**：跨插件统一的 `verify_write` 只对**“变量型、写后可读回”的协议**成立——Modbus、OPC UA、S7、EIP、MELSEC、FINS、DLMS。IEC104/IEC101 是命令-确认型，EtherCAT 的 PDO 是周期刷新型，selfMonitor 是软设备，luaClient 是脚本自定，PMU 无写路径。**不要给这些协议硬套同一个布尔开关**；它们“写入已生效”各有独立判据。
 
@@ -137,11 +145,11 @@
 | T2.2 | Modbus/OPC UA/EIP 接入回读；S7/MELSEC 改用同一 helper（保留各自默认 true）（**已完成**） | 写成功 + 回读一致；人为写错值/断连/超时 → 422/504；既有 S7/MELSEC 测试不回归 |
 | T2.3 | FINS/DLMS 接入；IEC104 明确 `ActCon` 即业务确认，可选监视方向回读；IEC101 明确不主动回读；EtherCAT/selfMonitor/luaClient/PMU 明确不走统一回读（**已完成**） | 各协议 e2e 断言“对端真的生效”或“协议确认语义” |
 | T2.4 | `TagRw` 兼容：把 `rw` 带入插件写索引；迁移设备先按协议地址/点位类型生成可写默认，或提供一次性迁移；不得让历史 `rw=R` 静默锁死（**已完成**） | 新建 `rw=rw` 可写；`rw=r` 拒写；迁移设备写入回归 |
-| T2.5 | 指标：`write_verify_fail_count`、回读耗时、回读超时分类 | `/inst/stats` 的 `extra` 可见（现状 `extra` 不进 `/metrics`；是否提升为 Prometheus family 需按埋点规范单独立项） |
+| T2.5 | 指标：`write_verify_fail_count`、`write_verify_timeout_count`、`write_verify_duration_ms`（**已完成**） | `/inst/stats` 的 `extra` 可见（现状 `extra` 不进 `/metrics`；是否提升为 Prometheus family 需按埋点规范单独立项） |
 
 **默认值建议**：S7/MELSEC 保持 `verify_write=true`（兼容现状）；Modbus/OPC UA/EIP/FINS/DLMS 先按实例级 `verify_write=false` 落地，验证稳定后再评估是否默认开启。真正的 per-tag `RpcWriteCheck` 作为 T2.4/T2.5 的后续增强，不要求 v1 一次到位。
 
-**实施状态（2026-12-16）**：T2.1–T2.4 已本地实施（未提交）；T2.5 与 T1.x 待实施。
+**实施状态（2026-12-16）**：T2.1–T2.5 已实施；T1.x（采集组/按包独立调度）待裁决 D1–D5 后实施。
 
 **回读失败的处理纪律**：回读不一致时设备可能已处于“部分写入”状态（多寄存器写部分生效、或 PLC 程序改写了值）。回执必须是 `Err` 且文本带“写入已发出、读回不一致、期望值/实际值”；**不得自动回滚**——工业现场自动回滚可能引发二次事故，是否补偿由上层业务决定。
 
@@ -169,7 +177,7 @@
 - **已验证（源码阅读）**：`Source` 单实例单 task、Modbus/S7/EIP 按设备打包、单 period ticker、F-2 写回执、S7/MELSEC `verify_write`、`TagRw` 在 `expand` 中被丢弃、迁移默认 `R`、sidecar ConfigPush 带 `rw`。证据见本文各节 file:line。
 - **未验证（未编译/未运行）**：本文是评估，没有改 Rust 代码，也没有跑 `cargo test`/`just check`；group 调度和回读的具体性能、现场 PLC 行为未实测。
 - **不可达**：本机没有 ThingsGateway 的 .NET SDK，无法运行 ThingsGateway 对照；没有现场 PLC/电表，无法验证写回读的厂商差异（PLC 改写值、模拟量缩放、位写回读）。
-- **下一步**：先裁决 D1–D5；若批准，按 T1.2（Modbus 试点）和 T2.1/T2.2（共享比较 + Modbus/OPC UA/EIP 回读）分别开实施计划，不要直接改代码。
+- **下一步**：先裁决 D1–D5；若批准，按 T1.2（Modbus 试点）开实施计划，不要直接改代码。
 
 ## 8. 复审发现与遗留风险（2026-12-16）
 

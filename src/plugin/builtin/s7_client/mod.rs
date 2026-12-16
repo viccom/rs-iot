@@ -1588,8 +1588,8 @@ impl Source for S7Client {
         let mut point_bad: u64 = 0;
         // S-17：读响应项数与请求不符的累计次数。
         let mut item_mismatch: u64 = 0;
-        // S-1：写后校验失败的累计次数。
-        let mut verify_fails: u64 = 0;
+        // S-1/T2.5：写后校验计数（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         // F-7：tick 超 period 告警（MissedTickBehavior::Skip 静默丢拍）。
         let mut overrun = OverrunWarn::default();
 
@@ -1605,7 +1605,6 @@ impl Source for S7Client {
                     let Some(m) = msg else { break };
                     // F-1/F-2：HMI `{tag,value}` 与旧 `{address,value}` 统一解析；成败都
                     // 经回执回流（不再只 warn + REST 200）。
-                    let verify_before = verify_fails;
                     let result = if m.cmd == "write" {
                         handle_write(
                             &client,
@@ -1614,7 +1613,7 @@ impl Source for S7Client {
                             &write_index,
                             &cfg,
                             io_timeout,
-                            &mut verify_fails,
+                            &mut verify_metrics,
                         )
                         .await
                     } else {
@@ -1628,12 +1627,7 @@ impl Source for S7Client {
                             m.devid
                         );
                     }
-                    if verify_fails != verify_before {
-                        tracker.extra_insert(
-                            "write_verify_fail_count",
-                            serde_json::json!(verify_fails),
-                        );
-                    }
+                    verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
                 }
@@ -1980,7 +1974,7 @@ async fn handle_write(
     index: &WriteIndex,
     cfg: &S7Cfg,
     io_timeout: Duration,
-    verify_fails: &mut u64,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> Result<(), String> {
     // 先解析校验（配置/命令错误即使未连接也要如实回 422），再检查连接。
     let prepared = PreparedWrite::build(data, devid, index)?;
@@ -2007,19 +2001,22 @@ async fn handle_write(
     // 补丁落地前的临时防线：按同地址读回比对，不一致即报错（回 422 + 计数）。
     // **上游修复后应删除本分支**（配置项与读回逻辑一并删）。
     if cfg.verify_write {
+        let verify_started = std::time::Instant::now();
         match tokio::time::timeout(io_timeout, verify_written(c, &prepared)).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => verify_metrics.record_ok(verify_started.elapsed()),
             Ok(Err(e)) => {
-                *verify_fails = verify_fails.saturating_add(1);
+                verify_metrics.record_fail(verify_started.elapsed());
                 return Err(format!(
-                    "写后校验失败: {}（累计 {verify_fails} 次；PLC 未接受写入或地址/宽度不匹配）",
-                    e
+                    "写后校验失败: {}（累计 {} 次；PLC 未接受写入或地址/宽度不匹配）",
+                    e,
+                    verify_metrics.fail_count()
                 ));
             }
             Err(_) => {
-                *verify_fails = verify_fails.saturating_add(1);
+                verify_metrics.record_timeout(verify_started.elapsed());
                 return Err(format!(
-                    "写后校验超时（{io_timeout:?}）：写入已发出但读回无响应（累计 {verify_fails} 次）"
+                    "写后校验超时（{io_timeout:?}）：写入已发出但读回无响应（累计 {} 次）",
+                    verify_metrics.fail_count()
                 ));
             }
         }

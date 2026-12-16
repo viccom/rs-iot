@@ -1244,6 +1244,8 @@ impl Source for EipClientPlugin {
             ctx.lux.clone(),
         );
         let mut reconnects: u64 = 0;
+        // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
         // F-7：tick 超 period 的告警限流状态。
         let mut overrun = OverrunWarn::default();
@@ -1273,8 +1275,15 @@ impl Source for EipClientPlugin {
                     // select 立即重 Poll 进入热循环（与 modbus/opcua 的 D-2 修复对齐）。
                     let Some(m) = msg else { break };
                     let result = if m.cmd == "write" {
-                        handle_write(&mut client, &m.data, &m.devid, &write_index, cfg.verify_write)
-                            .await
+                        handle_write(
+                            &mut client,
+                            &m.data,
+                            &m.devid,
+                            &write_index,
+                            cfg.verify_write,
+                            &mut verify_metrics,
+                        )
+                        .await
                     } else {
                         Err(format!("实例不支持命令 '{}'（仅 write）", m.cmd))
                     };
@@ -1285,6 +1294,7 @@ impl Source for EipClientPlugin {
                             m.devid
                         );
                     }
+                    verify_metrics.apply(&mut tracker);
                     // F-2：成败都回流（request_id=None 时 finish_write 是 no-op）。
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
@@ -1448,6 +1458,7 @@ async fn handle_write(
     devid: &str,
     index: &WriteIndex,
     verify_write: bool,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> Result<(), String> {
     let Some(c) = client.as_mut() else {
         return Err("实例未连接 PLC，写命令丢弃".to_string());
@@ -1508,9 +1519,15 @@ async fn handle_write(
     match result {
         Ok(()) => {
             if verify_write {
+                let verify_started = std::time::Instant::now();
                 let got = match c.read_tag(&path).await {
                     Ok(pv) => plc_to_sample(&pv),
                     Err(e) => {
+                        if matches!(e, rust_ethernet_ip::EtherNetIpError::Timeout(_)) {
+                            verify_metrics.record_timeout(verify_started.elapsed());
+                        } else {
+                            verify_metrics.record_fail(verify_started.elapsed());
+                        }
                         let cls = classify_error(&e);
                         if cls == FailureClass::Transport {
                             *client = None;
@@ -1526,11 +1543,13 @@ async fn handle_write(
                     crate::plugin::write_verify::DEFAULT_FLOAT_RTOL,
                 );
                 if !outcome.is_match() {
+                    verify_metrics.record_fail(verify_started.elapsed());
                     let reason = outcome.mismatch_reason().unwrap_or("读回不一致");
                     return Err(format!(
                         "写后校验失败：'{path}' {reason}（写入已发出，PLC 状态未知）"
                     ));
                 }
+                verify_metrics.record_ok(verify_started.elapsed());
             }
             tracing::debug!("[eipClient] write '{path}' ok（devid {devid}, tag '{tag}'）");
             Ok(())

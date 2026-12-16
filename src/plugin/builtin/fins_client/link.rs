@@ -145,6 +145,11 @@ impl RespErr {
             Self::Conn(m) | Self::Biz(m) => m,
         }
     }
+
+    /// 是否为请求超时（`transact` 的超时分支包进 `Conn` 文本；T2.5 超时分类用）。
+    pub(crate) fn is_timeout(&self) -> bool {
+        matches!(self, Self::Conn(m) if m.contains("超时"))
+    }
 }
 
 /// 解析并校验 FINS 响应：SID 必须配对（防串包），end code 非 0 归业务失败。

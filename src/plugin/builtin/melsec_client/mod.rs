@@ -776,7 +776,7 @@ async fn handle_write(
     index: &WriteIndex,
     cfg: &MelsecCfg,
     timeout: Duration,
-    verify_fails: &mut u64,
+    verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
 ) -> (Result<(), String>, bool) {
     let req: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
@@ -830,22 +830,23 @@ async fn handle_write(
         }
     }
     if cfg.verify_write {
+        let verify_started = std::time::Instant::now();
         match tokio::time::timeout(timeout, verify_single(c, &spec, &typed)).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => verify_metrics.record_ok(verify_started.elapsed()),
             Ok(Err(e)) => {
-                *verify_fails = verify_fails.saturating_add(1);
+                verify_metrics.record_fail(verify_started.elapsed());
                 let tail = format!(
                     "（累计 {} 次；PLC 未接受写入或地址/宽度不匹配）",
-                    *verify_fails
+                    verify_metrics.fail_count()
                 );
                 return (Err(format!("写后校验失败: {}{tail}", e.msg)), e.drop_conn);
             }
             Err(_) => {
-                *verify_fails = verify_fails.saturating_add(1);
+                verify_metrics.record_timeout(verify_started.elapsed());
                 return (
                     Err(format!(
                         "写后校验超时（{timeout:?}）：写入已发出但读回无响应（累计 {} 次），已拆连接",
-                        *verify_fails
+                        verify_metrics.fail_count()
                     )),
                     true,
                 );
@@ -922,7 +923,7 @@ impl Source for MelsecClient {
         let mut client: Option<SlmpClient> = None;
         let mut point_bad: u64 = 0;
         let mut reconnects: u64 = 0;
-        let mut verify_fails: u64 = 0;
+        let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
 
         loop {
             tokio::select! {
@@ -940,7 +941,7 @@ impl Source for MelsecClient {
                             &write_index,
                             &cfg,
                             io_timeout,
-                            &mut verify_fails,
+                            &mut verify_metrics,
                         );
                         tokio::pin!(write);
                         tokio::select! {
@@ -971,12 +972,7 @@ impl Source for MelsecClient {
                             let _ = tokio::time::timeout(Duration::from_secs(1), c.close()).await;
                         }
                     }
-                    if verify_fails > 0 {
-                        tracker.extra_insert(
-                            "write_verify_fail_count",
-                            serde_json::json!(verify_fails),
-                        );
-                    }
+                    verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
                 _ = flush_ticker.tick() => {
