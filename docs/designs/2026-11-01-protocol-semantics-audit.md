@@ -216,7 +216,8 @@
 | E-17 | 部分 | 步骤边界预算（非硬超时；库内单次调用仍可能 10s） |
 | S-1 | 已闭环 | tokio-s7 fork 补丁逐项校验写应答 return code（`832c8e2` 接入，git 源 `#b04826c`）；插件 `verify_write` 保留为可选第二防线（现场可关） |
 | S-4 / S-5 / S-9 | 已闭环 | fork `rs-iot/fixes` 分支根治（GitHub 公开镜像 `github.com/viccom/tokio-s7` 为 `[patch]` 源 + `git.metme.top` 内部镜像，同 rev `#b04826c`），fork 内各带单测；`cargo tree` 实证 git 源生效 |
-| E-2 / E-3 / E-6 / E-16、S-13 | 规避 | 配置期拒绝 / 运行期 Null，未根治；上游 issue/PR 待提 |
+| E-2 / E-3 / E-6 / E-16 | 规避 | 配置期拒绝 / 运行期 Null，未根治；上游 issue/PR 待提 |
+| S-13 | 部分闭环（2026-12-16 T3.1a/T3.1b） | **PI/PQ（0x80）已支持只读**：库仍无解析入口，插件自建 `RequestItem` 绕过（`s7_client/mod.rs` `peripheral_request`），golden 字节 + 与 `IW256` 只差区码一字节的等价断言 + `tests/s7_e2e.rs` 两条 e2e。**AI/AQ/SM 仍拒但理由更正**：经跨语言调研判定属 S7-200 **PPI（串口）**区码语义（0x06/0x07/0x05），S7comm/TCP 上无主流实现佐证（`snap7-client` 的 `Area` 表不含这三个码），提示改给 `IW/QW` 过程映像与 DB 搬运两条可落地路径。证据：`docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md` §1；**PPI/MPI 串口已裁决为独立协议、不并入 s7Client**，见 `docs/decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md` |
 | E-9 / E-20 | 记录不修 | 台账原裁决 `N`（上游注释自述非原子 / 设备保序假设） |
 
 ### 9.3 现场可见行为变更
