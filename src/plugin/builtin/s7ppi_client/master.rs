@@ -39,8 +39,10 @@ pub(crate) struct MasterConfig {
 /// 主站会话错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MasterError {
-    /// 传输/协议错误（超时、EOF、坏帧、关联号不符、PDU 超限）——会话失效，需重连。
+    /// 传输/协议错误（EOF、坏帧、关联号不符、PDU 超限等）——会话失效，需重连。
     Transport(String),
+    /// 等待从站确认/响应或写入超时——会话失效，需重连；写后校验据此单独计数。
+    Timeout(String),
     /// S7 头级错误（`error_class`/`error_code` 非零）——设备拒绝，连接仍可用。
     Header {
         /// 错误类。
@@ -57,7 +59,7 @@ pub(crate) enum MasterError {
 impl MasterError {
     /// 是否属于传输/协议失效（调用方应丢弃会话重连）。
     pub(crate) fn is_connection_loss(&self) -> bool {
-        matches!(self, Self::Transport(_))
+        matches!(self, Self::Transport(_) | Self::Timeout(_))
     }
 }
 
@@ -65,6 +67,7 @@ impl std::fmt::Display for MasterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(reason) => write!(f, "{reason}"),
+            Self::Timeout(reason) => write!(f, "{reason}"),
             Self::Header { class, code } => {
                 let class_name = match *class {
                     pdu::ERR_CLASS_PROTOCOL => "protocol",
@@ -212,9 +215,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> S7PpiMaster<T> {
             }
         }
         if !acknowledged {
-            return Err(self.fail(MasterError::Transport(
-                "PPI 请求未被确认（超时）".to_string(),
-            )));
+            return Err(self.fail(MasterError::Timeout("PPI 请求未被确认（超时）".to_string())));
         }
 
         let mut control = ppi::CTL_POLL;
@@ -270,7 +271,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> S7PpiMaster<T> {
                 Err(e) => return Err(self.fail(e)),
             }
         }
-        Err(self.fail(MasterError::Transport(
+        Err(self.fail(MasterError::Timeout(
             "PPI 轮询后未收到响应（超时）".to_string(),
         )))
     }
@@ -296,7 +297,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> S7PpiMaster<T> {
         {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(MasterError::Transport(format!("PPI 写入失败: {e}"))),
-            Err(_) => Err(MasterError::Transport("PPI 写入超时".to_string())),
+            Err(_) => Err(MasterError::Timeout("PPI 写入超时".to_string())),
         }
     }
 
@@ -316,7 +317,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> S7PpiMaster<T> {
                         Ok(Err(e)) => {
                             return Err(MasterError::Transport(format!("PPI 读取失败: {e}")))
                         }
-                        Err(_) => return Err(MasterError::Transport("PPI 响应超时".to_string())),
+                        Err(_) => return Err(MasterError::Timeout("PPI 响应超时".to_string())),
                     };
                     self.rx.extend_from_slice(&chunk[..n]);
                 }

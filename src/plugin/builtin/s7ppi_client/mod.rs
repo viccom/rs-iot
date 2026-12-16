@@ -542,7 +542,7 @@ async fn handle_write(
     let write_err = match write_outcome {
         Ok(Ok(())) => None,
         Ok(Err(e)) => Some(e),
-        Err(_) => Some(MasterError::Transport(format!(
+        Err(_) => Some(MasterError::Timeout(format!(
             "写超时（{io_timeout:?}，PPI 从站无响应）"
         ))),
     };
@@ -551,7 +551,13 @@ async fn handle_write(
         if lost {
             *master = None;
         }
-        return Err(format!("写 {} 失败: {e}", prepared.addr));
+        return Err(match e {
+            MasterError::Timeout(_) => format!(
+                "写 {} 超时（{io_timeout:?}，PPI 从站无响应）",
+                prepared.addr
+            ),
+            other => format!("写 {} 失败: {other}", prepared.addr),
+        });
     }
 
     if cfg.verify_write {
@@ -586,11 +592,18 @@ async fn handle_write(
                 }
             },
             Ok(Err(e)) => {
-                verify_metrics.record_fail(started.elapsed());
                 let lost = e.is_connection_loss();
                 if lost {
                     *master = None;
                 }
+                if matches!(e, MasterError::Timeout(_)) {
+                    verify_metrics.record_timeout(started.elapsed());
+                    return Err(format!(
+                        "写后校验超时（{io_timeout:?}）：写入已发出但读回无响应（累计 {} 次）",
+                        verify_metrics.fail_count()
+                    ));
+                }
+                verify_metrics.record_fail(started.elapsed());
                 return Err(format!("写后校验失败: 写 {} 读回失败: {e}", prepared.addr));
             }
             Err(_) => {

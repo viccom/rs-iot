@@ -146,7 +146,8 @@ simulator-v2 新增 `protocol: s7ppi` 从站（提交 `89d7022` / `88a7d9c`，�
 
 **T3.1c（已落地）验收**：`s7ppiClient` 独立 feature `s7ppi`（`Cargo.toml`）；地址/类型/区窗口单测见
 `src/plugin/builtin/s7ppi_client/points.rs`；进程内从站 e2e 见 `tests/s7ppi_e2e.rs`（读全区/写回读/条目错误/只读拒写/断链重连）；
-对 simulator-v2 `s7ppi` 从站的插件级互通见 `tests/s7ppi_sim_e2e.rs`；非阻塞探针见 `tests/plugin_nonblocking_probe.rs`。
+对 simulator-v2 `s7ppi` 从站的跨仓 e2e 见 `tests/s7ppi_sim_e2e.rs`（10 区 × 全部合法类型的 56 组读写矩阵，
+以及未映射读、越界写、从站重启、暂停超时异常路径）；非阻塞探针见 `tests/plugin_nonblocking_probe.rs`。
 
 ### 1.5 关键风险：无对端（已核实；PPI 部分已被 §1.3b 更新）
 

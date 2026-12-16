@@ -132,9 +132,15 @@ struct MockState {
     close_after_requests: AtomicUsize,
     /// 断链只触发一次（避免重连后又被同一条规则断开）。
     closed_once: AtomicBool,
+    /// 写入返回成功但不落内存（写后回读校验失败用例）。
+    ignore_writes: AtomicBool,
+    /// 下一个 SD2 请求不回复（超时重连用例）。
+    stall_next_request: AtomicBool,
+    /// 下一次写请求被受理后，让紧随其后的回读请求超时（写后校验超时用例）。
+    stall_after_write: AtomicBool,
 }
 
-fn handle_request(pdu: &[u8], mem: &mut MockMem) -> Vec<u8> {
+fn handle_request(pdu: &[u8], mem: &mut MockMem, ignore_writes: bool) -> Vec<u8> {
     assert!(pdu.len() >= 10 && pdu[0] == 0x32 && pdu[1] == 0x01);
     let reference = u16::from_be_bytes([pdu[4], pdu[5]]);
     let plen = u16::from_be_bytes([pdu[6], pdu[7]]) as usize;
@@ -185,7 +191,9 @@ fn handle_request(pdu: &[u8], mem: &mut MockMem) -> Vec<u8> {
                 declared
             };
             let payload = &data[4..4 + byte_len];
-            let ok = if transport == 0x01 {
+            let ok = if ignore_writes {
+                true
+            } else if transport == 0x01 {
                 for (i, &b) in payload.iter().enumerate() {
                     let addr = address + i as u32;
                     mem.set_bit(area, addr / 8, (addr % 8) as u8, b != 0);
@@ -270,9 +278,13 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<MockState>) {
                     let ctl = frame[6];
                     if dst == SLAVE && ctl == CTL_REQUEST {
                         let payload = frame[7..7 + l - 3].to_vec();
+                        if state.stall_next_request.swap(false, Ordering::SeqCst) {
+                            continue;
+                        }
+                        let ignore_writes = state.ignore_writes.load(Ordering::SeqCst);
                         let response = {
                             let mut mem = state.mem.lock().expect("mock mem lock");
-                            handle_request(&payload, &mut mem)
+                            handle_request(&payload, &mut mem, ignore_writes)
                         };
                         // 只统计数据请求（Setup 不算），重连用例据此在首个读响应后断链。
                         if payload.get(10) != Some(&0xF0) {
@@ -280,6 +292,11 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<MockState>) {
                             served_here += 1;
                         }
                         pending = Some(response);
+                        if payload.get(10) == Some(&0x05)
+                            && state.stall_after_write.swap(false, Ordering::SeqCst)
+                        {
+                            state.stall_next_request.store(true, Ordering::SeqCst);
+                        }
                         if stream.write_all(&[SC]).await.is_err() {
                             break 'conn;
                         }
@@ -312,6 +329,9 @@ impl MockSlave {
             requests: AtomicUsize::new(0),
             close_after_requests: AtomicUsize::new(close_after_requests),
             closed_once: AtomicBool::new(false),
+            ignore_writes: AtomicBool::new(false),
+            stall_next_request: AtomicBool::new(false),
+            stall_after_write: AtomicBool::new(false),
         });
         let cancel = CancellationToken::new();
         let st = state.clone();
@@ -714,5 +734,98 @@ async fn s7ppi_reconnects_after_slave_drops_connection() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     wait_rtdata_f64(&env, "vw0", |v| v == 7.0).await;
+    teardown(env).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s7ppi_write_verify_mismatch_is_reported_and_session_recovers() {
+    let slave = MockSlave::spawn(0).await;
+    let env = setup(
+        "verify-mismatch",
+        &slave.url(),
+        all_area_children(),
+        json!({}),
+        None,
+    )
+    .await;
+    wait_rtdata_f64(&env, "ai0", |v| v == 1000.0).await;
+
+    // 从站回 0xFF 成功但实际不落内存：插件写后回读发现值未变，应回执失败。
+    slave.state.ignore_writes.store(true, Ordering::SeqCst);
+    let err = write_and_ack(&env, "devP", json!({"tag": "vw0", "value": 4660}))
+        .await
+        .expect_err("写后校验不一致必须报错");
+    assert!(
+        err.contains("写后校验失败"),
+        "错误文本应含写后校验失败: {err}"
+    );
+    assert_eq!(slave.mem_read(0x84, 0, 2), Some(vec![0x00, 0x07]));
+    wait_rtdata_f64(&env, "vw0", |v| v == 7.0).await;
+
+    // 恢复后同一会话仍可写成功。
+    slave.state.ignore_writes.store(false, Ordering::SeqCst);
+    write_and_ack(&env, "devP", json!({"tag": "vw0", "value": 4660}))
+        .await
+        .expect("恢复后写入应成功");
+    wait_rtdata_f64(&env, "vw0", |v| v == 4660.0).await;
+    teardown(env).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s7ppi_timeout_reconnects_and_recovers() {
+    let slave = MockSlave::spawn(0).await;
+    // 首个请求（Setup）不回复：插件超时失败 → 下拍重连 → 第二连接正常出数。
+    slave.state.stall_next_request.store(true, Ordering::SeqCst);
+    let env = setup(
+        "timeout",
+        &slave.url(),
+        all_area_children(),
+        json!({"timeout_ms": 200, "retries": 1}),
+        None,
+    )
+    .await;
+    wait_rtdata_f64(&env, "ai0", |v| v == 1000.0).await;
+    assert!(
+        slave.state.connections.load(Ordering::SeqCst) >= 2,
+        "超时后应重连（connections={}）",
+        slave.state.connections.load(Ordering::SeqCst)
+    );
+    teardown(env).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s7ppi_write_verify_timeout_is_reported_and_session_recovers() {
+    let slave = MockSlave::spawn(0).await;
+    slave.state.stall_after_write.store(true, Ordering::SeqCst);
+    let env = setup(
+        "verify-timeout",
+        &slave.url(),
+        all_area_children(),
+        json!({"timeout_ms": 200, "retries": 1}),
+        None,
+    )
+    .await;
+    wait_rtdata_f64(&env, "ai0", |v| v == 1000.0).await;
+
+    let err = write_and_ack(&env, "devP", json!({"tag": "vw0", "value": 4660}))
+        .await
+        .expect_err("写后校验读超时必须报错");
+    assert!(
+        err.contains("写后校验超时"),
+        "错误文本应含写后校验超时: {err}"
+    );
+
+    // 校验超时会话被丢弃，下拍重连后写应恢复。
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match write_and_ack(&env, "devP", json!({"tag": "vw0", "value": 1234})).await {
+            Ok(()) => break,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "15s 内重连后写未成功: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+    wait_rtdata_f64(&env, "vw0", |v| v == 1234.0).await;
     teardown(env).await;
 }
