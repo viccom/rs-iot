@@ -34,6 +34,14 @@ FIELD_RES = {
 }
 LINK_RE = re.compile(r"\]\(([^)\s#]+)\)")
 
+# 规范 §1.5 防腐第 2 条：易腐坏快照计数——AGENTS.md 与 docs/ 正文不得写无时点计数
+STALE_COUNT_RE = re.compile(
+    r"[0-9]+ ?个 ?(?:routes_\*|routes|builtin|内置插件|插件|测试|md|补丁|端点|family)")
+# 同行出现这些即视为「有出处」：带时点 / 生成式 / 明确标注豁免语境
+STALE_OK_RE = re.compile(r"\d{4}-\d{2}-\d{2}|wc -l|清单见|以.*为.*权威源|唯一权威源")
+# 规则定义文档自身与门面 README 允许出现示例/穷举（规范 §1.5 表）
+STALE_EXEMPT = {"docs/conventions/documentation.md", "README.md"}
+
 problems: list[str] = []
 
 
@@ -193,6 +201,35 @@ def check_no_plans_dir() -> None:
             "（新计划请放 designs/ 并加日期前缀 + 状态块）")
 
 
+LIVE_DOC_DIRS = ("docs/guides/", "docs/reference/", "docs/conventions/", "docs/ops/", "docs/")
+
+
+def _is_live_doc(rel: str) -> bool:
+    """规范 §1.5：计数防腐只管**活文档**与项目地图（AGENTS.md）。
+
+    designs/decisions 是一次性定稿（历史凭证，含当时的实测数字），ops/releases
+    是不可变发布档案——均不改写，故豁免；根 README 的门面特性节允许穷举。
+    """
+    if rel == "AGENTS.md":
+        return True
+    if rel.startswith("docs/designs/") or rel.startswith("docs/decisions/"):
+        return False
+    return any(rel.startswith(d) for d in LIVE_DOC_DIRS)
+
+
+def check_stale_counts(path: Path, text: str) -> None:
+    """规范 §1.5 防腐第 2 条：无时点的快照计数必然漂移，改指针或补时点。"""
+    rel = path.relative_to(ROOT).as_posix()
+    if rel in STALE_EXEMPT or not _is_live_doc(rel):
+        return
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not STALE_COUNT_RE.search(line):
+            continue
+        if STALE_OK_RE.search(line):
+            continue
+        err(f"{rel}:{lineno}: 无时点快照计数（规范 §1.5 防腐第 2 条）——改指针/生成式或补 (YYYY-MM-DD)：{line.strip()[:80]}")
+
+
 def main() -> int:
     files = tracked_md_files()
     for path in files:
@@ -221,13 +258,17 @@ def main() -> int:
             check_code_paths(path, read(path))
     # 5) 分域约束：plans/ 不得复活
     check_no_plans_dir()
+    # 7) 易腐坏快照计数（规范 §1.5 防腐第 2 条）
+    for path in files:
+        if path.is_file() and path.suffix == ".md":
+            check_stale_counts(path, read(path))
 
     if problems:
         print(f"docs check: {len(problems)} 个违规")
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"docs check: OK（{len(files)} 个 md，状态块/实施块/索引/链接全部通过）")
+    print(f"docs check: OK（{len(files)} 个 md，状态块/实施块/索引/链接/计数防腐全部通过）")
     return 0
 
 

@@ -36,7 +36,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **协议面缺口 TODO（部分实施）**：第二轮 ThingsGateway 借鉴评估三项——DL/T 645-2007 电能表规约（**T3.2a–f 已落地**：`dlt645Client` 独立插件，feature `dlt645`，自研 sans-I/O frame/DI/link，串口 8E1 + TCP、`WriteAcl`/`verify_write`、异常应答与坏校验码重连；单测 15 + 进程内 TCP/PTY mock e2e 6 + 非阻塞探针 1 全绿；**T3.2f simulator-v2 `dlt645` 从站**已落地并经 `tests/dlt645_sim_e2e.rs` 5 例真跨仓验证（33 点 DI 格式矩阵读写、错误密码/未映射/模型拒绝、重启重连、PTY 串口），1997 版不做）、北向 Modbus TCP/RTU Slave（**P2**：`tokio-modbus` 自带 server，零新增依赖，待实施）、S7 AI/AQ 模拟量区（**已裁决不做 TCP 支持**：跨语言调研表明 0x06/0x07/0x05 属 S7-200 PPI 串口语义，`snap7-client` 的 TCP 区域表不含这三个码。T3.1a 更正拒绝提示 + T3.1b 的 PI/PQ=0x80 只读已落地；**PPI/MPI 串口是独立协议，不并入 s7Client**，2026-12-16 已以独立插件 `s7ppiClient`（feature `s7ppi`，移植 simulator-v2 自研 clean-room codec）落地 T3.1c，见 [docs/decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md](docs/decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md)）。含 file:line 证据、待裁决 D1–D6 与验收，见 [docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)。
 
-**三层速记**：`api/`（21 个 `routes_*` + JWT + SSE）· `plugin/`（Source/Sink 契约 + 19 内置插件 + lua_core）·
+**三层速记**：`api/`（`routes_*` 族 + JWT + SSE，清单 `ls src/api/routes_*.rs`）· `plugin/`（Source/Sink 契约 + `builtin/` 内置插件 + lua_core，清单 `ls src/plugin/builtin/`）·
 `pipeline.rs`（dispatcher + N worker + 攒批）；数据面与业务域见 `model/`（物模型）· `db/`（lux 封装）· `history/`（旁路）。
 
 **workspace 子 crate**（`crates/`，AI Agent 集成，与主 crate 解耦）：
@@ -222,7 +222,10 @@ cargo build --features "s7,eip"                                      # 加装西
 - **头部元数据与实施块**：新文档必须有状态块；designs/decisions 用完整块（状态/日期/实施 commit/代码/测试/遗留）——`implemented`/`partially-implemented` 必填实施与代码字段，部分实施必列遗留。
 - **索引义务**：新增/移动/归档文档必须同步更新 `docs/README.md`（主题链路视图 + 分域索引）与本文件（项目地图）中的引用。
 - **校验**：改文档后跑 `just docs`（= `python3 scripts/check_docs.py`）。校验项：状态块/实施块/索引对齐/链接有效性/
-  **正文引用的 `src|tests|crates` 路径必须存在**/`docs/plans/` 不得复活；红了按报错修。
+  **正文引用的 `src|tests|crates` 路径必须存在**/`docs/plans/` 不得复活/**易腐坏快照计数**
+  （活文档与本文不写无时点的"N 个 routes/插件/测试/补丁"，改指针或补时点）；红了按报错修。
+- **职责与详略基准**：同一事实只有一个权威源，门面/索引类文档精炼（结论 + 指针），
+  权威源细化（可照抄执行）——见规范 §1.5 职责矩阵与同步义务清单。
 - **取代回写**：架构级替换（模块搬迁/机制换型）后旧文档必须回写 `superseded` + `**取代者**` 指针，禁止旧文档与新事实并存。
 - **归档**：过时文档 `git rm`（git 历史即归档），提交注明 `chore(docs): 归档…`；**归档/移动前必须清理全部引用**（CLAUDE.md、README.md、docs/README.md、源码 `//!`、examples、Cargo.toml 注释）。
 
