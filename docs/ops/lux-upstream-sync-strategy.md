@@ -87,7 +87,7 @@ git branch -vv          # 看 main 相对 origin/main ahead/behind
 |---|---|---|---|---|
 | `fed8471` | mlua 0.10→0.12 对齐 rs-iot | `Cargo.toml` + `Cargo.lock` + `src/lua.rs`（`String`→`LuaString` + `set_hook` 返回 `Result`） | mlua 版本行、lua.rs API 改名 | 官方 lux 升 mlua ≥ 0.12 |
 | `f745e5f` | Windows 测试套件修复 | `tests/common/mod.rs` + `tests/public_api.rs` | 测试辅助函数 | 官方修了同问题 |
-| `bf32c25` | state 目录 owner-only 创建（与进程 umask 无关） | `src/file_security.rs`（`create_dir_all_private` + 3 个测试） | `ensure_dir` 创建路径 | 官方改用 `DirBuilder::mode(0o700)` 或等价实现 |
+| `bf32c25` | state 目录 owner-only 创建（与进程 umask 无关） | `src/file_security.rs`（`create_dir_all_private` + 配套单测） | `ensure_dir` 创建路径 | 官方改用 `DirBuilder::mode(0o700)` 或等价实现 |
 | `6b9dcb9` | **Windows 持久化状态支持**（替代非 Unix 的 fail-closed） | `src/file_security.rs`（`open_private_file` 的 windows 分支 + `lock_state_dir` 拆 `finish_state_dir_lock`） | 上游再动 `open_private_file` / `lock_state_dir` 的 `cfg` 结构 | 官方提供非 Unix 的等价实现（reparse point 拒绝 + 排他锁） |
 | `01f62a2` | **Windows CI 腿**（防同类回归再次静默通过） | `.github/workflows/test.yml`（新增 `test-windows` job：`cargo clippy --lib -D warnings` + `cargo test --lib file_security`） | 上游重排 job 时 | 官方自己加了 windows 腿 |
 | `40b8268` | 清 Windows 专属 lint 债务（同为 #108 遗留） | `src/restore.rs`（`CString` 导入按 unix 门控）+ `src/encryption.rs`（`read_seal_key` 去掉 needless return、`write_new_seal_file` 非 unix 标 dead_code） | 上游动这两个文件时 | 官方清理同问题 |
@@ -135,7 +135,7 @@ git format-patch origin/main -o "$LUX/../lux-local-patches/"
 # ② fetch 官方
 git fetch origin
 
-# ③ rebase:把本地 2 个补丁重新叠到 origin/main 最新
+# ③ rebase:把 §四 列出的本地补丁链重新叠到 origin/main 最新
 git rebase origin/main
 ```
 

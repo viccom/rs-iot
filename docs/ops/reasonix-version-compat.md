@@ -42,7 +42,7 @@
 
 ### 4.1 仍成立（代码证据）
 
-- 鉴权 cookie、`-token` / `-token-file` / `-addr` flag（无 `--config`）、MCP 审批门（`project_mcp_awaiting_approval`、`mcp enable` 提示）、15 个端点、`mcp-tool:` capability ID 前缀，均在 HEAD 源码中存在（见 §二）
+- 鉴权 cookie、`-token` / `-token-file` / `-addr` flag（无 `--config`）、MCP 审批门（`project_mcp_awaiting_approval`、`mcp enable` 提示）、15 个端点（2026-11-09 代码核对）、`mcp-tool:` capability ID 前缀，均在 HEAD 源码中存在（见 §二）
 - §三 四条断裂面的对策在 v2.58.1 下**仍是正确做法**，无需回滚
 
 ### 4.2 变化（相对 v2.35.0 基线，影响部署/配置，rs-iot 需知）

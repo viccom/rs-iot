@@ -240,6 +240,10 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 - 每个 field 值尝试 JSON 解析（失败保留原始字符串）
 - **只读最新快照**，无时间范围/分页/聚合——历史查询走 §4.18 `GET /api/v1/history`
+- **实时值不在配置 runtime 的 RESP 口**：`rtdata:<devId>` 属独立 `Memory + Ephemeral` runtime
+  （无 RESP/HTTP 监听）。外部客户端连 `:6390` 执行 `HGETALL rtdata:<dev>` **必然读空**，
+  验证实时数据只能走本端点（或 §4.14 SSE）；配置类数据（users/instances/devmodels/devreg…）
+  才在 RESP 口
 
 ### 4.9 静态前端（`frontend.rs`，rust-embed）
 

@@ -114,10 +114,11 @@ RSIOT_BENCH_HISTORY=on RSIOT_BENCH_SUB=poll|ksub cargo run --release --features 
 
 ```bash
 ./target/debug/rs-iot --config config.toml &
-redis-cli -p 6390 PING                       # → PONG
-redis-cli -p 6390 HGETALL rtdata:devA        # 采集→管道→入库
+redis-cli -p 6390 PING                       # → PONG（只到配置 runtime）
 mosquitto_sub -h broker.emqx.io -t '+/devA/datas' -v   # 北向发布
-# REST：login 拿 token → 带 Authorization 调 /sysinfo、/rtdatas 等
+# REST：login 拿 token → GET /api/v1/rtdatas?dev_id=devA 验采集→管道→入库
+#   注意：rtdata 是独立 Memory+Ephemeral runtime，**无 RESP 口**——
+#   `redis-cli -p 6390 HGETALL rtdata:devA` 读不到实时值（只会得空），必须走 REST
 ```
 
 ### 前端（改 `frontend/` 后）
@@ -129,7 +130,7 @@ cd frontend && npm ci && npm run test -- --run && npm run build
 仅 `npm run build` 不会更新二进制——必须重编 gateway；且 rust-embed 不感知 dist 内容变化，
 必要时 `touch crates/rsiot-gateway/src/static_assets.rs` 再编译。
 
-## 二、集成测试索引（`tests/`，68 个，2026-12-18 时点）
+## 二、集成测试索引（`tests/`，数量 `ls tests/*.rs | wc -l`，命名规约见下）
 
 命名 `*_e2e.rs` 为端到端，无后缀三篇为早期 M0 遗留（`dataflow` / `api_flow` / `config_load`）。
 `tests/common/mod.rs` 提供 `start_lux`（端口 0 + 独立临时 data_dir）/ `test_data_dir` /
