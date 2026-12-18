@@ -283,13 +283,17 @@ def wait_instances_running(base, token, inst_ids, timeout=30):
 
 
 def verify_rtdata(base, token, devid):
-    status, body = http_json(base, f"/api/v1/rtdatas?dev_ids={devid}", None, token)
+    # 注意参数名是 dev_id（单值）。写成 dev_ids 会被 axum 忽略 → 落进「全量」
+    # 分支，百万点场景等于整库扫描（本工装早期踩坑）。单设备返回扁平
+    # {field: cell}，全量才套一层 devid。
+    status, body = http_json(base, f"/api/v1/rtdatas?dev_id={devid}", None, token)
     if status != 200:
         raise RuntimeError(f"rtdatas verify: {status} {body}")
     payload = json.loads(body)
-    if not payload.get(devid):
+    cells = payload.get(devid, payload) if devid in payload else payload
+    if not isinstance(cells, dict) or not cells:
         raise RuntimeError(f"rtdata for {devid} is empty")
-    return len(payload[devid])
+    return len(cells)
 
 
 def sample(base, token, pid, seconds, points):

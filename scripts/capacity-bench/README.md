@@ -101,6 +101,10 @@ python3 scripts/capacity-bench/bench.py list
    `Lagged` 是 warn 级；info 级日志量大且会干扰压测 IO。
 10. 连续场景要等端口**真正释放**再起下一个实例；工装已内置 `wait_ports_free`
     （SO_REUSEADDR + 轮询），单独手工起停时也要注意。
+11. **`GET /api/v1/rtdatas` 的参数名是 `dev_id`（单值），不是 `dev_ids`**。写错不会
+    报错——axum 忽略未知参数后落进「全量」分支，对 1M 点场景等于整库 `KEYS` + 逐设备
+    `HGETALL` 扫描（慢且误导）。单设备返回**扁平** `{field: cell}`，全量才多套一层 devid；
+    工装的 `verify_rtdata` 对两种形状都兼容。
 
 ## 复测结论（2026-12-18，release `56cefcc`）
 
