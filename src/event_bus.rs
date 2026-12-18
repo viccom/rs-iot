@@ -20,8 +20,9 @@ use tokio::sync::broadcast;
 
 /// Rtdata 事件带的单设备最新值（Q6 带值扩展，C 阶段 T1）。
 ///
-/// 由 pipeline `aggregate_rtdata` 从 50ms 攒批窗口聚合：同批同 dev 合并为一个
-/// （tag 后写覆盖），`ts` 取该 dev 本批最后一笔时间戳。
+/// 由 pipeline `aggregate_rtdata_chunks` 从 50ms 攒批窗口聚合：同批同 dev 合并
+/// （tag 后写覆盖），`ts` 取该 dev 本批最后一笔时间戳；超大批次按点数/字节
+/// 预算拆成多个事件时，同一 dev 可出现在多个分块。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RtdataSample {
     /// 设备 ID（与 `Rtdata::dev_ids` 元素同源、同步截断）。
@@ -84,19 +85,18 @@ pub enum EventPayload {
     },
     /// 一批 rtdata 变更通知（pipeline flush_batch 写入成功后发）。
     ///
-    /// **批次级聚合**：一批（50ms 攒批窗口）一次事件，**不是每点一次**——50万点/秒下
-    /// 每点 publish 会爆 SSE（broadcast 256 容量 Lagged 雪崩 + 50万次 JSON 序列化）。
-    /// Q6 带值扩展：`samples` 按 dev 聚合携带最新值（前端直用即时刷新）；lagged 丢帧 /
-    /// dev 超限截断时数据不全，仍靠前端既有 2s 轮询 `GET /rtdatas` 兜底，推送只是加速。
+    /// **批次级聚合 + 有界分块**：一批（50ms 攒批窗口）先按 dev 聚合，再按点数/
+    /// 字节预算拆成 1..N 个事件（**不是每点一次**——50万点/秒下每点 publish 会爆
+    /// SSE）。Q6 带值扩展：`samples` 携带最新值（前端直用即时刷新）；lagged 丢帧 /
+    /// dev 超限截断时数据不全，仍靠前端既有 2s 轮询 `GET /rtdatas` 兜底。
     Rtdata {
-        /// 本批变更的 devid 列表（去重；现场极端多设备时截断，count 仍标真实总量）。
+        /// 本分块变更的 devid 列表（去重；现场极端多设备时仍按 50 截断，count 仍标真实总量）。
         dev_ids: Vec<String>,
-        /// 本批 Sample 条数（供前端估算变更量级，未截断的真实值；一个多 tag 的 Sample 记 1——与旧实现口径一致）。
+        /// 整批 Sample 条数（分块事件沿用同一值；未截断；多 tag 的 Sample 记 1）。
         count: usize,
-        /// 按 dev 聚合的最新值（与 dev_ids 同步截断；旧前端可忽略——缺失/不全时
-        /// 轮询兜底不变，兼容字段零破坏）。`Arc` 包裹（复审 P2-4）：broadcast 要求
-        /// `T: Clone`，裸 Vec 会给**每个接收者**（K 个 SSE + M 个订阅型实例）深克隆
-        /// 整个载荷——Arc 后 fan-out 克隆降为引用计数（serde `rc` feature 透明序列化）。
+        /// 本分块按 dev 聚合的最新值（与本分块 dev_ids 同步；单 dev 点位超预算时
+        /// 可拆到多个分块，所有点仍送达）。`Arc` 包裹：broadcast 要求 `T: Clone`，
+        /// 裸 Vec 会给每个接收者深克隆整个载荷——Arc 后 fan-out 降为引用计数。
         samples: std::sync::Arc<Vec<RtdataSample>>,
         /// 时间戳（ISO8601/RFC3339）。
         ts: String,

@@ -262,7 +262,10 @@ pub async fn run_app_with_shutdown(
     // ~1.4–1.5M 点/秒磁盘带宽上限。rtdata 重启后清空，采集恢复后自动填充。
     let rtdata_handle = lux::run_with_config(db::build_rtdata_lux_config(&cfg)).await?;
     let rtdata_client = rtdata_handle.client();
-    tracing::info!("rtdata lux runtime started (memory + ephemeral, no WAL/snapshot)");
+    tracing::info!(
+        "rtdata lux runtime started (memory + ephemeral, no WAL/snapshot, budget={} MiB)",
+        cfg.rtdata.max_memory_mb.max(1)
+    );
     db::identity::bootstrap(&client).await?;
     tracing::info!("identity bootstrap done");
     // 一次性迁移：旧版本把 rtdata:* 存在配置库，切换后清理持久副本，避免

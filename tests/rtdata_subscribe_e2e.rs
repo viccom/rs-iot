@@ -172,6 +172,7 @@ async fn test_app_tier(
         config: Arc::new(rs_iot::config::AppConfig {
             rtdata: rs_iot::config::RtdataConfig {
                 sub_impl: tier.sub_impl(),
+                ..Default::default()
             },
             ..Default::default()
         }),

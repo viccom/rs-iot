@@ -21,7 +21,7 @@ use crate::plugin::traits::Processor;
 use crate::process_metrics::ProcessMetrics;
 use crate::ticker::fnv1a_64;
 use crate::types::{Sample, SampleValue};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -253,7 +253,7 @@ async fn flush_batch(
             let written: &[Sample] = if outcome.all_ok() {
                 buf
             } else {
-                written_owned = outcome.successful(buf);
+                written_owned = outcome.take_successful(buf);
                 &written_owned
             };
             // 发现引擎出口接线（M-4 T1，决策 D-M3；fail-soft 同 Phase 1a 取舍3）：
@@ -271,11 +271,10 @@ async fn flush_batch(
             if let Some(h) = &ctx.history {
                 history::fan_out(written, &model::cache::effective(), h);
             }
-            // rtdata 变更通知（批次级聚合，模块 M2b）：一批一次 publish。
-            // 50万点/秒下每点 publish 会爆 SSE——按 dev 聚合带最新值（Q6：前端直用
-            // 即时刷新），dev_ids/samples 去重 + 截断 RTDATA_NOTIFY_MAX_DEVS（现场极端
-            // 多设备时防 payload 过大，count 仍标真实 Sample 条数总量）。无 SSE 消费者时
-            // publish 静默零开销（broadcast 特性）。
+            // rtdata 变更通知（批次级聚合，模块 M2b）：先按 dev 聚合带最新值，再按
+            // 点数/字节预算拆成多个有界事件（P1-3）；dev_ids/samples 去重 + 旧版
+            // RTDATA_NOTIFY_MAX_DEVS 设备截断保留，count 仍标真实 Sample 条数总量。
+            // 无 SSE/订阅消费者时直接跳过聚合。
             publish_rtdata_notify(ctx, written);
         }
         Err(e) => {
@@ -287,69 +286,186 @@ async fn flush_batch(
     buf.clear();
 }
 
-/// rtdata 变更通知 payload 的 devid 列表截断上限（现场极端多设备时防 payload 过大）。
-/// 超出的 dev 不进 dev_ids/samples，但 count 仍记录真实 Sample 条数总量（前端据此判断是否回退全量拉取）。
+/// 单个 rtdata 通知事件最多携带的设备数（超出的设备仍按旧语义截断）。
 const RTDATA_NOTIFY_MAX_DEVS: usize = 50;
+/// 单个 rtdata 通知事件最多携带的点数（P1-3：限制 EventBus ring 单槽体积）。
+const RTDATA_NOTIFY_MAX_POINTS: usize = 1_024;
+/// 单个 rtdata 通知事件的最大近似字节数（key/value + BTreeMap/String 固定开销）。
+const RTDATA_NOTIFY_MAX_BYTES: usize = 128 * 1024;
+/// 每个通知点的固定开销估算（BTreeMap 节点 + String 头等）。
+const RTDATA_NOTIFY_POINT_OVERHEAD_BYTES: usize = 64;
 
-/// 聚合一批 Sample 为 Rtdata 事件载荷（Q6 带值扩展，C 阶段 T1）。纯函数便于单测。
-///
-/// 语义：
-/// - 同批同 dev 合并为一个 `RtdataSample`——同 tag 后写覆盖（与 `write_batch` 的
-///   HSET 同 field 覆盖语义一致），不同 tag 保留；
-/// - `ts` 取该 dev 本批最后一笔 `Sample.timestamp`（buf 顺序）；
-/// - dev 按首次出现序去重，唯一 dev 数截断到 `RTDATA_NOTIFY_MAX_DEVS`——
-///   **samples 与 dev_ids 同步截断**（同前 N 个 dev、按下标对齐，两字段永不漂移）；
-/// - `count` 仍是 buf 真实 **Sample 条数**（未截断；多 tag 的 Sample 记 1——沿用旧实现口径）。
-fn aggregate_rtdata(buf: &[Sample]) -> (Vec<String>, usize, Vec<RtdataSample>) {
-    // dev 首次出现序（保序去重）；聚合态：tag 最新值 + 该 dev 最后一笔 ts。
-    let mut order: Vec<String> = Vec::new();
-    let mut by_dev: HashMap<String, (BTreeMap<String, SampleValue>, i64)> = HashMap::new();
-    for s in buf {
-        if let Some(e) = by_dev.get_mut(&s.devid) {
-            // 同 tag 后写覆盖（extend 后值覆盖先值），不同 tag 保留。
-            e.0.extend(s.values.iter().map(|(k, v)| (k.clone(), v.clone())));
-            e.1 = s.timestamp; // 每笔更新，循环结束即该 dev 本批最后一笔
-        } else if by_dev.len() < RTDATA_NOTIFY_MAX_DEVS {
-            // 新 dev 在截断线内：入聚合（首笔 values 即其克隆，语义同旧 entry+extend）。
-            order.push(s.devid.clone());
-            by_dev.insert(s.devid.clone(), (s.values.clone(), s.timestamp));
-        }
-        // 复审 P2-3：截断线外的新 dev 必被丢弃——不聚合不克隆（旧实现对全量点
-        // 克隆后才 truncate，>50 dev 时是纯浪费的 flush 热路径开销）。
-    }
-    // 防御性截断（不变量已在插入处保证；防后续改动漂移）。
-    order.truncate(RTDATA_NOTIFY_MAX_DEVS);
-    let dev_ids = order.clone();
-    let samples = order
-        .into_iter()
-        .map(|devid| {
-            let (values, ts) = by_dev.remove(&devid).expect("order 内的 dev 必在 by_dev");
-            RtdataSample { devid, values, ts }
-        })
-        .collect();
-    (dev_ids, buf.len(), samples)
+/// 一批 `buf` 聚合后拆分出的单个有界通知事件。
+#[derive(Debug)]
+struct RtdataNotifyChunk {
+    dev_ids: Vec<String>,
+    count: usize,
+    samples: Vec<RtdataSample>,
 }
 
-/// 发一批 rtdata 变更通知（按 dev 聚合带最新值 + 截断防 payload 过大）。
+#[derive(Default)]
+struct NotifyChunkBuilder {
+    dev_ids: Vec<String>,
+    samples: Vec<RtdataSample>,
+    points: usize,
+    bytes: usize,
+}
+
+impl NotifyChunkBuilder {
+    fn is_empty(&self) -> bool {
+        self.points == 0 && self.samples.is_empty()
+    }
+
+    fn push_dev(&mut self, devid: &str) {
+        if !self.dev_ids.iter().any(|d| d == devid) {
+            self.dev_ids.push(devid.to_string());
+        }
+    }
+
+    fn push_sample(&mut self, devid: &str, ts: i64, values: BTreeMap<String, SampleValue>) {
+        self.push_dev(devid);
+        self.samples.push(RtdataSample {
+            devid: devid.to_string(),
+            values,
+            ts,
+        });
+    }
+
+    fn finish(self, count: usize) -> RtdataNotifyChunk {
+        RtdataNotifyChunk {
+            dev_ids: self.dev_ids,
+            count,
+            samples: self.samples,
+        }
+    }
+}
+
+/// 通知载荷点的近似字节数（不分配；数字按 JSON 最大宽度保守估算）。
+fn estimate_notify_point_bytes(devid: &str, tag: &str, value: &SampleValue) -> usize {
+    let value_bytes = match value {
+        SampleValue::Null => 4,
+        SampleValue::Bool(_) => 5,
+        SampleValue::Int(_) | SampleValue::UInt(_) => 20,
+        SampleValue::Float(_) => 24,
+        SampleValue::Str(s) => s.len().saturating_add(2),
+    };
+    devid
+        .len()
+        .saturating_add(tag.len())
+        .saturating_add(value_bytes)
+        .saturating_add(RTDATA_NOTIFY_POINT_OVERHEAD_BYTES)
+}
+
+/// 聚合一批 Sample 为**有界**的 Rtdata 事件分块（Q6 带值扩展 + P1-3）。
 ///
-/// 从 `buf` 经 `aggregate_rtdata` 聚合（同 dev 合并、dev_ids/samples 同步截断到
-/// `RTDATA_NOTIFY_MAX_DEVS`），经 `ctx.event_tx.publish` 投递。`count` 始终是 buf
-/// 真实 Sample 条数（未截断），前端据此估算变更规模。
+/// 语义：
+/// - 同批同 dev 合并为一个 `RtdataSample`——同 tag 后写覆盖（与 `write_batch`
+///   的 HSET 同 field 覆盖语义一致），不同 tag 保留；
+/// - `ts` 取该 dev 本批最后一笔 `Sample.timestamp`（buf 顺序）；
+/// - dev 按首次出现序去重，唯一 dev 数截断到 `RTDATA_NOTIFY_MAX_DEVS`；
+/// - 每个事件分块限制在 `RTDATA_NOTIFY_MAX_POINTS` / `RTDATA_NOTIFY_MAX_BYTES`
+///   内；单个 dev 点位超过预算时可拆到多个分块（`samples` 内同 dev 可有多个
+///   子集），所有选中 dev 的点位仍会全部送达，不因内存保护丢点；
+/// - 每个分块的 `dev_ids` 与 `samples` 同步（按该分块实际设备去重）；
+/// - `count` 仍是整批真实 Sample 条数（未截断；多 tag 的 Sample 记 1）。
+fn aggregate_rtdata_chunks(buf: &[Sample]) -> Vec<RtdataNotifyChunk> {
+    if buf.is_empty() {
+        return Vec::new();
+    }
+    let count = buf.len();
+    let mut selected: Vec<&str> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for s in buf {
+        if selected.len() >= RTDATA_NOTIFY_MAX_DEVS {
+            break;
+        }
+        if seen.insert(s.devid.as_str()) {
+            selected.push(s.devid.as_str());
+        }
+    }
+
+    // 单趟聚合（O(buf)，与旧实现同阶）：只对截断线内的 dev 保存**引用**，
+    // 不克隆整批点值；按 buf 顺序后写覆盖。
+    let mut latest_by_dev: std::collections::HashMap<&str, (BTreeMap<&str, &SampleValue>, i64)> =
+        std::collections::HashMap::new();
+    for s in buf {
+        if !seen.contains(s.devid.as_str()) {
+            continue;
+        }
+        let entry = latest_by_dev.entry(s.devid.as_str()).or_default();
+        entry.1 = s.timestamp; // 每笔更新，循环结束即该 dev 本批最后一笔
+        for (tag, value) in &s.values {
+            entry.0.insert(tag.as_str(), value);
+        }
+    }
+
+    let mut chunks = Vec::new();
+    let mut cur = NotifyChunkBuilder::default();
+    for devid in selected {
+        let (latest, ts) = latest_by_dev.remove(devid).unwrap_or_default();
+        if latest.is_empty() {
+            cur.push_sample(devid, ts, BTreeMap::new());
+            continue;
+        }
+
+        let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
+        let mut dev_in_chunk = false;
+        for (tag, value) in latest {
+            let point_bytes = estimate_notify_point_bytes(devid, tag, value);
+            if !cur.is_empty()
+                && (cur.points >= RTDATA_NOTIFY_MAX_POINTS
+                    || cur.bytes.saturating_add(point_bytes) > RTDATA_NOTIFY_MAX_BYTES)
+            {
+                if !values.is_empty() {
+                    cur.push_sample(devid, ts, std::mem::take(&mut values));
+                }
+                chunks.push(cur.finish(count));
+                cur = NotifyChunkBuilder::default();
+                dev_in_chunk = false;
+            }
+            if !dev_in_chunk {
+                cur.push_dev(devid);
+                dev_in_chunk = true;
+            }
+            values.insert(tag.to_string(), value.clone());
+            cur.points += 1;
+            cur.bytes = cur.bytes.saturating_add(point_bytes);
+            if cur.points >= RTDATA_NOTIFY_MAX_POINTS || cur.bytes >= RTDATA_NOTIFY_MAX_BYTES {
+                cur.push_sample(devid, ts, std::mem::take(&mut values));
+                chunks.push(cur.finish(count));
+                cur = NotifyChunkBuilder::default();
+                dev_in_chunk = false;
+            }
+        }
+        if !values.is_empty() {
+            cur.push_sample(devid, ts, values);
+        }
+    }
+    if !cur.is_empty() {
+        chunks.push(cur.finish(count));
+    }
+    chunks
+}
+
+/// 发一批 rtdata 变更通知（按 dev 聚合带最新值 + 分块限制 payload 过大）。
+///
+/// 无消费者时跳过聚合；有消费者时把 `buf` 拆成 1..N 个有界 `Rtdata` 事件，
+/// 每个事件都带该分块的 `dev_ids` / `samples` 与整批 `count`。不丢点，
+/// EventBus ring 不会因单槽超大载荷被放大到不可控内存。
 fn publish_rtdata_notify(ctx: &HostContext, buf: &[Sample]) {
-    // 复审 P2-3：无消费者（无 SSE 连接且无订阅型实例）时聚合白付——每点的
-    // key/value 克隆 + BTreeMap 插入在 flush 热路径上，直接跳过。竞态窗口一批
-    // 可容忍（检查后新订阅者到达：订阅者本就收不到订阅前事件）。
     if ctx.event_tx.receiver_count() == 0 {
         return;
     }
-    let (dev_ids, count, samples) = aggregate_rtdata(buf);
-    ctx.event_tx.publish(EventPayload::Rtdata {
-        dev_ids,
-        count,
-        // Arc 包裹（复审 P2-4）：broadcast 逐接收者 Clone，Arc 后降为引用计数。
-        samples: std::sync::Arc::new(samples),
-        ts: now_iso8601(),
-    });
+    let ts = now_iso8601();
+    for chunk in aggregate_rtdata_chunks(buf) {
+        ctx.event_tx.publish(EventPayload::Rtdata {
+            dev_ids: chunk.dev_ids,
+            count: chunk.count,
+            // Arc 包裹：broadcast 逐接收者 Clone 降为引用计数。
+            samples: std::sync::Arc::new(chunk.samples),
+            ts: ts.clone(),
+        });
+    }
 }
 
 /// 限流 warn:首次或距上次 ≥1s 才记(防 lux 挂时 N×20 warn/s 洪水)。
@@ -565,7 +681,7 @@ mod tests {
     /// ts 取该 dev 本批最后一笔 Sample.timestamp；count 仍是 buf 真实 Sample 条数
     /// （Sample 条数，与旧 dev_ids 实现的 buf.len() 语义一致，未截断）。
     #[test]
-    fn aggregate_rtdata_merges_same_dev_last_write_wins() {
+    fn aggregate_rtdata_chunks_merge_same_dev_last_write_wins() {
         let buf = [
             smp(
                 "d1",
@@ -582,10 +698,13 @@ mod tests {
                 ],
             ),
         ];
-        let (dev_ids, count, samples) = aggregate_rtdata(&buf);
-        assert_eq!(count, 3, "count 为 buf 真实 Sample 条数（未截断）");
-        assert_eq!(dev_ids, vec!["d1".to_string(), "d2".to_string()]);
-        assert_eq!(samples.len(), 2, "同 dev 合并为一个 RtdataSample");
+        let chunks = aggregate_rtdata_chunks(&buf);
+        assert_eq!(chunks.len(), 1, "小批应落在单个有界分块");
+        let chunk = &chunks[0];
+        assert_eq!(chunk.count, 3, "count 为 buf 真实 Sample 条数（未截断）");
+        assert_eq!(chunk.dev_ids, vec!["d1".to_string(), "d2".to_string()]);
+        assert_eq!(chunk.samples.len(), 2, "同 dev 合并为一个 RtdataSample");
+        let samples = &chunk.samples;
         // d1：t1 后写覆盖为 9.0，t2/t3 保留；ts 取 d1 最后一笔（300）。
         assert_eq!(samples[0].devid, "d1");
         assert_eq!(samples[0].ts, 300);
@@ -601,32 +720,105 @@ mod tests {
         assert_eq!(samples[1].devid, "d2");
         assert_eq!(samples[1].ts, 200);
         assert_eq!(samples[1].values.get("t1"), Some(&SampleValue::Bool(true)));
-        // 空 buf：三件套全空、count 0（不 panic）。
-        let (ids0, c0, s0) = aggregate_rtdata(&[]);
-        assert_eq!((ids0.len(), c0, s0.len()), (0, 0, 0));
+        assert!(aggregate_rtdata_chunks(&[]).is_empty(), "空 buf 不产生事件");
     }
 
     /// 唯一 dev 数 > RTDATA_NOTIFY_MAX_DEVS 时截断：samples 与 dev_ids **同步**截断
     /// （同前 50 个 dev、按下标对齐），count 仍记真实 Sample 条数总量（截断 dev 的点也计入）。
     #[test]
-    fn aggregate_rtdata_truncates_devs_in_sync() {
+    fn aggregate_rtdata_chunks_truncate_devs_in_sync() {
         let buf: Vec<Sample> = (0..60)
             .map(|i| smp(&format!("d{i}"), 100 + i, &[("t", SampleValue::Int(i))]))
             .collect();
-        let (dev_ids, count, samples) = aggregate_rtdata(&buf);
-        assert_eq!(dev_ids.len(), RTDATA_NOTIFY_MAX_DEVS, "dev_ids 截断 50");
-        assert_eq!(samples.len(), RTDATA_NOTIFY_MAX_DEVS, "samples 同步截断 50");
-        assert_eq!(count, 60, "count 仍是真实 Sample 条数总量（未截断）");
+        let chunks = aggregate_rtdata_chunks(&buf);
+        assert_eq!(chunks.len(), 1, "60 个单点设备应落在同一个设备上限分块");
+        let chunk = &chunks[0];
+        assert_eq!(
+            chunk.dev_ids.len(),
+            RTDATA_NOTIFY_MAX_DEVS,
+            "dev_ids 截断 50"
+        );
+        assert_eq!(
+            chunk.samples.len(),
+            RTDATA_NOTIFY_MAX_DEVS,
+            "samples 同步截断 50"
+        );
+        assert_eq!(chunk.count, 60, "count 仍是真实 Sample 条数总量（未截断）");
         // 两字段按 dev 首次出现序对齐（同下标同 dev）。
-        for (i, (d, s)) in dev_ids.iter().zip(samples.iter()).enumerate() {
+        for (i, (d, s)) in chunk.dev_ids.iter().zip(chunk.samples.iter()).enumerate() {
             assert_eq!(d, &s.devid, "dev_ids[{i}] 与 samples[{i}].devid 必须对齐");
             assert_eq!(d, &format!("d{i}"), "dev 首次出现顺序保留");
         }
         // 截断掉的 dev 不出现在 samples（d50..d59 全部丢弃）。
         assert!(
-            samples.iter().all(|s| s.devid.as_str() != "d50"),
+            chunk.samples.iter().all(|s| s.devid.as_str() != "d50"),
             "超限 dev 不入 samples"
         );
+    }
+
+    /// P1-3：单批点数超过通知预算时必须拆成多个有界事件，且所有点仍送达消费者
+    /// （前端 SSE / luaTransform on_rtdata 不因内存保护而丢点）。
+    #[tokio::test]
+    async fn publish_rtdata_notify_splits_large_batch_into_bounded_events() {
+        use crate::event_bus::{EventBus, EventPayload};
+        use crate::host::{BridgeRegistry, CtlRegistry};
+        use crate::io_trace::TraceRegistry;
+
+        let lux = test_lux("notify-split").await;
+        let bus = EventBus::new(64);
+        let mut rx = bus.subscribe();
+        let metrics = Arc::new(ProcessMetrics::new());
+        let ctx = HostContext {
+            lux: lux.clone(),
+            rtdata_lux: lux,
+            hwid: Hwid::from("h"),
+            shutdown: CancellationToken::new(),
+            ctl_registry: CtlRegistry::new(metrics.clone()),
+            bridge_registry: BridgeRegistry::new(),
+            metrics,
+            trace_registry: TraceRegistry::new(),
+            event_tx: bus,
+            history: None,
+        };
+        let mut values = BTreeMap::new();
+        for i in 0..5_000 {
+            values.insert(format!("t{i}"), SampleValue::Int(i));
+        }
+        let buf = [Sample {
+            hwid: Hwid::from("h"),
+            devid: "devA".into(),
+            values,
+            timestamp: 1,
+        }];
+
+        publish_rtdata_notify(&ctx, &buf);
+
+        let mut events = 0usize;
+        let mut total_points = 0usize;
+        while let Ok(payload) = rx.try_recv() {
+            if let EventPayload::Rtdata {
+                dev_ids,
+                count,
+                samples,
+                ..
+            } = payload
+            {
+                events += 1;
+                let chunk_points: usize = samples.iter().map(|s| s.values.len()).sum();
+                assert!(
+                    chunk_points <= RTDATA_NOTIFY_MAX_POINTS,
+                    "单事件点数超过预算: {chunk_points}"
+                );
+                total_points += chunk_points;
+                assert_eq!(count, 1, "count 仍为该批原始 Sample 条数");
+                assert!(!dev_ids.is_empty(), "每个分块事件都应带 dev_ids");
+            }
+        }
+        assert!(
+            events >= 2,
+            "5000 点必须拆成多个有界事件，当前只有 {events} 个"
+        );
+        assert_eq!(total_points, 5_000, "分块不得丢点");
     }
 
     /// serde 形状锁：Rtdata 序列化 JSON 同时含新字段 samples（元素 {devid, values, ts}，

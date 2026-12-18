@@ -164,6 +164,10 @@ pub fn build_rtdata_lux_config(cfg: &AppConfig) -> ServerConfig {
     } else {
         format!("{base}/.rtdata-memory")
     };
+    // P1-1：rtdata 是最新值缓存，必须有显式内存上限；超限时 lux 按
+    // NoEviction 拒绝写入（保留已有最新值，不静默淘汰设备数据）。
+    // 加载期 validate 会拒绝 0/超大值；这里 max(1) 兜住绕过加载入口的直接构造。
+    let max_memory_mb = cfg.rtdata.max_memory_mb.max(1);
     ServerConfig {
         bind_host: "127.0.0.1".to_string(),
         port: 0,
@@ -187,6 +191,11 @@ pub fn build_rtdata_lux_config(cfg: &AppConfig) -> ServerConfig {
             seal_path: Some(String::new()),
             auto_init: false,
             ..lux::EncryptionConfig::default()
+        },
+        eviction: lux::EvictionConfig {
+            max_memory: max_memory_mb.saturating_mul(1024 * 1024),
+            policy: lux::EvictionPolicy::NoEviction,
+            sample_size: 5,
         },
         ..ServerConfig::default()
     }
@@ -396,6 +405,34 @@ password = "s3cret""#,
             "rtdata 使用独立占位目录: {}",
             sc.data_dir
         );
+    }
+
+    /// P1-1：rtdata 内存 runtime 必须有显式内存上限，且超限时拒绝写入而非 OOM。
+    #[test]
+    fn build_rtdata_lux_config_sets_memory_budget() {
+        let sc = build_rtdata_lux_config(&cfg_with(""));
+        assert_eq!(
+            sc.eviction.max_memory,
+            crate::config::DEFAULT_RTDATA_MAX_MEMORY_MB * 1024 * 1024,
+            "默认预算应为 512 MiB"
+        );
+        assert!(
+            sc.eviction.max_memory > 0,
+            "rtdata runtime 必须配置 max_memory，实际为 0（无上限）"
+        );
+        assert_eq!(
+            sc.eviction.policy,
+            lux::EvictionPolicy::NoEviction,
+            "最新值缓存超限必须拒绝写入，不能静默淘汰设备值"
+        );
+    }
+
+    /// P1-1：显式配置的 MiB 预算必须正确换算为 lux max_memory 字节。
+    #[test]
+    fn build_rtdata_lux_config_uses_configured_memory_budget() {
+        let sc = build_rtdata_lux_config(&cfg_with("[rtdata]\nmax_memory_mb = 64\n"));
+        assert_eq!(sc.eviction.max_memory, 64 * 1024 * 1024);
+        assert_eq!(sc.eviction.policy, lux::EvictionPolicy::NoEviction);
     }
 
     /// 非 loopback 无密码直接走 build_lux_config → panic（启动期兜底；

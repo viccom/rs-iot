@@ -6,6 +6,16 @@ use std::path::Path;
 /// （install/uninstall 管理命令的 `init_tracing(None)`）引用同一默认。
 pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 256;
 
+/// rtdata 内存 runtime 的默认内存预算（MiB）。
+///
+/// 最新值缓存必须有界：超限时 lux 按 `NoEviction` 拒绝写入（保留已有最新值），
+/// 不能像配置库那样无限增长拖垮进程。可按部署规模通过 `[rtdata].max_memory_mb`
+/// 调整。
+pub const DEFAULT_RTDATA_MAX_MEMORY_MB: usize = 512;
+
+/// rtdata 内存预算上限（MiB），与 `HistoryConfig::memory_limit_mb` 保持一致。
+const RTDATA_MAX_MEMORY_MB_LIMIT: usize = 1 << 20;
+
 /// 默认 JWT 密钥（与 Lite_IOT 对齐的兼容值）。**可预测的公开常量**——
 /// 生产部署必须显式配置强密钥；启动时对默认值打 error 提示（不拒启，
 /// 审计 B3 裁定非破坏护栏）。
@@ -62,8 +72,8 @@ pub struct AppConfig {
     pub lua_stdlib_pin: Option<String>,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
-    /// 时可调大此值（默认 256 对标 hub）。**内存口径**：ring 常驻 ≈ 容量 × 单事件
-    /// 体积（带值 Rtdata 可达数十 KB，256 上限约数十 MB）——调大前先估内存。
+    /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
+    /// 预算分块（单事件上限约百 KB 级），ring 最坏 ≈ 容量 × 单块体积；调大前先估内存。
     pub event_bus_capacity: usize,
     /// 部署期指定的网关 ID（hwid 覆盖）。空 = 启动时按硬件自动生成
     /// （`hwid::hardware_id()`，sha256(CPU brand+ARCH) 前缀 eiot——同型号 CPU 会撞号，
@@ -647,11 +657,40 @@ pub enum SubImpl {
 ///
 /// 缺省 `sub_impl = "ksub"`——默认开，否则功能成暗线；回退 poll 仅需显式
 /// 配置一个键（`sub_impl = "poll"`）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RtdataConfig {
     /// 订阅读源实现（ksub 事件驱动 / poll 轮询）。
     pub sub_impl: SubImpl,
+    /// rtdata 内存 runtime 的最大内存预算（MiB，默认 512）。
+    ///
+    /// 必须为 1..=1_048_576；超限时拒绝写入并保留已有值，避免静默淘汰最新值。
+    pub max_memory_mb: usize,
+}
+
+impl Default for RtdataConfig {
+    fn default() -> Self {
+        Self {
+            sub_impl: SubImpl::Ksub,
+            max_memory_mb: DEFAULT_RTDATA_MAX_MEMORY_MB,
+        }
+    }
+}
+
+impl RtdataConfig {
+    /// 边界校验：`max_memory_mb` 必须为 1..=`1 << 20` MiB。
+    ///
+    /// 0 会关闭 lux eviction（重新变成无上限），超大值可能在字节换算或运行期失控，
+    /// 二者均在加载期拒绝。
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_memory_mb < 1 || self.max_memory_mb > RTDATA_MAX_MEMORY_MB_LIMIT {
+            return Err(format!(
+                "rtdata.max_memory_mb 必须在 1..={} MiB，实际 {}",
+                RTDATA_MAX_MEMORY_MB_LIMIT, self.max_memory_mb
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// 日志配置。终端输出始终开启；`dir` 非空时额外写文件（daily 轮转 + 保留期清理）。
@@ -701,6 +740,7 @@ impl AppConfig {
                 // accept_hello_timeout_secs=0 会让每个握手立即超时（fail-closed 全拒）。
                 cfg.bridge.max_connections = cfg.bridge.max_connections.max(1);
                 cfg.bridge.accept_hello_timeout_secs = cfg.bridge.accept_hello_timeout_secs.max(1);
+                cfg.rtdata.validate().map_err(RsIotError::Config)?;
                 Ok(cfg)
             }
             _ => Ok(Self::default()),
@@ -1280,6 +1320,55 @@ alarm_drop_ratio = 0.05"#,
             SubImpl::Ksub,
             "无 [rtdata] 节走 Default（ksub）"
         );
+    }
+
+    /// P1-1：rtdata 内存预算缺省 512 MiB，显式配置可覆盖。
+    #[test]
+    fn rtdata_max_memory_default_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.rtdata.max_memory_mb, DEFAULT_RTDATA_MAX_MEMORY_MB);
+        let cfg: AppConfig = toml::from_str("[rtdata]\nmax_memory_mb = 64\n").unwrap();
+        assert_eq!(cfg.rtdata.max_memory_mb, 64);
+    }
+
+    fn load_toml(tag: &str, body: &str) -> Result<AppConfig, RsIotError> {
+        let path =
+            std::env::temp_dir().join(format!("rsiot-cfg-{tag}-{}.toml", std::process::id()));
+        std::fs::write(&path, body).expect("write temp config");
+        let res = AppConfig::load_or_default(Some(&path));
+        let _ = std::fs::remove_file(&path);
+        res
+    }
+
+    /// P1-1：0 会关闭 lux eviction（重新变成无上限），加载期必须拒绝。
+    #[test]
+    fn load_or_default_rejects_zero_rtdata_memory_budget() {
+        let res = load_toml("rtdata-zero", "[rtdata]\nmax_memory_mb = 0\n");
+        assert!(res.is_err(), "max_memory_mb=0 必须被拒绝，实际: {res:?}");
+    }
+
+    /// P1-1：超大内存预算同样拒绝，防止 MiB→字节换算溢出/失控。
+    #[test]
+    fn load_or_default_rejects_excessive_rtdata_memory_budget() {
+        let res = load_toml(
+            "rtdata-huge",
+            &format!("[rtdata]\nmax_memory_mb = {}\n", (1usize << 20) + 1),
+        );
+        assert!(
+            res.is_err(),
+            "超上限 max_memory_mb 必须被拒绝，实际: {res:?}"
+        );
+    }
+
+    #[test]
+    fn rtdata_memory_budget_accepts_boundaries() {
+        let mut cfg = RtdataConfig {
+            max_memory_mb: 1,
+            ..Default::default()
+        };
+        assert_eq!(cfg.validate(), Ok(()), "1 MiB 下界合法");
+        cfg.max_memory_mb = 1 << 20;
+        assert_eq!(cfg.validate(), Ok(()), "1 TiB 上界合法");
     }
 
     /// [meta] 加载期钳制（P0 §5.1；复审 L13 补测）：ttl 0 → 默认 30 天，

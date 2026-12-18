@@ -9,6 +9,46 @@
 use crate::error::RsIotError;
 use crate::types::SampleValue;
 use lux::EmbeddedClient;
+use std::borrow::Cow;
+
+/// 单次 HSET 合并的最大点数（防止大 Sample / 突发批次一次性物化过大）。
+const RTDATA_WRITE_MAX_POINTS: usize = 16_384;
+/// 单次 HSET 合并的最大近似字节（field + cell + 固定开销）。
+const RTDATA_WRITE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// 每个 field/cell 在 Vec/HashMap 中的固定开销估算。
+const RTDATA_WRITE_PAIR_OVERHEAD_BYTES: usize = 64;
+
+type PendingPairs<'a> = std::collections::HashMap<&'a str, Vec<(String, String)>>;
+
+/// 把当前已聚合的一批点按 devid 发 HSET（调用方负责按点数/字节切块）。
+///
+/// lux `EmbeddedClient::execute` 对 RESP 错误（如 NoEviction 的 `-OOM ...`）
+/// 仍返回 `Ok(Bytes)`；必须检查首字节 `-`，否则会把拒绝写入误记为成功。
+async fn flush_pending(
+    c: &EmbeddedClient,
+    pending: &mut PendingPairs<'_>,
+    outcome: &mut WriteBatchOutcome,
+) {
+    for (devid, pairs) in pending.drain() {
+        if pairs.is_empty() {
+            continue;
+        }
+        let key = format!("rtdata:{devid}");
+        let mut argv: Vec<&str> = Vec::with_capacity(1 + pairs.len() * 2);
+        argv.push(&key);
+        for (f, v) in &pairs {
+            argv.push(f.as_str());
+            argv.push(v.as_str());
+        }
+        let failed = match c.execute("HSET", &argv[..]).await {
+            Ok(resp) => resp.first() == Some(&b'-'),
+            Err(_) => true,
+        };
+        if failed {
+            outcome.failed_devids.insert(devid.to_string());
+        }
+    }
+}
 
 /// 写入一条 Sample 的所有变量到 `rtdata:<devid>`。
 /// field = `<devid>.<tag>`（若 tag 已含 devid 则不重复），value = JSON `[ts, localTime, value]`。
@@ -47,6 +87,11 @@ pub async fn write(
 /// **per-devid 容错（I1）**：单个 devid execute 失败不丢整批剩余——记入 `failed_devids`
 /// + continue 后续 devid。prep 错（serde_json cell 编码）仍 `?` 传播。
 ///
+/// **内存上限（P1-2）**：按 `RTDATA_WRITE_MAX_POINTS` / `RTDATA_WRITE_MAX_BYTES`
+/// 把输入流式切成多批 HSET，避免整批所有点对同时驻留；同一 devid 跨块仍按顺序写，
+/// 后写覆盖先写，语义与单条大 HSET 一致。`NoEviction` 拒绝（RESP `-` 响应）按该
+/// devid 失败处理，确保旁路消费者不会消费未入库样本。
+///
 /// **失败集合而非计数**：调用方的旁路消费者（discovery / history / SSE notify）必须
 /// 只消费**真正入库**的样本，否则未写入 lux 的值会进发现队列、归档进历史引擎、推给 SSE
 /// （历史与实时分叉，违反"lux rtdata 是唯一数据交汇点"）。故返回失败 devid 集合，
@@ -55,62 +100,74 @@ pub async fn write_batch(
     c: &EmbeddedClient,
     samples: &[crate::types::Sample],
 ) -> Result<WriteBatchOutcome, RsIotError> {
+    write_batch_with_limits(c, samples, RTDATA_WRITE_MAX_POINTS, RTDATA_WRITE_MAX_BYTES).await
+}
+
+async fn write_batch_with_limits(
+    c: &EmbeddedClient,
+    samples: &[crate::types::Sample],
+    max_points: usize,
+    max_bytes: usize,
+) -> Result<WriteBatchOutcome, RsIotError> {
     if samples.is_empty() {
         return Ok(WriteBatchOutcome::default());
     }
-    use std::collections::HashMap;
+    let max_points = max_points.max(1);
+    let max_bytes = max_bytes.max(1);
     let local_time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    // devid -> Vec<(field, cell)>；HashMap O(1) 聚合(N1:各 devid 独立 execute 无序依赖,
-    // 原 BTreeMap 保序非必需)。Vec 保序(同 devid 多 Sample 后入覆盖靠 field 名相同,HSET
-    // 多对后值覆盖前值)。
-    let mut by_devid: HashMap<&str, Vec<(String, String)>> = HashMap::new();
+    // 当前块的 devid -> Vec<(field, cell)>；块满即 flush，峰值只与本块大小成正比。
+    let mut pending: PendingPairs<'_> = PendingPairs::default();
+    let mut pending_points = 0usize;
+    let mut pending_bytes = 0usize;
+    let mut outcome = WriteBatchOutcome::default();
     for s in samples {
-        let entry = by_devid.entry(s.devid.as_str()).or_default();
         for (tag, val) in &s.values {
             // F-3/F-4：坏质量标记（Null）与非有限浮点（NaN/±Inf）不覆盖实时值——
             // 保留上次有效值与它的时间戳（ts 不前进即"陈旧"，可据此判活），
             // 不把 "NaN" 写进实时面冒充新鲜数据。历史侧另有 nonfinite 防线。
-            let val_str = match val {
+            let val_str: Cow<'_, str> = match val {
                 crate::types::SampleValue::Float(f) => {
                     if !f.is_finite() {
                         continue;
                     }
-                    f.to_string()
+                    Cow::Owned(f.to_string())
                 }
-                crate::types::SampleValue::Int(i) => i.to_string(),
-                crate::types::SampleValue::UInt(u) => u.to_string(),
-                crate::types::SampleValue::Bool(b) => b.to_string(),
-                crate::types::SampleValue::Str(st) => st.clone(),
+                crate::types::SampleValue::Int(i) => Cow::Owned(i.to_string()),
+                crate::types::SampleValue::UInt(u) => Cow::Owned(u.to_string()),
+                crate::types::SampleValue::Bool(b) => Cow::Owned(b.to_string()),
+                crate::types::SampleValue::Str(st) => Cow::Borrowed(st.as_str()),
                 crate::types::SampleValue::Null => continue,
             };
             let field = crate::types::tag_key(&s.devid, tag);
             let cell =
-                serde_json::to_string(&serde_json::json!([s.timestamp, local_time, val_str]))?;
-            entry.push((field, cell));
+                serde_json::to_string(&(s.timestamp, local_time.as_str(), val_str.as_ref()))?;
+            let pair_bytes = field
+                .len()
+                .saturating_add(cell.len())
+                .saturating_add(RTDATA_WRITE_PAIR_OVERHEAD_BYTES);
+            if pending_points > 0
+                && (pending_points >= max_points
+                    || pending_bytes.saturating_add(pair_bytes) > max_bytes)
+            {
+                flush_pending(c, &mut pending, &mut outcome).await;
+                pending_points = 0;
+                pending_bytes = 0;
+            }
+            pending
+                .entry(s.devid.as_str())
+                .or_default()
+                .push((field, cell));
+            pending_points += 1;
+            pending_bytes = pending_bytes.saturating_add(pair_bytes);
+            if pending_points >= max_points || pending_bytes >= max_bytes {
+                flush_pending(c, &mut pending, &mut outcome).await;
+                pending_points = 0;
+                pending_bytes = 0;
+            }
         }
     }
-    // B 形态（bench 证明最快）：聚合后逐 devid 一次 execute("HSET", 多对 argv)。
-    // per-devid 容错(I1):单个 devid execute 失败不丢整批,记入失败集 + continue。
-    let mut outcome = WriteBatchOutcome::default();
-    for (devid, pairs) in &by_devid {
-        // F-9：整批点都是坏质量时 pairs 为空——lux `HSET key`（0 field）会报
-        // `ERR wrong number of arguments`，把"本拍没有有效值"伪装成存储失败。
-        // 空批跳过（不建空 entry，不改上次有效值）。
-        if pairs.is_empty() {
-            continue;
-        }
-        let key = format!("rtdata:{devid}");
-        // argv 直接借用聚合产物（&str 切片）：field/cell 不再各 clone 一份 String——
-        // 热路径每点省 2 次分配（2026-10-27 架构评估 §3.5）。
-        let mut argv: Vec<&str> = Vec::with_capacity(1 + pairs.len() * 2);
-        argv.push(&key);
-        for (f, v) in pairs {
-            argv.push(f.as_str());
-            argv.push(v.as_str());
-        }
-        if c.execute("HSET", &argv[..]).await.is_err() {
-            outcome.failed_devids.insert((*devid).to_string());
-        }
+    if pending_points > 0 {
+        flush_pending(c, &mut pending, &mut outcome).await;
     }
     Ok(outcome)
 }
@@ -145,6 +202,21 @@ impl WriteBatchOutcome {
             .iter()
             .filter(|s| !self.failed_devids.contains(s.devid.as_str()))
             .cloned()
+            .collect()
+    }
+
+    /// 从所有权数组中**移动**出确认入库的样本（不深拷贝 BTreeMap/String），
+    /// 并把原数组清空。pipeline partial-failure 路径使用，避免成功样本整批 clone。
+    pub fn take_successful(
+        &self,
+        samples: &mut Vec<crate::types::Sample>,
+    ) -> Vec<crate::types::Sample> {
+        if self.failed_devids.is_empty() {
+            return std::mem::take(samples);
+        }
+        samples
+            .drain(..)
+            .filter(|s| !self.failed_devids.contains(s.devid.as_str()))
             .collect()
     }
 }
@@ -334,6 +406,22 @@ mod batch_tests {
         assert_eq!(ok.successful(&samples).len(), 3);
     }
 
+    /// P1-2：partial failure 的零深拷贝过滤——成功样本被移出，原数组清空。
+    #[test]
+    fn outcome_take_successful_moves_without_cloning() {
+        let mut samples = vec![
+            sample("d1", &[("t1", 1.0)]),
+            sample("d2", &[("t1", 2.0)]),
+            sample("d3", &[("t1", 3.0)]),
+        ];
+        let mut o = WriteBatchOutcome::default();
+        o.failed_devids.insert("d2".to_string());
+        let kept = o.take_successful(&mut samples);
+        let devids: Vec<&str> = kept.iter().map(|s| s.devid.as_str()).collect();
+        assert_eq!(devids, vec!["d1", "d3"]);
+        assert!(samples.is_empty(), "原数组应被 drain 清空");
+    }
+
     /// 删除设备实时数据（B 修复）：写后 delete_device 应清掉整个 rtdata:<dev> hash，
     /// 其他设备的 rtdata 不受影响。
     #[tokio::test]
@@ -464,5 +552,156 @@ mod batch_tests {
             lux::EmbeddedValue::Int(1),
             "非 rtdata key 必须保留"
         );
+    }
+
+    async fn info_used_memory(c: &lux::EmbeddedClient) -> usize {
+        let v = c.execute_value("INFO", &[]).await.unwrap();
+        let text = match v {
+            lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(&b).into_owned(),
+            lux::EmbeddedValue::Simple(s) => s,
+            other => panic!("INFO 返回非字符串: {other:?}"),
+        };
+        text.lines()
+            .find_map(|line| line.strip_prefix("used_memory_bytes:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .expect("INFO 必须含 used_memory_bytes")
+    }
+
+    /// P1-1 运行期回归：rtdata runtime 超预算后拒绝写入（NoEviction），
+    /// 不静默淘汰已有值，也不允许内存继续无界增长。
+    #[tokio::test]
+    async fn rtdata_memory_budget_rejects_writes_and_keeps_existing_value() {
+        let cfg: crate::config::AppConfig =
+            toml::from_str("[rtdata]\nmax_memory_mb = 1\n").unwrap();
+        let sc = crate::db::build_rtdata_lux_config(&cfg);
+        assert_eq!(sc.eviction.max_memory, 1024 * 1024, "测试预算应为 1 MiB");
+        let handle = lux::run_with_config(sc).await.unwrap();
+        let c = handle.client();
+
+        let keep = sample("keep", &[("t", 1.0)]);
+        write_batch(&c, std::slice::from_ref(&keep)).await.unwrap();
+
+        let payload = "x".repeat(128);
+        let mut saw_failure = false;
+        for round in 0..64 {
+            let s = Sample {
+                hwid: Hwid::from("h"),
+                devid: format!("flood{round}"),
+                values: (0..200)
+                    .map(|i| (format!("t{i}"), SampleValue::Str(payload.clone())))
+                    .collect(),
+                timestamp: 1_700_000_000 + round,
+            };
+            let outcome = write_batch(&c, std::slice::from_ref(&s)).await.unwrap();
+            if !outcome.all_ok() {
+                saw_failure = true;
+                break;
+            }
+        }
+        assert!(saw_failure, "1 MiB 预算下持续写入必须触发 NoEviction 拒绝");
+
+        let cells = cells(&c, "keep").await;
+        assert_eq!(
+            cells.get("keep.t").map(|v| v[2].clone()),
+            Some(serde_json::json!("1")),
+            "超限拒绝不得淘汰已有设备的最新值"
+        );
+        let used = info_used_memory(&c).await;
+        assert!(
+            used <= 2 * 1024 * 1024,
+            "1 MiB 预算下内存不得无界增长，实际 used_memory_bytes={used}"
+        );
+    }
+
+    async fn info_total_commands(c: &lux::EmbeddedClient) -> u64 {
+        let v = c.execute_value("INFO", &[]).await.unwrap();
+        let text = match v {
+            lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(&b).into_owned(),
+            lux::EmbeddedValue::Simple(s) => s,
+            other => panic!("INFO 返回非字符串: {other:?}"),
+        };
+        text.lines()
+            .find_map(|line| line.strip_prefix("total_commands_processed:"))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .expect("INFO 必须含 total_commands_processed")
+    }
+
+    /// P1-2：单个大 Sample 必须按点数/字节上限拆成多次 HSET，
+    /// 不能一次性物化全部点对再发一条超级 HSET。
+    #[tokio::test]
+    async fn write_batch_chunks_large_sample_by_point_budget() {
+        let (_h, c) = start_lux("chunk-large").await;
+        let mut values = BTreeMap::new();
+        for i in 0..20_000 {
+            values.insert(format!("t{i}"), SampleValue::Int(i));
+        }
+        let s = Sample {
+            hwid: Hwid::from("h"),
+            devid: "devA".into(),
+            values,
+            timestamp: 1_700_000_000,
+        };
+
+        let before = info_total_commands(&c).await;
+        let outcome = write_batch(&c, std::slice::from_ref(&s)).await.unwrap();
+        let after = info_total_commands(&c).await;
+        assert!(outcome.all_ok(), "大样本写入应全部成功: {outcome:?}");
+        assert!(
+            after - before >= 3,
+            "20k 点应拆成至少 2 次 HSET（INFO 自身也计数，故增量应 >=3），实际增量 {}",
+            after - before
+        );
+        assert_eq!(
+            c.execute_value("HLEN", &["rtdata:devA"]).await.unwrap(),
+            lux::EmbeddedValue::Int(20_000),
+            "拆分写入不得丢点"
+        );
+    }
+
+    /// P1-2：字节预算同样触发分块；单点超预算时单独成块且不会死循环/丢点。
+    #[tokio::test]
+    async fn write_batch_with_limits_splits_by_bytes() {
+        let (_h, c) = start_lux("chunk-bytes").await;
+        let s = sample("d1", &[("t1", 1.0), ("t2", 2.0), ("t3", 3.0)]);
+        let before = info_total_commands(&c).await;
+        let outcome = write_batch_with_limits(&c, std::slice::from_ref(&s), 100, 1)
+            .await
+            .unwrap();
+        let after = info_total_commands(&c).await;
+        assert!(outcome.all_ok(), "分块写入应全部成功: {outcome:?}");
+        assert!(
+            after - before >= 4,
+            "3 个点各超 1 字节预算应发 3 次 HSET（含 INFO 增量 >=4），实际 {}",
+            after - before
+        );
+        assert_eq!(
+            c.execute_value("HLEN", &["rtdata:d1"]).await.unwrap(),
+            lux::EmbeddedValue::Int(3)
+        );
+    }
+
+    /// P1-2：跨分块仍保持同批后写覆盖（同一 field 后到的 Sample 最终生效）。
+    #[tokio::test]
+    async fn write_batch_chunks_preserve_last_write_wins() {
+        let (_h, c) = start_lux("chunk-last-wins").await;
+        let s1 = sample("d1", &[("t1", 1.0), ("t2", 2.0), ("t3", 3.0)]);
+        let mut s2 = sample("d1", &[("t1", 9.0)]);
+        s2.timestamp = 1_700_000_010;
+        let outcome = write_batch_with_limits(&c, &[s1, s2], 2, usize::MAX)
+            .await
+            .unwrap();
+        assert!(outcome.all_ok(), "分块写入应全部成功: {outcome:?}");
+        let cells = cells(&c, "d1").await;
+        assert_eq!(
+            cells.get("d1.t1").map(|v| &v[2]),
+            Some(&serde_json::json!("9")),
+            "后到 Sample 的 t1 必须覆盖先前的值"
+        );
+        assert_eq!(
+            cells.get("d1.t1").map(|v| &v[0]),
+            Some(&serde_json::json!(1_700_000_010)),
+            "后到 Sample 的时间戳必须生效"
+        );
+        assert!(cells.contains_key("d1.t2") && cells.contains_key("d1.t3"));
     }
 }
