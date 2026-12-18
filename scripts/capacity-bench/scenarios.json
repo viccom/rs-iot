@@ -1,0 +1,104 @@
+{
+  "scenes": [
+    {
+      "name": "dataSim-1000x100",
+      "group": ["core"],
+      "kind": "dataSim",
+      "devices": 1000,
+      "points": 100,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "dataSim-100x1000",
+      "group": ["core"],
+      "kind": "dataSim",
+      "devices": 100,
+      "points": 1000,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "dataSim-100x10000",
+      "group": ["core", "extended"],
+      "kind": "dataSim",
+      "devices": 100,
+      "points": 10000,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "lua-1000x100",
+      "group": ["core"],
+      "kind": "lua",
+      "devices": 1000,
+      "points": 100,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "lua-100x1000",
+      "group": ["core"],
+      "kind": "lua",
+      "devices": 100,
+      "points": 1000,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "lua-500x1000",
+      "group": ["extended"],
+      "kind": "lua",
+      "devices": 500,
+      "points": 1000,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "lua-1000x1000",
+      "group": ["extended"],
+      "kind": "lua",
+      "devices": 1000,
+      "points": 1000,
+      "instances": 1,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "lua-4x-250x1000",
+      "group": ["extended"],
+      "kind": "lua",
+      "devices": 1000,
+      "points": 1000,
+      "instances": 4,
+      "warmup": 15,
+      "duration": 30
+    },
+    {
+      "name": "dataSim-2x-100x10000",
+      "group": ["extended"],
+      "kind": "dataSim",
+      "devices": 200,
+      "points": 10000,
+      "instances": 2,
+      "warmup": 15,
+      "duration": 45
+    },
+    {
+      "name": "dataSim-4x-100x10000",
+      "group": ["extended"],
+      "kind": "dataSim",
+      "devices": 400,
+      "points": 10000,
+      "instances": 4,
+      "warmup": 15,
+      "duration": 45
+    }
+  ]
+}

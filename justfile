@@ -59,6 +59,16 @@ test:
     # e2e 目标串行（部分用例依赖进程级 OnceLock 单例，跨文件并行会互相污染）
     cargo test --tests --no-default-features --features lua -- --test-threads=4
 
+# 插件级容量压测（真实 dataSim/luaClient，隔离实例；先 cargo build --release -j 2）
+# 口径/场景矩阵/踩坑见 scripts/capacity-bench/README.md
+[group('quality')]
+bench-capacity-smoke:
+    python3 scripts/capacity-bench/bench.py smoke
+
+[group('quality')]
+bench-capacity:
+    python3 scripts/capacity-bench/bench.py run --group core
+
 # s7/eip 显式启用档（非默认 feature，ADR default-compile-surface 要求有门禁）
 [group('quality')]
 check-s7-eip:

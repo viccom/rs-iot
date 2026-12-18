@@ -28,6 +28,19 @@ just test                    # cargo test --lib + cargo test --tests --no-defaul
 > 缺失时自动跳过并打印原因。CI 目前显式排除 history（fork 尚无 GitHub 远端）。
 > 本机全开：`cargo test --all-targets --all-features`。
 
+### 插件级容量压测（真实 dataSim / luaClient）
+
+```bash
+cargo build --release -j 2                                  # 工装默认用 target/release/rs-iot
+just bench-capacity-smoke                                    # 2 设备×10 点，约 10s，自检全链路
+just bench-capacity                                          # 核心 5 档，约 5 分钟
+python3 scripts/capacity-bench/bench.py run --group extended # Lua 边界/横向扩展档
+```
+
+口径（隔离实例、period=1s、预热 15s + 采样 30s、点/秒换算）、场景矩阵、踩坑清单与
+2026-12-18 复测结论见 [scripts/capacity-bench/README.md](../../scripts/capacity-bench/README.md)。
+与 `examples/bench_pipeline_e2e.rs`（直推 hub 测 pipeline 上限）互补，不替代。
+
 ## 一、按改动面选验证集
 
 ### 通用

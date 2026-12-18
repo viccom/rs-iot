@@ -1,0 +1,31 @@
+# rs-iot 插件级容量压测隔离实例模板（bench.py 会替换占位符后写入场景目录）。
+# 仅用于测试环境：固定测试 jwt_secret、loopback lux、无 history/mqtt 外部依赖。
+api_port = {{API_PORT}}
+jwt_secret = "capacity_bench_test_secret"
+
+[lux]
+port = {{LUX_PORT}}
+bind_host = "127.0.0.1"
+data_dir = "{{DATA_DIR}}"
+save_interval_secs = 300
+
+[pipeline]
+# 基线口径：8 worker（docs/architecture.md §3.1）
+workers = 8
+
+[rtdata]
+# 生产缺省 ksub；预算按最大档 1M 点留足余量
+sub_impl = "ksub"
+max_memory_mb = 2048
+
+[mqtt]
+# 关闭北向，避免外网 broker 干扰
+host = ""
+
+[history]
+enabled = false
+
+[log]
+# warn 级：捕获 Lagged/write 失败等告警，同时避免逐拍 info 刷盘
+dir = "{{LOG_DIR}}"
+level = "warn"
