@@ -63,6 +63,32 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 - 端口：配置 lux RESP 6390（避开本机 redis 6379；rtdata 内存 runtime 无监听端口）、REST 8790、MQTT 公共 broker broker.emqx.io:1883（开发验证用）。
 - 日志：`tracing` + `tracing-subscriber` + `tracing-appender`（tokio-rs 官方）。终端输出始终开启；**`[log].dir` 默认 `./logs`（开箱即落盘，M3）**，daily 轮转 `rs-iot.log.YYYY-MM-DD` + **保留期清理**（`max_days` 默认 7 按天删旧 / `max_size_mb` 默认 0 不限，>0 按总大小删最旧；cleanup task 启动跑一次 + 每 1h，跳过当天活动日志）。**退出 flush**（`init_tracing` 返回 `WorkerGuard`，main/service 持有到退出 drop；service `process::exit` 前显式 drop）。级别优先 `RUST_LOG`，缺省 `[log].level`（默认 info）；显式 `dir=""` 关闭文件层。opcua/modbus 采集/连接/读写均有 `[opcuaClient]`/`[modbusClient]` 前缀日志。
 
+### 3.1 插件级容量实测（2026-12-18，release `0560eb0`）
+
+**口径**：真实 `dataSim` / `luaClient` 插件（`period=1s`）经完整生产链路
+（Source → hub 512 → dispatcher → 8 worker → rtdata 内存 runtime），非 bench 直推。
+隔离实例（历史/MQTT 关闭、`sub_impl=ksub`、8 worker），16 核 / 31 GiB；每轮预热
+10–15s、测量 30s（扩展档 45s）。指标取 `/metrics` 差分（`samples_out`=Source 出口、
+`pipeline_processed`=已写 rtdata），负载取进程 CPU/RSS 与 `/proc/loadavg`。
+
+| 场景（设备×点位） | 供给点/秒 | 入库点/秒（min/median/max） | CPU 均值/峰 | RSS 峰值 | hub 峰值 | 单拍耗时 | 值变化 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dataSim 1000×100 | 100,000 | 98,968（98,136/99,042/99,990） | 0.29/0.37 核 | 2.0 GiB | 0/512 | 74 ms | 90/100 |
+| dataSim 100×1000 | 100,000 | 99,075（98,273/99,201/99,992） | 0.30/0.35 核 | 2.0 GiB | 0/512 | 18 ms | 1000/1000 |
+| dataSim 100×10000 | 1,000,000 | 992,513（854,455/991,381/1,119,778） | 3.40/3.92 核 | 4.6 GiB | 0/512 | 226 ms | 10000/10000 |
+| lua 1000×100 | 100,000 | 99,006（98,438/99,032/99,834） | 1.43/1.52 核 | 2.0 GiB | 0/512 | 97 ms | 100/100 |
+| lua 100×1000 | 100,000 | 102,165（24,777/99,209/195,310） | 1.50/1.72 核 | 2.2 GiB | 0/512 | 214 ms | 1000/1000 |
+| dataSim 2×(100×10000) | 2,000,000 | 1,039,105（722,577/1,019,983/1,429,855） | 4.43/5.76 核 | 6.3 GiB | 507/512 | 1865 ms | 8565/10000 |
+| dataSim 4×(100×10000) | 4,000,000 | 1,075,342（510,135/1,109,936/1,878,216） | 6.37/8.14 核 | 8.9 GiB | 0/512 | 4780 ms | 0/10000 |
+
+**结论**：
+- **磁盘已不是瓶颈**：rtdata 与配置完全隔离后，配置库 `lux.dat` 全程约 2 MiB；4M+ 实时点走 `Memory + Ephemeral`，零 WAL/快照。供给超过容量时 CPU 峰 8.1 核（16 核未打满）、load 8.2，瓶颈在 pipeline→rtdata 写入段（每设备每拍一次 `HSET` 多对，单命令 10k 对偏重），不是持久化。
+- **dataSim 横向扩展天花板 ≈ 1.0–1.1M 点/秒**：单实例 100×10000 稳态约 99.3 万点/秒；再加实例（2x/4x，供给 2M/4M）hub 饱和到 507–511/512，稳态仍停在约 104–108 万点/秒——超容量供给只堆积背压，不增吞吐。
+- **Lua 100k 档余量充足**：1000×100 与 100×1000 均稳定约 1 轮/秒、CPU 1.4–1.5 核；同为 100k 总量，点位向单设备集中（100×1000）单拍耗时从 97ms 升到 214ms（校验闸与逐点 `string.format` 的单设备复杂度随点数上升）。
+- **ksub watcher 在高事件率下持续 Lagged**：1000 设备单拍 1000 次 HSET 突发即可打满 lux `CHANNEL_CAPACITY=64` 广播通道，触发 epoch 全量重同步（正确性由重同步兜底，日志告警可达数百条/分钟）。该问题单列修复，见 §3.2。
+
+**复测方法**：隔离实例起 `rs-iot --config bench.toml`（`api_port`/`lux.port` 独立、`[history] enabled=false`、`[mqtt] host=""`、`[rtdata] sub_impl="ksub"`），脚本化工装建模/建例/采样：`devmodel/set` + `devreg/set`（大量设备建议直接 RESP 批量 HSET 后重启，避免 `set_device` 每次全量刷新 effective 缓存的 O(N²) 开销）、`inst/set` + `startinst`，预热后按秒采样 `/metrics` 差分与 `/proc/<pid>/stat`。
+
 ## 四、分层与依赖方向（2026-11-01 实测；机械门禁 `just layers`）
 
 > **2026-10-27 版本曾断言"依赖矩阵严格单向、无环、无反向依赖"——实测不成立**：
