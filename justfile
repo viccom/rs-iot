@@ -78,7 +78,13 @@ check-protocols:
 check-southbound-extra:
     cargo check -j 2 --no-default-features --features "lua,iec101"
     cargo check -j 2 --no-default-features --features "lua,pmu"
-    @test "$(cargo tree -j 2 --no-default-features --features 'lua,iec101' -e features | grep -c chronix)" = "0"
+    # 裁剪档守卫必须 fail-closed：`cargo tree` 无 -j 参数（此前 `-j 2` 报错、
+    # 命令替换输出空 → grep -c 恒 0 → 守卫静默通过）。cargo tree 失败或
+    # 输出为空均判红；只有成功且输出不含 chronix 才通过。
+    @tree="$$(cargo tree --no-default-features --features 'lua,iec101' -e features)" && \
+        test -n "$$tree" && ! printf '%s\n' "$$tree" | grep -q chronix
+    @tree="$$(cargo tree --no-default-features --features 'lua,pmu' -e features)" && \
+        test -n "$$tree" && ! printf '%s\n' "$$tree" | grep -q chronix
     cargo test -j 2 --no-default-features --features "lua,iec101,pmu" --lib
     cargo test -j 2 --no-default-features --features "lua,iec101" --test iec101_client_sim_e2e -- --test-threads=1
     cargo test -j 2 --no-default-features --features "lua,pmu" --test pmu_client_sim_e2e -- --test-threads=1
