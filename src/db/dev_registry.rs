@@ -26,8 +26,7 @@ pub async fn note(c: &EmbeddedClient, devid: &str, inst_id: &str) -> Result<(), 
         return Ok(());
     }
     list.push(inst_id.to_string());
-    c.execute("HSET", &[HASH, devid, &list.join(",")]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HSET", &[HASH, devid, &list.join(",")]).await
 }
 
 /// 读 devid 的宿主列表（空/缺键 → `vec![]`）。
@@ -57,10 +56,10 @@ pub async fn remove_owner(
         return Ok(false);
     }
     if next.is_empty() {
-        c.execute("HDEL", &[HASH, devid]).await?;
+        crate::db::execute_write(c, "HDEL", &[HASH, devid]).await?;
         Ok(true)
     } else {
-        c.execute("HSET", &[HASH, devid, &next.join(",")]).await?;
+        crate::db::execute_write(c, "HSET", &[HASH, devid, &next.join(",")]).await?;
         Ok(false)
     }
 }
@@ -112,8 +111,7 @@ pub async fn all(c: &EmbeddedClient) -> Result<Vec<(String, Vec<String>)>, RsIot
 
 /// 整表清除（`DEL dev2inst`，purge 用）。
 pub async fn clear(c: &EmbeddedClient) -> Result<(), RsIotError> {
-    c.execute("DEL", &[HASH]).await?;
-    Ok(())
+    crate::db::execute_write(c, "DEL", &[HASH]).await
 }
 
 /// HGET 值 → 字符串（Nil/空 → `None`，语义同 `alarms::embedded_to_string`）。

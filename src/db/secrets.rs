@@ -160,8 +160,7 @@ pub(crate) async fn set(c: &EmbeddedClient, r: &str, value: &str) -> Result<(), 
         let k = key();
         encrypt_value(&k, value)
     };
-    c.execute("HSET", &[HASH, r, &stored]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HSET", &[HASH, r, &stored]).await
 }
 
 /// 读一个 ref 的明文（脚本侧 `ctx:secret_get` 经 `api::register` 消费，T5 接线；
@@ -202,8 +201,7 @@ pub(crate) async fn list(c: &EmbeddedClient) -> Result<Vec<(String, String)>, Rs
 /// 删除一个 ref（幂等：不存在仍 `Ok`——HDEL 对缺失 field 天然无错）。
 pub(crate) async fn del(c: &EmbeddedClient, r: &str) -> Result<(), RsIotError> {
     validate_ref(r)?;
-    c.execute("HDEL", &[HASH, r]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HDEL", &[HASH, r]).await
 }
 
 /// 解析宿主侧连接凭证（`secret:<ref>` → 明文；字面值原样；None → None）。

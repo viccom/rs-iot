@@ -78,13 +78,12 @@ pub async fn fire(
     let count = match get(c, key).await? {
         Some(item) => item.count + 1,
         None => {
-            // 新键：基数护栏（复审 P1-1）。HLEN 回 RESP 整数 ":N"，去前缀解析；
-            // 解析失败按 0（fail-open——护栏失效好过告警全拒，量级看 alarm_hash_capped）。
-            let len: u64 = String::from_utf8_lossy(&c.execute("HLEN", &[HASH]).await?)
-                .trim()
-                .trim_start_matches(':')
-                .parse()
-                .unwrap_or(0);
+            // 新键：基数护栏（复审 P1-1）。execute_value 把 RESP 错误转 Err；
+            // 非整数按 0（fail-open——护栏失效好过告警全拒，量级看 alarm_hash_capped）。
+            let len: u64 = match c.execute_value("HLEN", &[HASH]).await? {
+                lux::EmbeddedValue::Int(n) => n.max(0) as u64,
+                _ => 0,
+            };
             if len as usize >= ALARM_MAX_KEYS {
                 return Ok(FireOutcome::Capped);
             }
@@ -98,8 +97,7 @@ pub async fn fire(
         ts: ts.to_string(),
         count,
     };
-    c.execute("HSET", &[HASH, key, &serde_json::to_string(&rec)?])
-        .await?;
+    crate::db::execute_write(c, "HSET", &[HASH, key, &serde_json::to_string(&rec)?]).await?;
     Ok(FireOutcome::Stored(count))
 }
 
@@ -172,8 +170,7 @@ pub async fn clear_with_event(
 /// 清除一条告警（HDEL，不存在也 Ok——幂等）。纯存储原语；带 EventBus Clear 帧
 /// 的宿主编排走 [`clear_with_event`]。
 pub async fn clear(c: &EmbeddedClient, key: &str) -> Result<(), RsIotError> {
-    c.execute("HDEL", &[HASH, key]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HDEL", &[HASH, key]).await
 }
 
 /// 列全部活跃告警，按 ts 倒序（最新在前；spec §4）。

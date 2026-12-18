@@ -200,18 +200,18 @@ pub async fn note_with_window(
         }
     }
     for k in &to_evict {
-        if let Err(e) = c.execute("HDEL", &[HASH, k]).await {
+        if let Err(e) = crate::db::execute_write(c, "HDEL", &[HASH, k]).await {
             tracing::warn!("[discovery] LRU 逐出 HDEL {k} 失败（遗留脏条目，clear 兜底）: {e}");
         }
     }
     for (k, raw) in &to_flush {
-        if let Err(e) = c.execute("HSET", &[HASH, k, raw]).await {
+        if let Err(e) = crate::db::execute_write(c, "HSET", &[HASH, k, raw]).await {
             // 落盘失败回滚本批落盘标记（审查修复）：last_flush 已在锁内置位，
             // 不回滚则 60s 窗口内不重试——回滚后下一批立即重新到期落盘。
             tracing::warn!("[discovery] 落盘失败（回滚标记，下批重试）: {e}");
             let keys: Vec<String> = to_flush.iter().map(|(k, _)| k.clone()).collect();
             unmark_flushed(&keys);
-            return Err(e.into());
+            return Err(e);
         }
     }
     Ok(())
@@ -300,10 +300,10 @@ pub async fn clear(c: &EmbeddedClient, dev_id: Option<&str>) -> Result<usize, Rs
         }
     };
     if dev_id.is_none() {
-        c.execute("DEL", &[HASH]).await?;
+        crate::db::execute_write(c, "DEL", &[HASH]).await?;
     } else {
         for k in &keys {
-            c.execute("HDEL", &[HASH, k]).await?;
+            crate::db::execute_write(c, "HDEL", &[HASH, k]).await?;
         }
     }
     let mut g = engine().lock().unwrap_or_else(|p| p.into_inner());
@@ -351,7 +351,7 @@ pub async fn sweep_modeled(
         .filter(|k| effective.contains_key(k))
         .collect();
     for k in &keys {
-        c.execute("HDEL", &[HASH, k]).await?;
+        crate::db::execute_write(c, "HDEL", &[HASH, k]).await?;
     }
     let mut g = engine().lock().unwrap_or_else(|p| p.into_inner());
     for k in &keys {

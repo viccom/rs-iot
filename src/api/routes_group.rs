@@ -41,7 +41,7 @@ where
         tracing::warn!("[routes_group] 组成员序列化失败: {group_id}");
         return internal_err("组成员序列化失败");
     };
-    if let Err(e) = st.lux.execute("HSET", &["groups", group_id, &json]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "HSET", &["groups", group_id, &json]).await {
         tracing::warn!("[routes_group] HSET groups {group_id} 失败: {e}");
         return internal_err("组落库失败");
     }
@@ -71,7 +71,7 @@ pub struct AccessKeyReq {
 
 pub async fn set_accesskey(State(st): State<AppState>, Json(req): Json<AccessKeyReq>) -> Response {
     // 审计 B1：accesskey 落库失败必须 5xx（原吞错谎报 ok）。
-    if let Err(e) = st.lux.execute("SET", &["accesskey", &req.key]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "SET", &["accesskey", &req.key]).await {
         tracing::warn!("[routes_group] SET accesskey 失败: {e}");
         return internal_err("accesskey 落库失败");
     }

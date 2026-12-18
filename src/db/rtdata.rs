@@ -41,7 +41,7 @@ async fn flush_pending(
             argv.push(v.as_str());
         }
         let failed = match c.execute("HSET", &argv[..]).await {
-            Ok(resp) => resp.first() == Some(&b'-'),
+            Ok(resp) => crate::db::resp_error(&resp).is_some(),
             Err(_) => true,
         };
         if failed {
@@ -226,8 +226,7 @@ impl WriteBatchOutcome {
 /// 实例/设备删除时调，清孤儿数据——否则北向发布器（默认 luaNorth 实例）仍会周期 `KEYS rtdata:*`
 /// 把已移除设备的点位发布到 broker。DEL 模式对标 `luakv::remove`。
 pub async fn delete_device(c: &EmbeddedClient, dev_id: &str) -> Result<(), RsIotError> {
-    c.execute("DEL", &[&format!("rtdata:{dev_id}")]).await?;
-    Ok(())
+    crate::db::execute_write(c, "DEL", &[&format!("rtdata:{dev_id}")]).await
 }
 
 /// 删除给定 client 上全部 `rtdata:*` key（启动迁移清理旧配置库副本 /
@@ -247,8 +246,8 @@ pub async fn purge_all(c: &EmbeddedClient) -> Result<usize, RsIotError> {
             lux::EmbeddedValue::Simple(s) => s.clone(),
             _ => continue,
         };
-        match c.execute("DEL", &[&key]).await {
-            Ok(_) => n += 1,
+        match crate::db::execute_write(c, "DEL", &[&key]).await {
+            Ok(()) => n += 1,
             Err(e) => tracing::warn!("[rtdata] DEL {key} failed: {e}"),
         }
     }
@@ -703,5 +702,33 @@ mod batch_tests {
             "后到 Sample 的时间戳必须生效"
         );
         assert!(cells.contains_key("d1.t2") && cells.contains_key("d1.t3"));
+    }
+
+    /// RESP 命令级错误检测（根因回归）：lux 裸 `execute` 对 `-ERR` 仍返回
+    /// `Ok(Bytes)`，`db::execute_write` 必须把它转成 `Err`——否则写失败会被当成功
+    /// （静默丢配置/告警/实时值；rtdata NoEviction `-OOM` 已在写路径实证）。
+    #[tokio::test]
+    async fn execute_write_surfaces_resp_command_error() {
+        let (_h, c) = start_lux("exec-write").await;
+        // 根因实证：参数不足的 HSET 返回 Ok(Bytes)，错误藏在首字节 '-'。
+        let raw = c.execute("HSET", &["k"]).await;
+        assert!(raw.is_ok(), "lux 裸 execute 对 -ERR 仍返回 Ok（漏检根因）");
+        assert_eq!(raw.unwrap().first(), Some(&b'-'));
+        // helper 必须转 Err，且错误消息带 lux 命令错误原文。
+        let err = crate::db::execute_write(&c, "HSET", &["k"])
+            .await
+            .expect_err("execute_write 必须把 RESP 错误转成 Err");
+        assert!(
+            err.to_string().contains("wrong number of arguments"),
+            "错误消息应含 lux 命令错误原文，实际: {err}"
+        );
+        // 正常写仍 Ok，且确实写入。
+        crate::db::execute_write(&c, "HSET", &["k", "f", "v"])
+            .await
+            .unwrap();
+        match c.execute_value("HGET", &["k", "f"]).await.unwrap() {
+            lux::EmbeddedValue::Bulk(b) => assert_eq!(&b[..], b"v"),
+            other => panic!("expected bulk, got {other:?}"),
+        }
     }
 }

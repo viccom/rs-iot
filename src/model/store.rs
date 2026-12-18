@@ -68,7 +68,7 @@ pub async fn update_model(
 pub async fn set_model(c: &EmbeddedClient, m: &DeviceModel) -> Result<(), RsIotError> {
     validate::validate_model(m)?;
     let raw = serde_json::to_string(m)?;
-    c.execute("HSET", &[MODELS, &m.model_id, &raw]).await?;
+    crate::db::execute_write(c, "HSET", &[MODELS, &m.model_id, &raw]).await?;
     crate::model::cache::refresh_after_write(c).await;
     Ok(())
 }
@@ -143,7 +143,7 @@ pub async fn delete_model(
     if !refs.is_empty() {
         return Ok(Some(DeleteOutcome::Referenced(refs)));
     }
-    c.execute("HDEL", &[MODELS, model_id]).await?;
+    crate::db::execute_write(c, "HDEL", &[MODELS, model_id]).await?;
     crate::model::cache::refresh_after_write(c).await;
     Ok(Some(DeleteOutcome::Deleted))
 }
@@ -164,7 +164,7 @@ pub async fn set_device(c: &EmbeddedClient, dev: &DeviceEntry) -> Result<(), RsI
     })?;
     validate::validate_device_entry(dev, &model)?;
     let raw = serde_json::to_string(dev)?;
-    c.execute("HSET", &[DEVICES, &dev.devid, &raw]).await?;
+    crate::db::execute_write(c, "HSET", &[DEVICES, &dev.devid, &raw]).await?;
     crate::model::cache::refresh_after_write(c).await;
     Ok(())
 }
@@ -212,8 +212,8 @@ pub async fn delete_device(
         return Ok(None);
     }
     let unbound = unbind_from_instances(c, devid).await?;
-    c.execute("HDEL", &[DEVICES, devid]).await?;
-    c.execute("HDEL", &["dev2inst", devid]).await?;
+    crate::db::execute_write(c, "HDEL", &[DEVICES, devid]).await?;
+    crate::db::execute_write(c, "HDEL", &["dev2inst", devid]).await?;
     if let Err(e) = crate::db::rtdata::delete_device(rtdata, devid).await {
         tracing::warn!("[model] delete rtdata:{devid} failed: {e}");
     }
@@ -246,8 +246,7 @@ async fn unbind_from_instances(c: &EmbeddedClient, devid: &str) -> Result<usize,
             devs.retain(|d| d.get("devid").and_then(|x| x.as_str()) != Some(devid));
             if devs.len() != before {
                 let rewritten = serde_json::to_string(&json)?;
-                c.execute("HSET", &["instances", &inst_id, &rewritten])
-                    .await?;
+                crate::db::execute_write(c, "HSET", &["instances", &inst_id, &rewritten]).await?;
                 n += 1;
                 tracing::info!("[model] 实例 {inst_id} 已解绑设备 {devid}（设备删除级联）");
             }

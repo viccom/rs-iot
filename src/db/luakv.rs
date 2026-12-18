@@ -48,8 +48,7 @@ pub async fn set(
             "luakv value 超限（>{MAX_VALUE_LEN} 字节）：key '{key}'"
         )));
     }
-    c.execute("HSET", &[&hash_name(inst_id), key, json]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HSET", &[&hash_name(inst_id), key, json]).await
 }
 
 /// 读一个 key 的 JSON 文本（无则 `None`）。
@@ -76,8 +75,7 @@ pub async fn get(
 
 /// 删除实例全部 kv（实例删除时调，DEL 删整个 hash）。
 pub async fn remove(c: &EmbeddedClient, inst_id: &str) -> Result<(), RsIotError> {
-    c.execute("DEL", &[&hash_name(inst_id)]).await?;
-    Ok(())
+    crate::db::execute_write(c, "DEL", &[&hash_name(inst_id)]).await
 }
 
 #[cfg(test)]

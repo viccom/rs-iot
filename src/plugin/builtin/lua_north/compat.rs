@@ -214,9 +214,8 @@ pub(crate) async fn start_default_north(
                 return DefaultNorth::Disabled;
             };
             let raw = serde_json::to_string(&inst).unwrap_or_default();
-            if let Err(e) = lux
-                .execute("HSET", &["instances", DEFAULT_INST_ID, &raw])
-                .await
+            if let Err(e) =
+                crate::db::execute_write(lux, "HSET", &["instances", DEFAULT_INST_ID, &raw]).await
             {
                 return DefaultNorth::Failed(format!("持久化实例配置失败：{e}"));
             }

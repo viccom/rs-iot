@@ -114,10 +114,12 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<se
         }
     }
     let s = serde_json::to_string(&obj).unwrap_or_default();
-    let _ = st
-        .lux
-        .execute("HSET", &["instances", &req.inst_id, &s])
-        .await;
+    if let Err(e) =
+        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
+    {
+        tracing::warn!("[routes_inst] HSET instances {} 失败: {e}", req.inst_id);
+        return Json(serde_json::json!({"status": "error", "msg": "instance 落库失败"}));
+    }
 
     // 外部插件实例（host_kind=External）：签发 token，仅此次返回明文（管理员交付给外部进程）。
     // 注意：set 每次调 issue 会覆盖旧 token（旧 token 失效）；重复 set 即轮换。
@@ -213,7 +215,7 @@ pub(crate) async fn cascade_delete(st: &AppState, inst_id: &str) {
     st.trace_registry.deactivate(inst_id);
     // 6. 删实例配置（HDEL）。审计 B1：对齐邻居步骤的 warn 模式（purge 级联
     //    清理语义：单步失败告警继续，不因一步中断整条清理链）。
-    if let Err(e) = st.lux.execute("HDEL", &["instances", inst_id]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["instances", inst_id]).await {
         tracing::warn!("[routes_inst] HDEL instances {inst_id} failed: {e}");
     }
     // 7. 清外部插件 token（实例没了 token 必失效——安全底线）。
@@ -382,7 +384,7 @@ async fn del_by_pattern(c: &lux::EmbeddedClient, pattern: &str) -> usize {
             EmbeddedValue::Simple(s) => s.clone(),
             _ => continue,
         };
-        if c.execute("DEL", &[&key]).await.is_ok() {
+        if crate::db::execute_write(c, "DEL", &[&key]).await.is_ok() {
             n += 1;
         }
     }

@@ -39,8 +39,7 @@ pub async fn write(
 ) -> Result<(), RsIotError> {
     let json = serde_json::to_string(stat)
         .map_err(|e| RsIotError::Config(format!("InstanceStat 序列化失败：{e}")))?;
-    c.execute("SET", &[&key(inst_id), &json]).await?;
-    Ok(())
+    crate::db::execute_write(c, "SET", &[&key(inst_id), &json]).await
 }
 
 /// 读状态快照（无则 `None`）。
@@ -69,8 +68,7 @@ pub async fn read(c: &EmbeddedClient, inst_id: &str) -> Result<Option<InstanceSt
 ///
 /// 实例删除时调，避免残留 stat 被误读为存活实例的指标。DEL 模式对标 `luakv::remove`。
 pub async fn delete(c: &EmbeddedClient, inst_id: &str) -> Result<(), RsIotError> {
-    c.execute("DEL", &[&key(inst_id)]).await?;
-    Ok(())
+    crate::db::execute_write(c, "DEL", &[&key(inst_id)]).await
 }
 
 #[cfg(test)]

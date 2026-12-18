@@ -208,8 +208,8 @@ pub fn build_rtdata_lux_config(cfg: &AppConfig) -> ServerConfig {
 /// 因此关闭前必须显式 `SAVE`。
 pub async fn shutdown_lux(handle: lux::ServerHandle) -> Result<(), crate::error::RsIotError> {
     let client = handle.client();
-    match client.execute("SAVE", &[]).await {
-        Ok(_) => tracing::info!("lux SAVE ok (snapshot flushed)"),
+    match execute_write(&client, "SAVE", &[]).await {
+        Ok(()) => tracing::info!("lux SAVE ok (snapshot flushed)"),
         Err(e) => tracing::warn!("lux SAVE failed during shutdown: {e}"),
     }
     drop(client);
@@ -241,6 +241,37 @@ pub async fn dbsize_total(lux: &lux::EmbeddedClient, rtdata_lux: &lux::EmbeddedC
     let config = int_value(lux.execute_value("DBSIZE", &[]).await);
     let rtdata = int_value(rtdata_lux.execute_value("DBSIZE", &[]).await);
     config + rtdata
+}
+
+/// 从原始 RESP 响应中提取命令级错误（`-ERR ...` / `-OOM ...` → `Some(消息)`）。
+///
+/// lux `EmbeddedClient::execute` 返回**原始 RESP 字节**：命令级失败（参数错误、
+/// OOM 拒绝、WRONGTYPE 等）仍是 `Ok(Bytes)`，只是首字节为 `-`。仅判 `Result`
+/// 会把失败误记为成功——rtdata 写路径已实证（NoEviction `-OOM` 被当成功写入）。
+pub(crate) fn resp_error(resp: &[u8]) -> Option<String> {
+    if resp.first() == Some(&b'-') {
+        Some(String::from_utf8_lossy(&resp[1..]).trim().to_string())
+    } else {
+        None
+    }
+}
+
+/// 执行**写命令**并把 RESP 命令级错误转成 `Err`。
+///
+/// 所有 HSET/HDEL/DEL/SET/SETEX/SAVE 等**不取返回值**的写路径统一走本函数；
+/// 需要返回值的读/写用 `execute_value`（它会把 `EmbeddedValue::Error` 转成
+/// `Err`）。错误类型沿用 `RsIotError::Lux(LuxError::Command(_))`，与既有
+/// `?` 传播路径的 REST 错误映射保持一致。
+pub async fn execute_write(
+    c: &lux::EmbeddedClient,
+    cmd: &str,
+    args: &[&str],
+) -> Result<(), crate::error::RsIotError> {
+    let resp = c.execute(cmd, args).await?;
+    match resp_error(&resp) {
+        Some(msg) => Err(crate::error::RsIotError::Lux(lux::LuxError::Command(msg))),
+        None => Ok(()),
+    }
 }
 
 // ---------- lux Hash 读写 helper（审计 B4 自 api/mod.rs 下沉） ----------
@@ -433,6 +464,22 @@ password = "s3cret""#,
         let sc = build_rtdata_lux_config(&cfg_with("[rtdata]\nmax_memory_mb = 64\n"));
         assert_eq!(sc.eviction.max_memory, 64 * 1024 * 1024);
         assert_eq!(sc.eviction.policy, lux::EvictionPolicy::NoEviction);
+    }
+
+    /// RESP 命令级错误提取：`-ERR`/`-OOM` → Some(消息)，`+OK`/`:N` → None。
+    #[test]
+    fn resp_error_extracts_command_level_errors() {
+        assert_eq!(
+            resp_error(b"-ERR wrong number of arguments\r\n").as_deref(),
+            Some("ERR wrong number of arguments")
+        );
+        assert_eq!(
+            resp_error(b"-OOM command not allowed when used memory > '1048576'\r\n").as_deref(),
+            Some("OOM command not allowed when used memory > '1048576'")
+        );
+        assert_eq!(resp_error(b"+OK\r\n"), None);
+        assert_eq!(resp_error(b":3\r\n"), None);
+        assert_eq!(resp_error(b""), None);
     }
 
     /// 非 loopback 无密码直接走 build_lux_config → panic（启动期兜底；

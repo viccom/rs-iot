@@ -260,7 +260,7 @@ pub async fn run(c: &EmbeddedClient) -> Result<MigrationSummary, RsIotError> {
         let mut next = json.clone();
         next["devices"] = serde_json::to_value(&outcome.bindings)?;
         let rewritten = serde_json::to_string(&next)?;
-        if c.execute("HSET", &["instances", &inst_id, &rewritten])
+        if crate::db::execute_write(c, "HSET", &["instances", &inst_id, &rewritten])
             .await
             .is_ok()
         {

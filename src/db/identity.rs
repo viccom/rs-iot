@@ -30,19 +30,18 @@ pub async fn bootstrap(c: &EmbeddedClient) -> Result<(), RsIotError> {
     // 管理员用户 admin/admin
     if !hash_exists(c, "users", "admin").await? {
         let profile = r#"{"userid":"admin","username":"管理员","group":"AdminG"}"#;
-        c.execute("HSET", &["users", "admin", profile]).await?;
+        crate::db::execute_write(c, "HSET", &["users", "admin", profile]).await?;
         let hashed = bcrypt::hash("admin", bcrypt::DEFAULT_COST)?;
-        c.execute("HSET", &["passwords", "admin", &hashed]).await?;
+        crate::db::execute_write(c, "HSET", &["passwords", "admin", &hashed]).await?;
         tracing::info!("created initial admin user (admin/admin) — please change the password");
     }
 
     // 用户组
     if !hash_exists(c, "groups", "AdminG").await? {
-        c.execute("HSET", &["groups", "AdminG", r#"["admin"]"#])
-            .await?;
+        crate::db::execute_write(c, "HSET", &["groups", "AdminG", r#"["admin"]"#]).await?;
     }
     if !hash_exists(c, "groups", "UserG").await? {
-        c.execute("HSET", &["groups", "UserG", r#"[""]"#]).await?;
+        crate::db::execute_write(c, "HSET", &["groups", "UserG", r#"[""]"#]).await?;
     }
 
     Ok(())

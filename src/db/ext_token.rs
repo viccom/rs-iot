@@ -91,7 +91,7 @@ pub async fn issue(
         enabled: true,
     };
     let v = serde_json::to_string(&rec)?;
-    c.execute("HSET", &["ext_tokens", inst_id, &v]).await?;
+    crate::db::execute_write(c, "HSET", &["ext_tokens", inst_id, &v]).await?;
     Ok(token)
 }
 
@@ -126,15 +126,14 @@ pub async fn revoke(c: &EmbeddedClient, inst_id: &str) -> Result<(), RsIotError>
     if let Some(mut rec) = get(c, inst_id).await? {
         rec.enabled = false;
         let v = serde_json::to_string(&rec)?;
-        c.execute("HSET", &["ext_tokens", inst_id, &v]).await?;
+        crate::db::execute_write(c, "HSET", &["ext_tokens", inst_id, &v]).await?;
     }
     Ok(())
 }
 
 /// 删除实例时彻底清除 token 记录（实例没了，token 必失效——安全底线）。
 pub async fn remove(c: &EmbeddedClient, inst_id: &str) -> Result<(), RsIotError> {
-    c.execute("HDEL", &["ext_tokens", inst_id]).await?;
-    Ok(())
+    crate::db::execute_write(c, "HDEL", &["ext_tokens", inst_id]).await
 }
 
 /// 取一条记录（无则 `None`）。

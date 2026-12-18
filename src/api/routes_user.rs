@@ -48,7 +48,7 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Respons
         tracing::warn!("[routes_user] 用户对象序列化失败: {}", req.user_id);
         return internal_err("用户对象序列化失败");
     };
-    if let Err(e) = st.lux.execute("HSET", &["users", &req.user_id, &s]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "HSET", &["users", &req.user_id, &s]).await {
         tracing::warn!("[routes_user] HSET users {} 失败: {e}", req.user_id);
         return internal_err("用户落库失败");
     }
@@ -62,11 +62,11 @@ pub struct DelReq {
 
 pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Response {
     // 两表清理：任一失败即 5xx（审计 B1）——半删状态可重试（delete 幂等）。
-    if let Err(e) = st.lux.execute("HDEL", &["users", &req.user_id]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["users", &req.user_id]).await {
         tracing::warn!("[routes_user] HDEL users {} 失败: {e}", req.user_id);
         return internal_err("用户删除失败");
     }
-    if let Err(e) = st.lux.execute("HDEL", &["passwords", &req.user_id]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["passwords", &req.user_id]).await {
         tracing::warn!("[routes_user] HDEL passwords {} 失败: {e}", req.user_id);
         return internal_err("密码记录删除失败");
     }
@@ -115,10 +115,8 @@ pub async fn changepass(State(st): State<AppState>, Json(req): Json<ChangePassRe
         Ok(h) => {
             // 审计 B1：改密落库失败必须 5xx——原吞错返回 ok，用户以为改密
             // 成功，旧密码仍在生效（下次登录才发现）。
-            if let Err(e) = st
-                .lux
-                .execute("HSET", &["passwords", &req.user_id, &h])
-                .await
+            if let Err(e) =
+                crate::db::execute_write(&st.lux, "HSET", &["passwords", &req.user_id, &h]).await
             {
                 tracing::warn!("[routes_user] HSET passwords {} 失败: {e}", req.user_id);
                 return internal_err("密码落库失败");

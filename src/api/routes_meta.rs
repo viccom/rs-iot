@@ -546,17 +546,16 @@ async fn put_versioned(
     let new_seq = incr_seq(st, kind, id).await.map_err(PutErr::lux)?;
 
     // head 的 HSET 是最后一步（§4.2 不变量）：成功即新版生效。
-    if let Err(e) = st
-        .lux
-        .execute(
-            "HSET",
-            &[
-                &lux_key(kind.key_prefix, id),
-                DOC_FIELD,
-                &String::from_utf8_lossy(body),
-            ],
-        )
-        .await
+    if let Err(e) = crate::db::execute_write(
+        &st.lux,
+        "HSET",
+        &[
+            &lux_key(kind.key_prefix, id),
+            DOC_FIELD,
+            &String::from_utf8_lossy(body),
+        ],
+    )
+    .await
     {
         return Err(PutErr::lux(e));
     }
@@ -604,12 +603,12 @@ async fn delete(st: &AppState, kind: &MetaKind, id: &str, author: String) -> Res
     };
 
     let key = lux_key(kind.key_prefix, id);
-    if let Err(e) = st.lux.execute("DEL", &[&key]).await {
+    if let Err(e) = crate::db::execute_write(&st.lux, "DEL", &[&key]).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
     // 级联：seq 计数器 + 元数据 hash。
     for k in [sv_seq_key(kind, id), sv_meta_key(kind, id)] {
-        if let Err(e) = st.lux.execute("DEL", &[&k]).await {
+        if let Err(e) = crate::db::execute_write(&st.lux, "DEL", &[&k]).await {
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
     }
@@ -619,7 +618,7 @@ async fn delete(st: &AppState, kind: &MetaKind, id: &str, author: String) -> Res
         Ok(EmbeddedValue::Array(keys)) => {
             for k in keys {
                 let key = crate::db::str_from_value(&k);
-                if let Err(e) = st.lux.execute("DEL", &[&key]).await {
+                if let Err(e) = crate::db::execute_write(&st.lux, "DEL", &[&key]).await {
                     return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
                 }
             }
@@ -862,10 +861,12 @@ async fn rollback_versioned(
     }
 
     let new_seq = incr_seq(st, kind, id).await.map_err(RbErr::Lux)?;
-    if let Err(e) = st
-        .lux
-        .execute("HSET", &[&lux_key(kind.key_prefix, id), DOC_FIELD, &target])
-        .await
+    if let Err(e) = crate::db::execute_write(
+        &st.lux,
+        "HSET",
+        &[&lux_key(kind.key_prefix, id), DOC_FIELD, &target],
+    )
+    .await
     {
         return Err(RbErr::Lux(e.to_string()));
     }
@@ -934,10 +935,13 @@ async fn capture_version(
 ) -> Result<(), String> {
     let ttl = st.config.meta.versions_ttl_secs.max(1);
     let ttl_str = ttl.to_string();
-    st.lux
-        .execute("SETEX", &[&sv_body_key(kind, id, seq), &ttl_str, old_doc])
-        .await
-        .map_err(|e| e.to_string())?;
+    crate::db::execute_write(
+        &st.lux,
+        "SETEX",
+        &[&sv_body_key(kind, id, seq), &ttl_str, old_doc],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let meta = serde_json::json!({
         "seq": seq,
         "ts": chrono::Utc::now().timestamp(),
@@ -945,13 +949,13 @@ async fn capture_version(
         "size": old_doc.len(),
         "sha": sha16(old_doc.as_bytes()),
     });
-    st.lux
-        .execute(
-            "HSET",
-            &[&sv_meta_key(kind, id), &seq.to_string(), &meta.to_string()],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    crate::db::execute_write(
+        &st.lux,
+        "HSET",
+        &[&sv_meta_key(kind, id), &seq.to_string(), &meta.to_string()],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1034,13 +1038,11 @@ async fn compact_if_needed(st: &AppState, kind: &MetaKind, id: &str) -> Result<(
         .collect();
 
     // DEL 整键 + 重写保留集（无 HDEL——分类表有、解析器无，§1.1）。
-    st.lux
-        .execute("DEL", &[&sv_meta_key(kind, id)])
+    crate::db::execute_write(&st.lux, "DEL", &[&sv_meta_key(kind, id)])
         .await
         .map_err(|e| e.to_string())?;
     for (seq, meta) in keep {
-        st.lux
-            .execute("HSET", &[&sv_meta_key(kind, id), seq, meta])
+        crate::db::execute_write(&st.lux, "HSET", &[&sv_meta_key(kind, id), seq, meta])
             .await
             .map_err(|e| e.to_string())?;
     }

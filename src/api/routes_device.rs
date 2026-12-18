@@ -190,10 +190,12 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Respons
             )
         }
     };
-    let _ = st
-        .lux
-        .execute("HSET", &["instances", &req.inst_id, &s])
-        .await;
+    if let Err(e) =
+        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
+    {
+        tracing::warn!("[routes_device] HSET instances {} 失败: {e}", req.inst_id);
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "instance 落库失败");
+    }
     Json(serde_json::json!({"status": "ok"})).into_response()
 }
 
@@ -234,10 +236,12 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Resp
             )
         }
     };
-    let _ = st
-        .lux
-        .execute("HSET", &["instances", &req.inst_id, &s])
-        .await;
+    if let Err(e) =
+        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
+    {
+        tracing::warn!("[routes_device] HSET instances {} 失败: {e}", req.inst_id);
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "instance 落库失败");
+    }
     // 归属移除；列表空（无其他宿主）→ 清 rtdata（避免孤儿被北向发布）。
     match crate::db::dev_registry::remove_owner(&st.lux, &req.dev_id, &req.inst_id).await {
         Ok(true) => {
