@@ -73,6 +73,7 @@ async fn hash_fields(client: &lux::EmbeddedClient, key: &str) -> Vec<String> {
 async fn datasim_to_rtdata_end_to_end() {
     let data_dir = common::test_data_dir("dataflow");
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(data_dir.to_str().expect("utf8")).await;
 
     // 1. identity bootstrap（幂等建 admin/组）
     rs_iot::db::identity::bootstrap(&client)
@@ -82,6 +83,7 @@ async fn datasim_to_rtdata_end_to_end() {
     // 2. 组装 hub + InstanceManager + pipeline（passthrough 透传）
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: rt_client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -115,7 +117,7 @@ async fn datasim_to_rtdata_end_to_end() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
 
     // 5. 断言 rtdata:devA 已写入 field（devA.temp / devA.humidity）
-    let fields = hash_fields(&client, "rtdata:devA").await;
+    let fields = hash_fields(&rt_client, "rtdata:devA").await;
     assert!(
         fields.contains(&"devA.temp".to_string()),
         "rtdata:devA should contain devA.temp, got {fields:?}"
@@ -124,10 +126,19 @@ async fn datasim_to_rtdata_end_to_end() {
         fields.contains(&"devA.humidity".to_string()),
         "rtdata:devA should contain devA.humidity, got {fields:?}"
     );
+    assert_eq!(
+        client
+            .execute_value("EXISTS", &["rtdata:devA"])
+            .await
+            .unwrap(),
+        lux::EmbeddedValue::Int(0),
+        "rtdata 不得写入配置 runtime"
+    );
 
     // 6. 优雅关闭：cancel → pipeline 退出 → stop 实例 → lux SAVE
     shutdown.cancel();
     pipeline_handle.await.expect("pipeline join");
     mgr.stop_all().await;
+    common::stop_rtdata_lux(rt_handle).await;
     common::stop_lux(handle).await;
 }

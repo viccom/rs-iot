@@ -201,7 +201,7 @@ pub(crate) async fn cascade_delete(st: &AppState, inst_id: &str) {
                 }
             }
         }
-        if let Err(e) = crate::db::rtdata::delete_device(&st.lux, dev_id).await {
+        if let Err(e) = crate::db::rtdata::delete_device(&st.rtdata_lux, dev_id).await {
             tracing::warn!("[routes_inst] delete rtdata:{dev_id} failed: {e}");
         }
     }
@@ -264,7 +264,12 @@ pub async fn purge(
                 }
             }
             // 兜底：清 cascade 可能遗漏的孤儿（配置已不在但数据残留的历史痕迹）。
-            let n_rtdata = del_by_pattern(&st.lux, "rtdata:*").await;
+            let n_rtdata = crate::db::rtdata::purge_all(&st.rtdata_lux)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("[routes_inst] purge rtdata:* failed: {e}");
+                    0
+                });
             let _ = del_by_pattern(&st.lux, "stat:*").await;
             let _ = del_by_pattern(&st.lux, "luakv:*").await;
             // 归属表同步清空（D-OWN-2）：rtdata 已清，保留归属无意义——且覆盖
@@ -279,7 +284,12 @@ pub async fn purge(
             }))
         }
         "rtdata" => {
-            let n = del_by_pattern(&st.lux, "rtdata:*").await;
+            let n = crate::db::rtdata::purge_all(&st.rtdata_lux)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("[routes_inst] purge rtdata:* failed: {e}");
+                    0
+                });
             // 归属表同步清空（D-OWN-2）：rtdata 已清，保留归属无意义。
             if let Err(e) = crate::db::dev_registry::clear(&st.lux).await {
                 tracing::warn!("[routes_inst] purge clear dev2inst failed: {e}");

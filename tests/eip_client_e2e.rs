@@ -357,6 +357,7 @@ async fn start_instance(
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

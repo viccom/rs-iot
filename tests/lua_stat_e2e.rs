@@ -42,6 +42,7 @@ async fn stat_written_after_collect() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -167,6 +168,7 @@ async fn runtime_devices_recorded_in_stat() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -271,6 +273,7 @@ async fn stat_marked_stopped_on_exit() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

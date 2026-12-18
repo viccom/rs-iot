@@ -34,6 +34,7 @@ async fn test_app(
         .expect("bootstrap");
 
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("own-hwid"),
         shutdown: CancellationToken::new(),
@@ -47,6 +48,7 @@ async fn test_app(
     let (hub_tx, _hub_rx) = tokio::sync::mpsc::channel(64);
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr: mgr.clone(),
         hwid: Hwid::new("own-hwid"),

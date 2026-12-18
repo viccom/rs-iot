@@ -241,7 +241,7 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Resp
     // 归属移除；列表空（无其他宿主）→ 清 rtdata（避免孤儿被北向发布）。
     match crate::db::dev_registry::remove_owner(&st.lux, &req.dev_id, &req.inst_id).await {
         Ok(true) => {
-            if let Err(e) = crate::db::rtdata::delete_device(&st.lux, &req.dev_id).await {
+            if let Err(e) = crate::db::rtdata::delete_device(&st.rtdata_lux, &req.dev_id).await {
                 tracing::warn!("[routes_device] delete rtdata:{} failed: {e}", req.dev_id);
             }
         }

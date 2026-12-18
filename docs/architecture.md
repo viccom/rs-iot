@@ -12,8 +12,8 @@
 ── 数据上行 ─────────────────────────────────────────────────────────
 N × Source(dataSim/selfMonitor/sidecar/modbus/opcua/s7/eip/luaClient/luaTransform) ─► hub(mpsc 512)
   ─► pipeline dispatcher(按 devid FNV-1a 分片) ─► N worker(Processor + 攒批 50ms)
-  ─► lux rtdata:<devid>
-  读出口：GET /api/v1/rtdatas · SSE /rtdatas/subscribe(ksub 缺省) · luaNorth 北向(pull)
+  ─► rtdata 内存 lux runtime（Memory + Ephemeral，不落盘）rtdata:<devid>
+  读出口：GET /api/v1/rtdatas · SSE /rtdatas/subscribe(ksub 缺省) · luaNorth 北向(pull) · luaClient ctx:get_value/get_device
 
 ── 控制下行（CtlRegistry，多源写入口 → 实例 cmd_rx）───────────────────
 MQTT <hwid>/command ─┐
@@ -22,7 +22,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 管理面：REST :8790 (axum + JWT) ─► InstanceManager（动态启停）/ send_ctl
 ```
 
-**关键不变量**：lux rtdata 是南北向唯一交汇点（single source of truth）；单 Source 启停不影响管道；
+**关键不变量**：rtdata 内存 runtime 的 `rtdata:*` 是南北向唯一交汇点（single source of truth；与持久配置库分离，进程重启后清空、采集恢复后重建）；单 Source 启停不影响管道；
 写命令必经 CtlRegistry（channel 满丢弃，不阻塞数据面）。
 
 ## 二、模块职责（`src/`，按数据流顺序）
@@ -31,34 +31,36 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 
 | 模块 | 职责 |
 |---|---|
-| `lib.rs` | 库入口。`run_app_with_shutdown` 编排全链路：lux 启动 → identity bootstrap → hub/InstanceManager/默认 luaNorth 北向实例(mqtt-pub-default，T8 迁移)/pipeline/axum 全部挂到 `CancellationToken` |
+| `lib.rs` | 库入口。`run_app_with_shutdown` 编排全链路：配置 lux 启动 → rtdata 内存 lux 启动 → identity bootstrap（并清理旧配置库遗留 `rtdata:*`）→ hub/InstanceManager/默认 luaNorth 北向实例(mqtt-pub-default，T8 迁移)/pipeline/axum 全部挂到 `CancellationToken`；关闭序为先关 rtdata（不 SAVE）再 SAVE+关闭配置 lux |
 | `main.rs` | CLI 入口（run / install / uninstall / service 子命令），clap 解析 |
 | `config.rs` | `AppConfig`：toml 加载，缺失字段走 Default（api_port 8780 / lux 6390 / mqtt 5s） |
 | `error.rs` | `RsIotError`（thiserror + `#[non_exhaustive]`）+ `TResult<T>` 别名 |
 | `types.rs` | 数据模型 + newtype ID（见编码约定）；另承载**跨层共享载荷**（`InstState`/`LogEntry`——事件总线生产方与消费方同用，定义在任一方都会造成模块环，判据见 §四） |
-| `host.rs` | `HostContext`（lux client + hwid + shutdown + `CtlRegistry` 命令路由表 + `BridgeRegistry` 外部连接分发 + `archive_counters()` 历史计数窄快照），注入每个插件 task；字段按"插件面 / manager 专用 / sidecar 专用"分组（见 struct 文档） |
+| `host.rs` | `HostContext`（配置 `lux` client + `rtdata_lux` 内存 client + hwid + shutdown + `CtlRegistry` 命令路由表 + `BridgeRegistry` 外部连接分发 + `archive_counters()` 历史计数窄快照），注入每个插件 task；字段按"插件面 / manager 专用 / sidecar 专用"分组（见 struct 文档） |
 | `model/` | **设备模型注册表域（物模型，M-1 起；决策 2026-08-25 元数据唯一来源）**：`types.rs`（DeviceModel/TagTemplate/DeviceEntry/TagOverride 三态覆盖/DeviceBinding + serde）、`addr.rs`（参数化地址 resolve 纯函数：`{name}` 占位符 + `+N` 整数偏移）、`effective.rs`（模板默认∪覆盖合并 + 顶层 unit/desc 垫底）、`validate.rs`（结构自校验 + 引用完整性：模型存在/params 齐/覆盖 tag∈模型）、`store.rs`（lux `devmodels`/`devreg` CRUD + 删除引用守卫 + update 引用预检）、`migrate.rs`（旧内联点表一次性迁移）、`cache.rs`（effective 物化缓存，写路径刷新）、`expand.rs`（装配期绑定展开，M-2）、`discovery.rs`（**发现引擎 M-4：pipeline 出口未建模标签→`discoveries` 队列（effective O(1) 比对 + once-set 热路径 + per-entry 60s 节流聚合 + LRU 5000 摊还逐出 + glob_match）+ clear/sweep/adopt 对账）——REST 面 `routes_model.rs`/`routes_devreg.rs`（**过渡路径 `/api/v1/devreg*`，M-2 接管 `/api/v1/devices` 系**）+ `routes_discovery.rs`（队列/清除/adopt 一键建模）+ `routes_tag.rs`（**M-4 改造：effective 视图 + devreg.overrides 三态写入 + legacy-export**；旧 `db/tag_registry.rs` tags CRUD 已随 tags 表退役删除）+ `POST /api/v1/migrate/inline-devices` |
 | `plugin/` | `traits.rs`（Source/Sink/Processor 契约；Source 出口 `tx` 为 `SampleSender`，`sample_sender.rs` D-OWN-1 归属登记包装）、`registry.rs`（inventory 静态注册）、`instance.rs`（生命周期管理 + `send_ctl` 写命令投递 + **M3 supervisor：task 异常退出标 Failed + 告警**）、`builtin/` 十插件（data_sim 模拟采集 / self_monitor 自监控（devid=rsiot） / opcua_client OPC UA 采集 / modbus_client Modbus TCP/RTU(serial/over-tcp/over-udp) 采集 / s7_client 西门子 S7 全系列采集 / **eip_client 罗克韦尔 AB EtherNet/IP 采集（rust-ethernet-ip，批量读 + tag 位寻址）** / lua_client Lua 脚本采集 / lua_transform Lua 数据加工（Source 订阅型） / lua_north 北向发布（唯一 Sink，`[mqtt]` 兼容迁移默认实例） / **sidecar_client 外部插件 bridge**；s7/eip 出默认 feature 门，见 decisions/2026-08-26）；另 `src/ticker.rs`（采集 ticker jitter helper：FNV-1a 确定性相位错峰，`pipeline::route` 复用同算法 pub(crate)） |
-| `pipeline.rs` | dispatcher（hub 唯一消费者，按 devid FNV-1a 分片）+ N worker（各持 `EmbeddedClient::clone` 独立 session Mutex，攒批 50ms → `db::rtdata::write_batch` B 形态 HSET 多对；worker panic 由 dispatcher join 检测补 gauge + 计死亡；退出 best-effort flush + cancel 级联 + join） |
+| `pipeline.rs` | dispatcher（hub 唯一消费者，按 devid FNV-1a 分片）+ N worker（各持 `rtdata_lux` client 独立 session Mutex，攒批 50ms → `db::rtdata::write_batch` B 形态 HSET 多对；discovery 仍写配置 `lux`；worker panic 由 dispatcher join 检测补 gauge + 计死亡；退出 best-effort flush + cancel 级联 + join） |
 | `history/` | 历史时序存储写/读路径（旁路，Chronix 引擎）：**写**——`rows.rs` fan_out 白名单过滤（effective() L3）/有界 channel（满即丢+计数）/N writer 8MiB 栈 + deadband/批内去重/lane 防混型；`chronix.rs` 资源边界映射 + `insert_batch`（PerBatch）+ partial insert 记账；**读**——`mod.rs` HistoryReader trait 族（无条件编译）+ `chronix.rs` ChronixReader raw/downsample（schema 动态列、SQL 转义、`time_bucket` origin=query start），REST 面 `src/api/routes_history.rs`（`GET /api/v1/history`，见 docs/reference/rest-api.md §4.18）；**治理**——`rows.rs` 写错误五型分桶（WriteErrorKind，Σkind==errors）+ 死区评估计数、`mod.rs` HistoryTelemetry trait（11 字段 `HistoryEngineStats`）+ `chronix.rs` impl、`lib.rs` 8MiB 专线 init（陷阱 4）；三层开关 L1 feature `history` 默认 off / L2 `[history].enabled` / L3 `TagProps.history`，见 `docs/designs/2026-12-03-history-chronix-migration-design.md` |
 | `transform/` | `passthrough`（恒定使用）/ `rhai`（feature `transform`，**已出 default、冻结 deprecated** Q7：不接线不投入，pipeline 恒 Passthrough，数据加工走 luaTransform） |
-| `db/` | `build_lux_config`、`shutdown_lux`（先 SAVE）、`identity::bootstrap`（幂等建 admin）、`rtdata::write_batch`（B 形态：聚合 devid → 逐 devid HSET 多对，per-devid 容错单 devid 失败不丢整批；`write` 单 Sample test-only 兼容入口）、`ext_token::issue/verify/revoke`（外部插件 token，hmac_sha256） |
+| `db/` | `build_lux_config` / `shutdown_lux`（配置 runtime，先 SAVE）、`build_rtdata_lux_config` / `shutdown_rtdata_lux`（rtdata 内存 runtime，不 SAVE）、启动时旧 `rtdata:*` 清理（`rtdata::purge_all`）、`identity::bootstrap`（幂等建 admin）、`rtdata::write_batch`（B 形态：聚合 devid → 逐 devid HSET 多对，per-devid 容错单 devid 失败不丢整批；`write` 单 Sample test-only 兼容入口；`purge_all`/`delete_device`）、`dbsize_total`（两库键数合计）、`ext_token::issue/verify/revoke`（外部插件 token，hmac_sha256） |
 | `api/` | axum 路由 + JWT 中间件（auth.rs）+ 各 routes_*.rs + rust-embed 静态前端；`routes_history.rs` 历史读端点（§4.18）、`rtdata_watch.rs` RtdataWatchService（ksubscribe("rtdata:*") 消费 + per-devid 版本表 + epoch 重同步——`/rtdatas/subscribe` ksub 读源底座，`[rtdata].sub_impl` ksub/poll 双读源）、`routes_metrics/`（render.rs+mod.rs）Phase 3 治理 family——archived_tags/series/内存水位/死区评估与削减率/写错误五桶分型（spawn_blocking 采 telemetry，仅引擎 ok 输出，§4.10） |
 | `service/` | Windows Service（`windows-service` dispatch）/ systemd unit 生成 |
 | `hwid.rs` | `eiot` 前缀 + sha256(CPU brand + ARCH) 取 8 位，每机稳定 |
 
 ## 三、存储与运行环境
 
-**lux Hash 布局**（对标 Lite_IOT `bRedka`，清单见 `src/db/identity.rs` 头注）：
-`users` / `passwords`(bcrypt) / `groups` / `instances` / `devices` / `children` / `accesskey` / `ext_tokens`(外部插件 token: field=instId, value=JSON{token_hash,created_at,enabled}) / `rtdata:<devId>`（field=`<devid>.<tag>`，value=`[ts, localTime, value]` JSON） / `devmodels`（设备模型：field=model_id，value=DeviceModel JSON{params, tags[参数化地址+模板默认 props]}，M-1） / `devreg`（全局设备注册表：field=devid，value=DeviceEntry JSON{model 引用, params, overrides 三态覆盖}；删除级联解绑实例引用+dev2inst+rtdata） / `discoveries`（发现队列：field=tag_key，value=Discovery JSON{devid,tag,first_ts,last_ts,count,sample_value}；M-4 发现引擎出口——pipeline flush 未建模标签 + lua/sidecar 校验闸拒收点登记（D-M4；effective O(1) 比对 + 60s 节流聚合 + LRU 5000 + seen_modeled 随 effective 快照修剪），人工 adopt 一键建模，见 `src/model/discovery.rs`） / `tags`（**已退役 M-4**：Phase 1a 运行时属性卡被 devreg.overrides 吸收（D-M3）；遗留数据经 `GET /api/v1/tags/legacy-export` 只读导出过渡一个版本，见 designs/2026-08-25-device-model-registry-plan.md）。
+**双 lux runtime 布局**：
+- **配置 runtime**（`Tiered + EverySecond/250ms`，`cfg.lux.data_dir`，RESP 6390）：持久化配置与元数据——`users` / `passwords`(bcrypt) / `groups` / `instances` / `devices` / `children` / `accesskey` / `ext_tokens`(外部插件 token: field=instId, value=JSON{token_hash,created_at,enabled}) / `devmodels`（设备模型：field=model_id，value=DeviceModel JSON{params, tags[参数化地址+模板默认 props]}，M-1） / `devreg`（全局设备注册表：field=devid，value=DeviceEntry JSON{model 引用, params, overrides 三态覆盖}；删除级联解绑实例引用+dev2inst+rtdata） / `discoveries`（发现队列：field=tag_key，value=Discovery JSON{devid,tag,first_ts,last_ts,count,sample_value}；M-4 发现引擎出口——pipeline flush 未建模标签 + lua/sidecar 校验闸拒收点登记（D-M4；effective O(1) 比对 + 60s 节流聚合 + LRU 5000 + seen_modeled 随 effective 快照修剪），人工 adopt 一键建模，见 `src/model/discovery.rs`） / `tags`（**已退役 M-4**：Phase 1a 运行时属性卡被 devreg.overrides 吸收（D-M3）；遗留数据经 `GET /api/v1/tags/legacy-export` 只读导出过渡一个版本，见 designs/2026-08-25-device-model-registry-plan.md）/ `stat:<inst>` / `luakv:<inst>`。
+- **rtdata runtime**（`Memory + Ephemeral`，无 RESP/HTTP、无 WAL/快照、不落盘）：`rtdata:<devId>`（field=`<devid>.<tag>`，value=`[ts, localTime, value]` JSON，最新值缓存）。重启清空；删除设备/实例与 `POST /api/v1/purge scope=rtdata` 同步清理；`RtdataWatchService` 的 `ksubscribe("rtdata:*")` 绑定此 runtime。
 
 **环境依赖**：
 - `lux = { path = "../lux" }` — 需 lux 源码在 rs-iot **同级目录**（任何机器/盘符均可；clone `https://github.com/lux-db/lux.git` 到同级 + 按 `docs/ops/lux-upstream-sync-strategy.md` 恢复 3 个本地补丁，或直接从私人 fork `https://git.metme.top/viccom/lux.git` 拉取含补丁的 main；CI 经 GitHub 私有镜像 `viccom/lux` 检出，见该文档 §九.5）。修改 lux 会直接影响本项目的编译与行为（EmbeddedClient 无 Debug、`ServerConfig` 无 Builder 等特性已被本项目代码 `expect` 依赖）。
-- **lux durability 显式选 `EverySecond`**（`src/db/mod.rs` `build_lux_config`，`sync_interval=1s`）：不依赖 lux 0.37.1 起改为 `AlwaysSync` 的库默认值。rtdata 按设备逐条 HSET；`AlwaysSync` 会在全局 journal 锁内对每条 HSET 单独 fsync，1000 设备×100 点被放大到 ~500 fsync/s（~5 万点/秒），而 100 设备×1 万点仅 100 次 fsync/轮。`EverySecond` 仍先写 WAL 再 apply、后台每 1s fsync：进程 kill -9 可由 OS 页缓存 WAL 回放，仅整机断电最多丢 1s。回归测试 `db::tests::build_lux_config_uses_every_second_durability`；bench 示例的 `build_cfg` 同步该策略。
+- **配置 lux durability 显式选 `EverySecond`**（`src/db/mod.rs` `build_lux_config`，`sync_interval=250ms`）：不依赖 lux 0.37.1 起改为 `AlwaysSync` 的库默认值（rtdata 此前与配置同库时，按设备逐条 HSET 会被 `AlwaysSync` 放大成 ~500 fsync/s、掉到 ~5 万点/秒；现已拆到独立内存 runtime）。`EverySecond` 仍先写 WAL 再 apply、后台每 250ms fsync：进程 kill -9 可由 OS 页缓存 WAL 回放，仅整机断电最多丢一个同步窗口（≤250ms）。250ms 在隔离实测中吞吐与 1s 档持平（~1.4–1.5M 点/秒），但最大单轮耗时从 1322ms 降到 700ms。回归测试 `db::tests::build_lux_config_uses_every_second_durability`；bench 示例的 `build_cfg` 同步该策略。
+- **rtdata 与持久配置解耦**（`src/db/mod.rs` `build_rtdata_lux_config` / `shutdown_rtdata_lux`）：lux durability 是 runtime 级全局策略，同库无法只让 rtdata 不持久化；独立 `Memory + Ephemeral` runtime（`enable_resp=false` / `http_port=0` / `save_interval=0` / 加密状态路径置空）去掉 WAL 与快照。实测 WAL 放大 66.67 字节/点、磁盘 ~90–97 MB/s 对应 ~1.4–1.5M 点/秒，而 `Memory + Ephemeral` 隔离写路径（4 并发 client）~4.40M 点/秒（tiered 对照 ~1.67M）。落地后 `bench_pipeline_e2e`（100 devid×250 点、4 worker、10s）：ksub 默认档 mean **2,785,031** 点/秒（min 1,795,500 / max 3,966,750），poll 档 mean **3,025,562** 点/秒（max 4,751,500），`write_fail=0`；对比改造前同 bench poll（mean 1,722,344）约 1.76x。**重启语义**：rtdata 清空、采集恢复后自动填充；配置/模型/实例持久保留。**陷阱**：lux `SAVE` 在 Ephemeral 下仍会写 `lux.dat`，rtdata handle 只能走 `shutdown_rtdata_lux`（不 SAVE）。旧版留在配置库的 `rtdata:*` 启动时一次清理。回归测试 `db::tests::build_rtdata_lux_config_is_ephemeral_memory_without_listeners`、`tests/rtdata_isolation_e2e.rs`。
 - `chronix = { path = "../chronix-fork/crates/chronix", version = "=0.11.0", default-features = false, features = ["sql"], optional = true }` — 历史时序存储同为**同级目录** path 依赖（本地 fork，尚无 GitHub 远端）；仅 feature `history` 引入——`--features history` 缺它**不编译**；默认/裁剪构建（feature off）**不需要**该目录。
 - **lux 上游同步**：rs-iot 非 lux 维护方（无 PR 权限），以"克隆官方源 + 本地小补丁"跟随上游；同步流程、rebase 冲突决策、风险点与应急恢复见 `docs/ops/lux-upstream-sync-strategy.md`。
 - `D:\Go_Codes\Lite_IOT` — 对标参考实现，新功能常按"Lite_IOT 的 X 模块"定位。
-- 端口：lux RESP 6390（避开本机 redis 6379）、REST 8790、MQTT 公共 broker broker.emqx.io:1883（开发验证用）。
+- 端口：配置 lux RESP 6390（避开本机 redis 6379；rtdata 内存 runtime 无监听端口）、REST 8790、MQTT 公共 broker broker.emqx.io:1883（开发验证用）。
 - 日志：`tracing` + `tracing-subscriber` + `tracing-appender`（tokio-rs 官方）。终端输出始终开启；**`[log].dir` 默认 `./logs`（开箱即落盘，M3）**，daily 轮转 `rs-iot.log.YYYY-MM-DD` + **保留期清理**（`max_days` 默认 7 按天删旧 / `max_size_mb` 默认 0 不限，>0 按总大小删最旧；cleanup task 启动跑一次 + 每 1h，跳过当天活动日志）。**退出 flush**（`init_tracing` 返回 `WorkerGuard`，main/service 持有到退出 drop；service `process::exit` 前显式 drop）。级别优先 `RUST_LOG`，缺省 `[log].level`（默认 info）；显式 `dir=""` 关闭文件层。opcua/modbus 采集/连接/读写均有 `[opcuaClient]`/`[modbusClient]` 前缀日志。
 
 ## 四、分层与依赖方向（2026-11-01 实测；机械门禁 `just layers`）
@@ -119,8 +121,8 @@ history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/his
    `session_reconnect_count` vs `reconnect_count`）——建议第 6 个协议（IEC-104）动工前抽 `client_driver`；
 3. **`effective` 快照经 OnceLock 被 pipeline 热路径/history/discovery/api 四方隐式扇入**——
    不在 HostContext/AppState 里，模块图不可见（门禁也看不见：它是全局函数调用，不是 `crate::X` 引用）；
-4. **`HostContext`(9 字段) 与 `AppState`(15 字段) 双上下文重复装配** 4 个共享字段
-   （lux/hwid/metrics/trace_registry + 同一 EventBus）——改造成本受 73 处测试构造点约束，
+4. **`HostContext`(10 字段) 与 `AppState`(16 字段) 双上下文重复装配** 4 个共享字段
+   （lux/rtdata_lux/hwid/metrics/trace_registry + 同一 EventBus）——改造成本受 107 处测试构造点约束，
    需先抽 `HostContext::for_test` 再收窄；
 5. **`db/` 三层混居**（基础设施 / 存储原语 / 领域服务，见 `src/db/mod.rs` 头注）；
    `db/dev_registry.rs` 命名错位（管 `dev2inst` 归属表而非 `devreg` 设备注册表）。

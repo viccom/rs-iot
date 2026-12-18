@@ -1,4 +1,5 @@
-//! 阶段0 bench：量化 lux rtdata 单 worker 写入吞吐，决定 50 万点/秒改造是否需要多 worker。
+//! rtdata 写路径 bench：量化 lux rtdata 单 worker 写入吞吐（默认 `Memory + Ephemeral`
+//! 生产模式；可用 `RSIOT_BENCH_RTDATA_MODE=tiered` 对照 Tiered WAL 模式）。
 //!
 //! 四场景（同一批预计算 payload，仅写策略不同——从而隔离批量化变量）：
 //! - A 逐点 HSET：每点一次 `execute("HSET",[key,field,cell])`（复刻 `rtdata::write` 现状，baseline）
@@ -12,7 +13,8 @@
 //! - cell JSON（`[ts,localTime,val]`，对标 `rtdata::write`）在 prep 阶段一次性算好，
 //!   不计入计时——四个 bench 测的是纯 lux 写路径，公平对比写策略。
 //! - temp data_dir 用 `std::env::temp_dir()` + pid + nanos 唯一化（不引入 tempfile 依赖）。
-//! - RESP 端口 0（OS 分配），仅本地，bench 走进程内 `handle.client()`，不连 RESP。
+//! - 默认 `Memory + Ephemeral`（`db::build_rtdata_lux_config`，无 WAL/快照）；
+//!   `RSIOT_BENCH_RTDATA_MODE=tiered` 时走 Tiered + EverySecond/250ms 对照。
 //! - 每场景跑 `ROUNDS + 1` 轮，**首轮作 warmup 丢弃**（不计入 rates）：四场景顺序跑同一批
 //!   key（rtdata:dev0..dev99），warmup 吸收哈希槽/类型首次分配成本，使每个场景都测稳态、可比。
 //! - 报告 mean + min + max（ROUNDS 轮），操作员可据 min/max 判别异常首轮或抖动。
@@ -267,7 +269,7 @@ fn build_cfg(data_dir: String) -> ServerConfig {
     // 每条 HSET 单独 fsync，bench 结果不再代表生产写入吞吐）。
     sc.durability = DurabilityConfig {
         policy: DurabilityPolicy::EverySecond,
-        sync_interval: Duration::from_secs(1),
+        sync_interval: Duration::from_millis(250),
     };
     sc.storage = StorageConfig {
         mode: StorageMode::Tiered,
@@ -289,7 +291,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&data_dir)?;
     rs_iot::db::prepare_lux_data_dir(&data_dir)?;
 
-    let cfg = build_cfg(data_dir.to_string_lossy().into_owned());
+    let mode = std::env::var("RSIOT_BENCH_RTDATA_MODE").unwrap_or_else(|_| "ephemeral".into());
+    let cfg = match mode.as_str() {
+        "ephemeral" | "memory" => {
+            let app_cfg = rs_iot::config::AppConfig {
+                lux: rs_iot::config::LuxConfig {
+                    data_dir: data_dir.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            rs_iot::db::build_rtdata_lux_config(&app_cfg)
+        }
+        "tiered" => build_cfg(data_dir.to_string_lossy().into_owned()),
+        other => {
+            return Err(format!(
+                "RSIOT_BENCH_RTDATA_MODE 仅接受 ephemeral/memory/tiered，实际: {other}"
+            )
+            .into())
+        }
+    };
     let handle = lux::run_with_config(cfg).await?;
     let client = handle.client();
 
@@ -299,7 +320,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let total_per_round = points_total(&devs);
 
     println!(
-        "lux rtdata bench — {N_SAMPLES} devid × {N_POINTS} 点 = {total_per_round} 点/轮, warmup 1 + 计时 {ROUNDS} 轮, 场景 D 并发 {CLONES}"
+        "lux rtdata bench（mode={mode}）— {N_SAMPLES} devid × {N_POINTS} 点 = {total_per_round} 点/轮, warmup 1 + 计时 {ROUNDS} 轮, 场景 D 并发 {CLONES}"
     );
     println!("{:-<72}", "");
 
@@ -336,8 +357,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         d.mean / c.mean,
     );
 
-    // 优雅关闭：先 SAVE 刷盘再 shutdown（对标 db::shutdown_lux）。
-    let _ = client.execute("SAVE", &[]).await;
+    // 优雅关闭：ephemeral 不 SAVE（对生产 rtdata runtime）；tiered 对照档 SAVE。
+    if mode == "tiered" {
+        let _ = client.execute("SAVE", &[]).await;
+    }
     drop(client);
     handle.shutdown_and_wait().await?;
 

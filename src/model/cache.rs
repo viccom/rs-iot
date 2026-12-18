@@ -178,7 +178,7 @@ mod tests {
         seed(&c, "mc_m3", "mc_d3", None).await;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            store::delete_device(&c, "mc_d3").await.unwrap();
+            store::delete_device(&c, &c, "mc_d3").await.unwrap();
             if !effective().contains_key("mc_d3.ua") {
                 return; // 删除后缓存条目驱逐（写路径刷新）
             }

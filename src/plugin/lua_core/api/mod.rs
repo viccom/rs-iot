@@ -683,9 +683,10 @@ pub(crate) fn register(lua: &Lua, ac: &ApiCtx<'_>) -> mlua::Result<()> {
     ctx.set("set_values", set_values_fn)?;
 
     // --- L2 ctx:get_value(devid, tag) -> str|nil ---
-    // 读 lux HGET rtdata:<devid> field=<devid>.<tag> → [ts, localTime, value] → value_str。
+    // 读 rtdata 内存 runtime 的 HGET rtdata:<devid> field=<devid>.<tag> →
+    // [ts, localTime, value] → value_str。
     // field 已含 devid 前缀（pipeline 写入格式）则原样用，否则补 <devid>.<tag>。
-    let lux_gv = ac.ctx_host.lux.clone();
+    let lux_gv = ac.ctx_host.rtdata_lux.clone();
     let get_value_fn = lua.create_async_function(
         move |lua, (_self, devid, tag): (Value, LuaString, LuaString)| {
             let lux = lux_gv.clone();
@@ -720,9 +721,10 @@ pub(crate) fn register(lua: &Lua, ac: &ApiCtx<'_>) -> mlua::Result<()> {
     ctx.set("get_value", get_value_fn)?;
 
     // --- L2 ctx:get_device(devid) -> table|nil ---
-    // 读 lux HGETALL rtdata:<devid> → {tag: value_str}（设备当前全部数据点）。
+    // 读 rtdata 内存 runtime 的 HGETALL rtdata:<devid> → {tag: value_str}
+    // （设备当前全部数据点）。
     // field=<devid>.<tag> → 剥前缀得 tag；cell=[ts,localTime,value] → value_str。
-    let lux_gd = ac.ctx_host.lux.clone();
+    let lux_gd = ac.ctx_host.rtdata_lux.clone();
     let get_device_fn =
         lua.create_async_function(move |lua, (_self, devid): (Value, LuaString)| {
             let lux = lux_gd.clone();

@@ -89,6 +89,7 @@ async fn collect_via_serial(
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("e2e-hwid"),
         shutdown: shutdown.clone(),
@@ -319,6 +320,7 @@ async fn collect_via_tcp(
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("e2e-hwid"),
         shutdown: shutdown.clone(),
@@ -485,6 +487,7 @@ async fn lua_client_modbus_multi_device_outputs() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("e2e-hwid"),
         shutdown: shutdown.clone(),
@@ -659,6 +662,7 @@ async fn p1_three_subsystems_metrics_logs_trace() {
     let log_ringbuffer = Arc::new(rs_iot::log_ringbuffer::LogRingBuffer::new(100));
 
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("e2e-hwid"),
         shutdown: shutdown.clone(),
@@ -707,6 +711,7 @@ async fn p1_three_subsystems_metrics_logs_trace() {
     // 启 axum（含 metrics + logs/recent + inst/trace）
     let jwt_secret = "qwerty1234567890asdfgh1234567890";
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr: mgr.clone(),
         hwid: Hwid::new("e2e-hwid"),

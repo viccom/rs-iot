@@ -72,6 +72,7 @@ async fn transform_inst(
 /// 用真实总线，生命周期测试用 dummy）。
 fn test_ctx(client: lux::EmbeddedClient, event_bus: EventBus) -> HostContext {
     HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("it-hwid"),
         shutdown: CancellationToken::new(),
@@ -110,6 +111,7 @@ async fn test_app(
         hub_tx,
     ));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr: mgr.clone(),
         hwid: Hwid::new("it-hwid"),
@@ -565,6 +567,7 @@ async fn real_chain(
     let event_bus = EventBus::new(64);
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

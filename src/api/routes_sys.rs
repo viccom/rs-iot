@@ -55,10 +55,7 @@ fn history_health(
 }
 
 pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
-    let dbsize = match st.lux.execute_value("DBSIZE", &[]).await {
-        Ok(EmbeddedValue::Int(n)) => n,
-        _ => 0,
-    };
+    let dbsize = crate::db::dbsize_total(&st.lux, &st.rtdata_lux).await;
     let m = &st.metrics;
     // sysinfo 现采进程 CPU%/mem（process_metrics 公共函数，/metrics 复用）。
     let (cpu, mem) = crate::process_metrics::sample_process_resource();

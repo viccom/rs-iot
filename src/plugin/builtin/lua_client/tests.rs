@@ -100,6 +100,7 @@ async fn collect_pushes_sample_to_hub() {
     let lux_client = mock_lux().await;
     seed_model(&lux_client).await;
     let ctx = HostContext {
+        rtdata_lux: lux_client.clone(),
         lux: lux_client,
         hwid: Hwid::new("it"),
         shutdown: CancellationToken::new(),
@@ -419,6 +420,7 @@ async fn lua_host_ctx() -> HostContext {
     let lux_client = mock_lux().await;
     seed_model(&lux_client).await;
     HostContext {
+        rtdata_lux: lux_client.clone(),
         lux: lux_client,
         hwid: Hwid::new("it"),
         shutdown: CancellationToken::new(),

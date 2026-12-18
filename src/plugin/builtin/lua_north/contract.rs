@@ -638,13 +638,13 @@ pub(crate) struct BatchEntry {
     pub(crate) ts: i64,
 }
 
-/// lux pull 收拢：`KEYS rtdata:*` → 逐设备 `HGETALL` → 批量条目（参考 MqttPub 的
+/// rtdata runtime pull 收拢：`KEYS rtdata:*` → 逐设备 `HGETALL` → 批量条目（参考 MqttPub 的
 /// publish_rtdata 遍历方式；north 组的是 batch 数组而非直接发布）。KEYS 失败 → Err
 /// （tick_fail 记账）；单设备 HGETALL 失败跳过（per-devid 容错，同 write_batch 语义）。
 pub(crate) async fn pull_rtdata_batch(
-    lux: &lux::EmbeddedClient,
+    rtdata_lux: &lux::EmbeddedClient,
 ) -> Result<Vec<BatchEntry>, String> {
-    let keys = lux
+    let keys = rtdata_lux
         .execute_value("KEYS", &["rtdata:*"])
         .await
         .map_err(|e| format!("lux KEYS rtdata:* 失败：{e}"))?;
@@ -659,7 +659,7 @@ pub(crate) async fn pull_rtdata_batch(
             _ => continue,
         };
         let devid = key.strip_prefix("rtdata:").unwrap_or(&key).to_string();
-        let arr = match lux.execute_value("HGETALL", &[&key]).await {
+        let arr = match rtdata_lux.execute_value("HGETALL", &[&key]).await {
             Ok(lux::EmbeddedValue::Array(a)) => a,
             _ => continue, // per-devid 容错
         };
@@ -809,12 +809,12 @@ pub(crate) fn parse_up_result(v: mlua::Value) -> Result<(Vec<PubItem>, usize), S
 /// rx 缓冲 flush 后清空（`std::mem::take`）。
 pub(crate) async fn flush_batch(
     lua: &mlua::Lua,
-    lux: &lux::EmbeddedClient,
+    rtdata_lux: &lux::EmbeddedClient,
     cfg: &NorthCfg,
     batch_buf: &mut Vec<Sample>,
     cmd_tx: &mpsc::Sender<MqttCmd>,
 ) -> Result<FlushOutcome, String> {
-    let entries = pull_rtdata_batch(lux).await?;
+    let entries = pull_rtdata_batch(rtdata_lux).await?;
     if entries.is_empty() && batch_buf.is_empty() {
         return Ok(FlushOutcome::Skipped);
     }
@@ -1442,6 +1442,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<Sample>(8); // Sender 不消费（north 是 Sink 消费者）
         let (_cmd_tx, cmd_rx) = mpsc::channel::<crate::types::CtlMessage>(4);
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new("it"),
             shutdown: CancellationToken::new(),
@@ -1543,6 +1544,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<Sample>(8);
         let (_cmd_tx, cmd_rx) = mpsc::channel::<crate::types::CtlMessage>(4);
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new("it"),
             shutdown: CancellationToken::new(),
@@ -1690,6 +1692,7 @@ end"#,
         let token = CancellationToken::new();
         let run_token = token.child_token();
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new("it"),
             shutdown: CancellationToken::new(),
@@ -1921,6 +1924,7 @@ function down(topic, payload) end"#
         let token = CancellationToken::new();
         let run_token = token.child_token();
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new("it"),
             shutdown: CancellationToken::new(),
@@ -2103,6 +2107,7 @@ end"#
         let token = CancellationToken::new();
         let run_token = token.child_token();
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new("it"),
             shutdown: CancellationToken::new(),

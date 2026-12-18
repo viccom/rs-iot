@@ -93,6 +93,7 @@ async fn setup_with(
     let shutdown = CancellationToken::new();
     let bridge_registry = BridgeRegistry::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: rs_iot::types::Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

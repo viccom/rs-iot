@@ -1,8 +1,10 @@
 //! rs-iot：轻量跨平台工业 IoT 边缘框架（Rust）。
 //!
-//! 内嵌 lux 作为进程内 Redis 兼容数据库；南向 Source 采集 → hub → pipeline →
-//! lux rtdata；北向走默认 luaNorth 实例 mqtt-pub-default（T8 起，mqttPub 兼容
-//! 脚本，pull 模式周期发布）发布到外部 broker；axum REST 管理 API（默认 :8790）。
+//! 内嵌两个进程内 lux runtime：配置库（Tiered + EverySecond/250ms，RESP）与
+//! rtdata 内存库（Memory + Ephemeral，不落盘）；南向 Source 采集 → hub →
+//! pipeline → rtdata 内存库；北向走默认 luaNorth 实例 mqtt-pub-default（T8 起，
+//! mqttPub 兼容脚本，pull 模式周期发布）发布到外部 broker；axum REST 管理 API
+//! （默认 :8790）。
 //!
 #![warn(
     missing_docs,
@@ -210,7 +212,7 @@ pub async fn run_app(
 /// 服务态入口（M4 Windows Service / systemd）：shutdown 由外部（SCM/sigterm）触发。
 ///
 /// 数据流（hub 模式，STEP 5 pull 化）：N 个 Source ──hub(mpsc)──► pipeline
-/// ──Processor──► lux HSET rtdata:{devid}；北向默认 luaNorth 实例
+/// ──Processor──► rtdata 内存 lux HSET rtdata:{devid}；北向默认 luaNorth 实例
 /// （mqtt-pub-default，T8 起）周期从 lux 抽取 rtdata → PUBLISH `{hwid}/{devid}/datas`。
 #[tracing::instrument(skip(cfg, shutdown, log_ringbuffer, event_bus))]
 pub async fn run_app_with_shutdown(
@@ -255,8 +257,23 @@ pub async fn run_app_with_shutdown(
     }
 
     let client = handle.client();
+    // rtdata 专用独立 lux runtime：Memory + Ephemeral（不写 WAL/快照），
+    // 与配置库（Tiered + EverySecond/250ms）解耦，消除 66.67 B/点 WAL 放大与
+    // ~1.4–1.5M 点/秒磁盘带宽上限。rtdata 重启后清空，采集恢复后自动填充。
+    let rtdata_handle = lux::run_with_config(db::build_rtdata_lux_config(&cfg)).await?;
+    let rtdata_client = rtdata_handle.client();
+    tracing::info!("rtdata lux runtime started (memory + ephemeral, no WAL/snapshot)");
     db::identity::bootstrap(&client).await?;
     tracing::info!("identity bootstrap done");
+    // 一次性迁移：旧版本把 rtdata:* 存在配置库，切换后清理持久副本，避免
+    // 配置快照/备份继续携带已失效的实时缓存（幂等；失败仅告警不阻断启动）。
+    match db::rtdata::purge_all(&client).await {
+        Ok(n) if n > 0 => {
+            tracing::info!("[startup] 清理旧配置库 rtdata key {n} 个（已迁移至独立内存 runtime）");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[startup] 清理旧配置库 rtdata key 失败（忽略）: {e}"),
+    }
 
     let metrics = std::sync::Arc::new(process_metrics::ProcessMetrics::new());
     let ctl_registry = host::CtlRegistry::new(metrics.clone());
@@ -275,6 +292,7 @@ pub async fn run_app_with_shutdown(
     // 插件侧历史三计数会恒 0：2026-11-01 上线 e2e 实锤并修复，见下方注释）。
     let mut ctx = host::HostContext {
         lux: client.clone(),
+        rtdata_lux: rtdata_client.clone(),
         hwid: hwid.clone(),
         shutdown: shutdown.clone(),
         ctl_registry,
@@ -373,7 +391,7 @@ pub async fn run_app_with_shutdown(
         );
     }
 
-    // pipeline：hub → processor → lux rtdata（不再 fan-out 到 sink）。
+    // pipeline：hub → processor → rtdata 内存 lux（不再 fan-out 到 sink）。
     // Processor 恒 Passthrough：rhai 已冻结不接线（Q7，见 transform/rhai.rs 头注）；
     // 数据加工走 luaTransform 订阅型实例（阶段 C），Processor 插槽留给未来 Rust 原生处理器。
     let processor: Arc<dyn plugin::traits::Processor> =
@@ -413,7 +431,7 @@ pub async fn run_app_with_shutdown(
     if cfg.rtdata.sub_impl == config::SubImpl::Ksub {
         // JoinHandle 分离运行（token 级联取消即退，无需 join）；命名绑定
         // `_watcher` 满足 must_use 且避开 clippy::let_underscore_future。
-        let _watcher = rtdata_watch.spawn(client.clone(), shutdown.child_token());
+        let _watcher = rtdata_watch.spawn(rtdata_client.clone(), shutdown.child_token());
         tracing::info!("[rtdataWatch] watcher started (sub_impl=ksub)");
     }
 
@@ -452,6 +470,7 @@ pub async fn run_app_with_shutdown(
     // REST :api_port（bind 失败仅告警，不中断数据流）
     let state = api::AppState {
         lux: client.clone(),
+        rtdata_lux: rtdata_client.clone(),
         mgr: mgr.clone(),
         hwid: hwid.clone(),
         jwt_secret: cfg.jwt_secret.clone(),
@@ -579,7 +598,12 @@ pub async fn run_app_with_shutdown(
         h.abort();
     }
     mgr.stop_all().await;
-    db::shutdown_lux(handle).await?;
+    // rtdata runtime 纯内存、不 SAVE（lux SAVE 在 Ephemeral 下仍会写 lux.dat）；
+    // 两次关闭都执行，确保 rtdata 关闭失败时配置库仍完成 SAVE 落盘。
+    let rtdata_shutdown = db::shutdown_rtdata_lux(rtdata_handle).await;
+    let config_shutdown = db::shutdown_lux(handle).await;
+    rtdata_shutdown?;
+    config_shutdown?;
     tracing::info!("rs-iot stopped");
     // N10：bind 失败路径以 Err 非零退出（warden/systemd 由此判失败并告警；
     // 正常停机保持 Ok(())）。

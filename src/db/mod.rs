@@ -3,7 +3,8 @@
 //! 目录内实际混居三类职责（2026-11-01 分层耦合审查记录；拆目录要动 100+ 调用点，
 //! 暂不实施——新增模块请按此归类，别再扩大混居面）：
 //!
-//! - **基础设施**：`build_lux_config` / `shutdown_lux`（lux 生命周期）、`identity`（引导）；
+//! - **基础设施**：`build_lux_config` / `shutdown_lux`（配置 lux 生命周期）、
+//!   `build_rtdata_lux_config` / `shutdown_rtdata_lux`（rtdata 内存 lux 生命周期）、`identity`（引导）；
 //! - **存储原语**（纯读写，无外部副作用）：`rtdata` / `luakv` / `stat` / `secrets`；
 //! - **领域服务**（跨表级联或发 EventBus）：`alarms`（fire/clear + SSE 事件）、
 //!   `ext_token`（签发/校验/吊销）、`dev_registry`（dev2inst 归属治理）。
@@ -116,15 +117,21 @@ pub fn build_lux_config(cfg: &AppConfig) -> ServerConfig {
     sc.data_dir = cfg.lux.data_dir.clone();
     // lux 0.37.1（上游 0f78b22）把 DurabilityConfig::default() 从历史默认
     // EverySecond 改成了 AlwaysSync：每条 mutation 都在全局 journal 锁内 fsync。
-    // rs-iot 的 rtdata 按设备逐条 HSET，1000 设备×100 点会被放大成 1000 次
-    // fsync/轮（本机 ~1.9ms/次 → ~500 HSET/s → ~5 万点/秒）；而 100 设备×1 万点
-    // 只有 100 次 fsync/轮，仍可达 ~100 万点/秒。这里显式恢复历史默认 EverySecond：
-    // WAL append 先于内存 apply，后台每 1s 统一 fsync；进程 kill -9 仍可由 OS 页
-    // 缓存中的 WAL 回放，仅整机断电最多丢 1s。显式赋值可防止库默认值再次静默
-    // 改变写入吞吐（回归锁：build_lux_config_uses_every_second_durability）。
+    // rtdata 现已拆到独立内存 runtime（build_rtdata_lux_config）；配置库仍显式
+    // 选 EverySecond，避免依赖库默认值（否则管理面/模型/发现队列的逐写 fsync
+    // 同样会被放大；历史 rtdata 单库实测 1000 设备×100 点可掉到 ~5 万点/秒）。
+    // 这里显式恢复历史默认 EverySecond：
+    // WAL append 先于内存 apply，后台周期 fsync；进程 kill -9 仍可由 OS 页缓存
+    // 中的 WAL 回放，仅整机断电最多丢一个同步窗口。
+    //
+    // sync_interval 选 250ms（lux 允许 1..=1000ms）：隔离实测 100×10k 写入
+    // 吞吐与 1s 档持平（~1.4–1.5M 点/秒、~90–97MB/s WAL），但最大单轮耗时从
+    // 1322ms 降到 700ms（1s 档额外叠加约 600ms 的周期 fsync 阻塞）。显式赋值
+    // 同时防止库默认值再次静默改变写入吞吐（回归锁：
+    // build_lux_config_uses_every_second_durability）。
     sc.durability = lux::DurabilityConfig {
         policy: lux::DurabilityPolicy::EverySecond,
-        sync_interval: Duration::from_secs(1),
+        sync_interval: Duration::from_millis(250),
     };
     sc.storage = StorageConfig {
         mode: StorageMode::Tiered,
@@ -133,6 +140,56 @@ pub fn build_lux_config(cfg: &AppConfig) -> ServerConfig {
     // Tiered 下 save_interval 不能为 0（否则 WAL 不被截断、无限增长）
     sc.save_interval = Duration::from_secs(cfg.lux.save_interval_secs.max(1));
     sc
+}
+
+/// 构造 rtdata 专用内存 lux `ServerConfig`（`Memory` + `Ephemeral`，不落盘）。
+///
+/// 背景：rtdata 与持久配置共用一个 lux runtime 时受 Tiered WAL 带宽上限约束
+/// （实测 66.67 字节/点、磁盘 ~90–97 MB/s，对应 ~1.4–1.5M 点/秒）。rtdata 是
+/// 最新值缓存而非持久配置，独立 runtime 用 `Memory + Ephemeral` 可完全去掉
+/// WAL/快照（隔离实测 ~5.47M 点/秒）。
+///
+/// 关键约束：
+/// - `enable_resp=false` + `http_port=0`：仅供进程内 `EmbeddedClient` 使用；
+/// - `save_interval=Duration::ZERO` + `encryption.state_path/seal_path=Some("")`：
+///   杜绝任何落盘路径；
+/// - `data_dir` 使用独立占位路径：Ephemeral 不创建目录、不持持久化锁，仅避免与
+///   配置库的 pending-restore/快照路径混用；
+/// - **不得**对该 handle 调用 [`shutdown_lux`]：lux 的 `SAVE` 没有 Ephemeral 防呆，
+///   会写出 `lux.dat`；关闭请用 [`shutdown_rtdata_lux`]。
+pub fn build_rtdata_lux_config(cfg: &AppConfig) -> ServerConfig {
+    let base = cfg.lux.data_dir.trim();
+    let data_dir = if base.is_empty() {
+        ".rtdata-memory".to_string()
+    } else {
+        format!("{base}/.rtdata-memory")
+    };
+    ServerConfig {
+        bind_host: "127.0.0.1".to_string(),
+        port: 0,
+        http_port: 0,
+        enable_resp: false,
+        require_auth: false,
+        password: String::new(),
+        auth: lux::AuthConfig::default(),
+        data_dir,
+        storage: StorageConfig {
+            mode: StorageMode::Memory,
+            dir: String::new(),
+        },
+        durability: lux::DurabilityConfig {
+            policy: lux::DurabilityPolicy::Ephemeral,
+            sync_interval: Duration::from_secs(1),
+        },
+        save_interval: Duration::ZERO,
+        encryption: lux::EncryptionConfig {
+            state_path: Some(String::new()),
+            seal_path: Some(String::new()),
+            auto_init: false,
+            ..lux::EncryptionConfig::default()
+        },
+        ..ServerConfig::default()
+    }
 }
 
 /// 优雅关闭 lux：先 `SAVE` 刷盘，再 `shutdown_and_wait`。
@@ -149,6 +206,32 @@ pub async fn shutdown_lux(handle: lux::ServerHandle) -> Result<(), crate::error:
     drop(client);
     handle.shutdown_and_wait().await?;
     Ok(())
+}
+
+/// 关闭 rtdata 内存 lux runtime（**不 SAVE**）。
+///
+/// rtdata runtime 是 `Memory + Ephemeral`：无 WAL、无快照。lux 的 `SAVE` 命令
+/// 在 Ephemeral 策略下仍会写 `lux.dat`，因此这里只做 `shutdown_and_wait()`。
+pub async fn shutdown_rtdata_lux(
+    handle: lux::ServerHandle,
+) -> Result<(), crate::error::RsIotError> {
+    handle.shutdown_and_wait().await?;
+    tracing::info!("rtdata lux shutdown ok (ephemeral, no SAVE)");
+    Ok(())
+}
+
+/// 两库键总数（配置库 + rtdata 内存库），保持 `/sysstatus.dbsize` 与 selfMonitor
+/// `dbsize` 的“总键数”原口径。
+pub async fn dbsize_total(lux: &lux::EmbeddedClient, rtdata_lux: &lux::EmbeddedClient) -> i64 {
+    fn int_value(v: Result<lux::EmbeddedValue, lux::LuxError>) -> i64 {
+        match v {
+            Ok(lux::EmbeddedValue::Int(n)) => n,
+            _ => 0,
+        }
+    }
+    let config = int_value(lux.execute_value("DBSIZE", &[]).await);
+    let rtdata = int_value(rtdata_lux.execute_value("DBSIZE", &[]).await);
+    config + rtdata
 }
 
 // ---------- lux Hash 读写 helper（审计 B4 自 api/mod.rs 下沉） ----------
@@ -284,15 +367,35 @@ password = "s3cret""#,
     }
 
     /// lux 0.37.1 起 `DurabilityConfig::default()` 变为 AlwaysSync（上游 0f78b22）：
-    /// 每次 mutation 都要在全局 journal 锁内 fsync。rtdata 按设备逐条 HSET，高设备数
-    /// 组合（如 1000 设备×100 点）会被放大成 ~500 fsync/s，吞吐掉到 ~5 万点/秒。
-    /// rs-iot 必须显式恢复历史默认 EverySecond（WAL 先写 + 1s 后台 fsync），不能
-    /// 依赖 lux 的库默认值。
+    /// 每次 mutation 都要在全局 journal 锁内 fsync。配置库必须显式选 EverySecond
+    /// （WAL 先写 + 250ms 后台 fsync），不能依赖 lux 的库默认值；250ms 在吞吐
+    /// 不变下降低周期 fsync 的尾延迟（rtdata 已拆到独立 Memory+Ephemeral runtime）。
     #[test]
     fn build_lux_config_uses_every_second_durability() {
         let sc = build_lux_config(&cfg_with(""));
         assert_eq!(sc.durability.policy, lux::DurabilityPolicy::EverySecond);
-        assert_eq!(sc.durability.sync_interval, Duration::from_secs(1));
+        assert_eq!(sc.durability.sync_interval, Duration::from_millis(250));
+    }
+
+    /// rtdata 独立 runtime 必须是 Memory + Ephemeral 且零监听/零落盘面。
+    #[test]
+    fn build_rtdata_lux_config_is_ephemeral_memory_without_listeners() {
+        let cfg = cfg_with("");
+        let sc = build_rtdata_lux_config(&cfg);
+        assert_eq!(sc.storage.mode, StorageMode::Memory);
+        assert_eq!(sc.durability.policy, lux::DurabilityPolicy::Ephemeral);
+        assert!(!sc.enable_resp, "rtdata runtime 不得暴露 RESP");
+        assert_eq!(sc.http_port, 0, "rtdata runtime 不得暴露 HTTP");
+        assert!(sc.save_interval.is_zero(), "不得启用周期快照");
+        assert!(!sc.auth.enabled, "进程内 rtdata runtime 不启用 lux auth");
+        assert_eq!(sc.encryption.state_path.as_deref(), Some(""));
+        assert_eq!(sc.encryption.seal_path.as_deref(), Some(""));
+        assert!(!sc.encryption.auto_init, "不得自动写加密状态文件");
+        assert!(
+            sc.data_dir.ends_with("/.rtdata-memory"),
+            "rtdata 使用独立占位目录: {}",
+            sc.data_dir
+        );
     }
 
     /// 非 loopback 无密码直接走 build_lux_config → panic（启动期兜底；

@@ -1,5 +1,5 @@
 //! 数据管道：dispatcher 按 devid hash 把 Sample 路由到 N 个 worker，
-//! 每 worker 持独立 `EmbeddedClient::clone`，攒批窗口 50ms → `rtdata::write_batch` → lux。
+//! 每 worker 持独立 `rtdata_lux` client，攒批窗口 50ms → `rtdata::write_batch` → rtdata 内存 lux。
 //!
 //! worker 是消费者侧 fan-out，与 Source 解耦（单 Source 启停不影响）。
 //! lux 不动、Source trait / Sample 结构不动。
@@ -70,9 +70,9 @@ pub async fn run(
             let (wtx, wrx) = mpsc::channel::<Sample>(256);
             let ctx_w = ctx.clone();
             let proc_w = processor.clone();
-            let lux_w = ctx.lux.clone(); // clone: 独立 session Mutex，共享 store
+            let rtdata_lux_w = ctx.rtdata_lux.clone(); // clone: 独立 session Mutex，共享 rtdata store
             let token_w = token.child_token();
-            let task = tokio::spawn(worker_run(ctx_w, wrx, proc_w, lux_w, token_w));
+            let task = tokio::spawn(worker_run(ctx_w, wrx, proc_w, rtdata_lux_w, token_w));
             (wtx, task)
         })
         .unzip();
@@ -188,7 +188,7 @@ async fn worker_run(
     ctx: HostContext,
     mut rx: mpsc::Receiver<Sample>,
     processor: Arc<dyn Processor>,
-    lux: lux::EmbeddedClient,
+    rtdata_lux: lux::EmbeddedClient,
     token: CancellationToken,
 ) {
     let mut buf: Vec<Sample> = Vec::new();
@@ -208,14 +208,14 @@ async fn worker_run(
                 None => break,
             },
             _ = flush.tick() => {
-                flush_batch(&ctx, &lux, &mut buf, &mut last_fail_warn).await;
+                flush_batch(&ctx, &rtdata_lux, &mut buf, &mut last_fail_warn).await;
             }
         }
     }
     // 退出前 best-effort flush 残留 buf。丢失窗口见上方 worker_run doc(flush ≤50ms
     // + worker channel 256/worker + hub 512 积压)。
     if !buf.is_empty() {
-        flush_batch(&ctx, &lux, &mut buf, &mut last_fail_warn).await;
+        flush_batch(&ctx, &rtdata_lux, &mut buf, &mut last_fail_warn).await;
     }
     ctx.metrics.worker_exited();
     tracing::info!("[pipeline] worker exited");
@@ -225,7 +225,7 @@ async fn worker_run(
 /// `write_fail()` + warn（≥1s 去重）。无论成败 `buf.clear()`。
 async fn flush_batch(
     ctx: &HostContext,
-    lux: &lux::EmbeddedClient,
+    rtdata_lux: &lux::EmbeddedClient,
     buf: &mut Vec<Sample>,
     last_fail_warn: &mut Option<Instant>,
 ) {
@@ -233,7 +233,7 @@ async fn flush_batch(
         return;
     }
     let n = buf.len();
-    match db::rtdata::write_batch(lux, buf).await {
+    match db::rtdata::write_batch(rtdata_lux, buf).await {
         Ok(outcome) => {
             ctx.metrics.pipeline_processed_batch(n);
             ctx.metrics.pipeline_batch();
@@ -260,7 +260,7 @@ async fn flush_batch(
             // 未建模 (devid,tag) 进 discoveries 队列——已建模 once-set 命中纯内存，
             // 稳态零 lux 交互；失败仅 warn，next flush 重试。
             if let Err(e) =
-                model::discovery::note_once(lux, written, &model::cache::effective()).await
+                model::discovery::note_once(&ctx.lux, written, &model::cache::effective()).await
             {
                 tracing::warn!("[discovery] note_once 失败(下批重试): {e}");
             }

@@ -43,6 +43,7 @@ async fn nested_collect_writes_multi_devid_rtdata() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -155,6 +156,7 @@ async fn set_values_writes_multi_tag_rtdata() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

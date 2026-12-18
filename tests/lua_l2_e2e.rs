@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 async fn l2_set_value_writes_rtdata() {
     let data_dir = test_data_dir("lua-l2");
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
@@ -42,6 +43,7 @@ async fn l2_set_value_writes_rtdata() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: rt_client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -96,7 +98,7 @@ async fn l2_set_value_writes_rtdata() {
 
     // 等 collect(period=1s) → set_value → hub → pipeline → rtdata。
     tokio::time::sleep(Duration::from_millis(2000)).await;
-    let v = hget_cell(&client, "rtdata:devL2", "devL2.temp").await;
+    let v = hget_cell(&rt_client, "rtdata:devL2", "devL2.temp").await;
     assert!(
         v.contains("42.5"),
         "set_value 应落 rtdata:devL2 devL2.temp=42.5，得到 '{v}'"
@@ -104,6 +106,7 @@ async fn l2_set_value_writes_rtdata() {
 
     shutdown.cancel();
     mgr.stop_all().await;
+    common::stop_rtdata_lux(rt_handle).await;
     common::stop_lux(handle).await;
     let _ = std::fs::remove_dir_all(&scripts);
 }
@@ -118,6 +121,7 @@ async fn l2_set_value_writes_rtdata() {
 async fn flat_collect_attributed_to_first_device() {
     let data_dir = test_data_dir("lua-multi-dev");
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
@@ -140,6 +144,7 @@ async fn flat_collect_attributed_to_first_device() {
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: rt_client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -210,10 +215,10 @@ async fn flat_collect_attributed_to_first_device() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     // devices[0] 应被采集（collect 单次结果推首个设备）。
-    let first = hget_cell(&client, "rtdata:devFirst", "devFirst.v").await;
+    let first = hget_cell(&rt_client, "rtdata:devFirst", "devFirst.v").await;
     assert!(first.contains('1'), "devices[0] 应有采集值，得到 '{first}'");
     // devices[1] 不应被采集（修复：不遍历 devices；bug 下 for dev 会推 devSecond）。
-    let second = hget_cell(&client, "rtdata:devSecond", "devSecond.v").await;
+    let second = hget_cell(&rt_client, "rtdata:devSecond", "devSecond.v").await;
     assert!(
         second.is_empty(),
         "devices[1] 不应被采集（collect 单次化），得到 '{second}'"
@@ -221,6 +226,7 @@ async fn flat_collect_attributed_to_first_device() {
 
     shutdown.cancel();
     mgr.stop_all().await;
+    common::stop_rtdata_lux(rt_handle).await;
     common::stop_lux(handle).await;
     let _ = std::fs::remove_dir_all(&scripts);
 }

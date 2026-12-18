@@ -71,6 +71,31 @@ pub async fn stop_lux(handle: lux::ServerHandle) {
     let _ = rs_iot::db::shutdown_lux(handle).await;
 }
 
+/// 启动 rtdata 专用内存 lux（`Memory + Ephemeral`，无 RESP/HTTP，不落盘）。
+///
+/// 与 [`start_lux`] 配套验证双 runtime 隔离；`data_dir` 传配置 runtime 的同一
+/// 基础目录即可（实际占位路径为其下的 `.rtdata-memory`，Ephemeral 不会创建）。
+pub async fn start_rtdata_lux(data_dir: &str) -> (lux::ServerHandle, lux::EmbeddedClient) {
+    let cfg = AppConfig {
+        lux: LuxConfig {
+            data_dir: data_dir.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let sc = rs_iot::db::build_rtdata_lux_config(&cfg);
+    let handle = lux::run_with_config(sc)
+        .await
+        .expect("test rtdata lux should start");
+    let client = handle.client();
+    (handle, client)
+}
+
+/// 关闭 rtdata 内存 lux（不 SAVE）。
+pub async fn stop_rtdata_lux(handle: lux::ServerHandle) {
+    let _ = rs_iot::db::shutdown_rtdata_lux(handle).await;
+}
+
 /// M-2 模型驱动建实例 helper：旧形态点表（DeviceSpec）注册为隐式模型 + devreg
 /// 设备，返回绑定列表（实例 `devices` 字段直接使用）。
 ///

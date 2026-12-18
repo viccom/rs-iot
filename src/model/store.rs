@@ -203,14 +203,18 @@ pub async fn list_devices(c: &EmbeddedClient) -> Result<Vec<DeviceEntry>, RsIotE
 /// devreg + 清 dev2inst 归属 + 删 `rtdata:<devid>`（best-effort，对齐
 /// routes_device 删除口径；历史不级联——master plan D9）。返回解绑实例数；
 /// 不存在 → `None`。
-pub async fn delete_device(c: &EmbeddedClient, devid: &str) -> Result<Option<usize>, RsIotError> {
+pub async fn delete_device(
+    c: &EmbeddedClient,
+    rtdata: &EmbeddedClient,
+    devid: &str,
+) -> Result<Option<usize>, RsIotError> {
     if get_device(c, devid).await?.is_none() {
         return Ok(None);
     }
     let unbound = unbind_from_instances(c, devid).await?;
     c.execute("HDEL", &[DEVICES, devid]).await?;
     c.execute("HDEL", &["dev2inst", devid]).await?;
-    if let Err(e) = crate::db::rtdata::delete_device(c, devid).await {
+    if let Err(e) = crate::db::rtdata::delete_device(rtdata, devid).await {
         tracing::warn!("[model] delete rtdata:{devid} failed: {e}");
     }
     crate::model::cache::refresh_after_write(c).await;
@@ -535,7 +539,7 @@ mod tests {
         c.execute("HSET", &["rtdata:d1", "d1.temp", "[1,1,42]"])
             .await
             .unwrap();
-        assert_eq!(delete_device(&c, "d1").await.unwrap(), Some(0));
+        assert_eq!(delete_device(&c, &c, "d1").await.unwrap(), Some(0));
         assert!(get_device(&c, "d1").await.unwrap().is_none());
         let v = c.execute_value("HGET", &["dev2inst", "d1"]).await.unwrap();
         assert!(matches!(v, lux::EmbeddedValue::Nil), "归属清理");
@@ -549,7 +553,7 @@ mod tests {
     #[tokio::test]
     async fn delete_device_missing_returns_none() {
         let c = test_client("dev-del-miss").await;
-        assert!(delete_device(&c, "nope").await.unwrap().is_none());
+        assert!(delete_device(&c, &c, "nope").await.unwrap().is_none());
     }
 
     /// 计划 §四删除级联完整语义：解绑实例引用（instances JSON 的 devices
@@ -585,7 +589,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(delete_device(&c, "d9").await.unwrap().is_some());
+        assert!(delete_device(&c, &c, "d9").await.unwrap().is_some());
         // i1：d9 条目移除、other 保留、其余字段不动。
         let v = c.execute_value("HGET", &["instances", "i1"]).await.unwrap();
         let j: serde_json::Value = serde_json::from_str(&embedded_to_string(v).unwrap()).unwrap();

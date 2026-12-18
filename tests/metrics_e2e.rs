@@ -32,6 +32,7 @@ async fn test_app_full() -> (
 
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown,
@@ -48,6 +49,7 @@ async fn test_app_full() -> (
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
     let mgr_for_test = mgr.clone();
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr,
         hwid: Hwid::new("it-hwid"),

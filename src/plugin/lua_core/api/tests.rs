@@ -269,6 +269,7 @@ async fn send_command_routes_to_target() {
         .await
         .expect("lux");
     let ctx_host = HostContext {
+        rtdata_lux: handle.client(),
         lux: handle.client(),
         hwid: crate::types::Hwid::new("it"),
         shutdown: CancellationToken::new(),
@@ -676,6 +677,7 @@ async fn setup_ctx(tag: &str) -> (HostContext, lux::ServerHandle, String) {
         .await
         .expect("lux");
     let ctx_host = HostContext {
+        rtdata_lux: handle.client(),
         lux: handle.client(),
         hwid: crate::types::Hwid::new("it"),
         shutdown: CancellationToken::new(),
@@ -689,6 +691,22 @@ async fn setup_ctx(tag: &str) -> (HostContext, lux::ServerHandle, String) {
         history: None,
     };
     (ctx_host, handle, data_dir)
+}
+
+/// 启动独立 rtdata 内存 runtime（与 config runtime 隔离）。
+async fn start_test_rtdata_lux(data_dir: &str) -> (lux::ServerHandle, lux::EmbeddedClient) {
+    let cfg = crate::config::AppConfig {
+        lux: crate::config::LuxConfig {
+            data_dir: data_dir.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let handle = lux::run_with_config(crate::db::build_rtdata_lux_config(&cfg))
+        .await
+        .expect("rtdata lux");
+    let client = handle.client();
+    (handle, client)
 }
 
 /// L2 set_value 推 Sample 到 hub（devid=inst.devices[0].value，values 含 tag→value，
@@ -881,12 +899,14 @@ async fn set_value_routes_by_devid() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
-/// L2 get_value 读 lux rtdata 最新值（经 db::rtdata::write 写入 → get_value 读回）。
+/// L2 get_value 读 rtdata 内存 runtime 最新值（独立 runtime 诱饵守卫）。
 #[tokio::test]
 async fn get_value_reads_rtdata() {
     let lua = Lua::new();
     let io = spawn_mock_io();
-    let (ctx_host, handle, data_dir) = setup_ctx("l2-gv").await;
+    let (mut ctx_host, handle, data_dir) = setup_ctx("l2-gv").await;
+    let (rt_handle, rt_client) = start_test_rtdata_lux(&data_dir).await;
+    ctx_host.rtdata_lux = rt_client;
     let inst = InstConfig {
         inst_id: "it".into(),
         inst_name: "it".into(),
@@ -900,10 +920,16 @@ async fn get_value_reads_rtdata() {
         }],
         host_kind: HostKind::Builtin,
     };
-    // 先写 rtdata（对标 pipeline 入库格式），再让 get_value 读回。
+    // 配置 runtime 写诱饵、rtdata runtime 写真实值：若 get_value 误读 ctx_host.lux
+    // 会拿到 1 而非 42.5。
+    let mut decoy = std::collections::BTreeMap::new();
+    decoy.insert("temp".to_string(), crate::types::SampleValue::Float(1.0));
+    crate::db::rtdata::write(&ctx_host.lux, "it", "devX", &decoy, 1_700_000_000)
+        .await
+        .expect("decoy write");
     let mut values = std::collections::BTreeMap::new();
     values.insert("temp".to_string(), crate::types::SampleValue::Float(42.5));
-    crate::db::rtdata::write(&ctx_host.lux, "it", "devX", &values, 1_700_000_000)
+    crate::db::rtdata::write(&ctx_host.rtdata_lux, "it", "devX", &values, 1_700_000_000)
         .await
         .expect("rtdata write");
     register(
@@ -941,6 +967,7 @@ async fn get_value_reads_rtdata() {
         .expect("get_value nil");
     assert_eq!(nil, mlua::Value::Nil, "缺省 tag 应返回 nil");
 
+    let _ = crate::db::shutdown_rtdata_lux(rt_handle).await;
     let _ = crate::db::shutdown_lux(handle).await;
     let _ = std::fs::remove_dir_all(&data_dir);
 }
@@ -950,7 +977,9 @@ async fn get_value_reads_rtdata() {
 async fn get_device_returns_rtdata_values() {
     let lua = Lua::new();
     let io = spawn_mock_io();
-    let (ctx_host, handle, data_dir) = setup_ctx("l2-gd").await;
+    let (mut ctx_host, handle, data_dir) = setup_ctx("l2-gd").await;
+    let (rt_handle, rt_client) = start_test_rtdata_lux(&data_dir).await;
+    ctx_host.rtdata_lux = rt_client;
     let inst = InstConfig {
         inst_id: "it".into(),
         inst_name: "it".into(),
@@ -964,10 +993,15 @@ async fn get_device_returns_rtdata_values() {
         }],
         host_kind: HostKind::Builtin,
     };
+    let mut decoy = std::collections::BTreeMap::new();
+    decoy.insert("temp".to_string(), crate::types::SampleValue::Float(1.0));
+    crate::db::rtdata::write(&ctx_host.lux, "it", "devX", &decoy, 1_700_000_000)
+        .await
+        .expect("decoy write");
     let mut values = std::collections::BTreeMap::new();
     values.insert("temp".to_string(), crate::types::SampleValue::Float(42.5));
     values.insert("hum".to_string(), crate::types::SampleValue::Int(60));
-    crate::db::rtdata::write(&ctx_host.lux, "it", "devX", &values, 1_700_000_000)
+    crate::db::rtdata::write(&ctx_host.rtdata_lux, "it", "devX", &values, 1_700_000_000)
         .await
         .expect("rtdata write");
     register(
@@ -1006,6 +1040,7 @@ async fn get_device_returns_rtdata_values() {
         .expect("get_device nil");
     assert_eq!(nil, mlua::Value::Nil, "缺省设备应返回 nil");
 
+    let _ = crate::db::shutdown_rtdata_lux(rt_handle).await;
     let _ = crate::db::shutdown_lux(handle).await;
     let _ = std::fs::remove_dir_all(&data_dir);
 }
@@ -1543,6 +1578,7 @@ async fn alarm_vm(
         .await
         .expect("lux");
     let ctx_host = HostContext {
+        rtdata_lux: handle.client(),
         lux: handle.client(),
         hwid: crate::types::Hwid::new("it"),
         shutdown: CancellationToken::new(),

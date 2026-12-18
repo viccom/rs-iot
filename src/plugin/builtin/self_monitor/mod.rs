@@ -551,10 +551,7 @@ async fn fetch_aggregates(ctx: &HostContext) -> Aggregates {
         .await
         .map(|v| v.len() as u64)
         .unwrap_or(0);
-    let dbsize = match ctx.lux.execute_value("DBSIZE", &[]).await {
-        Ok(lux::EmbeddedValue::Int(n)) => n,
-        _ => 0,
-    };
+    let dbsize = crate::db::dbsize_total(&ctx.lux, &ctx.rtdata_lux).await;
     Aggregates {
         collector_count,
         device_count,
@@ -1027,6 +1024,7 @@ mod tests {
         history: Option<crate::history::rows::HistoryHandle>,
     ) -> HostContext {
         HostContext {
+            rtdata_lux: lux.clone(),
             lux,
             hwid: crate::types::Hwid::new("hw-001"),
             shutdown: CancellationToken::new(),

@@ -96,7 +96,7 @@ pub struct DeleteReq {
 /// `POST /api/v1/devreg/delete`：删除 + 级联（**解绑实例引用** + dev2inst 归属 +
 /// rtdata；历史不动——master plan D9）。返回解绑实例数（悬空绑定不再残留）。
 pub async fn delete(State(st): State<AppState>, Json(req): Json<DeleteReq>) -> Response {
-    match store::delete_device(&st.lux, &req.devid).await {
+    match store::delete_device(&st.lux, &st.rtdata_lux, &req.devid).await {
         Ok(Some(unbound)) => {
             Json(json!({"status": "ok", "unbound_instances": unbound})).into_response()
         }

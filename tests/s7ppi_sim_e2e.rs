@@ -746,6 +746,7 @@ async fn setup(
 
     let metrics = Arc::new(rs_iot::process_metrics::ProcessMetrics::new());
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: CancellationToken::new(),

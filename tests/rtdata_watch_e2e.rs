@@ -33,7 +33,7 @@ async fn eventually(msg: &str, cond: impl Fn() -> bool) {
 #[tokio::test]
 async fn watch_service_marks_dirty_on_hset() {
     let dir = fresh_dir("watch_hset");
-    let (handle, client) = common::start_lux(dir.to_str().expect("utf8")).await;
+    let (handle, client) = common::start_rtdata_lux(dir.to_str().expect("utf8")).await;
     let svc = std::sync::Arc::new(RtdataWatchService::new());
     let token = CancellationToken::new();
     let join = svc.spawn(client.clone(), token.clone());
@@ -49,7 +49,7 @@ async fn watch_service_marks_dirty_on_hset() {
 
     token.cancel();
     let _ = join.await;
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(handle).await;
 }
 
 /// spawn 前已有存量 rtdata:devB → 启动 KEYS 铺底后版本表含 devB(版本 Some(0),
@@ -57,7 +57,7 @@ async fn watch_service_marks_dirty_on_hset() {
 #[tokio::test]
 async fn watch_service_initial_keys_backfill() {
     let dir = fresh_dir("watch_backfill");
-    let (handle, client) = common::start_lux(dir.to_str().expect("utf8")).await;
+    let (handle, client) = common::start_rtdata_lux(dir.to_str().expect("utf8")).await;
     // 存量键写在 spawn 之前:此刻无订阅者,只能靠启动 KEYS 铺底发现
     client
         .execute("HSET", &["rtdata:devB", "devB.t", "1"])
@@ -74,14 +74,14 @@ async fn watch_service_initial_keys_backfill() {
 
     token.cancel();
     let _ = join.await;
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(handle).await;
 }
 
 /// DEL rtdata:devC 也是 key 事件 → 版本递增(diff_scope 据此出 removed,P9)。
 #[tokio::test]
 async fn watch_service_marks_del() {
     let dir = fresh_dir("watch_del");
-    let (handle, client) = common::start_lux(dir.to_str().expect("utf8")).await;
+    let (handle, client) = common::start_rtdata_lux(dir.to_str().expect("utf8")).await;
     let svc = std::sync::Arc::new(RtdataWatchService::new());
     let token = CancellationToken::new();
     let join = svc.spawn(client.clone(), token.clone());
@@ -104,7 +104,7 @@ async fn watch_service_marks_del() {
 
     token.cancel();
     let _ = join.await;
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(handle).await;
 }
 
 /// watcher 重启恢复(P7 异常重建路径的组成):token 取消退出后可重新 spawn——
@@ -114,7 +114,7 @@ async fn watch_service_marks_del() {
 #[tokio::test]
 async fn watch_service_respawn_recovers() {
     let dir = fresh_dir("watch_respawn");
-    let (handle, client) = common::start_lux(dir.to_str().expect("utf8")).await;
+    let (handle, client) = common::start_rtdata_lux(dir.to_str().expect("utf8")).await;
     let svc = std::sync::Arc::new(RtdataWatchService::new());
 
     // 第一代:收 devA 事件后正常取消退出。
@@ -155,5 +155,5 @@ async fn watch_service_respawn_recovers() {
 
     t2.cancel();
     let _ = j2.await;
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(handle).await;
 }

@@ -48,6 +48,7 @@ fn north_inst(id: &str, app_code: &str, app_config: serde_json::Value) -> InstCo
 /// 构造测试 HostContext（照 `instance_failed_e2e.rs` 模式）。
 fn test_ctx(client: lux::EmbeddedClient) -> HostContext {
     HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("it-hwid"),
         shutdown: CancellationToken::new(),
@@ -71,6 +72,7 @@ async fn test_app(tag: &str) -> (axum::Router, Arc<InstanceManager>, lux::Server
     let (hub_tx, _hub_rx) = mpsc::channel::<Sample>(64);
     let mgr = Arc::new(InstanceManager::new(test_ctx(client.clone()), hub_tx));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr: mgr.clone(),
         hwid: Hwid::new("it-hwid"),

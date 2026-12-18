@@ -11,7 +11,7 @@
 //! - `ext_tokens`: Hash，field=instId, value=JSON{token_hash,created_at,enabled}（M7 外部插件 bridge）
 //! - `luakv:<instId>` : Hash，field=key，value=JSON（M4 脚本本地持久化状态）
 //! - `stat:<instId>`  : string，JSON 实例状态快照（M7 luaClient 运行指标：status/collect 计数/脚本版本）
-//! - `rtdata:<devId>` : Hash，field=tag, value=[ts, localTime, value]（M2 实时数据缓存）
+//! - `rtdata:<devId>` : Hash，field=tag, value=[ts, localTime, value]（M2 实时数据缓存；**位于独立 rtdata 内存 runtime**，不落配置库）
 //! - `devmodels` : Hash，field=model_id, value=DeviceModel JSON（设备模型注册表 M-1，`src/model/`）
 //! - `devreg`    : Hash，field=devid, value=DeviceEntry JSON（全局设备注册表 M-1）
 //! - `discoveries`: Hash，field=tag_key, value=Discovery JSON（发现队列 M-4，`src/model/discovery.rs`——未建模标签待人工 adopt）

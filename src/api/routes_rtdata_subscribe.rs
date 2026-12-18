@@ -268,7 +268,7 @@ pub async fn subscribe(State(st): State<AppState>, Query(q): Query<SubQuery>) ->
         interval
     );
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(8);
-    let lux = st.lux.clone();
+    let lux = st.rtdata_lux.clone();
     let watch = st.rtdata_watch.clone();
     let sub_impl = st.config.rtdata.sub_impl;
     tokio::spawn(async move {

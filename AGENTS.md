@@ -4,7 +4,7 @@
 
 ## 项目地图
 
-轻量跨平台工业 IoT 边缘框架（Rust），Go 项目 Lite_IOT（本机 `D:\Go_Codes\Lite_IOT`，对标参考实现）的 Rust 重写与增强。内嵌 lux 作为进程内 Redis 兼容数据库（RESP :6390 + Tiered WAL 持久化）——lux 为**同级目录** `../lux` 的 path 依赖，新机器需先按 `docs/ops/lux-upstream-sync-strategy.md` §一.5 恢复（clone 官方 + 从私人 fork 拉补丁）。
+轻量跨平台工业 IoT 边缘框架（Rust），Go 项目 Lite_IOT（本机 `D:\Go_Codes\Lite_IOT`，对标参考实现）的 Rust 重写与增强。内嵌两个进程内 lux runtime：**配置 runtime**（RESP :6390 + Tiered WAL 持久化）与 **rtdata 内存 runtime**（`Memory + Ephemeral`，不落盘、无监听）——lux 为**同级目录** `../lux` 的 path 依赖，新机器需先按 `docs/ops/lux-upstream-sync-strategy.md` §一.5 恢复（clone 官方 + 从私人 fork 拉补丁）。
 
 **Cargo workspace 结构**（2026-08 起，AI Agent 集成项目引入）：根 `rs-iot` crate（主程序，工业数采核心）+ `crates/rsiot-mcp`（reasonix `[[plugins]]` 子进程，MCP 工具→rs-iot REST 翻译层，照 dbx-mcp 范本）+ `crates/rsiot-gateway`（v3 独立 API Gateway，纯反代 rs-iot+reasonix serve，见 `docs/designs/2026-08-11-ai-agent-integration-v3-design.md`）。**三 crate 解耦**：核心数据流（pipeline/lux/采集）只在主 crate，AI 集成全部在子 crate——改子 crate 零影响主 crate（子 crate 均不依赖主 crate，`Cargo.toml` 可验）。改子 crate：`cargo build -p rsiot-mcp` / `-p rsiot-gateway`。
 
@@ -12,8 +12,8 @@
 
 ```
 ── 数据上行总线 ─────────────────────────────────────────────────────────
-N × Source(dataSim / selfMonitor / opcuaClient / modbusClient / s7Client / eipClient / luaClient / luaTransform / sidecarClient[外部]) ──► hub (mpsc 512) ──► pipeline dispatcher(按 devid FNV-1a 分片) ──► N worker(Processor + 攒批 50ms + write_batch B 形态 HSET 多对) ──► lux rtdata:<devid>
-   └─ 读出口（都从 lux rtdata 取最新值）：GET /api/v1/rtdatas / luaNorth 北向(pull) / 未来北向 UA Server·Modbus slave·104
+N × Source(dataSim / selfMonitor / opcuaClient / modbusClient / s7Client / eipClient / luaClient / luaTransform / sidecarClient[外部]) ──► hub (mpsc 512) ──► pipeline dispatcher(按 devid FNV-1a 分片) ──► N worker(Processor + 攒批 50ms + write_batch B 形态 HSET 多对) ──► rtdata 内存 lux runtime（Memory + Ephemeral，不落盘）rtdata:<devid>
+   └─ 读出口（都从 rtdata 内存 runtime 取最新值）：GET /api/v1/rtdatas / SSE /rtdatas/subscribe / luaClient ctx:get_value·get_device / luaNorth 北向(pull) / 未来北向 UA Server·Modbus slave·104
 ── 控制下行总线（CtlRegistry，多源写入口 → 实例 cmd_rx）──────────────────
 MQTT <hwid>/command 订阅 ─┐
 POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例 Source::run 的 cmd_rx ──► handle_write（opcua/modbus...）
@@ -21,7 +21,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 管理面：REST :8790 (axum + JWT) ──► InstanceManager（动态启停 Source）/ send_ctl（投递写命令）
 ```
 
-- **南向采集与北向发布完全解耦**：pipeline 只写 lux rtdata，北向 `luaNorth`（mqtt-north 角色，`[mqtt]` 配置自动生成默认实例 mqtt-pub-default）独立周期从 lux 抽取发布（pull 模式）。lux rtdata 是唯一数据交汇点（single source of truth）。
+- **南向采集与北向发布完全解耦**：pipeline 只写 rtdata 内存 runtime，北向 `luaNorth`（mqtt-north 角色，`[mqtt]` 配置自动生成默认实例 mqtt-pub-default）独立周期从 rtdata runtime 抽取发布（pull 模式）。rtdata 内存 runtime 是唯一数据交汇点（single source of truth）；进程重启后 rtdata 清空，采集恢复后自动重建；配置/模型/实例等持久数据仍在配置 runtime。
 - **写命令多源统一**：MQTT / REST / 未来北向服务器都是写入口，都经 `CtlRegistry`（`src/host.rs`，`try_send` 非阻塞，channel 满丢弃——对标 Go 版 default）路由到实例 `cmd_rx`。REST 入口 `InstanceManager::send_ctl`（`src/plugin/instance.rs`）封装，实例未注册返回 404。
 - **单 Source 启停不影响管道**（共享 hub，pipeline dispatcher+N worker 消费者侧 fan-out；各 Source 独立 `CancellationToken`）。worker 数 `[pipeline] workers`（0=auto min(cpu,8)），采集 ticker jitter 错峰（`crate::ticker::phase_ms` FNV-1a 确定性相位，削每秒脉冲）。50万点/秒入库（端到端 bench ~2.6M 点/秒，见 `examples/bench_pipeline_e2e.rs`）。
 - **外部插件 bridge（sidecarClient，M7）**：任意语言（C/Go/Python/Java…）的外部进程作为南向 Source 接入——TCP 连 bridge（`config.bridge`，默认 :8781，`enable=false` 默认零影响），acceptor 校验 token（lux `ext_tokens` 的 `hmac_sha256` 比对）后按 inst_id 分发到实例 task；外部 `DataUp`→`Sample`→hub（与内置 Source 同构），写命令经 `cmd_rx`→`Command` 帧→外部→`CommandAck`。**外部=纯运行时**（配置/数据/状态全在 rs-iot，本地仅缓存数据待补传），**lux 不对暴露**（方案 C：外部只连 bridge，认证/授权集中 rs-iot）。`InstConfig.host_kind=External` 标记 + 准入约束（token 只对 External 签发）。**协议 v3**：ConfigPush 按 Hello 版本分支——v2 只发 `devices` 点表；v3 追加 `app_config`（连接参数，排除宿主内部键 `secrets`/`heartbeat_timeout_secs`）与 `devices[].bind`（设备级协议参数），`app_config.password` 的 `secret:<ref>` 由宿主解析成明文下发（明文过 bridge 是既定取舍：同机默认安全，跨机须 TLS）。支持集 `["2","3"]` 集合匹配，v2 客户端零影响。协议见 `docs/reference/external-plugin-protocol.md`，Python 样例 `examples/ext-plugin-python/`（v2）、Go 样例 `examples/ext-plugin-opcda-go/`（v2）。
@@ -67,7 +67,7 @@ history,proto-extra,ethercat,s7,eip`）。旧 tsink 历史库不做导入器、�
 **agent-hmi 元存储三资源族（P0 版本管理 + P3a，routes_meta.rs MetaKind 泛化）**：screens/themes 七端点 + symbols 四端点（`/api/v1/symbols[/{id}]` GET/PUT/DELETE——站点自建组合图元模板，hmi-studio「我的符号」存取面；无 versions 浏览/rollback，PUT/DELETE 内部版本捕获/级联删除免费继承）；`?if_version=` 乐观锁 + `sv:` 版本键族 + SSE `screen` 帧（resource: screen/theme/symbol）；指标 `rs_iot_meta_*{kind=screen|theme|symbol}`。契约见 `docs/reference/rest-api.md` §4.19，测试 `tests/meta_versioning.rs`。
 **BI 大屏数据面（2026-10-29，供 `../hmi-studio` 通道 B 消费）**：`GET /api/v1/history/stats`（单 series 整窗统计 `{stats:{count,last,last_ts,avg,min,max,sum}}`，数值聚合仅数值 lane）+ `POST /api/v1/history/batch`（多 series 批量：≤32 条、条间并发 cap 4、单条错误字段化整体仍 200）——契约见 `docs/reference/rest-api.md` §4.18.2，测试 `tests/history_bi_e2e.rs`。**告警只存当前活跃集**（`GET /api/v1/alarms`，无历史）——消费方只能做快照统计，不能做趋势/发生率。
 
-**存储布局与环境依赖**：lux Hash 表清单（users/passwords/devmodels/devreg/rtdata:*/alarms/discoveries…）、
+**存储布局与环境依赖**：双 lux runtime（配置库：users/passwords/devmodels/devreg/alarms/discoveries…，Tiered+EverySecond/250ms；rtdata 内存库：`rtdata:*`，Memory+Ephemeral 不落盘）、
 path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详见 [docs/architecture.md](docs/architecture.md) §三**。
 
 ## 架构原则
@@ -231,7 +231,7 @@ cargo build --features "s7,eip"                                      # 加装西
 - **`data/`、`target/`、`logs/`、`*.log`、`pki/` 已被 .gitignore 忽略，不要提交**；**`gateway.toml` / `gateway.toml.bak` / `config.toml` 是本机运行态实例配置，均已 gitignore（2026-10-30 起 `config.toml` 也忽略，模板为 `config.example.toml`，只含占位值）**；`data/` 含 lux 快照 + WAL，删除即丢数据。
 - **`jwt_secret` 与 `MqttConfig::username/password` 不得写真实凭据进仓库**：config.toml 中 jwt_secret 是开发默认值（与 Lite_IOT 对齐），生产部署必须换；mqtt 公共 broker 仅开发验证用。
 - **lux 默认只 bind loopback**（`db/mod.rs` 中 `bind_host` 默认 127.0.0.1 + `require_auth=false`）。若要远程暴露 RESP，必须设 `[lux] password`（`require_auth` 由代码按 password 有无自动派生，无配置项）——这是认证边界，改动需显式确认。**本机 dev 实例（`config.toml`）已显式改成 `0.0.0.0` + password，属受控例外**。
-- **`db::shutdown_lux` 必须先 SAVE 再 `shutdown_and_wait`**：lux 的 shutdown 默认不落盘（Memory 模式丢数据、Tiered 模式 WAL 不截断）。Tiered 下 `save_interval_secs` 也不能为 0（WAL 无限增长）。改 lux 交互代码时必须守住这两条。
+- **`db::shutdown_lux`（配置 runtime）必须先 SAVE 再 `shutdown_and_wait`**：lux 的 shutdown 默认不落盘（Memory 模式丢数据、Tiered 模式 WAL 不截断）。Tiered 下 `save_interval_secs` 也不能为 0（WAL 无限增长）。**`db::shutdown_rtdata_lux`（rtdata 内存 runtime）相反：不得 SAVE**——lux 的 `SAVE` 在 Ephemeral 下仍会写 `lux.dat`，会破坏“不落盘”约束。
 - **外部插件 bridge 安全**：bridge `bind_host` 默认 `127.0.0.1`（同机零暴露），跨机部署显式改 `0.0.0.0` 且 token 强制（acceptor 每连接校验，不可关）。外部插件 token 明文仅建实例时返回一次（存 `hmac_sha256` hash 于 `ext_tokens`），删实例自动清除——不得写真实 token 进 config.toml/日志。lux 永不对外部暴露（方案 C），外部只连 bridge。PoC 不上 TLS（局域网信任），跨机敏感场景 TLS 后置。
 - 输出信息：`hwid`（每机唯一标识）可在日志/API 中正常出现；不输出 bcrypt 哈希、JWT token 明文、lux `passwords` 表内容。
 

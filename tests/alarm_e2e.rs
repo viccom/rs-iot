@@ -52,6 +52,7 @@ async fn test_app() -> (axum::Router, lux::EmbeddedClient, lux::ServerHandle) {
     let event_bus = EventBus::new(256);
     let trace_registry = rs_iot::io_trace::TraceRegistry::with_sender(event_bus.clone());
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown,
@@ -65,6 +66,7 @@ async fn test_app() -> (axum::Router, lux::EmbeddedClient, lux::ServerHandle) {
     let (hub_tx, _hub_rx) = tokio::sync::mpsc::channel(64);
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr,
         hwid: Hwid::new("it-hwid"),

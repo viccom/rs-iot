@@ -33,6 +33,7 @@ async fn harness(
         .expect("bootstrap");
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -141,6 +142,7 @@ async fn rest_startinst_double_returns_409() {
         .expect("bootstrap");
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -154,6 +156,7 @@ async fn rest_startinst_double_returns_409() {
     let (hub_tx, _hub_rx) = tokio::sync::mpsc::channel::<Sample>(256);
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr: mgr.clone(),
         hwid: Hwid::new("it-hwid"),

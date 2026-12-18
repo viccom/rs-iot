@@ -53,6 +53,7 @@ async fn datasim_inst(i: u32, client: &lux::EmbeddedClient) -> InstConfig {
 async fn multi_source_persist_across_workers() {
     let data_dir = common::test_data_dir("throughput");
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
@@ -60,6 +61,7 @@ async fn multi_source_persist_across_workers() {
     let shutdown = CancellationToken::new();
     let metrics = Arc::new(rs_iot::process_metrics::ProcessMetrics::new());
     let ctx = HostContext {
+        rtdata_lux: rt_client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),
@@ -93,11 +95,16 @@ async fn multi_source_persist_across_workers() {
     // 验证每实例 50 点全入库（field 数 == 50）
     for i in 0..4u32 {
         let key = format!("rtdata:dev{i}");
-        let n = match client.execute_value("HGETALL", &[&key]).await {
+        let n = match rt_client.execute_value("HGETALL", &[&key]).await {
             Ok(lux::EmbeddedValue::Array(a)) => a.len() / 2,
             other => panic!("expected array for {key}, got {other:?}"),
         };
         assert_eq!(n, 50, "dev{i} 应入库 50 点,实际 {n}(路由/入库丢失)");
+        assert_eq!(
+            client.execute_value("EXISTS", &[&key]).await.unwrap(),
+            lux::EmbeddedValue::Int(0),
+            "rtdata 不得写入配置 runtime: {key}"
+        );
     }
     // worker 活跃 gauge == 2
     assert_eq!(
@@ -110,5 +117,6 @@ async fn multi_source_persist_across_workers() {
     shutdown.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), pipeline_handle).await;
     mgr.stop_all().await;
+    common::stop_rtdata_lux(rt_handle).await;
     common::stop_lux(handle).await;
 }

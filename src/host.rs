@@ -274,7 +274,7 @@ impl BridgeRegistry {
 
 /// 注入给每个插件 task 的宿主能力。
 ///
-/// 字段分三组（2026-11-01 分层审查记录；收窄需先抽 `for_test` 构造器——当前 73 处
+/// 字段分三组（2026-11-01 分层审查记录；收窄需先抽 `for_test` 构造器——当前 107 处
 /// 测试字面量构造，见 `docs/designs/2026-11-01-layering-coupling-review.md` §5）：
 /// - **插件面**（所有 Source/Sink 可读）：`lux` / `hwid` / `metrics` / `event_tx` /
 ///   `trace_registry` / `history`（后者只经 [`HostContext::archive_counters`] 读）；
@@ -287,8 +287,11 @@ impl BridgeRegistry {
 #[expect(missing_debug_implementations)]
 #[derive(Clone)]
 pub struct HostContext {
-    /// 进程内 lux 客户端（零拷贝，Clone 共享 store/WAL）。
+    /// 进程内配置 lux 客户端（持久化：Tiered WAL；零拷贝，Clone 共享 store/WAL）。
     pub lux: EmbeddedClient,
+    /// rtdata 专用 lux 客户端（独立 runtime：Memory + Ephemeral，不写 WAL/快照）。
+    /// 实时数据读写走这里；配置/模型/实例/发现队列等持久数据仍走 `lux`。
+    pub rtdata_lux: EmbeddedClient,
     /// 边缘端硬件 ID。
     pub hwid: crate::types::Hwid,
     /// 全局关闭信号。

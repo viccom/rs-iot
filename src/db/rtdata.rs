@@ -2,7 +2,9 @@
 //!
 //! 对标 Lite_IOT `bDB.HandleSyncDataQueue → GlobalDBMap[devid][key]=[ts,localTime,value]`。
 //! 区别：rs-iot 不再维护内存 map + sync 队列双套，直接落 lux Hash——
-//! 持久化（Tiered WAL）、REST `/rtdatas` 直接 HGETALL、并发交给 lux。
+//! 但位于**独立的 rtdata lux runtime**（`Memory + Ephemeral`，不写 WAL/快照）：
+//! 持久配置仍在配置 runtime（`Tiered + EverySecond/250ms`）。REST `/rtdatas`
+//! 直接 HGETALL rtdata runtime、并发交给 lux。
 
 use crate::error::RsIotError;
 use crate::types::SampleValue;
@@ -154,6 +156,31 @@ impl WriteBatchOutcome {
 pub async fn delete_device(c: &EmbeddedClient, dev_id: &str) -> Result<(), RsIotError> {
     c.execute("DEL", &[&format!("rtdata:{dev_id}")]).await?;
     Ok(())
+}
+
+/// 删除给定 client 上全部 `rtdata:*` key（启动迁移清理旧配置库副本 /
+/// `POST /api/v1/purge` 的 rtdata 范围）。
+///
+/// 返回成功删除的 key 数；`KEYS` 失败向上传播，单个 `DEL` 失败仅告警继续
+/// （对齐 `routes_inst::del_by_pattern` 的 best-effort 语义）。
+pub async fn purge_all(c: &EmbeddedClient) -> Result<usize, RsIotError> {
+    let keys = match c.execute_value("KEYS", &["rtdata:*"]).await? {
+        lux::EmbeddedValue::Array(keys) => keys,
+        _ => return Ok(0),
+    };
+    let mut n = 0usize;
+    for k in keys {
+        let key = match &k {
+            lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(b).to_string(),
+            lux::EmbeddedValue::Simple(s) => s.clone(),
+            _ => continue,
+        };
+        match c.execute("DEL", &[&key]).await {
+            Ok(_) => n += 1,
+            Err(e) => tracing::warn!("[rtdata] DEL {key} failed: {e}"),
+        }
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -409,5 +436,33 @@ mod batch_tests {
         );
         assert!(!cells.contains_key("d1.t2"), "Null 点不落 rtdata");
         assert!(!cells.contains_key("d1.t3"), "Inf 点不落 rtdata");
+    }
+
+    /// 启动迁移 / purge 用：只清 `rtdata:*`，不碰其他表 key。
+    #[tokio::test]
+    async fn purge_all_removes_only_rtdata_keys() {
+        let (_h, c) = start_lux("purge_all").await;
+        c.execute("HSET", &["rtdata:d1", "d1.t1", "v"])
+            .await
+            .unwrap();
+        c.execute("HSET", &["rtdata:d2", "d2.t1", "v"])
+            .await
+            .unwrap();
+        c.execute("HSET", &["instances", "i1", "{}"]).await.unwrap();
+        let n = purge_all(&c).await.unwrap();
+        assert_eq!(n, 2, "应删两个 rtdata key");
+        assert_eq!(
+            c.execute_value("EXISTS", &["rtdata:d1"]).await.unwrap(),
+            lux::EmbeddedValue::Int(0)
+        );
+        assert_eq!(
+            c.execute_value("EXISTS", &["rtdata:d2"]).await.unwrap(),
+            lux::EmbeddedValue::Int(0)
+        );
+        assert_eq!(
+            c.execute_value("EXISTS", &["instances"]).await.unwrap(),
+            lux::EmbeddedValue::Int(1),
+            "非 rtdata key 必须保留"
+        );
     }
 }

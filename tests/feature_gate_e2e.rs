@@ -31,6 +31,7 @@ async fn gate_env(name: &str) -> GateEnv {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let shutdown = CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

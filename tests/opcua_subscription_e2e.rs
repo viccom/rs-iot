@@ -167,6 +167,7 @@ async fn start_instance_with(
         rs_iot::process_metrics::ProcessMetrics::new(),
     )));
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

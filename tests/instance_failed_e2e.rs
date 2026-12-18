@@ -118,6 +118,7 @@ async fn immediate_exit_marks_failed() {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let (hub_tx, _hub_rx) = mpsc::channel::<Sample>(16);
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("test"),
         shutdown: CancellationToken::new(),
@@ -147,6 +148,7 @@ async fn panic_marks_failed() {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let (hub_tx, _hub_rx) = mpsc::channel::<Sample>(16);
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("test"),
         shutdown: CancellationToken::new(),
@@ -176,6 +178,7 @@ async fn normal_stop_marks_stopped_not_failed() {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let (hub_tx, _hub_rx) = mpsc::channel::<Sample>(16);
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("test"),
         shutdown: CancellationToken::new(),
@@ -210,6 +213,7 @@ async fn stop_unregistered_instance_leaves_no_state() {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let (hub_tx, _hub_rx) = mpsc::channel::<Sample>(16);
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client,
         hwid: Hwid::new("test"),
         shutdown: CancellationToken::new(),
@@ -280,6 +284,7 @@ async fn stop_during_start_never_leaves_zombie() {
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     let (hub_tx, mut hub_rx) = mpsc::channel::<Sample>(256);
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("test"),
         shutdown: CancellationToken::new(),

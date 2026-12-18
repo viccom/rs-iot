@@ -1,4 +1,4 @@
-//! 实时数据查询路由：从 lux Hash `rtdata:<devId>` 读取。
+//! 实时数据查询路由：从 rtdata 专用内存 lux Hash `rtdata:<devId>` 读取。
 //!
 //! - `GET /api/v1/rtdatas`：返回所有设备 `{devId: {field: <parsed cell>}}`
 //! - `GET /api/v1/rtdatas?dev_id=xxx`：返回单个设备的 `{field: <parsed cell>}`
@@ -80,13 +80,13 @@ pub async fn rtdatas(
     let tag = q.tag.as_deref();
     match q.dev_id.as_deref() {
         Some(dev_id) => {
-            let data = hgetall(&st.lux, &format!("rtdata:{dev_id}")).await;
+            let data = hgetall(&st.rtdata_lux, &format!("rtdata:{dev_id}")).await;
             Json(filter_dev(data, tag, q.limit, q.offset))
         }
         None => {
             let mut map = serde_json::Map::new();
             if let Ok(EmbeddedValue::Array(keys)) =
-                st.lux.execute_value("KEYS", &["rtdata:*"]).await
+                st.rtdata_lux.execute_value("KEYS", &["rtdata:*"]).await
             {
                 for k in keys {
                     let key = match &k {
@@ -95,7 +95,7 @@ pub async fn rtdatas(
                         _ => continue,
                     };
                     let dev = key.strip_prefix("rtdata:").unwrap_or(&key).to_string();
-                    let data = hgetall(&st.lux, &key).await;
+                    let data = hgetall(&st.rtdata_lux, &key).await;
                     let filtered = filter_dev(data, tag, q.limit, q.offset);
                     map.insert(dev, filtered);
                 }

@@ -481,6 +481,7 @@ async fn setup(inst_id: &str, devices: Vec<DeviceSpec>, state: Arc<ServerState>)
 
     // HostContext + hub + pipeline（Passthrough 透传，落 rtdata）。
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

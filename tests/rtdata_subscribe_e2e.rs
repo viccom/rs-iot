@@ -42,6 +42,7 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle, lux::Embedded
     let event_bus = EventBus::new(256);
     let trace_registry = rs_iot::io_trace::TraceRegistry::with_sender(event_bus.clone());
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown,
@@ -55,6 +56,7 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle, lux::Embedded
     let (hub_tx, _hub_rx) = tokio::sync::mpsc::channel(64);
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr,
         hwid: Hwid::new("it-hwid"),
@@ -112,20 +114,23 @@ fn fresh_dir(name: &str) -> std::path::PathBuf {
 
 /// 双档测试 app：config 注入 `[rtdata] sub_impl`；ksub 档测试侧 spawn watcher
 /// （等价 lib.rs `sub_impl==ksub` 才 spawn 的编排分支，P8），poll 档构造服务
-/// 但不 spawn。返回 (router, lux handle, lux client, watch 服务, watcher 取消 token)。
+/// 但不 spawn。使用独立的配置/lib 与 rtdata 内存 runtime（与生产拓扑一致）。
+/// 返回 (router, config handle, rtdata handle, rtdata client, watch 服务, watcher 取消 token)。
 async fn test_app_tier(
     name: &str,
     tier: Tier,
 ) -> (
     axum::Router,
     lux::ServerHandle,
+    lux::ServerHandle,
     lux::EmbeddedClient,
     Arc<rs_iot::api::rtdata_watch::RtdataWatchService>,
     CancellationToken,
 ) {
     let data_dir = fresh_dir(&format!("{name}-{}", tier.label()));
-    let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
-    rs_iot::db::identity::bootstrap(&client)
+    let (cfg_handle, cfg_client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(data_dir.to_str().expect("utf8")).await;
+    rs_iot::db::identity::bootstrap(&cfg_client)
         .await
         .expect("bootstrap");
 
@@ -134,7 +139,8 @@ async fn test_app_tier(
     let event_bus = EventBus::new(256);
     let trace_registry = rs_iot::io_trace::TraceRegistry::with_sender(event_bus.clone());
     let ctx = HostContext {
-        lux: client.clone(),
+        rtdata_lux: rt_client.clone(),
+        lux: cfg_client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown,
         ctl_registry: CtlRegistry::new(metrics.clone()),
@@ -150,10 +156,11 @@ async fn test_app_tier(
     let watch_token = CancellationToken::new();
     if matches!(tier, Tier::Ksub) {
         // 命名绑定 `_watcher` 满足 JoinHandle must_use（lib.rs 同惯例）。
-        let _watcher = rtdata_watch.spawn(client.clone(), watch_token.clone());
+        let _watcher = rtdata_watch.spawn(rt_client.clone(), watch_token.clone());
     }
     let state = AppState {
-        lux: client.clone(),
+        rtdata_lux: rt_client.clone(),
+        lux: cfg_client.clone(),
         mgr,
         hwid: Hwid::new("it-hwid"),
         jwt_secret: "test-secret-0123456789abcdef".into(),
@@ -176,8 +183,9 @@ async fn test_app_tier(
     };
     (
         build_router(state),
-        handle,
-        client,
+        cfg_handle,
+        rt_handle,
+        rt_client,
         rtdata_watch,
         watch_token,
     )
@@ -300,7 +308,7 @@ async fn snapshot_pushes_all_points_on_connect() {
 
 /// 主体（P11 双档：两档独立 lux/服务/AppState/连接，断言逐字一致）。
 async fn snapshot_pushes_all_points_on_connect_case(tier: Tier) {
-    let (app, handle, lux, _watch, token) = test_app_tier("subsnap", tier).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) = test_app_tier("subsnap", tier).await;
     seed(&lux, "devA", &[("t1", "1.5"), ("t2", "2")], 1_700_000_000).await;
     seed(&lux, "devB", &[("t1", "3")], 1_700_000_000).await;
     let tok = jwt(&app).await;
@@ -315,7 +323,8 @@ async fn snapshot_pushes_all_points_on_connect_case(tier: Tier) {
     assert!(buf.contains("devA.t1") && buf.contains("1.5"), "{buf}");
     assert!(buf.contains("devA.t2") && buf.contains("devB.t1"), "{buf}");
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 #[tokio::test]
@@ -327,7 +336,7 @@ async fn snapshot_respects_dev_and_tag_filter() {
 
 /// 主体（P11 双档：两档独立 lux/服务/AppState/连接，断言逐字一致）。
 async fn snapshot_respects_dev_and_tag_filter_case(tier: Tier) {
-    let (app, handle, lux, _watch, token) = test_app_tier("subfilter", tier).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) = test_app_tier("subfilter", tier).await;
     seed(&lux, "devA", &[("temp", "1"), ("hum", "2")], 1).await;
     seed(&lux, "devB", &[("temp", "3")], 1).await;
     let tok = jwt(&app).await;
@@ -337,7 +346,8 @@ async fn snapshot_respects_dev_and_tag_filter_case(tier: Tier) {
     assert!(!buf.contains("devA.hum"), "tag 过滤应排除: {buf}");
     assert!(!buf.contains("devB"), "dev 过滤应排除 devB: {buf}");
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 #[tokio::test]
@@ -349,7 +359,7 @@ async fn datachange_only_pushes_changed_values() {
 
 /// 主体（P11 双档：两档独立 lux/服务/AppState/连接，断言逐字一致）。
 async fn datachange_only_pushes_changed_values_case(tier: Tier) {
-    let (app, handle, lux, _watch, token) = test_app_tier("subdiff", tier).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) = test_app_tier("subdiff", tier).await;
     seed(&lux, "devA", &[("t1", "1"), ("t2", "2")], 1_700_000_000).await;
     let tok = jwt(&app).await;
     let mut stream = connect(&app, "?dev_id=devA&interval=100", &tok).await;
@@ -369,7 +379,8 @@ async fn datachange_only_pushes_changed_values_case(tier: Tier) {
     assert!(buf2.contains("devA.t1") && buf2.contains("9"), "{buf2}");
     assert!(!buf2.contains("devA.t2"), "值未变不应重推: {buf2}");
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 #[tokio::test]
@@ -381,7 +392,7 @@ async fn removed_on_device_delete() {
 
 /// 主体（P11 双档：两档独立 lux/服务/AppState/连接，断言逐字一致）。
 async fn removed_on_device_delete_case(tier: Tier) {
-    let (app, handle, lux, _watch, token) = test_app_tier("subdel", tier).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) = test_app_tier("subdel", tier).await;
     seed(&lux, "devA", &[("t1", "1")], 1).await;
     seed(&lux, "devB", &[("t1", "2")], 1).await;
     let tok = jwt(&app).await;
@@ -421,7 +432,8 @@ async fn removed_on_device_delete_case(tier: Tier) {
         "非脏设备 devB 不得整域误报 removed（project_baseline 守门）: {payload}"
     );
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 // ---------- Task 5 新增专项（ksub 档为主） ----------
@@ -430,7 +442,8 @@ async fn removed_on_device_delete_case(tier: Tier) {
 /// （等价原 KEYS 发现，P9）——newdev 不依赖启动铺底（连接之后才出现，纯事件发现）。
 #[tokio::test]
 async fn ksub_new_device_discovered_without_keys() {
-    let (app, handle, lux, watch, token) = test_app_tier("ksub-newdev", Tier::Ksub).await;
+    let (app, cfg_handle, rt_handle, lux, watch, token) =
+        test_app_tier("ksub-newdev", Tier::Ksub).await;
     seed(&lux, "devA", &[("t1", "1")], 1).await;
     let tok = jwt(&app).await;
     let mut stream = connect(&app, "?interval=200", &tok).await;
@@ -460,7 +473,8 @@ async fn ksub_new_device_discovered_without_keys() {
         "等价原 KEYS 发现——新设备点位应推送: {buf2}"
     );
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 /// ksub 专项：DEL rtdata:devA 也是 key 事件 → mark → HGETALL 空 → diff_scope 出
@@ -468,7 +482,8 @@ async fn ksub_new_device_discovered_without_keys() {
 /// （watch_service_marks_del 的订阅面下游）。
 #[tokio::test]
 async fn ksub_removed_via_del_event() {
-    let (app, handle, lux, _watch, token) = test_app_tier("ksub-del", Tier::Ksub).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) =
+        test_app_tier("ksub-del", Tier::Ksub).await;
     seed(&lux, "devA", &[("t1", "1")], 1).await;
     seed(&lux, "devB", &[("t1", "2")], 1).await;
     let tok = jwt(&app).await;
@@ -486,14 +501,16 @@ async fn ksub_removed_via_del_event() {
     );
     assert!(buf2.contains("devA.t1"), "removed 应列 devA.t1: {buf2}");
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 /// ksub 专项：两连接不同 dev 过滤 + interval → 各自独立基线/游标（per-connection
 /// last_versions/last_epoch，P7），只收各自范围；一连接断开另一连接继续收帧。
 #[tokio::test]
 async fn ksub_multi_connection_isolation() {
-    let (app, handle, lux, _watch, token) = test_app_tier("ksub-multi", Tier::Ksub).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) =
+        test_app_tier("ksub-multi", Tier::Ksub).await;
     seed(&lux, "devA", &[("t1", "1")], 1).await;
     seed(&lux, "devB", &[("t1", "1")], 1).await;
     let tok = jwt(&app).await;
@@ -527,14 +544,16 @@ async fn ksub_multi_connection_isolation() {
         "conn1 断开后 conn2 仍应收帧: {w3}"
     );
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 /// poll 守门（P8 回退开关）：显式 `sub_impl=poll` 走原 read_scope 轮询路径——
 /// snapshot + datachange 主干必须始终可用（本测试现在就应绿）。
 #[tokio::test]
 async fn poll_impl_still_works() {
-    let (app, handle, lux, _watch, token) = test_app_tier("poll-guard", Tier::Poll).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) =
+        test_app_tier("poll-guard", Tier::Poll).await;
     seed(&lux, "devA", &[("t1", "1")], 1_700_000_000).await;
     let tok = jwt(&app).await;
     let mut stream = connect(&app, "?dev_id=devA&interval=100", &tok).await;
@@ -550,7 +569,8 @@ async fn poll_impl_still_works() {
         "{buf2}"
     );
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }
 
 /// ksub 专项：snapshot 阶段期间发生的值变更不得丢帧——游标基线（last_versions）
@@ -563,7 +583,8 @@ async fn poll_impl_still_works() {
 /// 被打开；随后消费使 snapshot 完成。判别：窗口拼接串须含 datachange。
 #[tokio::test]
 async fn ksub_change_during_snapshot_not_lost() {
-    let (app, handle, lux, _watch, token) = test_app_tier("ksub-snapwin", Tier::Ksub).await;
+    let (app, cfg_handle, rt_handle, lux, _watch, token) =
+        test_app_tier("ksub-snapwin", Tier::Ksub).await;
     let devs: Vec<String> = (0..20).map(|i| format!("dev{i:02}")).collect();
     for d in &devs {
         seed(&lux, d, &[("t1", "1")], 1).await;
@@ -615,5 +636,6 @@ async fn ksub_change_during_snapshot_not_lost() {
         updated.len()
     );
     token.cancel();
-    common::stop_lux(handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
+    common::stop_lux(cfg_handle).await;
 }

@@ -86,6 +86,7 @@ async fn test_app(
 
     let shutdown = tokio_util::sync::CancellationToken::new();
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new(hwid),
         shutdown,
@@ -119,6 +120,7 @@ async fn test_app(
             (None, Arc::from("disabled"), None, None)
         };
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client,
         mgr,
         hwid: Hwid::new(hwid),

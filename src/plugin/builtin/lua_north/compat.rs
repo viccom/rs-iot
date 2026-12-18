@@ -293,6 +293,7 @@ mod tests {
         let metrics = Arc::new(crate::process_metrics::ProcessMetrics::new());
         let ctl = CtlRegistry::new(metrics.clone());
         let ctx = HostContext {
+            rtdata_lux: client.clone(),
             lux: client.clone(),
             hwid: Hwid::new(hwid),
             shutdown: token.clone(),

@@ -522,7 +522,9 @@ impl Sink for LuaNorth {
             if flush_now {
                 flush_now = false;
                 let started = std::time::Instant::now();
-                match contract::flush_batch(&lua, &ctx.lux, &cfg, &mut batch, &mqtt_cmd_tx).await {
+                match contract::flush_batch(&lua, &ctx.rtdata_lux, &cfg, &mut batch, &mqtt_cmd_tx)
+                    .await
+                {
                     Ok(contract::FlushOutcome::Skipped) => {}
                     Ok(contract::FlushOutcome::Up { parse_fail }) => {
                         if parse_fail > 0 {

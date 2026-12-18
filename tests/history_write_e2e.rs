@@ -99,6 +99,7 @@ fn make_ctx(
     history: Option<HistoryHandle>,
 ) -> HostContext {
     HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown: shutdown.clone(),

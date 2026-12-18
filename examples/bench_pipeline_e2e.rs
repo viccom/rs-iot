@@ -1,4 +1,4 @@
-//! 端到端 pipeline 吞吐 bench：K 源 → hub(512) → dispatcher → N worker → lux。
+//! 端到端 pipeline 吞吐 bench：K 源 → hub(512) → dispatcher → N worker → rtdata 内存 lux。
 //!
 //! 补证据链：bench_rtdata 只测纯 lux 写路径（prep 在计时区外，仅测 client.execute HSET）。
 //! 生产路径叠加未覆盖：dispatcher 路由、Processor process、write_batch 预处理、
@@ -6,7 +6,8 @@
 //! 避免 period≥1s 限制与采集逻辑干扰），测 pipeline 端到端稳态点/秒，验证 ≥ 50 万/秒。
 //!
 //! 设计：
-//! - 起 lux（Tiered + port 0 + temp dir，照 bench_rtdata）+ identity bootstrap
+//! - 起配置 lux（Tiered + port 0 + temp dir）+ rtdata 内存 lux（Memory+Ephemeral，
+//!   对标 db::build_rtdata_lux_config，无 WAL/快照）+ identity bootstrap
 //! - 组装 HostContext（照 throughput_e2e.rs）+ hub mpsc<Sample>(512) + pipeline::run（4 worker）
 //! - K producer task 各持预构造 Sample 池（N_DEVID × N_POINTS），尽力推 hub_tx（背压自然限速）
 //! - 跑 DURATION 秒，每秒采样 pipeline_processed_count 差值；去 WARMUP 前 2s，算 mean/min/max
@@ -148,7 +149,7 @@ fn build_cfg(data_dir: String) -> ServerConfig {
     // 每条 HSET 单独 fsync，bench 结果不再代表生产写入吞吐）。
     sc.durability = DurabilityConfig {
         policy: DurabilityPolicy::EverySecond,
-        sync_interval: Duration::from_secs(1),
+        sync_interval: Duration::from_millis(250),
     };
     sc.storage = StorageConfig {
         mode: StorageMode::Tiered,
@@ -228,6 +229,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = build_cfg(data_dir.to_string_lossy().into_owned());
     let handle = lux::run_with_config(cfg).await?;
     let client = handle.client();
+    // rtdata 独立内存 runtime（生产拓扑：Memory + Ephemeral，不落盘）。
+    let app_cfg = rs_iot::config::AppConfig {
+        lux: rs_iot::config::LuxConfig {
+            data_dir: data_dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let rtdata_handle = lux::run_with_config(rs_iot::db::build_rtdata_lux_config(&app_cfg)).await?;
+    let rtdata_client = rtdata_handle.client();
     rs_iot::db::identity::bootstrap(&client)
         .await
         .expect("bootstrap");
@@ -315,6 +326,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = CancellationToken::new();
     let metrics = Arc::new(ProcessMetrics::new());
     let ctx = HostContext {
+        rtdata_lux: rtdata_client.clone(),
         lux: client.clone(),
         hwid: Hwid::from("bench-hwid".to_string()),
         shutdown: shutdown.clone(),
@@ -347,7 +359,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let watcher_token = CancellationToken::new();
     let rtdata_watch = if sub_mode == SubMode::Ksub {
         let watch = Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new());
-        let _watcher = watch.spawn(client.clone(), watcher_token.clone());
+        let _watcher = watch.spawn(rtdata_client.clone(), watcher_token.clone());
         Some(watch)
     } else {
         None
@@ -524,10 +536,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 优雅关闭 lux（先 SAVE 刷盘再 shutdown，对标 db::shutdown_lux）。
-    let _ = client.execute("SAVE", &[]).await;
-    drop(client);
-    handle.shutdown_and_wait().await?;
+    // 优雅关闭：rtdata 内存 runtime 不 SAVE；配置库先 SAVE 再 shutdown。
+    rs_iot::db::shutdown_rtdata_lux(rtdata_handle).await?;
+    rs_iot::db::shutdown_lux(handle).await?;
 
     // 清理 temp dir（best-effort，失败不掩盖 bench 结果）。idle/on 档 hist 目录
     // 在 engine.close 释放 Chronix 目录锁后一并清理。

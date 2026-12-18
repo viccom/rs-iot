@@ -51,6 +51,7 @@ async fn test_app(
     let event_bus = EventBus::new(256);
     let trace_registry = rs_iot::io_trace::TraceRegistry::with_sender(event_bus.clone());
     let ctx = HostContext {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         hwid: Hwid::new("it-hwid"),
         shutdown,
@@ -74,6 +75,7 @@ async fn test_app(
     ));
 
     let state = AppState {
+        rtdata_lux: client.clone(),
         lux: client.clone(),
         mgr,
         hwid: Hwid::new("it-hwid"),
