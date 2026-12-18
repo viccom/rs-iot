@@ -116,13 +116,13 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 
 ### 3.3 rtdataWatch 订阅滞后修复（2026-12-18）
 
-**根因**：lux 的 ksubscribe 广播通道容量是硬编码 `CHANNEL_CAPACITY=64`（`lux/src/pubsub.rs`）。`rtdata:*` 的 key 事件频率 = 每拍 HSET 的设备数（1000 设备 → 单拍 1000 个事件突发），而 watcher 消费循环一次调度只处理一条，64 深通道在一轮调度内即被打满 → `Lagged` → epoch+1 全量重同步 → 全部 SSE 连接 `Dirty::Full` 全量重读。退避闸门（Task 15）只降低重铺频率，不消除 Lagged 本身；压测实测 455 次/轮，告警刷屏且 SSE 持续全量重读。
+**根因**：lux 的 ksubscribe 广播通道容量是硬编码 `CHANNEL_CAPACITY=64`（`lux/src/pubsub.rs`）。`rtdata:*` 的 key 事件频率 = 每拍 HSET 的设备数（1000 设备 → 单拍 1000 个事件突发），而 watcher 消费循环一次调度只处理一条，64 深通道在一轮调度内即被打满 → `Lagged` → epoch+1 全量重同步 → 全部 SSE 连接 `Dirty::Full` 全量重读。退避闸门（Task 15）只降低重铺频率，不消除 Lagged 本身；修复前单次压测会话（多档累计）实测 455 次 Lagged，告警刷屏且 SSE 持续全量重读。
 
 **修复**（两层，均在 2026-12-18 落地）：
 - **lux 本地补丁**：`Broker::ksubscribe_with_capacity(pattern, cap)` + `EmbeddedClient::ksubscribe_with_capacity`（原 `ksubscribe` 保持 64 缺省不变，零行为变化；容量只在**新建**通道时生效，已有通道复用其缓冲）。
 - **rs-iot watcher**：`RtdataWatchService::watch_loop` 改用容量 4096 订阅（可吸收约 4000 设备/拍的突发），且消费循环改**批量排空**——一次 `recv` 醒来后 `try_recv` 循环取干积压再逐条 `mark`（每条一次锁内版本 +1，无 await），把"每事件一次调度"变成"每批一次调度"。批内再遇 Lagged 走原退避/重铺路径（正确性不变）。
 
-**验证**：同机同口径复测——lua 1000×100（修复前 455 次 Lagged）与 dataSim 100×10000（修复前高频 Lagged）两档均 **0 次 Lagged、0 次重同步**，吞吐不变（Lua 99,006 → 98,997 点/秒，噪声内）。单测 `ksubscribe_with_capacity_sizes_new_pattern_channel` / `ksubscribe_with_capacity_keeps_existing_channel_buffer` 锚定 lux 侧行为；`rtdata_watch` 13 单测 + subscribe/watch/isolation e2e 全绿。
+**验证**：同机同口径复测——lua 1000×100（修复前同一会话累计 455 次 Lagged）与 dataSim 100×10000（修复前高频 Lagged）两档均 **0 次 Lagged、0 次重同步**，吞吐不变（Lua 99,006 → 98,997 点/秒，噪声内）。单测 `ksubscribe_with_capacity_sizes_new_pattern_channel` / `ksubscribe_with_capacity_keeps_existing_channel_buffer` 锚定 lux 侧行为；`rtdata_watch` 13 单测 + subscribe/watch/isolation e2e 全绿。
 
 ## 四、分层与依赖方向（2026-11-01 实测；机械门禁 `just layers`）
 
