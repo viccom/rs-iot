@@ -12,7 +12,7 @@
 | 框架 | axum 0.8（`src/api/mod.rs::build_router`） |
 | 监听 | `{api_bind_host}:{api_port}`（`api_bind_host` 缺省 `0.0.0.0` 保持既有行为，2026-08-26 审计 B3 增量键——与 lux/bridge bind_host 姿态对齐） |
 | 业务前缀 | `/api/v1/...` |
-| 持久层 | lux 嵌入式 KV（Hash: `users`/`passwords`/`instances`/`devices`(遗留)/`groups`/`secrets`/`alarms`/`devmodels`/`devreg`/`discoveries`；string: `accesskey`；Hash: `rtdata:<devId>`；string: `stat:<inst>`；Hash: `ext_tokens`。旧 `tags` 表已退役 M-4——被 devreg.overrides 吸收，遗留数据经 `/api/v1/tags/legacy-export` 导出） |
+| 持久层 | **双 lux 嵌入式 runtime**：**配置 runtime**（Tiered + RESP `:6390`，持久化）承载 Hash `users`/`passwords`/`instances`/`devices`(遗留)/`groups`/`secrets`/`alarms`/`devmodels`/`devreg`/`discoveries`、string `accesskey`/`stat:<inst>`、Hash `ext_tokens`/`luakv:<inst>`；**rtdata runtime**（`Memory + Ephemeral`，**无 RESP/HTTP 监听、不落盘**、`[rtdata].max_memory_mb` 有界预算默认 512 MiB）承载 Hash `rtdata:<devId>`。旧 `tags` 表已退役 M-4——被 devreg.overrides 吸收，遗留数据经 `/api/v1/tags/legacy-export` 导出 |
 | 鉴权中间件 | 全局 `auth::auth_middleware`（`from_fn_with_state`）+ `tower_http::TraceLayer` |
 
 **错误响应格式（当前不统一，调用方需兼容两种）**：
@@ -373,7 +373,8 @@ curl -N -H "Authorization: Bearer $JWT" \
 | `[rtdata].sub_impl` | `ksub`（**缺省**） | 进程内常驻 `RtdataWatchService`（`src/api/rtdata_watch.rs`）`ksubscribe("rtdata:*")` 消费 key 事件维护 per-devid 单调版本表（**共享 dirty-set**）——连接每 tick 只对版本落后的设备精准 `HGETALL`（替代每连接每 tick 全量轮询；无变更 tick 经 marks 计数器 O(1) 早退，免全表扫描）；订阅溢出（Lagged）→ epoch+1 → 连接全量重读后恢复增量，不丢帧；**watcher 订阅异常 → 自动退订重建**（epoch+1 + 重铺 KEYS + 退避 1s），不静默冻结 |
 | | `poll`（回退开关） | 每连接每 tick 全量重读订阅范围（原 Phase 1 实现路径原样保留）；watcher 不启动，lux 无订阅者零开销承诺保持 |
 
-  回退 = 改一个配置键（`sub_impl = "poll"`）重启；`[rtdata]` 节缺省整节走默认 `ksub`（键定义 `src/config.rs::RtdataConfig`）
+  回退 = 改一个配置键（`sub_impl = "poll"`）重启；`[rtdata]` 节缺省整节走默认（`sub_impl=ksub`、`max_memory_mb=512`）。
+- **内存预算 `[rtdata].max_memory_mb`**（P1-1，默认 **512**，合法域 `1..=1_048_576`）：映射 rtdata 内存 runtime 的 lux `EvictionConfig{ max_memory, policy: NoEviction }`——超限**拒绝写入并保留已有最新值**（不静默淘汰设备数据）；越界值在**加载期拒绝启动**（`0` 等价关闭上限、超大值防 MiB→字节换算溢出，二者均拒启）。`load_or_default` 校验；启动日志打印 `budget=N MiB`。回归测试 `db::tests::build_rtdata_lux_config_sets_memory_budget`、`config::tests::load_or_default_rejects_zero_rtdata_memory_budget` 等
 
 ### 4.15 标签元数据 effective 视图（`routes_tag.rs`，M-4 T3 改造）
 

@@ -8,7 +8,7 @@
 
 - **lux 嵌入**：单实例同时对外 RESP（`:6390`）+ 进程内零拷贝 `EmbeddedClient`，共享 store/WAL；Tiered 模式每写刷盘，启动自动 snapshot+WAL 恢复。
 - **插件分层**：
-  - L1 核心协议插件：`inventory` 静态注册，编进单一二进制（零开销）。已实现：`dataSim`（模拟）/ `opcuaClient`（OPC UA client）/ `modbusClient`（Modbus TCP / RTU serial / RTU over TCP-UDP）/ `eipClient`（罗克韦尔 AB EtherNet/IP）/ `s7Client`（西门子 S7-200/200Smart/300/400/1200/1500/Sinumerik828D）/ `dlt645Client`（DL/T 645-2007 电能表，串口/TCP）/ `iec104Client`（IEC 60870-5-104 master）/ `iec101Client`（IEC 60870-5-101 FT1.2 串口主站）/ `melsecClient`（三菱 MC 3E/4E）/ `dlmsClient`（DLMS/COSEM 电能表）/ `finsClient`（欧姆龙 FINS UDP/TCP）/ `ethercatClient`（EtherCAT 主站，需 Linux 网卡/relay）/ `pmuClient`（GB/T 26865.2-2011 PMU V3 同步相量）/ `luaClient`（Lua 5.4 动态脚本，覆盖长尾/自定义协议，串口+tcp+udp，热加载）
+  - L1 核心协议插件：`inventory` 静态注册，编进单一二进制（零开销）。已实现：`dataSim`（模拟）/ `opcuaClient`（OPC UA client）/ `modbusClient`（Modbus TCP / RTU serial / RTU over TCP-UDP）/ `eipClient`（罗克韦尔 AB EtherNet/IP）/ `s7Client`（西门子 S7-200/200Smart/300/400/1200/1500/Sinumerik828D）/ `s7ppiClient`（S7-200 PPI/MPI 串口主站，独立协议，feature `s7ppi`）/ `dlt645Client`（DL/T 645-2007 电能表，串口/TCP）/ `iec104Client`（IEC 60870-5-104 master）/ `iec101Client`（IEC 60870-5-101 FT1.2 串口主站）/ `melsecClient`（三菱 MC 3E/4E）/ `dlmsClient`（DLMS/COSEM 电能表）/ `finsClient`（欧姆龙 FINS UDP/TCP）/ `ethercatClient`（EtherCAT 主站，需 Linux 网卡/relay）/ `pmuClient`（GB/T 26865.2-2011 PMU V3 同步相量）/ `luaClient`（Lua 5.4 动态脚本，覆盖长尾/自定义协议，串口+tcp+udp，热加载）
   - L2 数据转换：内嵌 `rhai` 脚本（feature `transform`，默认开启）——**已冻结 deprecated**（Q7：不接线不投入，数据加工走 Lua transform 角色即 `luaTransform` 实例）
   - **外部南向插件（sidecarClient bridge，M7）**：任意语言（C/Go/Python/Java…）外部进程经 TCP bridge 接入，token 鉴权；外部=纯运行时（配置/数据在 rs-iot，本地仅缓存补传），lux 不对暴露。协议见 `docs/reference/external-plugin-protocol.md`；样例：`examples/ext-plugin-python/`（Python）、`examples/ext-plugin-opcda-go/`（OPC DA，Go + opcda，连 Matrikon DA Server）
   - L3 WASM 扩展：v2 路线
@@ -31,7 +31,7 @@ cargo build             # debug
 cargo build --release   # release（lto + strip）
 ```
 
-> 依赖 `lux = { path = "../lux" }`（v0.37.1 + 本地补丁 `bf32c25`，见 `docs/ops/lux-upstream-sync-strategy.md`），需 lux 源码在同级 `../lux`。lux 强制带入 tokio[full]/mlua(vendored)/ring/reqwest，首次编译约 1–2 分钟。
+> 依赖 `lux = { path = "../lux" }`（v0.37.1 + 7 个本地补丁，清单见 `docs/ops/lux-upstream-sync-strategy.md` §四；其中 `ksub-capacity` 是 rtdataWatch 滞后修复的依赖），需 lux 源码在同级 `../lux`（或从私人 fork 拉含补丁的 main）。lux 强制带入 tokio[full]/mlua(vendored)/ring/reqwest，首次编译约 1–2 分钟。
 
 ## 运行
 

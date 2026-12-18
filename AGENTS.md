@@ -36,7 +36,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 **协议面缺口 TODO（部分实施）**：第二轮 ThingsGateway 借鉴评估三项——DL/T 645-2007 电能表规约（**T3.2a–f 已落地**：`dlt645Client` 独立插件，feature `dlt645`，自研 sans-I/O frame/DI/link，串口 8E1 + TCP、`WriteAcl`/`verify_write`、异常应答与坏校验码重连；单测 15 + 进程内 TCP/PTY mock e2e 6 + 非阻塞探针 1 全绿；**T3.2f simulator-v2 `dlt645` 从站**已落地并经 `tests/dlt645_sim_e2e.rs` 5 例真跨仓验证（33 点 DI 格式矩阵读写、错误密码/未映射/模型拒绝、重启重连、PTY 串口），1997 版不做）、北向 Modbus TCP/RTU Slave（**P2**：`tokio-modbus` 自带 server，零新增依赖，待实施）、S7 AI/AQ 模拟量区（**已裁决不做 TCP 支持**：跨语言调研表明 0x06/0x07/0x05 属 S7-200 PPI 串口语义，`snap7-client` 的 TCP 区域表不含这三个码。T3.1a 更正拒绝提示 + T3.1b 的 PI/PQ=0x80 只读已落地；**PPI/MPI 串口是独立协议，不并入 s7Client**，2026-12-16 已以独立插件 `s7ppiClient`（feature `s7ppi`，移植 simulator-v2 自研 clean-room codec）落地 T3.1c，见 [docs/decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md](docs/decisions/2026-12-16-s7-ppi-mpi-separate-protocol.md)）。含 file:line 证据、待裁决 D1–D6 与验收，见 [docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)。
 
-**三层速记**：`api/`（28 个 routes + JWT + SSE）· `plugin/`（Source/Sink 契约 + 16 builtin + lua_core）·
+**三层速记**：`api/`（21 个 `routes_*` + JWT + SSE）· `plugin/`（Source/Sink 契约 + 19 内置插件 + lua_core）·
 `pipeline.rs`（dispatcher + N worker + 攒批）；数据面与业务域见 `model/`（物模型）· `db/`（lux 封装）· `history/`（旁路）。
 
 **workspace 子 crate**（`crates/`，AI Agent 集成，与主 crate 解耦）：
@@ -188,7 +188,7 @@ cargo build --features "s7,eip"                                      # 加装西
 
 ## 验证规则
 
-**一键门禁**：`just check`（= fmt + docs + clippy 三档 + 单测/裁剪档 e2e；本机实测全绿）。
+**一键门禁**：`just check`（= fmt + docs + layers + clippy 四档 + 单测/裁剪档 e2e；本机实测全绿）。
 分步：`just fmt` / `just docs` / `just lint` / `just test` / `just check-s7-eip` / `just check-protocols` / `just check-ecat`。
 
 - **`--all-features` 需要同级 `../chronix-fork`**：本机存在时 `just lint` 会跑 all-features；缺失时显式跳过并提示。CI 目前显式排除 history（fork 尚无 GitHub 远端）。

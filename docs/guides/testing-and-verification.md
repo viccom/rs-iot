@@ -8,7 +8,7 @@
 ## 〇、一键门禁（首选）
 
 ```bash
-just check          # fmt + docs + layers + clippy 三档 + 单测/e2e（本机实测基线：全绿）
+just check          # fmt + docs + layers + clippy 四档（默认/workspace/最小裁剪/all-features）+ 单测/e2e（本机实测基线：全绿）
 just check-s7-eip   # s7/eip 裁剪档 e2e（出默认 feature，需显式档）
 just check-s7ppi    # S7-200 PPI 独立插件（s7ppi feature；进程内 mock + 非阻塞探针）
 just check-dlt645   # DL/T 645-2007 独立插件（dlt645 feature；进程内 TCP/PTY mock + 非阻塞探针；跨仓见 tests/dlt645_sim_e2e.rs）
@@ -20,7 +20,7 @@ just check-dlt645   # DL/T 645-2007 独立插件（dlt645 feature；进程内 TC
 just fmt                     # cargo fmt --all --check
 just docs                    # python3 scripts/check_docs.py（文档宪法）
 just layers                  # python3 scripts/check_layers.py（模块图无环 + 禁止越层引用）
-just lint                    # clippy 默认档 + lua-only 档（均 -- -D warnings）
+just lint                    # clippy 四档：默认 / --workspace / 最小裁剪（no-default+lua）/ all-features（需 ../chronix-fork，缺失自动跳过），均 -D warnings
 just test                    # cargo test --lib + cargo test --tests --no-default-features --features lua
 ```
 
@@ -45,7 +45,7 @@ python3 scripts/capacity-bench/bench.py run --group extended # Lua 边界/横向
 
 ### 通用
 
-改 `src/` 任意代码：`just check`（= fmt + clippy 三档 + 单测 + 裁剪档 e2e）。
+改 `src/` 任意代码：`just check`（= fmt + clippy 四档 + 单测 + 裁剪档 e2e）。
 
 ### 插件 / 管道 / 类型
 
@@ -129,7 +129,7 @@ cd frontend && npm ci && npm run test -- --run && npm run build
 仅 `npm run build` 不会更新二进制——必须重编 gateway；且 rust-embed 不感知 dist 内容变化，
 必要时 `touch crates/rsiot-gateway/src/static_assets.rs` 再编译。
 
-## 二、集成测试索引（`tests/`，45 个，2026-10-31 时点）
+## 二、集成测试索引（`tests/`，68 个，2026-12-18 时点）
 
 命名 `*_e2e.rs` 为端到端，无后缀三篇为早期 M0 遗留（`dataflow` / `api_flow` / `config_load`）。
 `tests/common/mod.rs` 提供 `start_lux`（端口 0 + 独立临时 data_dir）/ `test_data_dir` /

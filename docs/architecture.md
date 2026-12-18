@@ -54,7 +54,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 - **rtdata runtime**（`Memory + Ephemeral`，无 RESP/HTTP、无 WAL/快照、不落盘）：`rtdata:<devId>`（field=`<devid>.<tag>`，value=`[ts, localTime, value]` JSON，最新值缓存）。**有界内存**：`[rtdata].max_memory_mb` 默认 512 MiB（1..=1_048_576），映射 lux `NoEviction`——超限拒绝写入并保留已有最新值，不静默淘汰设备数据。重启清空；删除设备/实例与 `POST /api/v1/purge scope=rtdata` 同步清理；`RtdataWatchService` 的 `ksubscribe("rtdata:*")` 绑定此 runtime。
 
 **环境依赖**：
-- `lux = { path = "../lux" }` — 需 lux 源码在 rs-iot **同级目录**（任何机器/盘符均可；clone `https://github.com/lux-db/lux.git` 到同级 + 按 `docs/ops/lux-upstream-sync-strategy.md` 恢复 3 个本地补丁，或直接从私人 fork `https://git.metme.top/viccom/lux.git` 拉取含补丁的 main；CI 经 GitHub 私有镜像 `viccom/lux` 检出，见该文档 §九.5）。修改 lux 会直接影响本项目的编译与行为（EmbeddedClient 无 Debug、`ServerConfig` 无 Builder 等特性已被本项目代码 `expect` 依赖）。
+- `lux = { path = "../lux" }` — 需 lux 源码在 rs-iot **同级目录**（任何机器/盘符均可；clone `https://github.com/lux-db/lux.git` 到同级 + 按 `docs/ops/lux-upstream-sync-strategy.md` §四恢复 7 个本地补丁，或直接从私人 fork `https://git.metme.top/viccom/lux.git` 拉取含补丁的 main；CI 经 GitHub 私有镜像 `viccom/lux` 检出，见该文档 §九.5）。修改 lux 会直接影响本项目的编译与行为（EmbeddedClient 无 Debug、`ServerConfig` 无 Builder 等特性已被本项目代码 `expect` 依赖）。
 - **lux 写路径错误检测**：`EmbeddedClient::execute` 返回**原始 RESP 字节**，命令级失败（参数错误 / WRONGTYPE / NoEviction `-OOM`）仍是 `Ok(Bytes)`（首字节 `-`）——裸 `execute` + `.is_err()`/`?` 会把写失败误记为成功（曾导致 rtdata OOM 写入被当成功、API 谎报 200）。**约束**：不取返回值的写命令统一走 `db::execute_write`（RESP 错误转 `Err(RsIotError::Lux(LuxError::Command(_)))`）；需要返回值的读写用 `execute_value`（自带 `EmbeddedValue::Error → Err`）；禁止新增裸 `execute` 写调用点。回归测试 `db::tests::resp_error_extracts_command_level_errors`、`db::rtdata::batch_tests::execute_write_surfaces_resp_command_error`。
 - **配置 lux durability 显式选 `EverySecond`**（`src/db/mod.rs` `build_lux_config`，`sync_interval=250ms`）：不依赖 lux 0.37.1 起改为 `AlwaysSync` 的库默认值（rtdata 此前与配置同库时，按设备逐条 HSET 会被 `AlwaysSync` 放大成 ~500 fsync/s、掉到 ~5 万点/秒；现已拆到独立内存 runtime）。`EverySecond` 仍先写 WAL 再 apply、后台每 250ms fsync：进程 kill -9 可由 OS 页缓存 WAL 回放，仅整机断电最多丢一个同步窗口（≤250ms）。250ms 在隔离实测中吞吐与 1s 档持平（~1.4–1.5M 点/秒），但最大单轮耗时从 1322ms 降到 700ms。回归测试 `db::tests::build_lux_config_uses_every_second_durability`；bench 示例的 `build_cfg` 同步该策略。
 - **rtdata 与持久配置解耦**（`src/db/mod.rs` `build_rtdata_lux_config` / `shutdown_rtdata_lux`）：lux durability 是 runtime 级全局策略，同库无法只让 rtdata 不持久化；独立 `Memory + Ephemeral` runtime（`enable_resp=false` / `http_port=0` / `save_interval=0` / 加密状态路径置空）去掉 WAL 与快照。实测 WAL 放大 66.67 字节/点、磁盘 ~90–97 MB/s 对应 ~1.4–1.5M 点/秒，而 `Memory + Ephemeral` 隔离写路径（4 并发 client）~4.40M 点/秒（tiered 对照 ~1.67M）。落地后 `bench_pipeline_e2e`（100 devid×250 点、4 worker、10s）：ksub 默认档 mean **2,785,031** 点/秒（min 1,795,500 / max 3,966,750），poll 档 mean **3,025,562** 点/秒（max 4,751,500），`write_fail=0`；对比改造前同 bench poll（mean 1,722,344）约 1.76x。**写入/通知上限（P1-2/P1-3）**：`write_batch` 流式按点数（16,384）/字节（4 MiB）切块发 HSET，避免整批点对同时物化；`publish_rtdata_notify` 按点数（1,024）/字节（128 KiB）把一批聚合结果拆成多个有界 `Rtdata` 事件（不丢点，EventBus ring 单槽体积有界）。**重启语义**：rtdata 清空、采集恢复后自动填充；配置/模型/实例持久保留。**陷阱**：lux `SAVE` 在 Ephemeral 下仍会写 `lux.dat`，rtdata handle 只能走 `shutdown_rtdata_lux`（不 SAVE）。旧版留在配置库的 `rtdata:*` 启动时一次清理。回归测试 `db::tests::build_rtdata_lux_config_is_ephemeral_memory_without_listeners`、`tests/rtdata_isolation_e2e.rs`。
@@ -70,7 +70,10 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 （Source → hub 512 → dispatcher → 8 worker → rtdata 内存 runtime），非 bench 直推。
 隔离实例（历史/MQTT 关闭、`sub_impl=ksub`、8 worker），16 核 / 31 GiB；每轮预热
 10–15s、测量 30s（扩展档 45s）。指标取 `/metrics` 差分（`samples_out`=Source 出口、
-`pipeline_processed`=已写 rtdata），负载取进程 CPU/RSS 与 `/proc/loadavg`。
+`pipeline_processed`=已写 rtdata；**两族计数单位都是 Sample 条数，换算点/秒须乘每
+Sample 点数**），负载取进程 CPU/RSS 与 `/proc/loadavg`。**可复现工装**：
+`scripts/capacity-bench/`（`just bench-capacity-smoke` / `just bench-capacity`，
+场景矩阵、口径、踩坑清单与逐轮 `result.json` 见其 README）。
 
 | 场景（设备×点位） | 供给点/秒 | 入库点/秒（min/median/max） | CPU 均值/峰 | RSS 峰值 | hub 峰值 | 单拍耗时 | 值变化 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -89,6 +92,40 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 - **ksub watcher 在高事件率下持续 Lagged**：1000 设备单拍 1000 次 HSET 突发即可打满 lux `CHANNEL_CAPACITY=64` 广播通道，触发 epoch 全量重同步（正确性由重同步兜底，日志告警可达数百条/分钟）。**已修复**（lux 补丁 `ksubscribe_with_capacity` + watcher 4096 容量订阅与批量排空消费，详见 §3.2），修复后同场景 0 次 Lagged。
 
 **复测方法**：隔离实例起 `rs-iot --config bench.toml`（`api_port`/`lux.port` 独立、`[history] enabled=false`、`[mqtt] host=""`、`[rtdata] sub_impl="ksub"`），脚本化工装建模/建例/采样：`devmodel/set` + `devreg/set`（大量设备建议直接 RESP 批量 HSET 后重启，避免 `set_device` 每次全量刷新 effective 缓存的 O(N²) 开销）、`inst/set` + `startinst`，预热后按秒采样 `/metrics` 差分与 `/proc/<pid>/stat`。
+
+> 2026-12-18 工装化收口：上述手工步骤已由 `scripts/capacity-bench/bench.py` 固化
+> （自动起停隔离实例、批量建模、按秒采样、REST 读回校验）；其中「RESP 批量 HSET 后
+> **重启**」改为「再调一次 `devreg/set` 触发 effective reload」——免重启且等效。
+> 两条新踩坑已写入工装 README：rtdata 是独立内存 runtime **无 RESP 口**，验证走
+> `GET /api/v1/rtdatas`；`luaClient` 必填 `app_config.endpoint`（压测用占位端点）。
+
+### 3.1.1 修复后复测（2026-12-18，release `56cefcc`：rtdata 分块 + RESP 错误检测）
+
+同机同口径（隔离实例、`period=1s`、预热 15s + 采样 30s），用 `scripts/capacity-bench`
+实跑（下表含首轮手工复测与工装复验，均 `write_fail=0`、`dropped=0`、
+`worker_deaths=0`、`hub` 稳态 0、日志 **0 次 Lagged**）：
+
+| 场景（设备×点位） | 供给点/秒 | 入库点/秒（mean / min / max） | CPU 均值/峰 | RSS 峰值 | vs §3.1 基线 |
+|---|---:|---:|---:|---:|---|
+| dataSim 1000×100 | 100,000 | 100,020 / 100,000 / 100,100 | 0.34/0.38 核 | 2.7 GiB | 98,968（噪声内） |
+| dataSim 100×10000 | 1,000,000 | 1,002,000 / 1,000,000 / 1,010,000 | 3.42/3.80 核 | 2.94 GiB | 992,513（噪声内） |
+| dataSim 100×10000（工装复验） | 1,000,000 | 1,031,000 / 540,000 / 1,690,000 | 3.43/4.15 核 | 2.81 GiB | 一致；逐秒抖动见注 |
+| lua 1000×100 | 100,000 | 103,353 / 94,700 / 150,000 | 1.35/1.42 核 | 3.0 GiB | 99,006（噪声内） |
+| lua 100×1000 | 100,000 | 100,200 / 100,000 / 101,000 | 1.52/1.64 核 | 3.1 GiB | 102,165（噪声内） |
+| lua 500×1000 | 500,000 | 429,967 / 285,000 / 512,000 | 3.13/3.51 核 | 3.4 GiB | 428,259（一致） |
+| lua 1000×1000 | 1,000,000 | 434,733 / 106,000 / 768,000 | 3.10/4.11 核 | 3.7 GiB | 448,908（噪声内） |
+
+**结论**：
+- **无性能回退**：七档吞吐相对 §3.1/§3.2 基线差异在 **-3.2% ~ +4.4%**，均在采样/调度
+  抖动内；dataSim 单实例仍稳态约 1.0M 点/秒，Lua 单 VM 天花板仍约 43–45 万点/秒。
+- **P1-2 内存收益的实测信号**：dataSim 100×10000 的 RSS 峰值 **2.94 GiB**（基线同档
+  4.6 GiB，**-36%**），与"流式分块写入、峰值只与单块成正比"方向一致。注意是**单次
+  对比、非同机 A/B 交替**，归因未验证。
+- 逐秒 min/max 的宽幅抖动（如 54 万~169 万）来自 1s 采样窗口与 `period=1s` 拍边界的
+  相位不对齐，稳态均值仍是每拍满载；基线同现象（如 lua 100×1000 min 24,777 /
+  max 195,310）。**判读只看 mean/median**。
+- 本轮未复测 dataSim 2×/4× 与 lua 4 实例横向扩展档，其"超容量供给不增吞吐"
+  （约 104–108 万点/秒）与"Lua 近线性扩展"（约 99.5 万点/秒）结论沿用 §3.1/§3.2。
 
 ### 3.2 Lua 容量边界与横向扩展（2026-12-18，同机同口径）
 
