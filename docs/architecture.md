@@ -85,9 +85,44 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 - **磁盘已不是瓶颈**：rtdata 与配置完全隔离后，配置库 `lux.dat` 全程约 2 MiB；4M+ 实时点走 `Memory + Ephemeral`，零 WAL/快照。供给超过容量时 CPU 峰 8.1 核（16 核未打满）、load 8.2，瓶颈在 pipeline→rtdata 写入段（每设备每拍一次 `HSET` 多对，单命令 10k 对偏重），不是持久化。
 - **dataSim 横向扩展天花板 ≈ 1.0–1.1M 点/秒**：单实例 100×10000 稳态约 99.3 万点/秒；再加实例（2x/4x，供给 2M/4M）hub 饱和到 507–511/512，稳态仍停在约 104–108 万点/秒——超容量供给只堆积背压，不增吞吐。
 - **Lua 100k 档余量充足**：1000×100 与 100×1000 均稳定约 1 轮/秒、CPU 1.4–1.5 核；同为 100k 总量，点位向单设备集中（100×1000）单拍耗时从 97ms 升到 214ms（校验闸与逐点 `string.format` 的单设备复杂度随点数上升）。
-- **ksub watcher 在高事件率下持续 Lagged**：1000 设备单拍 1000 次 HSET 突发即可打满 lux `CHANNEL_CAPACITY=64` 广播通道，触发 epoch 全量重同步（正确性由重同步兜底，日志告警可达数百条/分钟）。该问题单列修复，见 §3.2。
+- **ksub watcher 在高事件率下持续 Lagged**：1000 设备单拍 1000 次 HSET 突发即可打满 lux `CHANNEL_CAPACITY=64` 广播通道，触发 epoch 全量重同步（正确性由重同步兜底，日志告警可达数百条/分钟）。**已修复**（lux 补丁 `ksubscribe_with_capacity` + watcher 4096 容量订阅与批量排空消费，详见 §3.2），修复后同场景 0 次 Lagged。
 
 **复测方法**：隔离实例起 `rs-iot --config bench.toml`（`api_port`/`lux.port` 独立、`[history] enabled=false`、`[mqtt] host=""`、`[rtdata] sub_impl="ksub"`），脚本化工装建模/建例/采样：`devmodel/set` + `devreg/set`（大量设备建议直接 RESP 批量 HSET 后重启，避免 `set_device` 每次全量刷新 effective 缓存的 O(N²) 开销）、`inst/set` + `startinst`，预热后按秒采样 `/metrics` 差分与 `/proc/<pid>/stat`。
+
+### 3.2 Lua 容量边界与横向扩展（2026-12-18，同机同口径）
+
+单 `luaClient` 实例一个 Lua VM，`collect()` 串行执行（每设备每点：因果链运算 +
+`string.format` 构造 tag + 返回 table → 宿主逐设备校验闸 → 组 Sample 推 hub）。
+固定 `period=1s`、每点每轮变化，供给超过单 VM 上限时轮速下降（周期漂移），吞吐封顶：
+
+| 场景（设备×点位） | 供给点/秒 | 入库点/秒 | 实际轮速（目标 1/s） | CPU 均值/峰 | RSS 峰值 | 单拍耗时 |
+|---|---:|---:|---:|---:|---:|---:|
+| lua 1000×100 | 100,000 | 99,006 | 0.99 | 1.43/1.52 核 | 2.0 GiB | 97 ms |
+| lua 100×1000 | 100,000 | 102,165 | 1.02 | 1.50/1.72 核 | 2.2 GiB | 214 ms |
+| lua 500×1000 | 500,000 | **428,259** | 0.86 | 3.18/3.44 核 | 3.2 GiB | 1076 ms |
+| lua 1000×1000 | 1,000,000 | **448,908** | 0.45 | 3.32/4.22 核 | 4.1 GiB | 2168 ms |
+| lua 250×2000 | 500,000 | 285,662 | 0.57 | 2.93/3.68 核 | 5.0 GiB | 1711 ms |
+| lua 500×2000 | 1,000,000 | 284,620 | 0.28 | 2.94/3.69 核 | 6.1 GiB | 3585 ms |
+| lua 100×5000 | 500,000 | 123,785 | 0.26 | 2.37/3.88 核 | 6.5 GiB | 3788 ms |
+| **lua 4 实例 ×（250×1000）** | **1,000,000** | **995,345** | **0.99 / 实例** | 9.0（进程合计） | 6.7 GiB | 596–707 ms |
+
+**结论**：
+- **单 VM 吞吐天花板 ≈ 45 万点/秒**（1000 点/设备形态）。50 万点/秒供给（500×1000）只能跑到 0.86 轮/秒 ≈ 43 万点/秒——**单实例达不到稳定 50 万**；100 万供给时吞吐不再增长（44.9 万），只是轮速掉到 0.45。
+- **点位形态影响显著**：同为 50 万供给，500×1000 跑 43 万点/秒，250×2000 只剩 28.6 万，100×5000 只剩 12.4 万——单设备点数越多，`string.format` 构造 tag 的字符串开销与校验闸的 O(tags²) 扫描占比越大。**设备数多、单设备点数少（≤1000）是 Lua 仿真的高效形态**。
+- **横向扩展近线性**：4 个独立 `luaClient` 实例（各 250×1000，独立 VM/独立设备集）合计 **99.5 万点/秒、每实例 0.99 轮/秒**，4 VM 并行各占约 1 核（进程合计 9 核含 8 pipeline worker）。**要达到 50 万–100 万点/秒的 Lua 仿真，按 25 万点/实例切分多个实例即可**；单实例多 VM（一个实例内并行 collect）是后续优化方向，当前未实现。
+- 全部轮次 `write_fail=0`、`dropped_samples=0`、`gate_rejected=0`、watcher Lagged=0。
+
+**与 simulator-v2 的差异说明**：simulator-v2 的 99 万点/秒是「仿真内核 + Lua 因果模型」一体化设计（每设备一个轻量 VM、批量 set_value 直写共享内存、无逐设备 REST 校验闸），而 rs-iot 的 luaClient 是「采集器」定位——脚本返回值要过模型校验闸、组 Sample、经 hub/pipeline 入库，路径更长。两者口径不同（simulator-v2 测的是仿真产生速率，rs-iot 测的是采集→入库端到端），**不应直接对比**；rs-iot 的 45 万/实例是含入库的端到端数字。
+
+### 3.3 rtdataWatch 订阅滞后修复（2026-12-18）
+
+**根因**：lux 的 ksubscribe 广播通道容量是硬编码 `CHANNEL_CAPACITY=64`（`lux/src/pubsub.rs`）。`rtdata:*` 的 key 事件频率 = 每拍 HSET 的设备数（1000 设备 → 单拍 1000 个事件突发），而 watcher 消费循环一次调度只处理一条，64 深通道在一轮调度内即被打满 → `Lagged` → epoch+1 全量重同步 → 全部 SSE 连接 `Dirty::Full` 全量重读。退避闸门（Task 15）只降低重铺频率，不消除 Lagged 本身；压测实测 455 次/轮，告警刷屏且 SSE 持续全量重读。
+
+**修复**（两层，均在 2026-12-18 落地）：
+- **lux 本地补丁**：`Broker::ksubscribe_with_capacity(pattern, cap)` + `EmbeddedClient::ksubscribe_with_capacity`（原 `ksubscribe` 保持 64 缺省不变，零行为变化；容量只在**新建**通道时生效，已有通道复用其缓冲）。
+- **rs-iot watcher**：`RtdataWatchService::watch_loop` 改用容量 4096 订阅（可吸收约 4000 设备/拍的突发），且消费循环改**批量排空**——一次 `recv` 醒来后 `try_recv` 循环取干积压再逐条 `mark`（每条一次锁内版本 +1，无 await），把"每事件一次调度"变成"每批一次调度"。批内再遇 Lagged 走原退避/重铺路径（正确性不变）。
+
+**验证**：同机同口径复测——lua 1000×100（修复前 455 次 Lagged）与 dataSim 100×10000（修复前高频 Lagged）两档均 **0 次 Lagged、0 次重同步**，吞吐不变（Lua 99,006 → 98,997 点/秒，噪声内）。单测 `ksubscribe_with_capacity_sizes_new_pattern_channel` / `ksubscribe_with_capacity_keeps_existing_channel_buffer` 锚定 lux 侧行为；`rtdata_watch` 13 单测 + subscribe/watch/isolation e2e 全绿。
 
 ## 四、分层与依赖方向（2026-11-01 实测；机械门禁 `just layers`）
 

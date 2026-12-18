@@ -81,6 +81,19 @@ impl RtdataWatchService {
         self.marks.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// 单条订阅消息 → mark（仅 key 事件；channel 剥 `rtdata:` 前缀）。
+    ///
+    /// payload=b"del" 也 mark（P9）：版本 bump 后消费方 HGETALL 空 →
+    /// diff_scope 自然出 removed。非 key 事件/前缀不符静默忽略（订阅面
+    /// 只可能是 key 事件，防御性分支）。
+    fn mark_key_event(&self, msg: &lux::EmbeddedMessage) {
+        if matches!(msg.kind, lux::EmbeddedMessageKind::KeyEvent) {
+            if let Some(devid) = msg.channel.strip_prefix("rtdata:") {
+                self.mark(devid);
+            }
+        }
+    }
+
     /// Lagged 重同步信号：全局 epoch +1。持有旧 epoch 的连接据此转全量重读（P7）。
     pub fn bump_epoch(&self) {
         self.epoch.fetch_add(1, Ordering::Relaxed);
@@ -250,7 +263,11 @@ impl RtdataWatchService {
         // bump 一次——初代迭代不 bump（启动铺底在前，无丢事件窗口）。
         let mut need_rebump = false;
         'subscribe: loop {
-            let mut sub = client.ksubscribe("rtdata:*");
+            // 容量 4096（lux 缺省 64）：1000 设备单拍 1000 次 HSET 是突发，
+            // 64 深通道在一轮调度内即被打满 → Lagged → epoch 全量重同步风暴
+            // （压测实测 455 次/轮）。watcher 单订阅、只做版本 +1，4096 足以
+            // 吸收 4000 设备/拍的突发；再深没有意义——消费侧每次醒来会排空。
+            let mut sub = client.ksubscribe_with_capacity("rtdata:*", KSUB_CHANNEL_CAPACITY);
             // H3 bump2：护"重建窗口新建连接"——bump1 只护退订前的存量
             // 连接；窗口内（bump1 后、新订阅生效前）建立的游标 epoch 与
             // bump1 后相等且版本未被（无订阅而丢失的）事件推进，
@@ -293,11 +310,42 @@ impl RtdataWatchService {
                     }
                     r = sub.recv() => match r {
                         Ok(msg) => {
-                            if matches!(msg.kind, lux::EmbeddedMessageKind::KeyEvent) {
-                                if let Some(devid) = msg.channel.strip_prefix("rtdata:") {
-                                    // payload=b"del" 也 mark（P9）：版本 bump 后
-                                    // 消费方 HGETALL 空 → diff_scope 自然出 removed。
-                                    self.mark(devid);
+                            self.mark_key_event(&msg);
+                            // 批量排空：一次调度把当前积压全部消费（每条一次锁内
+                            // 版本 +1，无 await）。突发下把"每事件一次唤醒"变成
+                            // "每批一次唤醒"，消费速率不再受调度延迟限制。
+                            let mut batch = 1usize;
+                            loop {
+                                match sub.try_recv() {
+                                    Ok(Some(m)) => {
+                                        self.mark_key_event(&m);
+                                        batch += 1;
+                                    }
+                                    Err(lux::LuxError::SubscriptionLagged(skipped)) => {
+                                        // 批内再 Lagged：丢弃数归入下轮日志
+                                        // （正确性同主路径——重铺 epoch+1 兜底）。
+                                        tracing::warn!(
+                                            "[rtdataWatch] 批量消费中滞后丢 {skipped} 事件（已 mark {batch} 条）"
+                                        );
+                                        // 触发一次重铺裁决：复用主 Lagged 路径语义。
+                                        let drained = drain_subscription(&mut sub);
+                                        match lagged_gate.on_lagged(Instant::now()) {
+                                            LaggedDecision::ResyncNow => {
+                                                warn!(
+                                                    "[rtdataWatch] 订阅滞后（批量内）丢 {skipped} 事件（排空 {drained} 积压），epoch+1 全量重同步 + 重铺 KEYS（spawn）"
+                                                );
+                                                self.resync_lagged(&client);
+                                            }
+                                            LaggedDecision::Deferred(deadline) => {
+                                                lagged_deadline = Some(deadline);
+                                                warn!(
+                                                    "[rtdataWatch] 订阅滞后（批量内）丢 {skipped} 事件（排空 {drained} 积压）——退避窗口内只记 pending，到期统一重铺"
+                                                );
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Ok(None) | Err(_) => break,
                                 }
                             }
                         }
@@ -353,6 +401,13 @@ impl RtdataWatchService {
         // client 离场。
     }
 }
+
+/// ksubscribe 广播通道容量（rtdata watcher 专用，lux 缺省 64）。
+///
+/// 1000 设备单拍 1000 次 HSET 突发即打满 64 深通道；4096 可吸收约 4000
+/// 设备/拍的突发。消费循环批量排空，正常态下通道深度接近 0，该值只是
+/// 突发缓冲上限，不常驻内存。
+const KSUB_CHANNEL_CAPACITY: usize = 4096;
 
 /// Restart/监督重启退避（防异常风暴 tight loop）；测试档缩短使监督单测的
 /// 两代 panic 注入不拖慢测试（2×50ms）。
