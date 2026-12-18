@@ -46,7 +46,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lux::{AuthConfig, ServerConfig, StorageConfig, StorageMode};
+use lux::{
+    AuthConfig, DurabilityConfig, DurabilityPolicy, ServerConfig, StorageConfig, StorageMode,
+};
 use rs_iot::host::{CtlRegistry, HostContext};
 use rs_iot::io_trace::TraceRegistry;
 use rs_iot::plugin::traits::Processor;
@@ -142,6 +144,12 @@ fn build_cfg(data_dir: String) -> ServerConfig {
     sc.password = String::new();
     sc.auth = AuthConfig::default();
     sc.data_dir = data_dir.clone();
+    // 对标 db::build_lux_config：显式 EverySecond（lux 0.37.1 默认 AlwaysSync 会让
+    // 每条 HSET 单独 fsync，bench 结果不再代表生产写入吞吐）。
+    sc.durability = DurabilityConfig {
+        policy: DurabilityPolicy::EverySecond,
+        sync_interval: Duration::from_secs(1),
+    };
     sc.storage = StorageConfig {
         mode: StorageMode::Tiered,
         dir: data_dir,

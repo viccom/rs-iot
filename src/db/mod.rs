@@ -114,6 +114,18 @@ pub fn build_lux_config(cfg: &AppConfig) -> ServerConfig {
     sc.password = cfg.lux.password.clone();
     sc.auth = lux::AuthConfig::default();
     sc.data_dir = cfg.lux.data_dir.clone();
+    // lux 0.37.1（上游 0f78b22）把 DurabilityConfig::default() 从历史默认
+    // EverySecond 改成了 AlwaysSync：每条 mutation 都在全局 journal 锁内 fsync。
+    // rs-iot 的 rtdata 按设备逐条 HSET，1000 设备×100 点会被放大成 1000 次
+    // fsync/轮（本机 ~1.9ms/次 → ~500 HSET/s → ~5 万点/秒）；而 100 设备×1 万点
+    // 只有 100 次 fsync/轮，仍可达 ~100 万点/秒。这里显式恢复历史默认 EverySecond：
+    // WAL append 先于内存 apply，后台每 1s 统一 fsync；进程 kill -9 仍可由 OS 页
+    // 缓存中的 WAL 回放，仅整机断电最多丢 1s。显式赋值可防止库默认值再次静默
+    // 改变写入吞吐（回归锁：build_lux_config_uses_every_second_durability）。
+    sc.durability = lux::DurabilityConfig {
+        policy: lux::DurabilityPolicy::EverySecond,
+        sync_interval: Duration::from_secs(1),
+    };
     sc.storage = StorageConfig {
         mode: StorageMode::Tiered,
         dir: cfg.lux.data_dir.clone(),
@@ -269,6 +281,18 @@ password = "s3cret""#,
         let sc = build_lux_config(&cfg_with(""));
         assert!(!sc.require_auth);
         assert_eq!(sc.password, "");
+    }
+
+    /// lux 0.37.1 起 `DurabilityConfig::default()` 变为 AlwaysSync（上游 0f78b22）：
+    /// 每次 mutation 都要在全局 journal 锁内 fsync。rtdata 按设备逐条 HSET，高设备数
+    /// 组合（如 1000 设备×100 点）会被放大成 ~500 fsync/s，吞吐掉到 ~5 万点/秒。
+    /// rs-iot 必须显式恢复历史默认 EverySecond（WAL 先写 + 1s 后台 fsync），不能
+    /// 依赖 lux 的库默认值。
+    #[test]
+    fn build_lux_config_uses_every_second_durability() {
+        let sc = build_lux_config(&cfg_with(""));
+        assert_eq!(sc.durability.policy, lux::DurabilityPolicy::EverySecond);
+        assert_eq!(sc.durability.sync_interval, Duration::from_secs(1));
     }
 
     /// 非 loopback 无密码直接走 build_lux_config → panic（启动期兜底；

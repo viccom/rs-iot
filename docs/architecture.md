@@ -54,6 +54,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 
 **环境依赖**：
 - `lux = { path = "../lux" }` — 需 lux 源码在 rs-iot **同级目录**（任何机器/盘符均可；clone `https://github.com/lux-db/lux.git` 到同级 + 按 `docs/ops/lux-upstream-sync-strategy.md` 恢复 3 个本地补丁，或直接从私人 fork `https://git.metme.top/viccom/lux.git` 拉取含补丁的 main；CI 经 GitHub 私有镜像 `viccom/lux` 检出，见该文档 §九.5）。修改 lux 会直接影响本项目的编译与行为（EmbeddedClient 无 Debug、`ServerConfig` 无 Builder 等特性已被本项目代码 `expect` 依赖）。
+- **lux durability 显式选 `EverySecond`**（`src/db/mod.rs` `build_lux_config`，`sync_interval=1s`）：不依赖 lux 0.37.1 起改为 `AlwaysSync` 的库默认值。rtdata 按设备逐条 HSET；`AlwaysSync` 会在全局 journal 锁内对每条 HSET 单独 fsync，1000 设备×100 点被放大到 ~500 fsync/s（~5 万点/秒），而 100 设备×1 万点仅 100 次 fsync/轮。`EverySecond` 仍先写 WAL 再 apply、后台每 1s fsync：进程 kill -9 可由 OS 页缓存 WAL 回放，仅整机断电最多丢 1s。回归测试 `db::tests::build_lux_config_uses_every_second_durability`；bench 示例的 `build_cfg` 同步该策略。
 - `chronix = { path = "../chronix-fork/crates/chronix", version = "=0.11.0", default-features = false, features = ["sql"], optional = true }` — 历史时序存储同为**同级目录** path 依赖（本地 fork，尚无 GitHub 远端）；仅 feature `history` 引入——`--features history` 缺它**不编译**；默认/裁剪构建（feature off）**不需要**该目录。
 - **lux 上游同步**：rs-iot 非 lux 维护方（无 PR 权限），以"克隆官方源 + 本地小补丁"跟随上游；同步流程、rebase 冲突决策、风险点与应急恢复见 `docs/ops/lux-upstream-sync-strategy.md`。
 - `D:\Go_Codes\Lite_IOT` — 对标参考实现，新功能常按"Lite_IOT 的 X 模块"定位。
