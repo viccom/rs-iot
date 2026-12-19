@@ -135,6 +135,55 @@ pub async fn register_devices_as_models(
     outcome.bindings
 }
 
+/// [`register_devices_as_models`] 的**批量**变体：逐条校验与写入语义不变，但
+/// `HSET` 期间不触发每写一次的全量 effective 缓存重建（`set_model`/`set_device`
+/// 每次写都 `reload` 全表 → 万点级夹具 O(n²)，10 万点要十几分钟），最后统一
+/// `cache::reload` 一次。仅建议大点表夹具使用。
+pub async fn register_devices_as_models_bulk(
+    client: &lux::EmbeddedClient,
+    inst_id: &str,
+    app_code: &str,
+    devices: Vec<rs_iot::types::DeviceSpec>,
+) -> Vec<rs_iot::types::DeviceBinding> {
+    use rs_iot::model::migrate::{convert, LegacyDevice, LegacyInst};
+    let legacy = LegacyInst {
+        inst_id: inst_id.to_string(),
+        app_code: app_code.to_string(),
+        devices: devices
+            .into_iter()
+            .map(|d| LegacyDevice {
+                value: d.value,
+                children: d.children,
+                slave_id: d.slave_id,
+            })
+            .collect(),
+    };
+    let outcome = convert(&legacy);
+    // `devmodels` / `devreg` 与 `model::store::MODELS/DEVICES` 同值（私有 const）。
+    for m in &outcome.models {
+        rs_iot::model::validate::validate_model(m).expect("validate model");
+        let raw = serde_json::to_string(m).expect("serialize model");
+        rs_iot::db::execute_write(client, "HSET", &["devmodels", &m.model_id, &raw])
+            .await
+            .expect("set_model");
+    }
+    for d in &outcome.devices {
+        let model = rs_iot::model::store::get_model(client, &d.model)
+            .await
+            .expect("get_model")
+            .expect("model exists");
+        rs_iot::model::validate::validate_device_entry(d, &model).expect("validate device");
+        let raw = serde_json::to_string(d).expect("serialize device");
+        rs_iot::db::execute_write(client, "HSET", &["devreg", &d.devid, &raw])
+            .await
+            .expect("set_device");
+    }
+    rs_iot::model::cache::reload(client)
+        .await
+        .expect("reload effective cache");
+    outcome.bindings
+}
+
 /// 轮询等待 lux Hash field 的值包含 `needle`；超时返回 Err（带最后一次读到的值）。
 pub async fn wait_hget_contains(
     client: &lux::EmbeddedClient,
