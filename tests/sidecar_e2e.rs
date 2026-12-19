@@ -199,6 +199,144 @@ async fn teardown(env: Env) {
     common::stop_lux(env.handle).await;
 }
 
+/// F-2 写回执（2026-12-19 审查补齐）：sidecarClient 装配后声明回执能力，
+/// `CommandAck` 经 `cmd_id` 关联回 REST 写入口；外部拒绝 → `Err(原因)`，
+/// 成功 → `Ok`，在飞时断连 → `Err(结果未知)`。此前 ack 只落日志，
+/// REST 对 sidecarClient 永远「投递即 200」。
+#[tokio::test]
+async fn sidecar_write_command_acks_to_rest() {
+    let _serial = CASE_LOCK.lock().await;
+    let env = setup("sc-ack", 60).await;
+    assert!(
+        env.mgr.write_ack_supported("sc-ack"),
+        "装配后应声明写回执能力"
+    );
+
+    // 外部客户端接入（Hello → HelloAck → ConfigPush）。
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", env.port))
+        .await
+        .expect("connect");
+    let (r, w) = tokio::io::split(stream);
+    let mut reader = tokio_util::codec::FramedRead::new(r, LengthDelimitedCodec::new());
+    let mut writer = tokio_util::codec::FramedWrite::new(w, LengthDelimitedCodec::new());
+    writer
+        .send(enc(
+            T_HELLO,
+            &json!({"inst_id":"sc-ack","token":env.token,"ver":"2"}),
+        ))
+        .await
+        .expect("send hello");
+    let (t, _) = read_frame(&mut reader).await.expect("helloack");
+    assert_eq!(t, T_HELLO_ACK);
+    let (t, _) = read_frame(&mut reader).await.expect("configpush");
+    assert_eq!(t, T_CONFIG_PUSH);
+
+    // 投一条写命令：挂回执槽 → 外部收 Command（带 cmd_id）→ 回 Ack。
+    let send_write = |mgr: &Arc<InstanceManager>, request_id: &'static str| {
+        let rx = mgr.begin_write_ack(request_id);
+        let sent = mgr.send_ctl(
+            "sc-ack",
+            CtlMessage {
+                instance: InstId::new("sc-ack"),
+                devid: "devS".into(),
+                cmd: "write".into(),
+                data: r#"{"address":"x","value":1}"#.into(),
+                request_id: Some(request_id.to_string()),
+            },
+        );
+        assert!(sent, "send_ctl should find running instance");
+        rx
+    };
+
+    // ① 外部拒绝 → Err 带外部给的原因。
+    let rx_fail = send_write(&env.mgr, "sc-ack-1");
+    let (t, v) = read_frame(&mut reader).await.expect("command frame 1");
+    assert_eq!(t, T_COMMAND);
+    let cmd_id = v["cmd_id"].as_u64().expect("cmd_id");
+    writer
+        .send(enc(
+            T_COMMAND_ACK,
+            &json!({"cmd_id":cmd_id,"ok":false,"err":"device busy"}),
+        ))
+        .await
+        .expect("send nack");
+    let res = tokio::time::timeout(Duration::from_secs(5), rx_fail)
+        .await
+        .expect("ack 5s 内必须到达")
+        .expect("回执槽未被取消");
+    assert_eq!(res, Err("device busy".into()), "拒绝原因应透传给 REST");
+
+    // ② 外部接受 → Ok。
+    let rx_ok = send_write(&env.mgr, "sc-ack-2");
+    let (t, v) = read_frame(&mut reader).await.expect("command frame 2");
+    assert_eq!(t, T_COMMAND);
+    let cmd_id = v["cmd_id"].as_u64().expect("cmd_id 2");
+    writer
+        .send(enc(T_COMMAND_ACK, &json!({"cmd_id":cmd_id,"ok":true})))
+        .await
+        .expect("send ack");
+    let res = tokio::time::timeout(Duration::from_secs(5), rx_ok)
+        .await
+        .expect("ack 5s 内必须到达")
+        .expect("回执槽未被取消");
+    assert_eq!(res, Ok(()), "成功 ack 应回 Ok");
+
+    // ③ 在飞时断连 → Err(结果未知)，不能让 REST 干等 504。
+    let rx_drop = send_write(&env.mgr, "sc-ack-3");
+    let (t, _) = read_frame(&mut reader).await.expect("command frame 3");
+    assert_eq!(t, T_COMMAND);
+    drop(reader);
+    drop(writer);
+    let res = tokio::time::timeout(Duration::from_secs(5), rx_drop)
+        .await
+        .expect("断连回执 5s 内必须到达")
+        .expect("回执槽未被取消");
+    let err = res.expect_err("断连时在飞写命令必须 ack Err");
+    assert!(err.contains("断开"), "断连回执应说明结果未知，得到：{err}");
+
+    // ④ 非 write 命令：必须回流 Err（不得静默吞掉让 REST 干等 504）。
+    //      上面已断连，重连后再发。
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", env.port))
+        .await
+        .expect("reconnect");
+    let (r, w) = tokio::io::split(stream);
+    let mut reader2 = tokio_util::codec::FramedRead::new(r, LengthDelimitedCodec::new());
+    let mut writer2 = tokio_util::codec::FramedWrite::new(w, LengthDelimitedCodec::new());
+    writer2
+        .send(enc(
+            T_HELLO,
+            &json!({"inst_id":"sc-ack","token":env.token,"ver":"2"}),
+        ))
+        .await
+        .expect("send hello 2");
+    let (t, _) = read_frame(&mut reader2).await.expect("helloack 2");
+    assert_eq!(t, T_HELLO_ACK);
+    let (t, _) = read_frame(&mut reader2).await.expect("configpush 2");
+    assert_eq!(t, T_CONFIG_PUSH);
+    let rx_unknown = env.mgr.begin_write_ack("sc-ack-4");
+    assert!(env.mgr.send_ctl(
+        "sc-ack",
+        CtlMessage {
+            instance: InstId::new("sc-ack"),
+            devid: "devS".into(),
+            cmd: "foobar".into(),
+            data: "{}".into(),
+            request_id: Some("sc-ack-4".into()),
+        }
+    ));
+    let res = tokio::time::timeout(Duration::from_secs(5), rx_unknown)
+        .await
+        .expect("未知 cmd 回执 5s 内必须到达")
+        .expect("回执槽未被取消");
+    let err = res.expect_err("未知 cmd 必须 ack Err");
+    assert!(
+        err.contains("不支持命令"),
+        "回执应说明命令不支持，得到：{err}"
+    );
+
+    teardown(env).await;
+}
+
 /// 进程级串行闸：本文件 11 个用例各自起一套 lux + 管线，而 model cache 的
 /// effective 快照是**进程级全局**（任一 setup 的 set_model→refresh_after_write
 /// 都会整体替换它）。用例并行交织时，另一用例的 reload 可能恰好插在本用例

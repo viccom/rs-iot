@@ -68,7 +68,7 @@ luaClient 是 rs-iot 的南向 `Source`（与 modbus/opcua/s7 同构，`inventor
 | `on_init()` | 启动时一次（dry-run 验证） | 忽略 | 初始化（建表/读 kv/日志） |
 | `collect()` | 每个 `period` 周期（`period=0` 不调） | `table\|nil` | 主动一问一答采集 |
 | `on_data(frame)` | IO task 收被动帧（`recv_mode`） | 忽略 | 广播/推送；`ctx:set_value` 上报 |
-| `on_write(cmd)` | 收写命令 | `bool\|nil` | 处理写命令；`cmd` 为 JSON 解析后的 table |
+| `on_write(cmd)` | 收写命令 | 忽略（失败用 `error()`） | 处理写命令；`cmd` 为 JSON 解析后的 table。写回执：正常返回 → REST `200 acked`；`error()` / 超预算 → `422`（原因透传）；**未定义 `on_write` → `422`（本实例不支持写，不静默回成功）**；坏 JSON 载荷在进脚本前即 `422` |
 
 `collect` 返 table：
 - **平铺**（单设备，老脚本兼容）：`{ tag = value, ... }` → 宿主按 `inst.devices[0]` 组 `Sample` 推 hub。

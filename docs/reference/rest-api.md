@@ -222,7 +222,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 | Method | Path | Body | 响应 |
 |---|---|---|---|
-| POST | `/api/v1/command/send` | `{"instance":"<InstId>","devid":"...","cmd":"write","data":"<JSON 文本>"}` | `{"status":"ok"}`；实例未运行 404 |
+| POST | `/api/v1/command/send` | `{"instance":"<InstId>","devid":"...","cmd":"write","data":"<JSON 文本>","ack":true?}` | 实例声明写回执时：`200 {"status":"ok","request_id","acked":true}` / 插件明确失败 `422 {"status":"error","error"}` / 12s 无回报 `504` / 实例停止 `503`；未声明回执能力的实例保持 `{"status":"ok"}`（投递即 200）；实例未运行 404 |
 
 - `data` 是**字符串化的 JSON**（注意转义），由具体插件 `handle_write` 解析：
   - opcua：`{"node_id":"ns=2;s=v1","value":123,"opc_type":"Int32"}`

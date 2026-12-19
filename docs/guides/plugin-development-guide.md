@@ -116,13 +116,13 @@ UpperCamelCase（首字母大写）。
 |---|---|---|---|---|
 | `dataSim` | `data_sim/` | `DataSim` | — | ✓ 已规范化（原 `datasim.rs` 连写，2026-08 修正） |
 | `selfMonitor` | `self_monitor/` | `SelfMonitor` | — | ✓（自监控设备 devid=rsiot） |
-| `sidecarClient` | `sidecar_client/` | `SidecarClient` | — | ✓ |
+| `sidecarClient` | `sidecar_client/` | `SidecarClient` | — | ✓（写回执经 `CommandAck.cmd_id` 关联，断连/失联丢弃在飞命令立即回执失败，§4.6） |
 | `modbusClient` | `modbus_client/` | `ModbusClient` | modbus（默认开） | ✓（拆子模块，见 [§3.1](#31-子目录结构目标态)） |
 | `opcuaClient` | `opcua_client/` | `OpcuaClient` | opcua（默认开） | ✓ |
 | `s7Client` | `s7_client/` | `S7Client` | s7（默认关） | ✓ |
 | `dlt645Client` | `dlt645_client/` | `Dlt645Client` | dlt645（默认关，不并入 proto-extra） | ✓（645-2007 串口/TCP、DI 家族表、WriteAcl/write-verify、异常应答与坏 CRC 重连；进程内 TCP/PTY mock e2e 6 例；跨仓对 simulator-v2 `dlt645` 从站 e2e 5 例） |
 | `eipClient` | `eip_client/` | `EipClientPlugin` | eip（默认关） | ⚠ struct 带.Plugin 后缀，是唯一偏离三层派生的存量偏差（保留不改，记录在案） |
-| `luaClient` | `lua_client/` | `LuaClient` | lua（默认开） | ✓ |
+| `luaClient` | `lua_client/` | `LuaClient` | lua（默认开） | ✓（写回执：`on_write` 正常 → Ok、`error()`/超预算/未定义 on_write → Err，§4.6） |
 | `luaTransform` | `lua_transform/` | `LuaTransform` | lua（默认开） | ✓（Source 订阅型，非 Processor） |
 | `luaNorth` | `lua_north/` | `LuaNorth` | lua（默认开） | ✓（唯一 Sink；旧 mqttPub 已删，见 §5） |
 | `iec104Client` | `iec104_client/` | `Iec104Client` | iec104（默认关） | ✓（总召/自发/命令矩阵：`sp`/`dp`/`st`（方向）/`bo`（无 S/E）/`na`/`nb`/`nc` 七型 + SBO + 拒绝路径/生命周期/停机中断写；simulator e2e 9 例） |

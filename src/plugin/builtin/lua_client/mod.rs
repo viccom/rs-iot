@@ -313,6 +313,9 @@ impl Source for LuaClient {
                 inst.inst_id
             );
         }
+        // 写回执（F-2，2026-12-19 审查补齐）：装配成功后声明——REST 写入口据此
+        // 在 WRITE_ACK_TIMEOUT 内等 on_write 的业务结果，而不是「投递即 200」。
+        ctx.ctl_registry.declare_write_ack(inst.inst_id.as_str());
         // 状态追踪（spec §13）：StatTracker 封装 InstanceStat 计数 + 周期 flush。
         // lua 保留自己的 consecutive_fail + cfg.fail_threshold（可配阈值，默认 10），
         // 用 set_status 覆盖 StatTracker 内部固定阈值（DEGRADED_AFTER_FAILS=3）。
@@ -349,23 +352,38 @@ impl Source for LuaClient {
             match evt {
                 Evt::Cmd(Some(m)) => {
                     if m.cmd == "write" {
-                        match core_::budget::with_budget(
+                        let result = match core_::budget::with_budget(
                             "on_write",
                             cfg.callback_timeout_ms,
                             call_on_write(&lua, &m.data),
                         )
                         .await
                         {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => tracing::warn!("[luaClient] on_write 失败：{e}"),
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(e)) => {
+                                tracing::warn!("[luaClient] on_write 失败：{e}");
+                                Err(format!("on_write 失败：{e}"))
+                            }
                             Err(e) => {
                                 // 时长预算超限（方案 a）：warn + stat 计一次；on_write 是
                                 // 事件驱动，不进 consecutive_fail（degrade 仅由周期
                                 // collect 的 tick_err 路径驱动，见 Evt::Tick）。
                                 tracing::warn!("[luaClient] on_write 超时长预算：{e}");
                                 tracker.tick_fail("callback timeout");
+                                Err(format!("on_write 超时长预算：{e}"))
                             }
-                        }
+                        };
+                        // 回执（request_id 缺席 = MQTT 旁路等无回执通道，no-op）。
+                        ctx.ctl_registry
+                            .finish_write(m.request_id.as_deref(), result);
+                    } else {
+                        // 非 write 命令：不得静默吞掉——带 request_id 的调用方
+                        // 会干等到 504（guide §4.6：其他 cmd 也以 Err 回流）。
+                        ctx.ctl_registry.finish_write(
+                            m.request_id.as_deref(),
+                            Err(format!("实例不支持命令 '{}'", m.cmd)),
+                        );
+                        tracing::info!("[luaClient] inst {} unknown cmd: {}", inst.inst_id, m.cmd);
                     }
                 }
                 Evt::Cmd(None) => break,
@@ -624,11 +642,17 @@ fn parse_table_to_sample_map(t: &mlua::Table) -> mlua::Result<BTreeMap<String, S
     Ok(values)
 }
 
-/// 调脚本 on_write(ctx, cmd)。cmd_data 是 JSON 文本，转 table 传给脚本。
+/// 调脚本 on_write(cmd)。**未定义 on_write 视为失败**（2026-12-19 写回执补齐）：
+/// 写命令的语义是「脚本处理这次写」，没有处理能力却回成功会让 REST 侧误以为
+/// 已生效；回 Err 让调用方得到 422（配置问题可见）。cmd 为 JSON 文本，空串 → nil。
 async fn call_on_write(lua: &mlua::Lua, cmd_data: &str) -> mlua::Result<()> {
     let f: mlua::Function = match lua.globals().get("on_write") {
         Ok(f) => f,
-        Err(_) => return Ok(()),
+        Err(_) => {
+            return Err(mlua::Error::RuntimeError(
+                "脚本未定义 on_write（本实例不支持写命令）".into(),
+            ));
+        }
     };
     let cmd: mlua::Value = if cmd_data.is_empty() {
         mlua::Value::Nil

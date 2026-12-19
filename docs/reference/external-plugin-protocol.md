@@ -71,8 +71,11 @@ rs-iot 收到写命令（MQTT `<hwid>/command` 或 REST `POST /api/v1/command/se
 
 - `cmd_id`：bridge 递增 u64，用于关联 Ack
 - `cmd` / `data`：透传 `CtlMessage`（`cmd="write"`，`data` 由具体协议自定，如 modbus `{"address","value"}`）
-- 失败/超时：bridge 仅 warn，**不重试**（工业写命令"最新值生效"语义）
-- **失联期间**：bridge 丢弃写命令 + warn，不排队旧命令
+- **写回执（F-2）**：`CommandAck` 经 `cmd_id` 关联回 REST 写入口——`ok:true` → `200 {"acked":true}`；
+  `ok:false` → `422`（`err` 原因透传）；外部不回 Ack 由 REST 侧 12s 超时判 `504`（结果未知）。
+- 失败/超时：bridge **不重试**（工业写命令"最新值生效"语义）
+- **失联期间**：bridge 丢弃写命令 + warn，不排队旧命令；被丢弃或在飞（已发 Command 未收 Ack）
+  的写命令立即回执失败（「失联，已丢弃」/「连接断开，结果未知」），不让 REST 干等到超时
 
 ## 7. 心跳（外部 → bridge 单向）
 

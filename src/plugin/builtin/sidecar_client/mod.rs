@@ -17,7 +17,7 @@
 //! 详见 `docs/reference/external-plugin-protocol.md`。
 
 use crate::db::ext_token;
-use crate::host::{BridgeConn, BridgeRegistry, HostContext};
+use crate::host::{BridgeConn, BridgeRegistry, CtlRegistry, HostContext};
 use crate::plugin::sample_sender::SampleSender;
 use crate::plugin::traits::Source;
 use crate::types::{CtlMessage, HostKind, InstConfig, Sample, SampleValue};
@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -100,11 +100,18 @@ struct DataUp {
 
 #[derive(Debug, Deserialize)]
 struct CommandAck {
-    #[allow(dead_code)]
     cmd_id: u64,
     ok: bool,
     #[serde(default)]
     err: Option<String>,
+}
+
+/// 断连 / 停机 / 失联丢弃：在飞写命令逐条回「结果未知」，不让 REST 写入口
+/// 干等到 504 才知道命令没落地（F-2 写回执，2026-12-19 审查补齐）。
+fn fail_pending_acks(pending: &mut HashMap<u64, String>, ctl: &CtlRegistry, reason: &str) {
+    for (_, request_id) in pending.drain() {
+        ctl.finish_write(Some(&request_id), Err(reason.to_string()));
+    }
 }
 
 /// 解析后的接收帧（bridge 侧）。
@@ -407,7 +414,11 @@ impl Source for SidecarClient {
             crate::plugin::stat_tracker::StatTracker::new(inst_id.clone(), ctx.lux.clone());
         let mut reconnects: u64 = 0;
 
+        // 写回执：CommandAck 经 cmd_id 关联 REST request_id（ack 到达 / 断连 /
+        // 失联丢弃时逐条回报）。无 request_id 的命令（MQTT 旁路）不入表。
         let mut next_cmd_id: u64 = 1;
+        let mut pending_acks: HashMap<u64, String> = HashMap::new();
+        ctx.ctl_registry.declare_write_ack(inst_id.as_str());
         // M-3 DataUp 校验闸拒绝计数（flush 落 stat `gate_rejected`）。
         let gate_rejected: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
 
@@ -433,6 +444,12 @@ impl Source for SidecarClient {
                     "[sidecarClient] inst {inst_id} drop stale cmd during disconnect: {}",
                     stale.cmd
                 );
+                if let Some(id) = stale.request_id {
+                    ctx.ctl_registry.finish_write(
+                        Some(&id),
+                        Err("外部插件失联，写命令已丢弃（未发送）".into()),
+                    );
+                }
             }
 
             // stream → FramedRead（读）/ FramedWrite（写）分离，避免 select! 内 borrow 冲突。
@@ -505,6 +522,9 @@ impl Source for SidecarClient {
                         if m.cmd == "write" {
                             let cmd_id = next_cmd_id;
                             next_cmd_id += 1;
+                            if let Some(request_id) = m.request_id.clone() {
+                                pending_acks.insert(cmd_id, request_id);
+                            }
                             let payload = serde_json::json!({
                                 "cmd_id": cmd_id,
                                 "devid": m.devid,
@@ -516,6 +536,12 @@ impl Source for SidecarClient {
                                 break;
                             }
                         } else {
+                            // 非 write 命令：带 request_id 的调用方不能干等到 504
+                            //（guide §4.6：其他 cmd 也以 Err 回流）。
+                            ctx.ctl_registry.finish_write(
+                                m.request_id.as_deref(),
+                                Err(format!("实例不支持命令 '{}'", m.cmd)),
+                            );
                             tracing::info!("[sidecarClient] inst {inst_id} unknown cmd: {}", m.cmd);
                         }
                     }
@@ -618,11 +644,22 @@ impl Source for SidecarClient {
                                     }
                                 }
                                 Ok(Recv::CommandAck(a)) => {
-                                    if !a.ok {
+                                    let result = if a.ok {
+                                        Ok(())
+                                    } else {
+                                        Err(a
+                                            .err
+                                            .clone()
+                                            .unwrap_or_else(|| "external plugin rejected".into()))
+                                    };
+                                    if let Err(reason) = &result {
                                         tracing::warn!(
                                             "[sidecarClient] inst {inst_id} cmd {} ack err: {:?}",
-                                            a.cmd_id, a.err
+                                            a.cmd_id, reason
                                         );
+                                    }
+                                    if let Some(request_id) = pending_acks.remove(&a.cmd_id) {
+                                        ctx.ctl_registry.finish_write(Some(&request_id), result);
                                     }
                                 }
                                 Ok(Recv::Heartbeat) => {
@@ -664,8 +701,19 @@ impl Source for SidecarClient {
                 }
             }
             // 连接断（非 token/非 hub 关）：回 'outer 等新连接（外部重连会重新分发）。
+            // 在飞写命令（已发 Command 未收 Ack）结果未知——逐条回执后清表。
+            fail_pending_acks(
+                &mut pending_acks,
+                &ctx.ctl_registry,
+                "外部插件连接断开，写命令结果未知",
+            );
         }
 
+        fail_pending_acks(
+            &mut pending_acks,
+            &ctx.ctl_registry,
+            "实例停止，写命令结果未知",
+        );
         tracker.set_status("stopped");
         tracker.flush().await;
 
