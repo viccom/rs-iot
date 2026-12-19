@@ -20,7 +20,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -220,7 +220,7 @@ async fn history_dataflow_end_to_end() {
         data_dir: hist_dir.to_string_lossy().into_owned(),
         ..HistoryConfig::default()
     };
-    let mut engine = maybe_init(&cfg, &effective)
+    let mut engine = maybe_init(&cfg)
         .expect("enabled=true 必须返回 Some")
         .expect("临时目录上引擎初始化必须成功");
     let hist_handle = engine
@@ -330,10 +330,7 @@ async fn history_disabled_zero_side_effect() {
         data_dir: hist_dir.to_string_lossy().into_owned(),
         ..HistoryConfig::default()
     };
-    assert!(
-        maybe_init(&cfg, &HashMap::new()).is_none(),
-        "enabled=false 必须返回 None"
-    );
+    assert!(maybe_init(&cfg).is_none(), "enabled=false 必须返回 None");
 
     // 3. HostContext.history = None + pipeline 照常
     let shutdown = CancellationToken::new();

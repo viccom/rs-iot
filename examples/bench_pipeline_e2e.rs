@@ -305,8 +305,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             data_dir: hist_dir.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let effective = rs_iot::model::cache::effective();
-        let engine = rs_iot::history::engine::maybe_init(&hist_cfg, &effective)
+        let engine = rs_iot::history::engine::maybe_init(&hist_cfg)
             .expect("history=idle/on 时 maybe_init 必须返回 Some")
             .expect("临时目录上历史引擎初始化必须成功");
         let handle = engine

@@ -50,7 +50,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 ## 三、存储与运行环境
 
 **双 lux runtime 布局**：
-- **配置 runtime**（`Tiered + EverySecond/250ms`，`cfg.lux.data_dir`，RESP 6390）：持久化配置与元数据——`users` / `passwords`(bcrypt) / `groups` / `instances` / `devices` / `children` / `accesskey` / `ext_tokens`(外部插件 token: field=instId, value=JSON{token_hash,created_at,enabled}) / `devmodels`（设备模型：field=model_id，value=DeviceModel JSON{params, tags[参数化地址+模板默认 props]}，M-1） / `devreg`（全局设备注册表：field=devid，value=DeviceEntry JSON{model 引用, params, overrides 三态覆盖}；删除级联解绑实例引用+dev2inst+rtdata） / `discoveries`（发现队列：field=tag_key，value=Discovery JSON{devid,tag,first_ts,last_ts,count,sample_value}；M-4 发现引擎出口——pipeline flush 未建模标签 + lua/sidecar 校验闸拒收点登记（D-M4；effective O(1) 比对 + 60s 节流聚合 + LRU 5000 + seen_modeled 随 effective 快照修剪），人工 adopt 一键建模，见 `src/model/discovery.rs`） / `tags`（**已退役 M-4**：Phase 1a 运行时属性卡被 devreg.overrides 吸收（D-M3）；遗留数据经 `GET /api/v1/tags/legacy-export` 只读导出过渡一个版本，见 designs/2026-08-25-device-model-registry-plan.md）/ `stat:<inst>` / `luakv:<inst>`。
+- **配置 runtime**（`Tiered + EverySecond/250ms`，`cfg.lux.data_dir`，RESP 6390）：持久化配置与元数据——`users` / `passwords`(bcrypt) / `groups` / `instances` / `devices` / `children` / `accesskey` / `ext_tokens`(外部插件 token: field=instId, value=JSON{token_hash,created_at}) / `devmodels`（设备模型：field=model_id，value=DeviceModel JSON{params, tags[参数化地址+模板默认 props]}，M-1） / `devreg`（全局设备注册表：field=devid，value=DeviceEntry JSON{model 引用, params, overrides 三态覆盖}；删除级联解绑实例引用+dev2inst+rtdata） / `discoveries`（发现队列：field=tag_key，value=Discovery JSON{devid,tag,first_ts,last_ts,count,sample_value}；M-4 发现引擎出口——pipeline flush 未建模标签 + lua/sidecar 校验闸拒收点登记（D-M4；effective O(1) 比对 + 60s 节流聚合 + LRU 5000 + seen_modeled 随 effective 快照修剪），人工 adopt 一键建模，见 `src/model/discovery.rs`） / `tags`（**已退役 M-4**：Phase 1a 运行时属性卡被 devreg.overrides 吸收（D-M3）；遗留数据经 `GET /api/v1/tags/legacy-export` 只读导出过渡一个版本，见 designs/2026-08-25-device-model-registry-plan.md）/ `stat:<inst>` / `luakv:<inst>`。
 - **rtdata runtime**（`Memory + Ephemeral`，无 RESP/HTTP、无 WAL/快照、不落盘）：`rtdata:<devId>`（field=`<devid>.<tag>`，value=`[ts, localTime, value]` JSON，最新值缓存）。**有界内存**：`[rtdata].max_memory_mb` 默认 512 MiB（1..=1_048_576），映射 lux `NoEviction`——超限拒绝写入并保留已有最新值，不静默淘汰设备数据。重启清空；删除设备/实例与 `POST /api/v1/purge scope=rtdata` 同步清理；`RtdataWatchService` 的 `ksubscribe("rtdata:*")` 绑定此 runtime。
 
 **环境依赖**：
@@ -186,6 +186,9 @@ Sample 点数**），负载取进程 CPU/RSS 与 `/proc/loadavg`。**可复现�
 与直觉的差异（读代码时按实测层理解，别按旧版文档）：`host` **不是**底层——
 `HostContext` 持有 `HistoryHandle`/`EventBus`/`TraceRegistry`，是能力门面，必然在
 history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/history 之上。
+（2026-12-19 死代码审查订正：`model` 对 `history` 的唯一引用
+`cache::reload → history::on_effective_reloaded → reconcile_cardinality` 是 D7 后的
+空链，已删除——`model` 现在只依赖 `db`。）
 
 **三条已切回边**（判据：纯数据 + 无逻辑 + 无本 crate 依赖 → 上移 `types.rs`）：
 

@@ -321,19 +321,18 @@ pub async fn run_app_with_shutdown(
         Ok(n) => tracing::debug!("[discovery] 发现队列装载 {n} 条"),
         Err(e) => tracing::warn!("[discovery] 发现队列装载失败(计数重新累计): {e}"),
     }
-    // 历史引擎初始化 + 编排件提取（Phase 1b/审计 B7）：cache::reload 之后
-    //（auto cardinality 读 effective）。P8 fail-soft：init 失败仅 error! 停用
+    // 历史引擎初始化 + 编排件提取（Phase 1b/审计 B7）：cache::reload 之后。
+    // P8 fail-soft：init 失败仅 error! 停用
     // 归档；三态推导与四件套提取收敛在 history::EngineParts（引擎所有权留此
     // ——D10 关停序需要 &mut close）。
     #[cfg(feature = "history")]
-    let mut history_engine = history::engine::maybe_init(&cfg.history, &model::cache::effective())
-        .and_then(|r| match r {
-            Ok(e) => Some(e),
-            Err(e) => {
-                tracing::error!("[history] 引擎初始化失败,归档停用: {e}");
-                None
-            }
-        });
+    let mut history_engine = history::engine::maybe_init(&cfg.history).and_then(|r| match r {
+        Ok(e) => Some(e),
+        Err(e) => {
+            tracing::error!("[history] 引擎初始化失败,归档停用: {e}");
+            None
+        }
+    });
     #[cfg(not(feature = "history"))]
     if cfg.history.enabled {
         // P7：L1/L2 正交——feature off 而 enabled=true 是配置错误，告警并忽略。

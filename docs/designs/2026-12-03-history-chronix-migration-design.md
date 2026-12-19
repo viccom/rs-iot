@@ -172,6 +172,9 @@ GROUP BY bucket ORDER BY bucket ASC LIMIT <limit>
 5. **backfill**：`ShardOutOfRange` 的索引对应点批量调用 `db.backfill()`；每批最多一次重试，避免与 rollup gate 长时间互斥；计 `rs_iot_history_backfill_total`/`backfill_failed_total`。
 6. **WAL**：显式 `FsyncPolicy::PerBatch`；不得使用 `ChronixConfig::small`（其 `Periodic(5s)`，`config.rs:650-690`）。
 7. **cardinality（D7）**：`cardinality_limit>0` 透传 `max_series_cardinality`；`=0` 时设 1,000,000。白名单增长不再调用引擎 setter（Chronix 无运行期 setter），`reconcile_cardinality` 只更新 rs-iot 指标；`history_cardinality_recalib_e2e` 按新语义重写（增长后写入必须成功）。
+   **实施订正（2026-12-19）**：`reconcile_cardinality` 实际是空函数（D7 后无指标可更新），
+   连同 `auto_cardinality` 与 `history::on_effective_reloaded` 已作为死链删除；
+   `maybe_init` 不再接 `effective` 参数。`history_cardinality_recalib_e2e` 只保留引擎行为用例。
 
 8. **并发顺序**：Chronix 是单 WAL writer + group commit；rs-iot 仍按 `(devid,tag)` 稳定 hash 分片到 writer 线程，保证同一 series 的单写者全序，不得把所有 writer 合并成一个共享队列。
 

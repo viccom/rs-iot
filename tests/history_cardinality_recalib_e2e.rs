@@ -2,6 +2,8 @@
 //!
 //! D7 裁决：auto 模式统一使用 1,000,000 series 上限，不再按 effective
 //! 白名单做运行期收紧；显式 `cardinality_limit>0` 仍作为运维硬上限生效。
+//! 旧的 `engine::auto_cardinality` / `reconcile_cardinality` 已随死链删除
+//! （2026-12-19）——本文件只锁引擎行为，不再引用已删函数。
 
 #![cfg(feature = "history")]
 
@@ -90,13 +92,4 @@ fn explicit_cardinality_limit_rejects_extra_series() {
 
     engine.close().expect("close");
     let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn auto_cardinality_is_fixed_at_one_million() {
-    let effective = std::collections::HashMap::new();
-    assert_eq!(
-        rs_iot::history::engine::auto_cardinality(&effective),
-        1_000_000
-    );
 }

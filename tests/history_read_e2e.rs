@@ -21,7 +21,6 @@ use rs_iot::history::{HistoryPoint, HistoryQuery, HistoryReader};
 use rs_iot::host::{CtlRegistry, HostContext};
 use rs_iot::plugin::instance::InstanceManager;
 use rs_iot::types::{Hwid, SampleValue};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -365,8 +364,7 @@ fn test_engine(tag: &str) -> (HistoryEngine, PathBuf) {
         cardinality_limit: 100,
         ..HistoryConfig::default()
     };
-    let effective = HashMap::new();
-    let engine = maybe_init(&cfg, &effective)
+    let engine = maybe_init(&cfg)
         .expect("enabled=true 必须 Some")
         .expect("临时目录上引擎初始化必须成功");
     (engine, dir)

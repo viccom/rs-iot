@@ -7,7 +7,7 @@
 //!
 //! **门形态**：子进程模式（`stack_child_mode` + env `RSIOT_STACK_CHILD`）在
 //! 显式 1MiB 栈线程（复刻 Windows debug 主线程栈预算）里调
-//! `maybe_init(&cfg, &HashMap::new())`（enabled=true、唯一临时 data_dir、
+//! `maybe_init(&cfg)`（enabled=true、唯一临时 data_dir、
 //! 其余默认）——成功或 Err 都算"存活"（Some(Ok) 先显式 close 释放进程锁），
 //! 随后 exit(0)；任何 panic/abort 由进程退出码体现。父测试 spawn
 //! `current_exe()` 以 `--exact stack_child_mode -q` 运行子模式，try_wait
@@ -18,7 +18,6 @@
 //! 缓解）——修复后本门转绿并永久固化，防 init 路径回归出深栈。
 #![cfg(feature = "history")]
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -73,8 +72,7 @@ fn stack_child_mode() {
     let worker = std::thread::Builder::new()
         .stack_size(INIT_STACK_BYTES)
         .spawn(move || {
-            let effective = HashMap::new();
-            if let Some(Ok(mut engine)) = maybe_init(&cfg, &effective) {
+            if let Some(Ok(mut engine)) = maybe_init(&cfg) {
                 engine.close().expect("close");
             }
             // Some(Err)：init 失败交还调用方（P8 fail-soft）——存活

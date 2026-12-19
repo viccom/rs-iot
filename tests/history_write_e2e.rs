@@ -225,7 +225,7 @@ async fn gate1_whitelist_exact_set() {
         data_dir: hist_dir.to_string_lossy().into_owned(),
         ..HistoryConfig::default()
     };
-    let mut engine = maybe_init(&cfg, &effective)
+    let mut engine = maybe_init(&cfg)
         .expect("enabled=true 必须返回 Some")
         .expect("临时目录上引擎初始化必须成功");
     let hist_handle = engine
@@ -396,7 +396,7 @@ async fn gate2_deadband_effective() {
         data_dir: hist_dir.to_string_lossy().into_owned(),
         ..HistoryConfig::default()
     };
-    let mut engine = maybe_init(&cfg, &effective)
+    let mut engine = maybe_init(&cfg)
         .expect("enabled=true 必须返回 Some")
         .expect("临时目录上引擎初始化必须成功");
     let hist_handle = engine
