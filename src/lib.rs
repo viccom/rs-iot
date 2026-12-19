@@ -621,40 +621,29 @@ async fn try_start_from_lux(
     mgr: &Arc<plugin::instance::InstanceManager>,
     client: &lux::EmbeddedClient,
 ) -> usize {
-    let arr = match client.execute_value("HGETALL", &["instances"]).await {
-        Ok(lux::EmbeddedValue::Array(a)) => a,
-        _ => return 0,
+    let Ok(entries) = db::instances::list_with_errors(client).await else {
+        return 0;
     };
     let mut count = 0;
-    let mut i = 0;
-    while i + 1 < arr.len() {
-        let s = match &arr[i + 1] {
-            lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(b).to_string(),
-            lux::EmbeddedValue::Simple(s) => s.clone(),
-            _ => {
-                i += 2;
-                continue;
-            }
-        };
-        if let Ok(inst) = serde_json::from_str::<types::InstConfig>(&s) {
-            if inst.auto_start {
-                // 按方向分发（R4）：South→Source、North→Sink（此前 North 被静默跳过）。
-                let ok = match inst.app_type {
-                    types::AppType::South => mgr.start_source(inst).await.is_ok(),
-                    types::AppType::North => mgr.start_sink(inst).await.is_ok(),
-                };
-                if ok {
-                    count += 1;
+    for (inst_id, parsed) in entries {
+        match parsed {
+            Ok(inst) => {
+                if inst.auto_start {
+                    // 按方向分发（R4）：South→Source、North→Sink（此前 North 被静默跳过）。
+                    let ok = match inst.app_type {
+                        types::AppType::South => mgr.start_source(inst).await.is_ok(),
+                        types::AppType::North => mgr.start_sink(inst).await.is_ok(),
+                    };
+                    if ok {
+                        count += 1;
+                    }
                 }
             }
-        } else {
             // M-2：旧内联形态实例在新类型下无法反序列化——强提示迁移（升级必经）。
-            tracing::warn!(
-                "[startup] 实例配置反序列化失败（旧内联点表形态？）：{}——执行 POST /api/v1/migrate/inline-devices 迁移后重启",
-                crate::db::str_from_value(&arr[i])
-            );
+            Err(_) => tracing::warn!(
+                "[startup] 实例配置反序列化失败（旧内联点表形态？）：{inst_id}——执行 POST /api/v1/migrate/inline-devices 迁移后重启"
+            ),
         }
-        i += 2;
     }
     count
 }

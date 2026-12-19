@@ -169,6 +169,41 @@ pub async fn set_device(c: &EmbeddedClient, dev: &DeviceEntry) -> Result<(), RsI
     Ok(())
 }
 
+/// 批量写入设备条目：逐条校验语义与 [`set_device`] 完全一致，但**整批只刷新
+/// 一次 effective 缓存**（P2-1，2026-12-19）。
+///
+/// `set_device` 每写一条就 `cache::reload` 全表重建（HGETALL devmodels +
+/// devreg → 重算全部 tag），万点级夹具/迁移逐条调用是 O(n²)——实测 10 万点
+/// 逐条注册 >10 分钟。本函数先读一次模型表，在内存中做全部校验，全部通过
+/// 后再逐条 HSET，最后统一 `reload` 一次；任一条校验失败则**整批不写**
+/// （比逐条写一半再失败更好推理——调用方拿到 Err 时 lux 与缓存都是旧态）。
+///
+/// 注意：模型引用的校验基于**调用时**的模型表快照；与并发写模型存在竞态，
+/// 但这与逐条 `set_device` 语义相同（非事务），不是本函数新增的弱点。
+pub async fn set_devices(c: &EmbeddedClient, devs: &[DeviceEntry]) -> Result<(), RsIotError> {
+    if devs.is_empty() {
+        return Ok(());
+    }
+    let models = list_models(c).await?;
+    // 先全部校验，再写：保证「失败即未写」。
+    for dev in devs {
+        validate::validate_device_id(dev)?;
+        let model = models.get(&dev.model).ok_or_else(|| {
+            RsIotError::Model(validate::ModelError::ModelNotFound {
+                devid: dev.devid.clone(),
+                model: dev.model.clone(),
+            })
+        })?;
+        validate::validate_device_entry(dev, model)?;
+    }
+    for dev in devs {
+        let raw = serde_json::to_string(dev)?;
+        crate::db::execute_write(c, "HSET", &[DEVICES, &dev.devid, &raw]).await?;
+    }
+    crate::model::cache::refresh_after_write(c).await;
+    Ok(())
+}
+
 /// 读单设备（缺 → None）。
 pub async fn get_device(
     c: &EmbeddedClient,
@@ -211,7 +246,8 @@ pub async fn delete_device(
     if get_device(c, devid).await?.is_none() {
         return Ok(None);
     }
-    let unbound = unbind_from_instances(c, devid).await?;
+    // 级联解绑走 db::instances（P2-2：`instances` 表访问收拢到 db 层）。
+    let unbound = crate::db::instances::unbind_device(c, devid).await?;
     crate::db::execute_write(c, "HDEL", &[DEVICES, devid]).await?;
     crate::db::execute_write(c, "HDEL", &["dev2inst", devid]).await?;
     if let Err(e) = crate::db::rtdata::delete_device(rtdata, devid).await {
@@ -219,40 +255,6 @@ pub async fn delete_device(
     }
     crate::model::cache::refresh_after_write(c).await;
     Ok(Some(unbound))
-}
-
-/// 从 lux `instances` 全表移除对 `devid` 的绑定（Value 级改写 devices 数组，
-/// 其余字段保留）。无 devices 字段的实例（luaNorth 等）与坏值条目不动。
-/// 返回改写的实例数。
-async fn unbind_from_instances(c: &EmbeddedClient, devid: &str) -> Result<usize, RsIotError> {
-    let v = c.execute_value("HGETALL", &["instances"]).await?;
-    let mut n = 0usize;
-    if let lux::EmbeddedValue::Array(arr) = v {
-        let mut i = 0;
-        while i + 1 < arr.len() {
-            let inst_id = embedded_to_string(arr[i].clone()).unwrap_or_default();
-            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
-            i += 2;
-            if inst_id.is_empty() {
-                continue;
-            }
-            let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                continue; // 坏值容错（同 migrate 口径）
-            };
-            let Some(devs) = json.get_mut("devices").and_then(|d| d.as_array_mut()) else {
-                continue;
-            };
-            let before = devs.len();
-            devs.retain(|d| d.get("devid").and_then(|x| x.as_str()) != Some(devid));
-            if devs.len() != before {
-                let rewritten = serde_json::to_string(&json)?;
-                crate::db::execute_write(c, "HSET", &["instances", &inst_id, &rewritten]).await?;
-                n += 1;
-                tracing::info!("[model] 实例 {inst_id} 已解绑设备 {devid}（设备删除级联）");
-            }
-        }
-    }
-    Ok(n)
 }
 
 /// lux EmbeddedValue → String（Bulk/Simple；同 dev_registry 口径）。
@@ -449,6 +451,46 @@ mod tests {
         set_device(&c, &device_entry("d1")).await.unwrap();
         let got = get_device(&c, "d1").await.unwrap().expect("存在");
         assert_eq!(got, device_entry("d1"));
+    }
+
+    /// P2-1：批量写与逐条写语义一致（持久化结果 + effective 缓存）。
+    #[tokio::test]
+    async fn set_devices_matches_set_device_semantics() {
+        let c = test_client("dev-bulk").await;
+        set_model(&c, &sample_model()).await.unwrap();
+        let devs: Vec<DeviceEntry> = (0..5).map(|i| device_entry(&format!("b{i}"))).collect();
+        set_devices(&c, &devs).await.unwrap();
+        for d in &devs {
+            assert_eq!(get_device(&c, &d.devid).await.unwrap().expect("存在"), *d);
+        }
+        // effective 缓存包含全部 5 个设备的 tag（整批只 reload 一次）
+        let eff = crate::model::cache::effective();
+        for d in &devs {
+            assert!(
+                eff.contains_key(&crate::types::tag_key(&d.devid, "ua")),
+                "缓存应含 {}.ua",
+                d.devid
+            );
+        }
+    }
+
+    /// P2-1：任一条校验失败 → 整批不写（含合法条目），缓存与 lux 保持旧态。
+    #[tokio::test]
+    async fn set_devices_rejects_whole_batch_on_any_invalid_entry() {
+        let c = test_client("dev-bulk-fail").await;
+        set_model(&c, &sample_model()).await.unwrap();
+        let mut bad = device_entry("bad");
+        bad.model = "no-such-model".into();
+        let devs = vec![device_entry("ok2"), bad];
+        assert!(set_devices(&c, &devs).await.is_err());
+        assert!(
+            get_device(&c, "ok2").await.unwrap().is_none(),
+            "批量失败时合法条目也不得落库"
+        );
+        assert!(
+            !crate::model::cache::effective().contains_key(&crate::types::tag_key("ok2", "ua")),
+            "批量失败时缓存不得出现未落库条目"
+        );
     }
 
     #[tokio::test]

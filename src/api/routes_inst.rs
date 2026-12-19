@@ -1,6 +1,6 @@
-//! instance CRUD（lux Hash `instances`）。
+//! instance CRUD（lux Hash `instances`，经 `db::instances` 访问）。
 
-use crate::api::{hget, hgetall, AppState};
+use crate::api::AppState;
 use crate::plugin::instance::InstState;
 use axum::extract::{Query, State};
 use axum::Json;
@@ -15,7 +15,19 @@ pub struct IdQuery {
 
 pub async fn list(State(st): State<AppState>) -> Json<serde_json::Value> {
     // M3：回显脱敏——字面 password 遮蔽（与 /config 端点同规则）。
-    Json(redact_inst_map(hgetall(&st.lux, "instances").await))
+    Json(redact_inst_map(instances_map(&st.lux).await))
+}
+
+/// `instances` 全表 → JSON 对象（与 `db::hgetall` 同形态，但经 db 层访问）。
+async fn instances_map(lux: &lux::EmbeddedClient) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if let Ok(pairs) = crate::db::instances::list_raw(lux).await {
+        for (inst_id, raw) in pairs {
+            let parsed = serde_json::from_str(&raw).unwrap_or(serde_json::Value::String(raw));
+            map.insert(inst_id, parsed);
+        }
+    }
+    serde_json::Value::Object(map)
 }
 
 /// 实例名册（配置全集 ∪ 运行态合并）：每个实例配置附运行状态。
@@ -26,7 +38,7 @@ pub async fn list(State(st): State<AppState>) -> Json<serde_json::Value> {
 /// `instances` 配置全集与运行态，未在运行态的实例标 `state="stopped"`。
 pub async fn roster(State(st): State<AppState>) -> Json<serde_json::Value> {
     // M3：回显脱敏后再并入名册（MCP `rsiot_list_instances` 亦经此，不得泄明文密码）。
-    let cfgs = redact_inst_map(hgetall(&st.lux, "instances").await);
+    let cfgs = redact_inst_map(instances_map(&st.lux).await);
     let stats = st.mgr.status();
     Json(merge_roster(cfgs, &stats))
 }
@@ -70,7 +82,10 @@ fn merge_roster(cfgs: serde_json::Value, stats: &HashMap<String, InstState>) -> 
 }
 
 pub async fn get(State(st): State<AppState>, Query(q): Query<IdQuery>) -> Json<serde_json::Value> {
-    match hget(&st.lux, "instances", &q.inst_id).await {
+    match crate::db::instances::get_raw(&st.lux, &q.inst_id)
+        .await
+        .unwrap_or(None)
+    {
         Some(s) => {
             let val = serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s));
             // M3：回显脱敏（MCP `rsiot_get_instance_config` 亦经此）。
@@ -93,7 +108,9 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<se
     }
     // M3 回写保护：回显是遮蔽值——用户复制整份配置回存时 password 仍是 `"***"`，
     // 用库中原值恢复（哨兵不得落库变成真实密码），恢复后才做整体校验与落库。
-    let old_raw = hget(&st.lux, "instances", &req.inst_id).await;
+    let old_raw = crate::db::instances::get_raw(&st.lux, &req.inst_id)
+        .await
+        .unwrap_or(None);
     restore_masked_password(&mut obj, old_raw.as_deref());
     // 先反序列化校验整体合法性（host_kind/app_code/app_type 等），失败直接返回错误——
     // 避免"set 成功存入非法配置、startinst 反序列化才报错"的延迟失败让用户困惑。
@@ -114,9 +131,7 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<se
         }
     }
     let s = serde_json::to_string(&obj).unwrap_or_default();
-    if let Err(e) =
-        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
-    {
+    if let Err(e) = crate::db::instances::set_raw(&st.lux, &req.inst_id, &s).await {
         tracing::warn!("[routes_inst] HSET instances {} 失败: {e}", req.inst_id);
         return Json(serde_json::json!({"status": "error", "msg": "instance 落库失败"}));
     }
@@ -155,10 +170,11 @@ pub(crate) async fn cascade_delete(st: &AppState, inst_id: &str) {
     // 1. 先读配置，收集该实例的配置声明 devid（rtdata key 依据 + 归属安全网）。
     //    优先 lux instances；配置不在 lux（config.toml/代码启动实例，如 sim1）时
     //    回退 mgr 运行态配置快照——否则 devids=[] → rtdata 不清 → 孤儿残留（前端"设备残留"bug）。
-    let cfg_devids: Vec<String> = match hget(&st.lux, "instances", inst_id).await {
-        Some(raw) => serde_json::from_str::<crate::types::InstConfig>(&raw)
-            .map(|cfg| cfg.devices.into_iter().map(|d| d.devid).collect())
-            .unwrap_or_default(),
+    let cfg_devids: Vec<String> = match crate::db::instances::get(&st.lux, inst_id)
+        .await
+        .unwrap_or(None)
+    {
+        Some(cfg) => cfg.devices.into_iter().map(|d| d.devid).collect(),
         None => st
             .mgr
             .config_snapshot(inst_id)
@@ -215,7 +231,7 @@ pub(crate) async fn cascade_delete(st: &AppState, inst_id: &str) {
     st.trace_registry.deactivate(inst_id);
     // 6. 删实例配置（HDEL）。审计 B1：对齐邻居步骤的 warn 模式（purge 级联
     //    清理语义：单步失败告警继续，不因一步中断整条清理链）。
-    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["instances", inst_id]).await {
+    if let Err(e) = crate::db::instances::delete(&st.lux, inst_id).await {
         tracing::warn!("[routes_inst] HDEL instances {inst_id} failed: {e}");
     }
     // 7. 清外部插件 token（实例没了 token 必失效——安全底线）。
@@ -258,12 +274,12 @@ pub async fn purge(
 ) -> Json<serde_json::Value> {
     match req.scope.as_str() {
         "all" => {
-            let insts = hgetall(&st.lux, "instances").await;
-            let n_inst = insts.as_object().map(|o| o.len()).unwrap_or(0);
-            if let Some(obj) = insts.as_object() {
-                for inst_id in obj.keys() {
-                    cascade_delete(&st, inst_id).await;
-                }
+            let insts = crate::db::instances::list_raw(&st.lux)
+                .await
+                .unwrap_or_default();
+            let n_inst = insts.len();
+            for (inst_id, _raw) in &insts {
+                cascade_delete(&st, inst_id).await;
             }
             // 兜底：清 cascade 可能遗漏的孤儿（配置已不在但数据残留的历史痕迹）。
             let n_rtdata = crate::db::rtdata::purge_all(&st.rtdata_lux)

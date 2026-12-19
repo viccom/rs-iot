@@ -218,15 +218,7 @@ fn devices_already_bound(v: &serde_json::Value) -> bool {
 /// → 实例 JSON 改写 devices 为绑定 → HSET 回。
 pub async fn run(c: &EmbeddedClient) -> Result<MigrationSummary, RsIotError> {
     let mut sum = MigrationSummary::default();
-    let v = c.execute_value("HGETALL", &["instances"]).await?;
-    let lux::EmbeddedValue::Array(arr) = v else {
-        return Ok(sum);
-    };
-    let mut i = 0;
-    while i + 1 < arr.len() {
-        let inst_id = crate::db::str_from_value(&arr[i]);
-        let raw = crate::db::str_from_value(&arr[i + 1]);
-        i += 2;
+    for (inst_id, raw) in crate::db::instances::list_raw(c).await? {
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
             continue; // 坏值条目容错跳过
         };
@@ -238,29 +230,48 @@ pub async fn run(c: &EmbeddedClient) -> Result<MigrationSummary, RsIotError> {
             continue;
         };
         let outcome = convert(&legacy);
+        // 缺才建；模型仍逐条（数量少），设备走批量写（P2-1：整批只刷一次
+        // effective 缓存——逐条 set_device 每写全表重建，万点迁移是 O(n²)）。
+        let mut new_models = Vec::new();
         for m in &outcome.models {
             if store::get_model(c, &m.model_id).await?.is_some() {
                 continue;
             }
+            new_models.push(m.clone());
+        }
+        for m in &new_models {
             match store::set_model(c, m).await {
                 Ok(()) => sum.converted_models += 1,
                 Err(e) => sum.failures.push(format!("model {}: {e}", m.model_id)),
             }
         }
+        let mut new_devices = Vec::new();
         for d in &outcome.devices {
             if store::get_device(c, &d.devid).await?.is_some() {
                 continue;
             }
-            match store::set_device(c, d).await {
-                Ok(()) => sum.converted_devices += 1,
-                Err(e) => sum.failures.push(format!("device {}: {e}", d.devid)),
+            new_devices.push(d.clone());
+        }
+        if !new_devices.is_empty() {
+            match store::set_devices(c, &new_devices).await {
+                Ok(()) => sum.converted_devices += new_devices.len() as u64,
+                // 整批被拒：退回逐条写，让合法条目仍能迁移（与旧行为一致），
+                // 坏条目进 failures。
+                Err(_) => {
+                    for d in &new_devices {
+                        match store::set_device(c, d).await {
+                            Ok(()) => sum.converted_devices += 1,
+                            Err(e) => sum.failures.push(format!("device {}: {e}", d.devid)),
+                        }
+                    }
+                }
             }
         }
         // 实例改写：Value 级替换 devices 为绑定形态（其余字段原样保留）。
         let mut next = json.clone();
         next["devices"] = serde_json::to_value(&outcome.bindings)?;
         let rewritten = serde_json::to_string(&next)?;
-        if crate::db::execute_write(c, "HSET", &["instances", &inst_id, &rewritten])
+        if crate::db::instances::set_raw(c, &inst_id, &rewritten)
             .await
             .is_ok()
         {

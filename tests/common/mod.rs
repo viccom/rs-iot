@@ -159,28 +159,16 @@ pub async fn register_devices_as_models_bulk(
             .collect(),
     };
     let outcome = convert(&legacy);
-    // `devmodels` / `devreg` 与 `model::store::MODELS/DEVICES` 同值（私有 const）。
+    // P2-1：模型仍逐条（每实例 1 个，数量 = 设备数但模型小），设备走
+    // `store::set_devices` 批量写——整批只刷一次 effective 缓存。
     for m in &outcome.models {
-        rs_iot::model::validate::validate_model(m).expect("validate model");
-        let raw = serde_json::to_string(m).expect("serialize model");
-        rs_iot::db::execute_write(client, "HSET", &["devmodels", &m.model_id, &raw])
+        rs_iot::model::store::set_model(client, m)
             .await
             .expect("set_model");
     }
-    for d in &outcome.devices {
-        let model = rs_iot::model::store::get_model(client, &d.model)
-            .await
-            .expect("get_model")
-            .expect("model exists");
-        rs_iot::model::validate::validate_device_entry(d, &model).expect("validate device");
-        let raw = serde_json::to_string(d).expect("serialize device");
-        rs_iot::db::execute_write(client, "HSET", &["devreg", &d.devid, &raw])
-            .await
-            .expect("set_device");
-    }
-    rs_iot::model::cache::reload(client)
+    rs_iot::model::store::set_devices(client, &outcome.devices)
         .await
-        .expect("reload effective cache");
+        .expect("set_devices");
     outcome.bindings
 }
 

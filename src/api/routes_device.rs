@@ -12,7 +12,7 @@
 //! - `POST /api/v1/device/delete`：从实例解绑（devreg 设备保留——全局实体，
 //!   归属移除后无宿主才清 rtdata，同 cascade 口径）。
 
-use crate::api::{hget, AppState};
+use crate::api::AppState;
 use crate::model::store;
 use crate::types::InstConfig;
 use axum::extract::{Query, State};
@@ -123,7 +123,10 @@ pub struct SetReq {
 ///
 /// 实例不存在 → 404；dev_id 不在 devreg → 400（指引先建设备/跑迁移）。
 pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Response {
-    let raw = match hget(&st.lux, "instances", &req.inst_id).await {
+    let raw = match crate::db::instances::get_raw(&st.lux, &req.inst_id)
+        .await
+        .unwrap_or(None)
+    {
         Some(r) => r,
         None => return err(StatusCode::NOT_FOUND, "instance not found"),
     };
@@ -190,9 +193,7 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Respons
             )
         }
     };
-    if let Err(e) =
-        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
-    {
+    if let Err(e) = crate::db::instances::set_raw(&st.lux, &req.inst_id, &s).await {
         tracing::warn!("[routes_device] HSET instances {} 失败: {e}", req.inst_id);
         return err(StatusCode::INTERNAL_SERVER_ERROR, "instance 落库失败");
     }
@@ -213,7 +214,10 @@ pub struct DelReq {
 /// 设备是全局实体：只移绑定 + dev2inst 归属；归属清空才清 rtdata
 /// （多宿主共写设备删一个绑定不清数据——dev_registry::remove_owner 口径）。
 pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Response {
-    let raw = match hget(&st.lux, "instances", &req.inst_id).await {
+    let raw = match crate::db::instances::get_raw(&st.lux, &req.inst_id)
+        .await
+        .unwrap_or(None)
+    {
         Some(r) => r,
         None => return err(StatusCode::NOT_FOUND, "instance not found"),
     };
@@ -236,9 +240,7 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Resp
             )
         }
     };
-    if let Err(e) =
-        crate::db::execute_write(&st.lux, "HSET", &["instances", &req.inst_id, &s]).await
-    {
+    if let Err(e) = crate::db::instances::set_raw(&st.lux, &req.inst_id, &s).await {
         tracing::warn!("[routes_device] HSET instances {} 失败: {e}", req.inst_id);
         return err(StatusCode::INTERNAL_SERVER_ERROR, "instance 落库失败");
     }

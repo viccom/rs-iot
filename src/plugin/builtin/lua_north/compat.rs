@@ -188,15 +188,15 @@ pub(crate) async fn start_default_north(
     }
     // lux 已有同名配置 → 沿用（用户自定义生效，不覆盖）；auto_start=true 时交
     // try_start_from_lux 启动（本函数不直接 start，防双启动——仍单通道）。
-    let existing = match crate::db::hget(lux, "instances", DEFAULT_INST_ID).await {
-        Some(raw) => match serde_json::from_str::<InstConfig>(&raw) {
+    let existing = match crate::db::instances::get_raw(lux, DEFAULT_INST_ID).await {
+        Ok(Some(raw)) => match serde_json::from_str::<InstConfig>(&raw) {
             Ok(inst) => Some(inst),
             Err(e) => {
                 tracing::warn!("[mqtt] lux 既有 {DEFAULT_INST_ID} 配置不可解析（{e}），重新生成");
                 None
             }
         },
-        None => None,
+        _ => None,
     };
     let inst = match existing {
         Some(inst) => {
@@ -214,9 +214,7 @@ pub(crate) async fn start_default_north(
                 return DefaultNorth::Disabled;
             };
             let raw = serde_json::to_string(&inst).unwrap_or_default();
-            if let Err(e) =
-                crate::db::execute_write(lux, "HSET", &["instances", DEFAULT_INST_ID, &raw]).await
-            {
+            if let Err(e) = crate::db::instances::set_raw(lux, DEFAULT_INST_ID, &raw).await {
                 return DefaultNorth::Failed(format!("持久化实例配置失败：{e}"));
             }
             tracing::info!(
@@ -683,9 +681,10 @@ mod tests {
         }
 
         // lux 已持久化（REST 可见），auto_start=false（防 lux autoStart 双启动）
-        let raw = crate::db::hget(&client, "instances", DEFAULT_INST_ID)
+        let raw = crate::db::instances::get_raw(&client, DEFAULT_INST_ID)
             .await
-            .expect("lux 应有实例配置");
+            .expect("lux 应有实例配置")
+            .expect("实例配置应存在");
         let inst: InstConfig = serde_json::from_str(&raw).expect("配置应可反序列化");
         assert_eq!(inst.app_code.as_ref(), "luaNorth");
         assert!(!inst.auto_start);
@@ -772,8 +771,7 @@ mod tests {
             "devices": [],
             "host_kind": "builtin",
         });
-        client
-            .execute("HSET", &["instances", DEFAULT_INST_ID, &custom.to_string()])
+        crate::db::instances::set_raw(&client, DEFAULT_INST_ID, &custom.to_string())
             .await
             .unwrap();
 
@@ -783,9 +781,10 @@ mod tests {
             DefaultNorth::Started => {}
             other => panic!("既有配置沿用 + 启动应 Started：{other:?}"),
         }
-        let raw = crate::db::hget(&client, "instances", DEFAULT_INST_ID)
+        let raw = crate::db::instances::get_raw(&client, DEFAULT_INST_ID)
             .await
-            .unwrap();
+            .unwrap()
+            .expect("实例配置应存在");
         let inst: InstConfig = serde_json::from_str(&raw).unwrap();
         assert_eq!(
             inst.app_config["host"], "custom.example.com",
@@ -822,8 +821,7 @@ mod tests {
             "devices": [],
             "host_kind": "builtin",
         });
-        client
-            .execute("HSET", &["instances", DEFAULT_INST_ID, &custom.to_string()])
+        crate::db::instances::set_raw(&client, DEFAULT_INST_ID, &custom.to_string())
             .await
             .unwrap();
 

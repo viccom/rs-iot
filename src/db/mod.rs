@@ -16,6 +16,7 @@ pub mod alarms;
 pub mod dev_registry;
 pub mod ext_token;
 pub mod identity;
+pub mod instances;
 pub mod luakv;
 pub mod rtdata;
 pub mod secrets;

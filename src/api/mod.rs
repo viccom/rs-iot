@@ -116,7 +116,7 @@ pub(crate) async fn history_telemetry_snapshot(
 // str_from_value/hgetall/hget 原定义于此——model::migrate 与 lua_north::compat
 // 曾为此反向 use crate::api（全仓仅有的 2 个循环依赖环根因）。api/routes 内
 // 继续经 re-export 使用（pub(crate)：编译期阻止 api 之外新增消费点）。
-pub(crate) use crate::db::{hget, hgetall, str_from_value};
+pub(crate) use crate::db::{hget, hgetall};
 
 pub fn build_router(state: AppState) -> axum::Router {
     use axum::routing::{delete, get, post};

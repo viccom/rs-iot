@@ -13,9 +13,9 @@
 //! - **单实例**（[`reload_lua_inst`]，REST `POST /lua/reload` 显式操作）：保持
 //!   stop + start 全量重启（管理员显式指定，语义 = 重启该实例）。
 
+use crate::db::instances;
 use crate::plugin::instance::{InstState, InstanceManager};
 use crate::types::InstConfig;
-
 /// 单实例 reload 结果（REST `reload` 端点映射 HTTP 码、批量版映射 JSON，
 /// 两出口共用 [`reload_lua_inst`] 的分类语义）。
 pub(crate) enum ReloadOutcome {
@@ -29,17 +29,6 @@ pub(crate) enum ReloadOutcome {
     StartFail(String),
 }
 
-/// lux 返回值 → String（HGET/HGETALL 的 Bulk/Simple/Int 形态；与
-/// `api::str_from_value` 同义的最小本地副本，避免反向依赖）。
-fn str_from_value(v: &lux::EmbeddedValue) -> String {
-    match v {
-        lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(b).to_string(),
-        lux::EmbeddedValue::Simple(s) => s.clone(),
-        lux::EmbeddedValue::Int(i) => i.to_string(),
-        _ => String::new(),
-    }
-}
-
 /// reload 核心：读 lux `instances` 配置 → 校验 luaClient → stop + start（复用
 /// `InstanceManager`，与单实例端点/热加载同机制，spec §5.3）。
 pub(crate) async fn reload_lua_inst(
@@ -47,10 +36,8 @@ pub(crate) async fn reload_lua_inst(
     mgr: &InstanceManager,
     inst_id: &str,
 ) -> ReloadOutcome {
-    let raw = match lux.execute_value("HGET", &["instances", inst_id]).await {
-        // Nil（字段缺席）→ NotFound，与 api::hget 语义一致。
-        Ok(v) if !matches!(v, lux::EmbeddedValue::Nil) => str_from_value(&v),
-        _ => return ReloadOutcome::NotFound,
+    let Some(raw) = instances::get_raw(lux, inst_id).await.unwrap_or(None) else {
+        return ReloadOutcome::NotFound;
     };
     let cfg: InstConfig = match serde_json::from_str(&raw) {
         Ok(c) => c,
@@ -83,17 +70,12 @@ pub(crate) async fn reload_all_lua_instances(
     lux: &lux::EmbeddedClient,
     mgr: &InstanceManager,
 ) -> Vec<serde_json::Value> {
-    let pairs = match lux.execute_value("HGETALL", &["instances"]).await {
-        Ok(lux::EmbeddedValue::Array(a)) => a,
-        _ => return Vec::new(),
+    let Ok(pairs) = instances::list_raw(lux).await else {
+        return Vec::new();
     };
     let states = mgr.status();
     let mut out = Vec::new();
-    // HGETALL 返回 [k1, v1, k2, v2, ...] 扁平数组（同 api::hgetall / try_start_from_lux）。
-    let mut i = 0;
-    while i + 1 < pairs.len() {
-        let inst_id = str_from_value(&pairs[i]);
-        let raw = str_from_value(&pairs[i + 1]);
+    for (inst_id, raw) in pairs {
         let app_code: String = serde_json::from_str::<InstConfig>(&raw)
             .ok()
             .map(|c| c.app_code.as_ref().to_string())
@@ -107,7 +89,6 @@ pub(crate) async fn reload_all_lua_instances(
                         states.get(&inst_id).copied()),
                 }));
             }
-            i += 2;
             continue;
         }
         // 控制通道直达（fire-and-forget）：reload 结果由实例侧日志/stat 呈现
@@ -118,7 +99,6 @@ pub(crate) async fn reload_all_lua_instances(
             "控制通道不可达（实例可能刚停止，跳过）"
         };
         out.push(serde_json::json!({"inst_id": inst_id, "result": result}));
-        i += 2;
     }
     out
 }
@@ -131,15 +111,6 @@ fn batch_reload_target(app_code: &str, state: Option<InstState>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// lux 返回值字符串化（Simple/Int/Nil 形态；Bulk 分支同构，构造依赖 lux 内部
-    /// Bytes 类型形态，省略构造仅覆盖可比形态）。
-    #[test]
-    fn str_from_value_covers_lux_shapes() {
-        assert_eq!(str_from_value(&lux::EmbeddedValue::Simple("x".into())), "x");
-        assert_eq!(str_from_value(&lux::EmbeddedValue::Int(7)), "7");
-        assert_eq!(str_from_value(&lux::EmbeddedValue::Nil), "");
-    }
 
     /// 批量 reload 目标判定（阶段 A 审查修复：不复活非运行实例）：
     /// 仅「luaClient 且 Running」触发；未启动/已停/失败态/非 lua 一律跳过。

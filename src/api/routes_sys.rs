@@ -1,12 +1,11 @@
 //! 系统/插件实例相关路由。
 
-use crate::api::{history_telemetry_snapshot, str_from_value, AppState};
+use crate::api::{history_telemetry_snapshot, AppState};
 use crate::history::rows::WriteErrorKind;
 use crate::types::{AppType, InstConfig};
 use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::Json;
-use lux::EmbeddedValue;
 use serde::Deserialize;
 
 pub async fn sysinfo(State(st): State<AppState>) -> Json<serde_json::Value> {
@@ -287,18 +286,15 @@ pub async fn startinst(State(st): State<AppState>, Json(req): Json<IdReq>) -> Re
     // 配置双源：lux instances（REST 建的实例）；miss 回退 mgr 运行态快照——
     // runtime-only 实例（selfMonitor、config.toml/代码启动）stop 后经此重启
     // （照 cascade_delete 回退先例；stop 保留快照，remove_state/删除才清）。
-    let inst: InstConfig = match st
-        .lux
-        .execute_value("HGET", &["instances", req.inst_id.as_ref()])
+    let inst: InstConfig = match crate::db::instances::get_raw(&st.lux, req.inst_id.as_ref())
         .await
+        .unwrap_or(None)
     {
-        Ok(v) if !matches!(v, EmbeddedValue::Nil) => {
-            match serde_json::from_str(&str_from_value(&v)) {
-                Ok(c) => c,
-                Err(e) => return err(StatusCode::BAD_REQUEST, &format!("invalid config: {e}")),
-            }
-        }
-        _ => match st.mgr.config_snapshot(req.inst_id.as_ref()) {
+        Some(raw) => match serde_json::from_str(&raw) {
+            Ok(c) => c,
+            Err(e) => return err(StatusCode::BAD_REQUEST, &format!("invalid config: {e}")),
+        },
+        None => match st.mgr.config_snapshot(req.inst_id.as_ref()) {
             Some(c) => c,
             None => return err(StatusCode::NOT_FOUND, "instance not found"),
         },

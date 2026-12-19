@@ -613,43 +613,19 @@ fn observe_light(
 
 /// lux `instances` 全表统计 → (collector_count, device_count, tag_count, 配置实例 ID 集)。
 ///
-/// 直接 RESP（HGETALL + 逐条反序列化，照 lib.rs `try_start_from_lux` 形态）：
-/// db 层无 instances 封装；api::hgetall 属 REST 回显层（serde_json Value 形态），
-/// 插件反向依赖 api 层不合适。单条 InstConfig 反序列化失败跳过并 warn，不阻断整表
-/// （坏条目也不进 ID 集——其 stat 键同属不可信）。
+/// 经 `db::instances::list`（P2-2：`instances` 表访问收拢到 db 层）：单条
+/// InstConfig 反序列化失败跳过并 warn，不阻断整表（坏条目也不进 ID 集——
+/// 其 stat 键同属不可信）。
 async fn instance_stats(
     lux: &lux::EmbeddedClient,
 ) -> (usize, usize, usize, std::collections::HashSet<String>) {
-    let arr = match lux.execute_value("HGETALL", &["instances"]).await {
-        Ok(lux::EmbeddedValue::Array(a)) => a,
-        // G-3（2026-11-01 审查）：删除此前被立即遮蔽的死变量（原顶部
-        // `let configured = HashSet::new()`），早退路径就地构造空集。
-        _ => return (0, 0, 0, std::collections::HashSet::new()),
+    let Ok(instances) = crate::db::instances::list(lux).await else {
+        // G-3（2026-11-01 审查）：早退路径就地构造空集。
+        return (0, 0, 0, std::collections::HashSet::new());
     };
-    let mut collectors = 0;
-    let mut configured = std::collections::HashSet::new();
-    let mut i = 0;
-    while i + 1 < arr.len() {
-        let raw = match &arr[i + 1] {
-            lux::EmbeddedValue::Bulk(b) => String::from_utf8_lossy(b).to_string(),
-            lux::EmbeddedValue::Simple(s) => s.clone(),
-            _ => {
-                i += 2;
-                continue;
-            }
-        };
-        match serde_json::from_str::<crate::types::InstConfig>(&raw) {
-            Ok(inst) => {
-                collectors += 1;
-                configured.insert(inst.inst_id.to_string());
-            }
-            Err(e) => tracing::warn!(
-                "[selfMonitor] instances 项反序列化失败，跳过统计：{e}（raw={}）",
-                display_trunc(&raw, 64)
-            ),
-        }
-        i += 2;
-    }
+    let configured: std::collections::HashSet<String> =
+        instances.iter().map(|(id, _)| id.clone()).collect();
+    let collectors = instances.len();
     // M-2：设备/标签口径切模型注册表（devreg 全局设备数 + effective 缓存标签数，
     // 实例配置只剩绑定无点表）。读失败降级 0（概览指标，不阻断采集）。
     let devices = crate::model::store::list_devices(lux)
