@@ -2,7 +2,7 @@
 
 > **机制修订（2026-10-27 审查）**：本文描述的"每连接独立 producer task 做 HGETALL poll-diff-push"
 > **自 2026-08-25 Phase 2 起不再是缺省路径**——缺省读源改为 `sub_impl = "ksub"`（`RtdataWatchService`
-> 消费 `ksubscribe("rtdata:*")` + per-devid 版本表 + epoch 重同步，见 `src/api/rtdata_watch.rs`、
+> 消费 `ksubscribe("rtdata:*")` + per-devid 版本表 + epoch 重同步，见 `src/rtdata_watch.rs`、
 > `src/lib.rs:387`）。本文的 poll 机制降级为 `[rtdata].sub_impl = "poll"` 回退档
 > （`src/api/routes_rtdata_subscribe.rs:331` 双分支）。读本文时请勿据"每 tick 一次 HGETALL"估算
 > lux 热路径成本。遗留项"多订阅者共享 diff 服务"已由 RtdataWatchService 交付。

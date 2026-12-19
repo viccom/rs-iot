@@ -71,7 +71,7 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle, lux::Embedded
         history_engine_state: std::sync::Arc::from("disabled"),
         history_reader: None,
         history_telemetry: None,
-        rtdata_watch: std::sync::Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new()),
+        rtdata_watch: std::sync::Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle, client)
 }
@@ -124,7 +124,7 @@ async fn test_app_tier(
     lux::ServerHandle,
     lux::ServerHandle,
     lux::EmbeddedClient,
-    Arc<rs_iot::api::rtdata_watch::RtdataWatchService>,
+    Arc<rs_iot::rtdata_watch::RtdataWatchService>,
     CancellationToken,
 ) {
     let data_dir = fresh_dir(&format!("{name}-{}", tier.label()));
@@ -152,7 +152,7 @@ async fn test_app_tier(
     };
     let (hub_tx, _hub_rx) = tokio::sync::mpsc::channel(64);
     let mgr = Arc::new(InstanceManager::new(ctx, hub_tx));
-    let rtdata_watch = Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new());
+    let rtdata_watch = Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new());
     let watch_token = CancellationToken::new();
     if matches!(tier, Tier::Ksub) {
         // 命名绑定 `_watcher` 满足 JoinHandle must_use（lib.rs 同惯例）。

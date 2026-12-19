@@ -13,6 +13,10 @@
 //!
 //! 本模块无条件编译（服务常驻构造、零副作用）；poll 模式下编排层不 spawn
 //! 消费循环，lux 无订阅者零开销承诺保持（P8）。
+//!
+//! 2026-12-19 从 `api/` 移出为顶层模块（与 `io_trace`/`log_ringbuffer`/`event_bus`
+//! 同级）：它是常驻后台服务而非 REST 处理器，api 只保留 `routes_rtdata_subscribe`
+//! 薄路由（审查 2026-10-27 §3.6 建议 1）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

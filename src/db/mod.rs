@@ -5,7 +5,8 @@
 //!
 //! - **基础设施**：`build_lux_config` / `shutdown_lux`（配置 lux 生命周期）、
 //!   `build_rtdata_lux_config` / `shutdown_rtdata_lux`（rtdata 内存 lux 生命周期）、`identity`（引导）；
-//! - **存储原语**（纯读写，无外部副作用）：`rtdata` / `luakv` / `stat` / `secrets`；
+//! - **存储原语**（纯读写，无外部副作用）：`rtdata` / `luakv` / `stat` / `secrets` /
+//!   `users` / `groups`；
 //! - **领域服务**（跨表级联或发 EventBus）：`alarms`（fire/clear + SSE 事件）、
 //!   `ext_token`（签发/校验/删除）、`dev_registry`（dev2inst 归属治理）。
 //!
@@ -15,12 +16,14 @@
 pub mod alarms;
 pub mod dev_registry;
 pub mod ext_token;
+pub mod groups;
 pub mod identity;
 pub mod instances;
 pub mod luakv;
 pub mod rtdata;
 pub mod secrets;
 pub mod stat;
+pub mod users;
 
 use crate::config::AppConfig;
 use lux::{ServerConfig, StorageConfig, StorageMode};

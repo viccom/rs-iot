@@ -12,12 +12,8 @@
 //! interval）；断线重连即重新 snapshot 全量重同步。pipeline / event_bus 零改动
 //! ——现有 `/api/v1/events` 与 lua_transform 订阅面不受影响。
 
-use crate::api::{
-    hgetall,
-    routes_rtdata::tag_of,
-    rtdata_watch::{Dirty, RtdataWatchService, WatchCursor},
-    AppState,
-};
+use crate::api::{hgetall, routes_rtdata::tag_of, AppState};
+use crate::rtdata_watch::{Dirty, RtdataWatchService, WatchCursor};
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
@@ -502,7 +498,7 @@ mod tests {
 
     // ---------- ksub 读源 read_delta（Task 5 单元层红门，真 lux） ----------
 
-    use crate::api::rtdata_watch::RtdataWatchService;
+    use crate::rtdata_watch::RtdataWatchService;
 
     /// 单测 lux 基建（照 src/db/rtdata.rs tests 的 start_lux 形态：独立临时
     /// 目录 + 端口 0，handle RAII 退出）。

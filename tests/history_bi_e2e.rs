@@ -144,7 +144,7 @@ async fn test_app(
         history_engine_state: Arc::from(state_label),
         history_reader,
         history_telemetry: None,
-        rtdata_watch: Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new()),
+        rtdata_watch: Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle)
 }

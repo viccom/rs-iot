@@ -40,10 +40,11 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ─► 实例 So
 | `model/` | **设备模型注册表域（物模型，M-1 起；决策 2026-08-25 元数据唯一来源）**：`types.rs`（DeviceModel/TagTemplate/DeviceEntry/TagOverride 三态覆盖/DeviceBinding + serde）、`addr.rs`（参数化地址 resolve 纯函数：`{name}` 占位符 + `+N` 整数偏移）、`effective.rs`（模板默认∪覆盖合并 + 顶层 unit/desc 垫底）、`validate.rs`（结构自校验 + 引用完整性：模型存在/params 齐/覆盖 tag∈模型）、`store.rs`（lux `devmodels`/`devreg` CRUD + 删除引用守卫 + update 引用预检）、`migrate.rs`（旧内联点表一次性迁移）、`cache.rs`（effective 物化缓存，写路径刷新）、`expand.rs`（装配期绑定展开，M-2）、`discovery.rs`（**发现引擎 M-4：pipeline 出口未建模标签→`discoveries` 队列（effective O(1) 比对 + once-set 热路径 + per-entry 60s 节流聚合 + LRU 5000 摊还逐出 + glob_match）+ clear/sweep/adopt 对账）——REST 面 `routes_model.rs`/`routes_devreg.rs`（**过渡路径 `/api/v1/devreg*`，M-2 接管 `/api/v1/devices` 系**）+ `routes_discovery.rs`（队列/清除/adopt 一键建模）+ `routes_tag.rs`（**M-4 改造：effective 视图 + devreg.overrides 三态写入 + legacy-export**；旧 `db/tag_registry.rs` tags CRUD 已随 tags 表退役删除）+ `POST /api/v1/migrate/inline-devices` |
 | `plugin/` | `traits.rs`（Source/Sink/Processor 契约；Source 出口 `tx` 为 `SampleSender`，`sample_sender.rs` D-OWN-1 归属登记包装）、`registry.rs`（inventory 静态注册）、`instance.rs`（生命周期管理 + `send_ctl` 写命令投递 + **M3 supervisor：task 异常退出标 Failed + 告警**）、`builtin/` 内置插件目录——**每个子目录一个插件，注册名以各模块 `Source/Sink::name()` 为准，清单不在本文维护**（看 `ls src/plugin/builtin/` 或根 README 特性节）。本文只记两条架构事实：**北向 Sink 唯一**（`lua_north`，MQTT 兼容迁移的默认实例），其余内置插件全是南向 Source；**外部进程经 `sidecar_client` bridge 接入**，与内置同构进 hub（lux 永不对外暴露）。各协议 feature 门见 decisions/2026-08-26 与 decisions/2026-08-07-feature-gating-protocols.md；另 `src/ticker.rs`（采集 ticker jitter helper：FNV-1a 确定性相位错峰，`pipeline::route` 复用同算法 pub(crate)） |
 | `pipeline.rs` | dispatcher（hub 唯一消费者，按 devid FNV-1a 分片）+ N worker（各持 `rtdata_lux` client 独立 session Mutex，攒批 50ms → `db::rtdata::write_batch` B 形态 HSET 多对；discovery 仍写配置 `lux`；worker panic 由 dispatcher join 检测补 gauge + 计死亡；退出 best-effort flush + cancel 级联 + join） |
+| `rtdata_watch.rs` | RtdataWatchService：ksubscribe("rtdata:*") 消费 + per-devid 单调版本表 + epoch 重同步 + Lagged 退避 + supervise 自愈——`/rtdatas/subscribe` ksub 读源底座（`[rtdata].sub_impl` ksub/poll 双读源；2026-12-19 从 `api/` 移出为顶层常驻服务） |
 | `history/` | 历史时序存储写/读路径（旁路，Chronix 引擎）：**写**——`rows.rs` fan_out 白名单过滤（effective() L3）/有界 channel（满即丢+计数）/N writer 8MiB 栈 + deadband/批内去重/lane 防混型；`chronix.rs` 资源边界映射 + `insert_batch`（PerBatch）+ partial insert 记账；**读**——`mod.rs` HistoryReader trait 族（无条件编译）+ `chronix.rs` ChronixReader raw/downsample（schema 动态列、SQL 转义、`time_bucket` origin=query start），REST 面 `src/api/routes_history.rs`（`GET /api/v1/history`，见 docs/reference/rest-api.md §4.18）；**治理**——`rows.rs` 写错误五型分桶（WriteErrorKind，Σkind==errors）+ 死区评估计数、`mod.rs` HistoryTelemetry trait（11 字段 `HistoryEngineStats`）+ `chronix.rs` impl、`lib.rs` 8MiB 专线 init（陷阱 4）；三层开关 L1 feature `history` 默认 off / L2 `[history].enabled` / L3 `TagProps.history`，见 `docs/designs/2026-12-03-history-chronix-migration-design.md` |
 | `transform/` | `passthrough`（恒定使用）/ `rhai`（feature `transform`，**已出 default、冻结 deprecated** Q7：不接线不投入，pipeline 恒 Passthrough，数据加工走 luaTransform） |
 | `db/` | `build_lux_config` / `shutdown_lux`（配置 runtime，先 SAVE）、`build_rtdata_lux_config` / `shutdown_rtdata_lux`（rtdata 内存 runtime，不 SAVE）、启动时旧 `rtdata:*` 清理（`rtdata::purge_all`）、`identity::bootstrap`（幂等建 admin）、`rtdata::write_batch`（B 形态：聚合 devid → 逐 devid HSET 多对，per-devid 容错单 devid 失败不丢整批；`write` 单 Sample test-only 兼容入口；`purge_all`/`delete_device`）、`dbsize_total`（两库键数合计）、`ext_token::issue/verify/revoke`（外部插件 token，hmac_sha256） |
-| `api/` | axum 路由 + JWT 中间件（auth.rs）+ 各 routes_*.rs + rust-embed 静态前端；`routes_history.rs` 历史读端点（§4.18）、`rtdata_watch.rs` RtdataWatchService（ksubscribe("rtdata:*") 消费 + per-devid 版本表 + epoch 重同步——`/rtdatas/subscribe` ksub 读源底座，`[rtdata].sub_impl` ksub/poll 双读源）、`routes_metrics/`（render.rs+mod.rs）Phase 3 治理 family——archived_tags/series/内存水位/死区评估与削减率/写错误五桶分型（spawn_blocking 采 telemetry，仅引擎 ok 输出，§4.10） |
+| `api/` | axum 路由 + JWT 中间件（auth.rs）+ 各 routes_*.rs + rust-embed 静态前端；`routes_history.rs` 历史读端点（§4.18）、`routes_rtdata_subscribe.rs` 订阅薄路由（ksub 读源经顶层 `rtdata_watch.rs`）、`routes_metrics/`（render.rs+mod.rs）Phase 3 治理 family——archived_tags/series/内存水位/死区评估与削减率/写错误五桶分型（spawn_blocking 采 telemetry，仅引擎 ok 输出，§4.10） |
 | `service/` | Windows Service（`windows-service` dispatch）/ systemd unit 生成 |
 | `hwid.rs` | `eiot` 前缀 + sha256(CPU brand + ARCH) 取 8 位，每机稳定 |
 
@@ -216,9 +217,10 @@ history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/his
 - **配置按值传递**：插件层只引用 `AppConfig`/`LuxConfig`/`MqttConfig` 三个类型，无全局配置读取。
 
 已知技术债（P2，按改进价值排序）：
-1. **api 层承担了本应属领域服务的厚度**：Lua 脚本资产存储（`routes_lua.rs` 版本化写入/
-   回滚/路径白名单仍在 handler 侧）、`RtdataWatchService`（915 行常驻监督服务）、
-   `users` 核心表无 db 层封装（`instances` 已于 P2-2 收拢到 `db::instances`）；
+1. **api 层仍承担部分领域逻辑**：Lua 脚本资产存储（`routes_lua.rs` 版本化写入/
+   回滚/路径白名单仍在 handler 侧）；`users`/`groups` 已于 2026-12-19 收拢到
+   `db::users`/`db::groups`（`instances` 于 P2-2 收拢 `db::instances`），
+   `RtdataWatchService` 已移出 `api/` 为顶层 `rtdata_watch.rs`，api 只留订阅薄路由；
 2. **客户端 run 循环骨架复制粘贴**（opcua/s7/eip/modbus 等 13 个协议插件各 ~100 行同构）——
    `client_driver` 仍未抽；stat 键名漂移已于 P2-3 统一为 `reconnect_count`（`stat_tracker` 单测扫源码守卫）；
 3. **`effective` 快照经 OnceLock 被 pipeline 热路径/history/discovery/api 四方隐式扇入**——

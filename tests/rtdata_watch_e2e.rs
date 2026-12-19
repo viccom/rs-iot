@@ -6,7 +6,7 @@
 
 mod common;
 
-use rs_iot::api::rtdata_watch::RtdataWatchService;
+use rs_iot::rtdata_watch::RtdataWatchService;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 

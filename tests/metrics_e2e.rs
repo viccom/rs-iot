@@ -64,7 +64,7 @@ async fn test_app_full() -> (
         history_engine_state: std::sync::Arc::from("disabled"),
         history_reader: None,
         history_telemetry: None,
-        rtdata_watch: std::sync::Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new()),
+        rtdata_watch: std::sync::Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle, client, mgr_for_test)
 }

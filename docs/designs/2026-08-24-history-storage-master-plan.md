@@ -3,7 +3,7 @@
 > **状态**：partially-implemented（Phase 1a/1b/2/3 已落地；Phase 4 压测收尾/Phase 5 演进待）
 > **日期**：2026-08-24
 > **实施**：Phase 1a `bd8e027`（Tag Registry）→ Phase 1b `aedd1cf`（写路径）→ Phase 2 `feat/history-read-sub`（读+订阅）→ Phase 3 `feat/history-phase3`（治理收口，2026-08-26）
-> **代码**：`src/history/`、`src/api/routes_history.rs`、`src/api/rtdata_watch.rs`、`src/model/cache.rs`
+> **代码**：`src/history/`、`src/api/routes_history.rs`、`src/rtdata_watch.rs`、`src/model/cache.rs`
 > **测试**：`tests/history_{dataflow,write,kill_recovery,read,visibility,cardinality_recalib}_e2e.rs` + `tests/rtdata_{subscribe,watch}_e2e.rs`
 > **遗留**：Phase 4 压测收尾（10 万点长跑治理）/ Phase 5 演进（备份恢复/迁移工具等）
 > **决策依据**：[2026-08-24-history-storage-tsink-selection.md](../decisions/2026-08-24-history-storage-tsink-selection.md)（选型与定位，含实测数据）

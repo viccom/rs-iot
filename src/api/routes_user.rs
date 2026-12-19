@@ -1,7 +1,8 @@
 //! 用户 CRUD + 登录/JWT/改密/验 token（lux Hash `users`/`passwords`）。
 
 use crate::api::auth;
-use crate::api::{hget, hgetall, AppState};
+use crate::api::AppState;
+use crate::db::users;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -22,11 +23,11 @@ pub struct IdQuery {
 }
 
 pub async fn list(State(st): State<AppState>) -> Json<serde_json::Value> {
-    Json(hgetall(&st.lux, "users").await)
+    Json(users::list(&st.lux).await)
 }
 
 pub async fn get(State(st): State<AppState>, Query(q): Query<IdQuery>) -> Json<serde_json::Value> {
-    match hget(&st.lux, "users", &q.user_id).await {
+    match users::get(&st.lux, &q.user_id).await {
         Some(s) => {
             let val = serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s));
             Json(serde_json::json!({ q.user_id: val }))
@@ -48,7 +49,7 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Respons
         tracing::warn!("[routes_user] 用户对象序列化失败: {}", req.user_id);
         return internal_err("用户对象序列化失败");
     };
-    if let Err(e) = crate::db::execute_write(&st.lux, "HSET", &["users", &req.user_id, &s]).await {
+    if let Err(e) = users::set_raw(&st.lux, &req.user_id, &s).await {
         tracing::warn!("[routes_user] HSET users {} 失败: {e}", req.user_id);
         return internal_err("用户落库失败");
     }
@@ -62,11 +63,11 @@ pub struct DelReq {
 
 pub async fn delete(State(st): State<AppState>, Json(req): Json<DelReq>) -> Response {
     // 两表清理：任一失败即 5xx（审计 B1）——半删状态可重试（delete 幂等）。
-    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["users", &req.user_id]).await {
+    if let Err(e) = users::delete(&st.lux, &req.user_id).await {
         tracing::warn!("[routes_user] HDEL users {} 失败: {e}", req.user_id);
         return internal_err("用户删除失败");
     }
-    if let Err(e) = crate::db::execute_write(&st.lux, "HDEL", &["passwords", &req.user_id]).await {
+    if let Err(e) = users::delete_password(&st.lux, &req.user_id).await {
         tracing::warn!("[routes_user] HDEL passwords {} 失败: {e}", req.user_id);
         return internal_err("密码记录删除失败");
     }
@@ -81,7 +82,7 @@ pub struct VerifyReq {
 
 /// 校验密码（user_id + pass 是否匹配）。
 async fn check_password(lux: &lux::EmbeddedClient, user_id: &str, pass: &str) -> bool {
-    let hash = match hget(lux, "passwords", user_id).await {
+    let hash = match users::get_password(lux, user_id).await {
         Some(h) => h,
         None => return false,
     };
@@ -115,9 +116,7 @@ pub async fn changepass(State(st): State<AppState>, Json(req): Json<ChangePassRe
         Ok(h) => {
             // 审计 B1：改密落库失败必须 5xx——原吞错返回 ok，用户以为改密
             // 成功，旧密码仍在生效（下次登录才发现）。
-            if let Err(e) =
-                crate::db::execute_write(&st.lux, "HSET", &["passwords", &req.user_id, &h]).await
-            {
+            if let Err(e) = users::set_password(&st.lux, &req.user_id, &h).await {
                 tracing::warn!("[routes_user] HSET passwords {} 失败: {e}", req.user_id);
                 return internal_err("密码落库失败");
             }
@@ -173,7 +172,7 @@ pub async fn login(State(st): State<AppState>, Json(req): Json<LoginReq>) -> Res
                 .into_response()
         }
     };
-    let user = hget(&st.lux, "users", &req.user_id)
+    let user = users::get(&st.lux, &req.user_id)
         .await
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(serde_json::Value::Null);

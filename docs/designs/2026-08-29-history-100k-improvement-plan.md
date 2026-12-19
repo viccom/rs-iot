@@ -32,7 +32,7 @@
 | P4 | 一次 IO 错误 → 引擎永久僵尸 | `background_fail_fast` 默认 true 且触发后**无复位路径**，所有 worker 退出、读写全灭，rs-iot 侧 engine 三态启动后永不更新（sysstatus 永报 ok）。os error 3（路径找不到）：删除类路径经本机实证对 error 3 免疫（NotFound 容错），候选收敛到 4 处**裸 `?` 无路径上下文**的 IO（首选 `segment/writer.rs:136` 裸 rename），唯一定位失败——需 instrumentation 先行（error 3 部分置信度中） | tsink `engine/config.rs:82`、`storage.rs:1254`（**`with_background_fail_fast` builder 已存在未用**）、`runtime.rs:90-108`；rs-iot `history/engine.rs:94-105`（未调）、`history/mod.rs:160-166`（三态静态） |
 | P5 | cardinality 仅启动校准（R4） | limit 是不可变运行时配置、无 set API；但 enforcement **每次写路径把 limit 读进 context** → 改 `AtomicUsize` + 暴露 setter 仅 4 处小改。运维止血：显式配 `cardinality_limit` 大值（置信度高） | tsink `engine/engine.rs:192-206`（RuntimeConfigState）、`core_impl/contexts.rs:276`、`series/identity.rs:350-375`；rs-iot `history/engine.rs:64-73`（启动 auto 校准）、`model/cache.rs:43-47`（refresh_after_write 钩子已存在） |
 | P6 | 静默丢弃无告警 | 丢弃是设计（fail-soft 不背压采集，正确），但 11 处丢弃点仅有 metrics 计数，无告警/无 sysstatus 健康态；selfMonitor 17 标签不含 dropped/errors；Q12 告警闭环存在但判定全靠脚本且无内置脚本（置信度高） | rs-iot `self_monitor/mod.rs:135-172`（采集清单）、`api/routes_sys.rs:16-129`（已有 stats 无 health）、`plugin/lua_core/api/alarm.rs:156-210`（fire_event）、`db/alarms` |
-| P7 | rtdataWatch ksub 滞后重同步风暴 | lux broadcast 容量仅 1024；Lagged 处理"原地 await 全量 KEYS 重铺"**无退避**，期间不消费通道 → 自放大；epoch+1 使每 SSE 连接走 Full 重读（10 万设备逐个 HGETALL）（置信度高） | rs-iot `api/rtdata_watch.rs:229-295`（Lagged 分支 :262-268 无退避）、`routes_rtdata_subscribe.rs:130-157`；lux `src/pubsub.rs:13`（CHANNEL_CAPACITY=1024，独立上游仓库） |
+| P7 | rtdataWatch ksub 滞后重同步风暴 | lux broadcast 容量仅 1024；Lagged 处理"原地 await 全量 KEYS 重铺"**无退避**，期间不消费通道 → 自放大；epoch+1 使每 SSE 连接走 Full 重读（10 万设备逐个 HGETALL）（置信度高） | rs-iot `src/rtdata_watch.rs:229-295`（审查时位于 `api/`，2026-12-19 移出；Lagged 分支 :262-268 无退避）、`routes_rtdata_subscribe.rs:130-157`；lux `src/pubsub.rs:13`（CHANNEL_CAPACITY=1024，独立上游仓库） |
 
 ## 二、全局架构诊断（共性缺口）
 
@@ -204,7 +204,7 @@ Run T20 的 bench（M0+M1+T10-T13 完成后）：若 written ≥100K pts/s 且 d
 ### Task 15（M3）：rtdataWatch Lagged 去抖+排空+退避 [rs-iot]
 
 **Files:**
-- Modify: `src/api/rtdata_watch.rs:229-295`（Lagged 分支改造：① 循环 `try_recv` 先排空积压；② 重铺加最小间隔（≥5s）+ 指数退避；③ backfill `tokio::spawn` 出去不占消费循环）
+- Modify: `src/rtdata_watch.rs:229-295`（Lagged 分支改造：① 循环 `try_recv` 先排空积压；② 重铺加最小间隔（≥5s）+ 指数退避；③ backfill `tokio::spawn` 出去不占消费循环）
 - Test: watcher 单测（连续 Lagged 不触发连环重铺；退避窗口内丢事件仍靠 epoch+1 兜底）
 
 Commit：`fix(rtdataWatch): Lagged 先排空+重铺退避，切断自放大风暴`

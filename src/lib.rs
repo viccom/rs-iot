@@ -45,6 +45,8 @@ pub mod pipeline;
 pub mod plugin;
 /// 进程级指标（M4）：Atomic 计数器，REST /sysstatus 直读。
 pub mod process_metrics;
+/// 实时数据订阅底座：ksubscribe("rtdata:*") 消费 + per-devid 版本表 + epoch 重同步。
+pub mod rtdata_watch;
 pub mod ticker;
 pub mod transform;
 pub mod types;
@@ -419,7 +421,7 @@ pub async fn run_app_with_shutdown(
     // 仅 ksub 模式 spawn 消费循环（poll 时 lux 无订阅者零开销承诺保持，P8）。
     // token 用 shutdown.child_token()——进程退出即退。T5 将接 subscribe
     // producer 消费本服务做精准 HGETALL。
-    let rtdata_watch = Arc::new(api::rtdata_watch::RtdataWatchService::new());
+    let rtdata_watch = Arc::new(rtdata_watch::RtdataWatchService::new());
     if cfg.rtdata.sub_impl == config::SubImpl::Ksub {
         // JoinHandle 分离运行（token 级联取消即退，无需 join）；命名绑定
         // `_watcher` 满足 must_use 且避开 clippy::let_underscore_future。

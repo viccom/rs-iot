@@ -374,7 +374,7 @@ curl -N -H "Authorization: Bearer $JWT" \
 
 | 配置键 | 值 | 机制 |
 |---|---|---|
-| `[rtdata].sub_impl` | `ksub`（**缺省**） | 进程内常驻 `RtdataWatchService`（`src/api/rtdata_watch.rs`）`ksubscribe("rtdata:*")` 消费 key 事件维护 per-devid 单调版本表（**共享 dirty-set**）——连接每 tick 只对版本落后的设备精准 `HGETALL`（替代每连接每 tick 全量轮询；无变更 tick 经 marks 计数器 O(1) 早退，免全表扫描）；订阅溢出（Lagged）→ epoch+1 → 连接全量重读后恢复增量，不丢帧；**watcher 订阅异常 → 自动退订重建**（epoch+1 + 重铺 KEYS + 退避 1s），不静默冻结 |
+| `[rtdata].sub_impl` | `ksub`（**缺省**） | 进程内常驻 `RtdataWatchService`（`src/rtdata_watch.rs`）`ksubscribe("rtdata:*")` 消费 key 事件维护 per-devid 单调版本表（**共享 dirty-set**）——连接每 tick 只对版本落后的设备精准 `HGETALL`（替代每连接每 tick 全量轮询；无变更 tick 经 marks 计数器 O(1) 早退，免全表扫描）；订阅溢出（Lagged）→ epoch+1 → 连接全量重读后恢复增量，不丢帧；**watcher 订阅异常 → 自动退订重建**（epoch+1 + 重铺 KEYS + 退避 1s），不静默冻结 |
 | | `poll`（回退开关） | 每连接每 tick 全量重读订阅范围（原 Phase 1 实现路径原样保留）；watcher 不启动，lux 无订阅者零开销承诺保持 |
 
   回退 = 改一个配置键（`sub_impl = "poll"`）重启；`[rtdata]` 节缺省整节走默认（`sub_impl=ksub`、`max_memory_mb=512`）。

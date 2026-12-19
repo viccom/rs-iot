@@ -36,7 +36,6 @@ pub mod routes_sys;
 pub mod routes_tag;
 pub mod routes_trace;
 pub mod routes_user;
-pub mod rtdata_watch;
 
 /// axum 共享状态。
 ///
@@ -84,7 +83,7 @@ pub struct AppState {
     /// `ksubscribe("rtdata:*")` 维护 per-devid 版本表；poll 模式常驻构造但不
     /// 启动消费循环（零开销承诺，P8）。无条件编译（T5 将接 subscribe producer
     /// 消费本服务做精准 HGETALL）。
-    pub rtdata_watch: Arc<rtdata_watch::RtdataWatchService>,
+    pub rtdata_watch: Arc<crate::rtdata_watch::RtdataWatchService>,
 }
 
 /// 白名单路径（无需 JWT）。
@@ -115,8 +114,9 @@ pub(crate) async fn history_telemetry_snapshot(
 // ---------- lux Hash 读写 helper（审计 B4 下沉 db 层） ----------
 // str_from_value/hgetall/hget 原定义于此——model::migrate 与 lua_north::compat
 // 曾为此反向 use crate::api（全仓仅有的 2 个循环依赖环根因）。api/routes 内
-// 继续经 re-export 使用（pub(crate)：编译期阻止 api 之外新增消费点）。
-pub(crate) use crate::db::{hget, hgetall};
+// 继续经 re-export 使用 hgetall（pub(crate)：编译期阻止 api 之外新增消费点）；
+// hget 的 api 侧消费点已随 db::users 收拢归零，不再 re-export。
+pub(crate) use crate::db::hgetall;
 
 pub fn build_router(state: AppState) -> axum::Router {
     use axum::routing::{delete, get, post};

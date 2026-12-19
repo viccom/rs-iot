@@ -160,7 +160,7 @@ for (f, v) in pairs {
 
 **事实**：
 - `src/api/routes_lua.rs` 实现段 718 行（`#[cfg(test)]` 在 719 行），其中 handler 仅 6 个；其余是脚本资产域逻辑：`resolve_script_path`(:311 路径白名单)、`write_with_versioning`(:445 版本化写入)、`rollback_script`(:237)、`scan_libs`(:478) 等。**同一资产域的执行侧规则在 `plugin/lua_core/loader.rs`**（`SCRIPTS_ROOT`/`route()`/`RESERVED_TOP`）。
-- `src/api/rtdata_watch.rs` 915 行，含 `RtdataWatchService`(:56)、`supervise` 自愈(:385)、`classify_failure`(:414)、`LaggedGate`(:477)——是**带监督的常驻后台服务**，被 `lib.rs:382-388` 常驻构造并 spawn。
+- `rtdata_watch`（审查时位于 `api/`，2026-12-19 已移至 `src/rtdata_watch.rs`）915 行，含 `RtdataWatchService`(:56)、`supervise` 自愈(:385)、`classify_failure`(:414)、`LaggedGate`(:477)——是**带监督的常驻后台服务**，被 `lib.rs:382-388` 常驻构造并 spawn。
 - `users`/`instances` 两张核心表无 `db/` 封装：`src/api/` 内裸 RESP 命令 16 处（`routes_meta.rs:150`、`routes_group.rs:44`、`routes_user.rs:51` 等）。`db/` 已有 8 个域模块（alarms/dev_registry/secrets/ext_token/identity/stat/luakv/rtdata），唯独漏这两张。
 
 **判断**：这不是编码错误，是**缺少领域服务层**——`service/` 目录名已被 Windows Service/systemd 占用，真正的领域服务无处安放，只能堆进 `api/`。
@@ -171,6 +171,12 @@ for (f, v) in pairs {
 3. 补 `db/instances.rs` / `db/users.rs` 薄 CRUD + 校验钩子，消灭 api 层裸 RESP。
 
 **不做的理由**：`model/store.rs` 直连 lux 是**有据可查的边界决策**（头注声明"口径同 db/dev_registry"），保留即可，但建议在架构文档中显式写明"model 域自带存储访问"，避免后来者以为是漏封装。
+
+> **实施回填（2026-12-19）**：建议 1 与 3 已落地——`rtdata_watch` 移出 `api/` 为顶层
+> 模块（`src/rtdata_watch.rs`，api 仅保留 `routes_rtdata_subscribe.rs` 薄路由）；
+> `users`/`passwords`/`groups`/`accesskey` 收拢到 `db::users`/`db::groups`，api 层
+> 裸 RESP 归零（`instances` 已于 P2-2 收拢 `db::instances`）。建议 2（脚本资产抽
+> `plugin/lua_core/asset_store.rs`）仍未做，是本节唯一遗留。
 
 ### 3.7 四协议客户端骨架复制
 

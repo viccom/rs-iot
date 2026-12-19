@@ -357,7 +357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 满足 must_use 且避开 clippy::let_underscore_future（同 lib.rs）。
     let watcher_token = CancellationToken::new();
     let rtdata_watch = if sub_mode == SubMode::Ksub {
-        let watch = Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new());
+        let watch = Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new());
         let _watcher = watch.spawn(rtdata_client.clone(), watcher_token.clone());
         Some(watch)
     } else {

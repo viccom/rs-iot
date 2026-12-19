@@ -74,7 +74,7 @@ async fn test_app_meta(meta: MetaConfig) -> (axum::Router, lux::ServerHandle) {
         history_engine_state: Arc::from("disabled"),
         history_reader: None,
         history_telemetry: None,
-        rtdata_watch: Arc::new(rs_iot::api::rtdata_watch::RtdataWatchService::new()),
+        rtdata_watch: Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle)
 }
