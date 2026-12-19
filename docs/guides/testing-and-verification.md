@@ -93,7 +93,8 @@ RSIOT_BENCH_HISTORY=on RSIOT_BENCH_SUB=poll|ksub cargo run --release --features 
 | 协议 | 前置 | 步骤 |
 |---|---|---|
 | `opcuaClient` | 本机 UA Server `opc.tcp://127.0.0.1:49320`；订阅链路的**跨仓守恒**见 `tests/opcua_client_sim2_e2e.rs`（`../simulator-v2` 作从站，默认 10K 点 × 30 s，`SIM2_SUB_DEVICES`/`SIM2_SECONDS` 可调；断言到达值数 = 源 tick 数 × 订阅点数，D116 回归） | REST 建实例 → `/rtdatas` 见点 → 写命令闭环 |
-| `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备 | 同上；serial 需 `libudev-dev`（Linux） |
+| `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备；跨仓对 `../simulator-v2` 的 Modbus TCP 从站见 `tests/modbus_client_sim2_e2e.rs`（多 unit、FC01/02/03/04、u16/i16/f32 双字序、写回读/异常/重启重连；`just check-modbus-sim2`） | 同上；serial 需 `libudev-dev`（Linux） |
+| `iec104Client` | IEC 60870-5-104 从站；跨仓对 `../simulator-v2` 的 IEC104 从站见 `tests/iec104_client_sim2_e2e.rs`（GI/自发、写回执+模型核对、SBO、异常/重启重连；`just check-iec104-sim2`） | REST 建实例 → 采点/写命令 |
 | `s7Client` | 西门子 S7（CI 内 `tests/s7_e2e.rs` 有 mock server 覆盖协议链路） | REST 建实例 → 采点 |
 | `s7ppiClient` | S7-200 PPI 串口（`--features s7ppi`；CI 内 `tests/s7ppi_e2e.rs` 进程内 mock；跨仓对 `../simulator-v2` 的 `s7ppi` 从站见 `tests/s7ppi_sim_e2e.rs`，覆盖区域×类型×读写完整矩阵与异常路径，需 socat + 带 `s7-ppi` 构建的 simulator-v2） | REST 建实例 → 采点/写回读 |
 | `dlt645Client` | DL/T 645-2007 电能表（`--features dlt645`；串口/TCP；进程内 mock 见 `tests/dlt645_e2e.rs`；跨仓对 `../simulator-v2` 的 `dlt645` 从站见 `tests/dlt645_sim_e2e.rs`，覆盖 DI 格式全矩阵与异常路径） | REST 建实例 → 采点/写参数 + 写后回读 |

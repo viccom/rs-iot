@@ -126,6 +126,19 @@ check-dlt645:
 check-dlt645-sim:
     cargo test -j 2 --no-default-features --features "lua,dlt645" --test dlt645_sim_e2e -- --test-threads=1
 
+# 跨仓真对端：simulator-v2 的 Modbus TCP 从站（多 unit + FC01/02/03/04 + 写回读）。
+# 先 `cd ../simulator-v2 && cargo build -j 2 --features "modbus,rest,lua"`。
+# 严格模式：夹具缺失/feature 未编入时判红，不允许静默 SKIP。
+[group('quality')]
+check-modbus-sim2:
+    RS_IOT_REQUIRE_TEST_FIXTURE=1 cargo test -j 2 --test modbus_client_sim2_e2e -- --test-threads=1
+
+# 跨仓真对端：simulator-v2 的 IEC104 从站（GI/自发 + 写回执/模型效果 + SBO + 重连）。
+# 先 `cd ../simulator-v2 && cargo build -j 2 --features "iec104,rest,lua"`。
+[group('quality')]
+check-iec104-sim2:
+    RS_IOT_REQUIRE_TEST_FIXTURE=1 cargo test -j 2 --no-default-features --features "lua,iec104" --test iec104_client_sim2_e2e -- --test-threads=1
+
 # EtherCAT 显式启用档（Linux-only，独立 feature，不进 proto-extra）。
 # 三档都过真跑门禁：夹具缺失时用例走 `return`，libtest 视同通过（日志照样
 # `test result: ok`）。门禁设 RS_IOT_REQUIRE_TEST_FIXTURE=1 让它就地 panic，
