@@ -160,6 +160,51 @@ pub(crate) enum DefaultNorth {
     Failed(String),
 }
 
+// 启动钩子（P2-4）：`[mqtt].host` 非空 → 默认 luaNorth 实例（mqtt-pub-default
+// + 内置 mqttPub 兼容脚本），经 InstanceManager 全套生命周期管理。原 lib.rs
+// 直接调用并打结果日志，现改为插件自注册并自记日志。
+inventory::submit! {
+    crate::plugin::bootstrap::BootHook {
+        name: "luaNorth.default-instance",
+        phase: crate::plugin::bootstrap::Phase::AfterManager,
+        priority: 0,
+        run: |ctx| {
+            let cfg = ctx.cfg.clone();
+            let hwid = ctx.hwid.clone();
+            let lux = ctx.lux.clone();
+            let mgr = ctx.manager.expect("AfterManager 钩子必须带 manager").clone();
+            Box::pin(async move {
+                match start_default_north(
+                    &cfg,
+                    &hwid,
+                    std::path::Path::new(crate::plugin::lua_core::loader::SCRIPTS_ROOT),
+                    &lux,
+                    &mgr,
+                )
+                .await
+                {
+                    DefaultNorth::Started => {
+                        tracing::info!(
+                            "[mqtt] 默认北向实例 mqtt-pub-default 已启动（mqttPub 无损迁移）"
+                        );
+                    }
+                    DefaultNorth::Disabled => {
+                        tracing::info!(
+                            "[mqtt] [mqtt].host 为空——不生成默认北向实例（显式关闭）"
+                        );
+                    }
+                    DefaultNorth::Failed(e) => {
+                        tracing::warn!("[mqtt] 默认北向实例启动失败：{e}");
+                    }
+                    // AlreadyRunning / DeferredToAutoStart：compat 内已记日志。
+                    _ => {}
+                }
+                None
+            })
+        },
+    }
+}
+
 /// 编排层接线（lib.rs 原 MqttPub 直启处的替代）：R5 单通道锁 + 默认实例生成/沿用
 /// + `start_sink`。流程见模块文档；决策点：
 /// - 本进程已运行（mgr 可见同名实例）→ [`DefaultNorth::AlreadyRunning`]；

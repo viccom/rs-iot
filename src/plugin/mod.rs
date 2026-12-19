@@ -1,3 +1,4 @@
+pub mod bootstrap;
 pub mod builtin;
 pub mod collect_group;
 pub mod instance;

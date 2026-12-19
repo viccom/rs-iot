@@ -98,7 +98,7 @@ impl StatTracker {
         }
     }
 
-    /// 写扩展字段（opcua session_reconnect_count / lua vm_restart_count 等）。
+    /// 写扩展字段（opcua reconnect_count / lua vm_restart_count 等）。
     pub fn extra_insert(&mut self, k: &str, v: serde_json::Value) {
         self.stat.extra.insert(k.into(), v);
     }
@@ -290,5 +290,42 @@ mod tests {
             .collect::<std::collections::HashSet<_>>()
             .len();
         assert!(distinct >= 2, "多实例相位应散布（非全部同相）");
+    }
+
+    /// P2-3 守卫：全部内置插件写入的「重连计数」extra 键名必须统一为
+    /// `reconnect_count`（2026-12-19 前 opcua/eip 用的是 `session_reconnect_count`，
+    /// 与 s7/s7ppi/dlt645/melsec/fins/sidecar/lua_north 漂移）。扫源码防回归。
+    #[test]
+    fn builtin_plugins_use_one_reconnect_stat_key() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin/builtin");
+        let mut producers = 0usize;
+        for entry in walk(&root) {
+            let text = std::fs::read_to_string(&entry).expect("read plugin source");
+            assert!(
+                !text.contains("\"session_reconnect_count\""),
+                "{} 仍使用漂移键 session_reconnect_count",
+                entry.display()
+            );
+            if text.contains("\"reconnect_count\"") {
+                producers += 1;
+            }
+        }
+        assert!(
+            producers >= 8,
+            "至少 8 个内置插件应写 reconnect_count，实际 {producers}"
+        );
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("read_dir builtin") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+        out
     }
 }

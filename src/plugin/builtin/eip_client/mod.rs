@@ -1345,7 +1345,8 @@ impl Source for EipClientPlugin {
                             Ok(c) => {
                                 reconnects += 1;
                                 tracker.extra_insert(
-                                    "session_reconnect_count",
+                                    // P2-3：stat 键名统一（原 `session_reconnect_count`）。
+                                    "reconnect_count",
                                     serde_json::json!(reconnects),
                                 );
                                 tracing::info!(

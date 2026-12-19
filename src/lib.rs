@@ -306,10 +306,18 @@ pub async fn run_app_with_shutdown(
         history: None,
     };
 
-    // selfMonitor 隐式模型注册（M-2 T5）：`_sys_rsiot` 模型 + devreg 设备 rsiot
-    // 幂等入册——运行时设备也走模型的完整性验证。须在 effective 装载**之前**
-    // （缓存含 rsiot 标签）。
-    crate::plugin::builtin::self_monitor::ensure_sys_model_registered(&client).await;
+    // 启动钩子（P2-4）：插件在 plugin::bootstrap 自注册启动动作，lib.rs 只按
+    // 阶段跑，不再点名内置插件内部。本阶段（BeforeEffectiveLoad）含 selfMonitor
+    // 的 `_sys_rsiot` 模型预注册——须在 effective 装载之前（缓存含 rsiot 标签）。
+    let boot_ctx = plugin::bootstrap::BootCtx {
+        cfg: &cfg,
+        hwid: &hwid,
+        lux: &client,
+        bridge_registry: &bridge_registry,
+        shutdown: &shutdown,
+        manager: None,
+    };
+    plugin::bootstrap::run(plugin::bootstrap::Phase::BeforeEffectiveLoad, &boot_ctx).await;
     // 设备模型注册表 effective 物化缓存装载（M-1 T8；模型∪覆盖 → tag_key →
     // TagProps，Phase 1b 历史/死区与发现引擎的 O(1) 读侧；fail-soft）。
     match model::cache::reload(&client).await {
@@ -357,35 +365,17 @@ pub async fn run_app_with_shutdown(
     let (hub_tx, hub_rx) = tokio::sync::mpsc::channel::<types::Sample>(512);
     let mgr = Arc::new(plugin::instance::InstanceManager::new(ctx.clone(), hub_tx));
 
-    // 北向 MQTT（T8 无损迁移）：cfg.mqtt.host 非空 → 默认 luaNorth 实例
-    // （mqtt-pub-default + 内置 mqttPub 兼容脚本），经 InstanceManager 全套生命周期
-    // 管理；R5 单通道锁在 compat::start_default_north（本进程已运行不二次启动、
-    // lux 已有同名配置沿用不覆盖、auto_start=true 交 lux autoStart 路径）。
-    #[cfg(feature = "lua")]
-    {
-        use plugin::builtin::lua_north::compat::{start_default_north, DefaultNorth};
-        match start_default_north(
-            &cfg,
-            &hwid,
-            std::path::Path::new(plugin::lua_core::loader::SCRIPTS_ROOT),
-            &client,
-            &mgr,
-        )
-        .await
-        {
-            DefaultNorth::Started => {
-                tracing::info!("[mqtt] 默认北向实例 mqtt-pub-default 已启动（mqttPub 无损迁移）");
-            }
-            DefaultNorth::Disabled => {
-                tracing::info!("[mqtt] [mqtt].host 为空——不生成默认北向实例（显式关闭）");
-            }
-            DefaultNorth::Failed(e) => {
-                tracing::warn!("[mqtt] 默认北向实例启动失败：{e}");
-            }
-            // AlreadyRunning / DeferredToAutoStart：compat 内已记日志。
-            _ => {}
-        }
-    }
+    // 启动钩子（P2-4，AfterManager）：默认 luaNorth 实例（`[mqtt].host` 非空时）
+    // 由插件自注册钩子处理；feature 门控随插件模块（lua）走，lib.rs 不再点名。
+    let boot_ctx = plugin::bootstrap::BootCtx {
+        cfg: &cfg,
+        hwid: &hwid,
+        lux: &client,
+        bridge_registry: &bridge_registry,
+        shutdown: &shutdown,
+        manager: Some(&mgr),
+    };
+    plugin::bootstrap::run(plugin::bootstrap::Phase::AfterManager, &boot_ctx).await;
     #[cfg(not(feature = "lua"))]
     if !cfg.mqtt.host.trim().is_empty() {
         tracing::warn!(
@@ -522,33 +512,10 @@ pub async fn run_app_with_shutdown(
         }
     });
 
-    // 外部插件 bridge（sidecarClient acceptor）：仅在 cfg.bridge.enable 时启动。
-    // 先 bind listener（拿实际端口用于日志/测试），再 spawn acceptor（acceptor 只做 accept 循环）。
-    let bridge_handle = if cfg.bridge.enable {
-        let bt = shutdown.child_token();
-        match tokio::net::TcpListener::bind((cfg.bridge.bind_host.as_str(), cfg.bridge.port)).await
-        {
-            Ok(listener) => Some(tokio::spawn(plugin::builtin::sidecar_client::acceptor(
-                listener,
-                std::time::Duration::from_secs(cfg.bridge.accept_hello_timeout_secs),
-                cfg.bridge.max_connections,
-                client.clone(),
-                std::sync::Arc::<str>::from(cfg.jwt_secret.as_str()),
-                bridge_registry.clone(),
-                bt,
-            ))),
-            Err(e) => {
-                tracing::error!(
-                    "bridge bind {}:{} failed: {e}",
-                    cfg.bridge.bind_host,
-                    cfg.bridge.port
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
+    // 启动钩子（P2-4，AfterServices）：外部插件 bridge acceptor 等常驻后台任务
+    // 由插件自注册钩子 spawn，这里统一持有句柄、停机时 abort。
+    let boot_tasks =
+        plugin::bootstrap::run(plugin::bootstrap::Phase::AfterServices, &boot_ctx).await;
 
     // 日志保留期清理 task（M3）：启动跑一次（清上次遗留）+ 每 1h 跑一次。
     // dir 非空才起；失败仅 warn，不阻塞主流程。shutdown.child_token() 绑定退出。
@@ -596,7 +563,7 @@ pub async fn run_app_with_shutdown(
         }
     }
     axum_handle.abort();
-    if let Some(h) = bridge_handle {
+    for h in boot_tasks {
         h.abort();
     }
     mgr.stop_all().await;

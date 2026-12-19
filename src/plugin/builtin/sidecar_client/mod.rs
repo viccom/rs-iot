@@ -865,6 +865,47 @@ inventory::submit! {
     }
 }
 
+// 启动钩子（P2-4）：`[bridge].enable` 时先 bind 再 spawn acceptor（原 lib.rs
+// 直接调用，现改为插件自注册；bind 失败只记 error 不阻断启动，与旧行为一致）。
+inventory::submit! {
+    crate::plugin::bootstrap::BootHook {
+        name: "sidecarClient.bridge-acceptor",
+        phase: crate::plugin::bootstrap::Phase::AfterServices,
+        priority: 0,
+        run: |ctx| {
+            let bridge = ctx.cfg.bridge.clone();
+            let lux = ctx.lux.clone();
+            let jwt_secret = std::sync::Arc::<str>::from(ctx.cfg.jwt_secret.as_str());
+            let registry = ctx.bridge_registry.clone();
+            let token = ctx.shutdown.child_token();
+            Box::pin(async move {
+                if !bridge.enable {
+                    return None;
+                }
+                match tokio::net::TcpListener::bind((bridge.bind_host.as_str(), bridge.port)).await {
+                    Ok(listener) => Some(tokio::spawn(acceptor(
+                        listener,
+                        Duration::from_secs(bridge.accept_hello_timeout_secs),
+                        bridge.max_connections,
+                        lux,
+                        jwt_secret,
+                        registry,
+                        token,
+                    ))),
+                    Err(e) => {
+                        tracing::error!(
+                            "bridge bind {}:{} failed: {e}",
+                            bridge.bind_host,
+                            bridge.port
+                        );
+                        None
+                    }
+                }
+            })
+        },
+    }
+}
+
 /// H-1（2026-11-01 审查）：未认证阶段的攻击者可控字段日志截断——Hello 的
 /// inst_id/ver 可填满至 MAX_FRAME(4MiB)，token 校验前的 warn 整段落盘会撑爆
 /// 日志盘；照 selfMonitor display_trunc 先例截定长（按 char 边界，防切 UTF-8 半字）。

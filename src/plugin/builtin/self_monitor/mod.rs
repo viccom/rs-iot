@@ -389,6 +389,23 @@ inventory::submit! {
     }
 }
 
+// 启动钩子（P2-4）：effective 缓存装载前注册 `_sys_rsiot` 模型/设备，
+// 让缓存包含 rsiot 标签（原 lib.rs 直接调用，现改为插件自注册）。
+inventory::submit! {
+    crate::plugin::bootstrap::BootHook {
+        name: "selfMonitor.sys-model",
+        phase: crate::plugin::bootstrap::Phase::BeforeEffectiveLoad,
+        priority: 0,
+        run: |ctx| {
+            let lux = ctx.lux.clone();
+            Box::pin(async move {
+                ensure_sys_model_registered(&lux).await;
+                None
+            })
+        },
+    }
+}
+
 // ---- 写命令解析（纯函数，便于单测） ----
 
 /// 一条 write 命令的应用结果（[`apply_write`] 产出；状态更新与日志由调用侧执行）。

@@ -21,7 +21,7 @@ pub struct InstanceStat {
     pub last_activity_duration_ms: u64,
     /// 最近一次失败原因（成功时清空）。
     pub last_err: String,
-    /// 插件扩展字段（flatten 透传，如 opcua session_reconnect_count、lua vm_restart_count）。
+    /// 插件扩展字段（flatten 透传，如 opcua reconnect_count、lua vm_restart_count）。
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

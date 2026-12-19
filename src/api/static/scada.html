@@ -1043,7 +1043,7 @@ const SIM={
   states:{'sim-plant-a':'running','opcua-line1':'running','mb-power':'running','s7-press':'stopped','ext-gw':'running','north-mqtt':'running'},
   health:{
     'sim-plant-a':{status:'running',tick_count:8421,fail_count:0,last_activity_ts:Math.floor(Date.now()/1000),last_activity_duration_ms:3,last_err:''},
-    'opcua-line1':{status:'running',tick_count:3120,fail_count:2,last_activity_ts:Math.floor(Date.now()/1000)-1,last_activity_duration_ms:41,last_err:'',session_reconnect_count:1},
+    'opcua-line1':{status:'running',tick_count:3120,fail_count:2,last_activity_ts:Math.floor(Date.now()/1000)-1,last_activity_duration_ms:41,last_err:'',reconnect_count:1},
     'mb-power':{status:'degraded',tick_count:2890,fail_count:38,last_activity_ts:Math.floor(Date.now()/1000),last_activity_duration_ms:18,last_err:'slave 2 timeout'},
     'ext-gw':{status:'running',tick_count:1024,fail_count:0,last_activity_ts:Math.floor(Date.now()/1000),last_activity_duration_ms:7,last_err:''},
   },

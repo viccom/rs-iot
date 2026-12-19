@@ -594,7 +594,7 @@ inventory::submit! {
 - `last_activity_ts` / `last_activity_duration_ms`：最近活动墙上时间戳与耗时
 - `last_err`：最近失败原因（成功时清空）
 
-插件扩展字段经 `extra`（serde flatten）透传——如 opcua `session_reconnect_count`、modbus `exception_count`、s7 `reconnect_count`、lua `vm_restart_count`/`script_version`、sidecar `connected`/`heartbeat`。`select!` 主循环加 flush ticker + `tick_ok(elapsed_ms)`/`tick_fail(reason)` 两个上报入口（参考任一内置插件实现）。
+插件扩展字段经 `extra`（serde flatten）透传——如 opcua `reconnect_count`、modbus `exception_count`、s7/opcua/eip `reconnect_count`、lua `vm_restart_count`/`script_version`、sidecar `connected`/`heartbeat`。`select!` 主循环加 flush ticker + `tick_ok(elapsed_ms)`/`tick_fail(reason)` 两个上报入口（参考任一内置插件实现）。
 
 **报文 trace（P1 #2，`io_trace`）**：收发报文 hex dump，per-instance 运行时开关（`POST /api/v1/inst/trace` 按需激活，惰性超时关闭）。**阶段 1 已覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ modbus 4 传输（`TraceIo<T>` 包底层 IO，`src/io_trace.rs`）**。
 

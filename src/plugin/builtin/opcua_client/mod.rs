@@ -938,7 +938,9 @@ impl Source for OpcuaClient {
                                 connects += 1;
                                 let reconnects = reconnects_after_connect(connects);
                                 tracker.extra_insert(
-                                    "session_reconnect_count",
+                                    // P2-3：stat 键名统一（原 `session_reconnect_count`
+                                    // 与 s7/lua_north/sidecar 等的 `reconnect_count` 漂移）。
+                                    "reconnect_count",
                                     serde_json::json!(reconnects),
                                 );
                                 tracing::info!("[opcuaClient] inst {inst_id} connected {}", cfg.endpoint);

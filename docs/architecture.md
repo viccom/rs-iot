@@ -212,17 +212,18 @@ history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/his
 - **双总线降维**：N 协议 × M 出口 的 N×M 耦合收敛为 N+M；
 - **channel 背压全显式**：hub 512（send 背压）/ CtlRegistry 64（try_send 满丢+计数）/ event broadcast 256（Lagged 自弃）/ history 有界（满即丢+计数）；
 - **大文件带大测试**：`writer.rs`/`contract.rs`/`modbus_client` 约一半行数是内联测试，生产段 unwrap/expect 全库仅 26 处；
-- **依赖倒置用在刀刃上**：插件边界（Source/Sink/Processor）、history 读/遥测（`HistoryReader`/`HistoryTelemetry` trait 无条件编译，Chronix 类型不出 `history/chronix.rs`）、Lua 管理面（`lua_core::manage` 是 api 唯一入口）；
+- **依赖倒置用在刀刃上**：插件边界（Source/Sink/Processor）、history 读/遥测（`HistoryReader`/`HistoryTelemetry` trait 无条件编译，Chronix 类型不出 `history/chronix.rs`）、Lua 管理面（`lua_core::manage` 是 api 唯一入口）、启动钩子（`plugin::bootstrap` inventory：selfMonitor 模型预注册 / 默认 luaNorth / bridge acceptor 由插件自注册，`lib.rs` 不再点名内置插件内部，P2-4）；
 - **配置按值传递**：插件层只引用 `AppConfig`/`LuxConfig`/`MqttConfig` 三个类型，无全局配置读取。
 
 已知技术债（P2，按改进价值排序）：
 1. **api 层承担了本应属领域服务的厚度**：Lua 脚本资产存储（`routes_lua.rs` 版本化写入/
    回滚/路径白名单仍在 handler 侧）、`RtdataWatchService`（915 行常驻监督服务）、
-   `users`/`instances` 核心表无 db 层封装；
-2. **四协议客户端 run 循环骨架复制粘贴**（opcua/s7/eip/modbus 各 ~100 行同构，stat 键名已漂移：
-   `session_reconnect_count` vs `reconnect_count`）——建议第 6 个协议（IEC-104）动工前抽 `client_driver`；
+   `users` 核心表无 db 层封装（`instances` 已于 P2-2 收拢到 `db::instances`）；
+2. **客户端 run 循环骨架复制粘贴**（opcua/s7/eip/modbus 等 13 个协议插件各 ~100 行同构）——
+   `client_driver` 仍未抽；stat 键名漂移已于 P2-3 统一为 `reconnect_count`（`stat_tracker` 单测扫源码守卫）；
 3. **`effective` 快照经 OnceLock 被 pipeline 热路径/history/discovery/api 四方隐式扇入**——
    不在 HostContext/AppState 里，模块图不可见（门禁也看不见：它是全局函数调用，不是 `crate::X` 引用）；
+   P2-1 已把批量写路径收成 `store::set_devices`（整批一次 reload，消除万点级 O(n²)），全局快照本身未动；
 4. **`HostContext`(10 字段) 与 `AppState`(16 字段) 双上下文重复装配** 4 个共享字段
    （lux/rtdata_lux/hwid/metrics/trace_registry + 同一 EventBus）——改造成本受 107 处测试构造点约束，
    需先抽 `HostContext::for_test` 再收窄；
