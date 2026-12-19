@@ -218,11 +218,6 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
                 "depth_last": m.hub_depth_last.load(std::sync::atomic::Ordering::Relaxed),
                 "depth_max": m.hub_depth_max.load(std::sync::atomic::Ordering::Relaxed),
             },
-            "mqtt": {
-                "publish_count": m.mqtt_publish_count.load(std::sync::atomic::Ordering::Relaxed),
-                "publish_fail_count": m.mqtt_publish_fail_count.load(std::sync::atomic::Ordering::Relaxed),
-                "connected": m.mqtt_connected.load(std::sync::atomic::Ordering::Relaxed),
-            },
         },
         "process": {
             "uptime_secs": m.started.elapsed().as_secs(),

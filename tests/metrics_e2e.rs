@@ -109,7 +109,12 @@ async fn metrics_is_public_returns_text() {
     assert!(body.contains("# TYPE rs_iot_ctl_send_total counter"));
     assert!(body.contains("rs_iot_uptime_seconds"));
     assert!(body.contains("rs_iot_process_cpu_pct"));
-    assert!(body.contains("rs_iot_mqtt_connected"));
+    // 北向 mqtt 进程级指标已删（2026-12-19：mqttPub 删除后恒 0、无消费者）；
+    // 负向守卫防死指标回归——北向计数在 luaNorth 实例 stat extra。
+    assert!(
+        !body.contains("rs_iot_mqtt_"),
+        "mqtt 进程级指标不得回归 /metrics"
+    );
     // per-instance family 头存在(无实例时只有头,无行)
     assert!(body.contains("# TYPE rs_iot_instance_info gauge"));
 

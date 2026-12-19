@@ -200,44 +200,6 @@ pub(crate) fn render_process(
         &m.sse_lagged_count.load(rel).to_string(),
     );
 
-    // 北向 mqtt
-    family_header(
-        &mut s,
-        "rs_iot_mqtt_publish_total",
-        "mqtt 发布成功次数",
-        "counter",
-    );
-    metric_line(
-        &mut s,
-        "rs_iot_mqtt_publish_total",
-        "",
-        &m.mqtt_publish_count.load(rel).to_string(),
-    );
-    family_header(
-        &mut s,
-        "rs_iot_mqtt_publish_fail_total",
-        "mqtt 发布失败次数",
-        "counter",
-    );
-    metric_line(
-        &mut s,
-        "rs_iot_mqtt_publish_fail_total",
-        "",
-        &m.mqtt_publish_fail_count.load(rel).to_string(),
-    );
-    family_header(
-        &mut s,
-        "rs_iot_mqtt_connected",
-        "mqtt 当前是否已连接(1/0)",
-        "gauge",
-    );
-    metric_line(
-        &mut s,
-        "rs_iot_mqtt_connected",
-        "",
-        if m.mqtt_connected.load(rel) { "1" } else { "0" },
-    );
-
     // 画面/主题版本管理（P0，design 2026-10-30-screen-versioning §5.2）。
     // label kind: screen/theme/symbol（routes_meta 三 MetaKind 同构，symbol=P3a）；conflicts 持续
     // 增长 = 有写者没接 if_version 乐观锁；compactions 频繁 = cap 过小或 TTL 过长。
@@ -817,8 +779,6 @@ mod tests {
         m.ctl_dropped_count.store(1, Ordering::Relaxed);
         m.hub_depth_last.store(42, Ordering::Relaxed);
         m.hub_depth_max.store(99, Ordering::Relaxed);
-        m.mqtt_publish_count.store(5, Ordering::Relaxed);
-        m.mqtt_connected.store(true, Ordering::Relaxed);
         m.sse_lagged_count.store(3, Ordering::Relaxed);
         m.meta_versions_created[0].store(2, Ordering::Relaxed);
         m.meta_versions_created[1].store(1, Ordering::Relaxed);
@@ -832,16 +792,26 @@ mod tests {
     fn render_process_has_help_type_and_values() {
         let m = proc_metrics();
         let out = render_process(&m, "eiot_abc", "0.1.0", 12.5, 8192);
-        // 全部 26 个 metric family 都在场(防误删某 family 静默通过)
+        // 全部 23 个 metric family 都在场(防误删某 family 静默通过)
         // 18 既有 + 4 版本管理(P0 2026-10-30: meta_versions_created/version_conflicts/
         // rollbacks/compactions ×{kind=screen,theme})
         // + 4 主链路守恒账(2026-11-25 架构评估 §3.2)
+        // - 3 北向 mqtt(2026-12-19 死指标清理：mqttPub 删除后恒 0，无消费者)
         assert_eq!(
             out.lines()
                 .filter(|line| line.starts_with("# TYPE "))
                 .count(),
-            26,
-            "应输出 26 个 metric family"
+            23,
+            "应输出 23 个 metric family"
+        );
+        // 死指标不许复活：北向计数在 luaNorth 实例 stat extra，进程级不再导出
+        assert!(
+            !out.contains("rs_iot_mqtt_"),
+            "mqtt 进程级指标已删除，不得回归：{}",
+            out.lines()
+                .filter(|l| l.contains("rs_iot_mqtt_"))
+                .collect::<Vec<_>>()
+                .join(" | ")
         );
         // 版本管理 label 形状：每 family 四行 screen/theme/symbol/scene
         // （P0 两 kind；symbol = P3a 2026-10-31；scene = 3D 组态 2026-11-26）
@@ -870,8 +840,6 @@ mod tests {
         assert!(out.contains("rs_iot_hub_depth 42"));
         assert!(out.contains("rs_iot_hub_depth_max 99"));
         // mqtt
-        assert!(out.contains("rs_iot_mqtt_publish_total 5"));
-        assert!(out.contains("rs_iot_mqtt_connected 1"));
         // SSE lagged(R6:慢消费者 lag 丢帧计数,>0 提示调大 event_bus_capacity)
         assert!(out.contains("# TYPE rs_iot_sse_lagged_total counter"));
         assert!(out.contains("rs_iot_sse_lagged_total 3"));

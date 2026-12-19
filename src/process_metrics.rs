@@ -3,7 +3,7 @@
 //! 不落 lux（热路径无 await；进程级语义是本进程实时健康，重启归零合理）。
 //! 注入 HostContext（所有 task 共享）+ AppState（REST 直读）。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// 进程级指标集合（Instant/Atomic 均实现 Debug，故 derive Debug 通过 missing_debug_implementations）。
@@ -54,16 +54,10 @@ pub struct ProcessMetrics {
     // SSE 消费（R6 可观测）
     /// SSE 连接 broadcast lag 累计丢帧数（慢消费者；Rtdata 载荷带值后事件变大更易触发）。
     pub sse_lagged_count: AtomicU64,
-    // 北向（mqtt）——T8 迁移说明：mqttPub 直启已删（北向改默认 luaNorth 实例
-    // mqtt-pub-default），下列字段不再有运行时写入方（恒 0 / 恒 false）；实时
-    // 计数在实例 stat 的 extra（publish_ok/publish_fail/reconnect_count，T7）。
-    // 字段与方法保留是为 /metrics 与 /sysstatus 端点形状稳定（抓取端不破）。
-    /// mqtt 发布成功次数（T8 后恒 0，见上方迁移说明）。
-    pub mqtt_publish_count: AtomicU64,
-    /// mqtt 发布失败次数（T8 后恒 0，见上方迁移说明）。
-    pub mqtt_publish_fail_count: AtomicU64,
-    /// mqtt 当前是否已连接（gauge，1=true/0=false；T8 后恒 false）。
-    pub mqtt_connected: AtomicBool,
+    // 北向（mqtt）：进程级 mqtt_* 指标已于 2026-12-19 删除——mqttPub 直启删掉后
+    // 三个字段恒 0/false、无任何写入方，且 /metrics 与 /sysstatus 之外没有消费者；
+    // 北向发布计数在 luaNorth 实例 stat 的 extra（publish_ok/publish_fail/
+    // reconnect_count，T7），按实例看，不做进程级聚合。
     // 画面/主题/符号/场景版本管理（P0，design 2026-10-30-screen-versioning §5.2；
     // symbol = P3a 2026-10-31；scene = 3D 组态 2026-11-26）。
     // 索引约定：0=screen 1=theme 2=symbol 3=scene（routes_meta::MetaKind::metric_idx，四 kind 同构）。
@@ -102,9 +96,6 @@ impl ProcessMetrics {
             hub_depth_last: AtomicU64::new(0),
             hub_depth_max: AtomicU64::new(0),
             sse_lagged_count: AtomicU64::new(0),
-            mqtt_publish_count: AtomicU64::new(0),
-            mqtt_publish_fail_count: AtomicU64::new(0),
-            mqtt_connected: AtomicBool::new(false),
             meta_versions_created: Self::init_meta_array(),
             meta_version_conflicts: Self::init_meta_array(),
             meta_rollbacks: Self::init_meta_array(),
@@ -193,18 +184,6 @@ impl ProcessMetrics {
     /// 调大 `event_bus_capacity` 或排查慢 SSE 消费者）。
     pub fn sse_lagged(&self, n: u64) {
         self.sse_lagged_count.fetch_add(n, Ordering::Relaxed);
-    }
-    /// mqtt publish 成功 +1（T8 后无调用方——旧 mqtt_pub 已删；保留为端点形状）。
-    pub fn mqtt_publish(&self) {
-        self.mqtt_publish_count.fetch_add(1, Ordering::Relaxed);
-    }
-    /// mqtt publish 失败 +1（T8 后无调用方——旧 mqtt_pub 已删；保留为端点形状）。
-    pub fn mqtt_publish_fail(&self) {
-        self.mqtt_publish_fail_count.fetch_add(1, Ordering::Relaxed);
-    }
-    /// 更新 mqtt 连接状态（T8 后无调用方——旧 mqtt_pub 已删；保留为端点形状）。
-    pub fn mqtt_connected(&self, connected: bool) {
-        self.mqtt_connected.store(connected, Ordering::Relaxed);
     }
 
     // ---------- 画面/主题版本管理（P0 §5.2；idx 0=screen 1=theme） ----------
