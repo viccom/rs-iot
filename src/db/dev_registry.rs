@@ -13,6 +13,7 @@
 //! RMW 的 HGET→HSET 非事务原子（同 `alarms` 模块口径，EmbeddedClient Clone =
 //! 独立 session）——归属是管理面记账数据，最终一致可接受（启动预登记兜底）。
 
+use crate::db::embedded_to_string;
 use crate::error::RsIotError;
 use lux::EmbeddedClient;
 
@@ -112,22 +113,6 @@ pub async fn all(c: &EmbeddedClient) -> Result<Vec<(String, Vec<String>)>, RsIot
 /// 整表清除（`DEL dev2inst`，purge 用）。
 pub async fn clear(c: &EmbeddedClient) -> Result<(), RsIotError> {
     crate::db::execute_write(c, "DEL", &[HASH]).await
-}
-
-/// HGET 值 → 字符串（Nil/空 → `None`，语义同 `alarms::embedded_to_string`）。
-fn embedded_to_string(v: lux::EmbeddedValue) -> Option<String> {
-    match v {
-        lux::EmbeddedValue::Bulk(b) => {
-            let s = String::from_utf8_lossy(&b).into_owned();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        lux::EmbeddedValue::Simple(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

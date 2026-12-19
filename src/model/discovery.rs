@@ -18,6 +18,7 @@
 //! 与 store.rs 的分工：devmodels/devreg CRUD 在 store；discoveries 的 CRUD
 //! （clear/sweep）与引擎内存态强耦合（须同步逐出），故同置本模块防状态漂移。
 
+use crate::db::embedded_to_string_allow_empty;
 use crate::error::RsIotError;
 use crate::types::{Sample, TagProps};
 use lux::EmbeddedClient;
@@ -267,8 +268,8 @@ pub async fn list(c: &EmbeddedClient) -> Result<HashMap<String, Discovery>, RsIo
     if let lux::EmbeddedValue::Array(arr) = v {
         let mut i = 0;
         while i + 1 < arr.len() {
-            let key = embedded_to_string(arr[i].clone()).unwrap_or_default();
-            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+            let key = embedded_to_string_allow_empty(arr[i].clone()).unwrap_or_default();
+            let raw = embedded_to_string_allow_empty(arr[i + 1].clone()).unwrap_or_default();
             if !key.is_empty() {
                 if let Ok(d) = serde_json::from_str::<Discovery>(&raw) {
                     out.insert(key, d);
@@ -382,15 +383,6 @@ pub fn glob_match(pattern: &str, key: &str) -> bool {
         }
     }
     rest.ends_with(parts[parts.len() - 1])
-}
-
-/// lux EmbeddedValue → String（Bulk/Simple；同 store 口径）。
-fn embedded_to_string(v: lux::EmbeddedValue) -> Option<String> {
-    match v {
-        lux::EmbeddedValue::Bulk(b) => Some(String::from_utf8_lossy(&b).to_string()),
-        lux::EmbeddedValue::Simple(s) => Some(s),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

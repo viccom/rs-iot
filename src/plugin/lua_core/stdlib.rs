@@ -39,7 +39,7 @@ pub(crate) fn seed_get(path: &str) -> Option<Vec<u8>> {
 /// 返回通过的模块数。
 ///
 /// T7 仅测试接线；实例启动路径接入由 T9（sync 后校验）/manifest dry-run 落地。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn seed_selftest_all(lua: &mlua::Lua) -> mlua::Result<usize> {
     let mut ok = 0;
     for path in SEED_MODULES {

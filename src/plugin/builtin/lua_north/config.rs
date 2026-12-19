@@ -8,7 +8,8 @@
 /// mqtt-north 实例配置（`app_config` 解析产物）。
 ///
 /// 连接序列与回调契约（T7）已消费全部连接/批量字段；`secrets` 例外——register 期
-/// `ctx:secret_get` 经 `app_config` 原文消费（T5 接线），本字段仅保留契约可见性。
+/// `ctx:secret_get` 经 `app_config` 原文做授权校验（T5 接线），本字段仅保留契约
+/// 可见性。`password` 的 `secret:<ref>` 属宿主侧连接配置，不受该清单约束。
 use crate::plugin::lua_core as core_;
 
 #[derive(Debug)]
@@ -35,8 +36,10 @@ pub(crate) struct NorthCfg {
     pub(crate) period: u64,
     /// down() 订阅 topic 列表（默认空；ConnAck 后订阅）。
     pub(crate) subscribe: Vec<String>,
-    /// secret 授权清单（R3；register 期 `ctx:secret_get` 消费的是 `app_config`
-    /// 原文——本字段无运行时读者，保留契约可见性与 parse 校验）。
+    /// secret 授权清单（R3；仅约束脚本侧 `ctx:secret_get`）：register 期该函数读取
+    /// 并校验 `app_config.secrets` 原文，本字段无运行时读者，保留契约可见性与
+    /// parse 校验。宿主侧 `password` 的 `secret:<ref>` 引用独立于本清单（见
+    /// [`super::contract::resolve_password_opt`]）。
     #[allow(dead_code)]
     pub(crate) secrets: Vec<String>,
     /// 单回调时长预算毫秒（Q3/§4.5-1，照 lua_client 缺省 10s；auth/up/down 等回调消费）。

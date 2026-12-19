@@ -4,6 +4,7 @@
 //!
 //! T4：devmodels CRUD + 删除引用校验；T5：devreg CRUD。
 
+use crate::db::embedded_to_string_allow_empty;
 use crate::error::RsIotError;
 use crate::model::types::{DeviceEntry, DeviceModel};
 use crate::model::validate;
@@ -79,7 +80,7 @@ pub async fn get_model(
     model_id: &str,
 ) -> Result<Option<DeviceModel>, RsIotError> {
     let v = c.execute_value("HGET", &[MODELS, model_id]).await?;
-    match embedded_to_string(v) {
+    match embedded_to_string_allow_empty(v) {
         Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
         None => Ok(None),
     }
@@ -92,8 +93,8 @@ pub async fn list_models(c: &EmbeddedClient) -> Result<HashMap<String, DeviceMod
     if let lux::EmbeddedValue::Array(arr) = v {
         let mut i = 0;
         while i + 1 < arr.len() {
-            let id = embedded_to_string(arr[i].clone()).unwrap_or_default();
-            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+            let id = embedded_to_string_allow_empty(arr[i].clone()).unwrap_or_default();
+            let raw = embedded_to_string_allow_empty(arr[i + 1].clone()).unwrap_or_default();
             if !id.is_empty() {
                 if let Ok(m) = serde_json::from_str::<DeviceModel>(&raw) {
                     out.insert(id, m);
@@ -115,8 +116,8 @@ pub async fn referencing_devices(
     if let lux::EmbeddedValue::Array(arr) = v {
         let mut i = 0;
         while i + 1 < arr.len() {
-            let devid = embedded_to_string(arr[i].clone()).unwrap_or_default();
-            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+            let devid = embedded_to_string_allow_empty(arr[i].clone()).unwrap_or_default();
+            let raw = embedded_to_string_allow_empty(arr[i + 1].clone()).unwrap_or_default();
             if !devid.is_empty() {
                 if let Ok(dev) = serde_json::from_str::<crate::model::types::DeviceEntry>(&raw) {
                     if dev.model == model_id {
@@ -210,7 +211,7 @@ pub async fn get_device(
     devid: &str,
 ) -> Result<Option<DeviceEntry>, RsIotError> {
     let v = c.execute_value("HGET", &[DEVICES, devid]).await?;
-    match embedded_to_string(v) {
+    match embedded_to_string_allow_empty(v) {
         Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
         None => Ok(None),
     }
@@ -223,7 +224,7 @@ pub async fn list_devices(c: &EmbeddedClient) -> Result<Vec<DeviceEntry>, RsIotE
     if let lux::EmbeddedValue::Array(arr) = v {
         let mut i = 0;
         while i + 1 < arr.len() {
-            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+            let raw = embedded_to_string_allow_empty(arr[i + 1].clone()).unwrap_or_default();
             if let Ok(dev) = serde_json::from_str::<DeviceEntry>(&raw) {
                 out.push(dev);
             }
@@ -255,15 +256,6 @@ pub async fn delete_device(
     }
     crate::model::cache::refresh_after_write(c).await;
     Ok(Some(unbound))
-}
-
-/// lux EmbeddedValue → String（Bulk/Simple；同 dev_registry 口径）。
-fn embedded_to_string(v: lux::EmbeddedValue) -> Option<String> {
-    match v {
-        lux::EmbeddedValue::Bulk(b) => Some(String::from_utf8_lossy(&b).to_string()),
-        lux::EmbeddedValue::Simple(s) => Some(s),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -633,7 +625,8 @@ mod tests {
         assert!(delete_device(&c, &c, "d9").await.unwrap().is_some());
         // i1：d9 条目移除、other 保留、其余字段不动。
         let v = c.execute_value("HGET", &["instances", "i1"]).await.unwrap();
-        let j: serde_json::Value = serde_json::from_str(&embedded_to_string(v).unwrap()).unwrap();
+        let j: serde_json::Value =
+            serde_json::from_str(&embedded_to_string_allow_empty(v).unwrap()).unwrap();
         let devs: Vec<String> = j["devices"]
             .as_array()
             .unwrap()
@@ -644,10 +637,15 @@ mod tests {
         assert_eq!(j["app_code"], "modbusClient", "其余字段不动");
         // i2：devices 清空（实例保留）。
         let v = c.execute_value("HGET", &["instances", "i2"]).await.unwrap();
-        let j: serde_json::Value = serde_json::from_str(&embedded_to_string(v).unwrap()).unwrap();
+        let j: serde_json::Value =
+            serde_json::from_str(&embedded_to_string_allow_empty(v).unwrap()).unwrap();
         assert!(j["devices"].as_array().unwrap().is_empty(), "清空不删实例");
         // i3：无 devices 字段原样。
         let v = c.execute_value("HGET", &["instances", "i3"]).await.unwrap();
-        assert_eq!(embedded_to_string(v).unwrap(), i3_raw, "无绑定实例不动");
+        assert_eq!(
+            embedded_to_string_allow_empty(v).unwrap(),
+            i3_raw,
+            "无绑定实例不动"
+        );
     }
 }

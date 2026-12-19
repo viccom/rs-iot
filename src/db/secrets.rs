@@ -15,6 +15,7 @@
 //! 密文；进程内经本模块透明解密。无前缀 = 旧明文，读兼容（懒迁移：读明文不
 //! 回写，下次 set 才加密）。
 
+use crate::db::embedded_to_string;
 use crate::error::RsIotError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -231,22 +232,6 @@ pub async fn resolve_ref(pw: Option<&str>, lux: &EmbeddedClient) -> Result<Optio
     get(lux, &full)
         .await
         .map_err(|e| format!("password secret 读取失败：{e}"))
-}
-
-/// HGET/HGETALL 值 → 字符串（Nil/空 → `None`，语义同 `luakv::get`）。
-fn embedded_to_string(v: EmbeddedValue) -> Option<String> {
-    match v {
-        EmbeddedValue::Bulk(b) => {
-            let s = String::from_utf8_lossy(&b).into_owned();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        EmbeddedValue::Simple(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

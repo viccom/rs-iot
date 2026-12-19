@@ -289,6 +289,20 @@ pub fn str_from_value(v: &lux::EmbeddedValue) -> String {
     }
 }
 
+/// lux `EmbeddedValue` → 字符串（Bulk/Simple；空串保留，其余变体 → `None`）。
+pub fn embedded_to_string_allow_empty(v: lux::EmbeddedValue) -> Option<String> {
+    match v {
+        lux::EmbeddedValue::Bulk(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        lux::EmbeddedValue::Simple(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// lux `EmbeddedValue` → 非空字符串（Bulk/Simple；空串与其余变体 → `None`）。
+pub fn embedded_to_string(v: lux::EmbeddedValue) -> Option<String> {
+    embedded_to_string_allow_empty(v).filter(|s| !s.is_empty())
+}
+
 /// `HGETALL key` → JSON 对象（每个 value 尝试解析为 JSON，失败保留原始字符串）。
 pub async fn hgetall(lux: &lux::EmbeddedClient, key: &str) -> serde_json::Value {
     match lux.execute_value("HGETALL", &[key]).await {
@@ -326,6 +340,45 @@ pub async fn hget(lux: &lux::EmbeddedClient, key: &str, field: &str) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 共享 lux 值转换：两个 helper 仅空串处理不同，锁住各自语义防漂移。
+    #[test]
+    fn embedded_to_string_variants_preserve_empty_semantics() {
+        let bulk = |b: &'static [u8]| lux::EmbeddedValue::Bulk(bytes::Bytes::from_static(b));
+        let simple = |s: &str| lux::EmbeddedValue::Simple(s.to_string());
+
+        assert_eq!(embedded_to_string(bulk(b"abc")).as_deref(), Some("abc"));
+        assert_eq!(embedded_to_string(simple("x")).as_deref(), Some("x"));
+        assert_eq!(embedded_to_string(bulk(b"")), None);
+        assert_eq!(embedded_to_string(simple("")), None);
+        assert_eq!(embedded_to_string(lux::EmbeddedValue::Nil), None);
+        assert_eq!(embedded_to_string(lux::EmbeddedValue::Int(7)), None);
+
+        assert_eq!(
+            embedded_to_string_allow_empty(bulk(b"abc")).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            embedded_to_string_allow_empty(simple("x")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            embedded_to_string_allow_empty(bulk(b"")).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            embedded_to_string_allow_empty(simple("")).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            embedded_to_string_allow_empty(lux::EmbeddedValue::Nil),
+            None
+        );
+        assert_eq!(
+            embedded_to_string_allow_empty(lux::EmbeddedValue::Int(7)),
+            None
+        );
+    }
 
     /// lux 827d1dd 起要求 state 目录 owner-only；helper 必须建出 0o700 根目录。
     /// 子目录（`shard_*/journal/storage`）由 lux 本地补丁

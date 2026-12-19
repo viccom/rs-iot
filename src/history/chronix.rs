@@ -1005,8 +1005,9 @@ fn value_at(array: &dyn ::chronix::arrow::array::Array, row: usize) -> Result<Sa
 
 /// raw 半开窗查询：`[start_ms, end_ms)`，返回按 `_time` 升序的 HistoryPoint。
 ///
-/// 只做 P3 raw 路径的第一块：先 `db.schema(metric)`（不存在即空），再
-/// `SELECT *` 并用实际 schema 找 `v_*` 非空列；downsample/stats 尚未实现。
+/// 只负责 raw 路径：先 `db.schema(metric)`（不存在即空），再 `SELECT *` 并用
+/// 实际 schema 找 `v_*` 非空列。六聚合 downsample 见 [`select_downsample_rows`]，
+/// 引擎遥测见 [`ChronixEngine::stats`]（由 `HistoryTelemetry` 转发）。
 ///
 /// # Errors
 ///

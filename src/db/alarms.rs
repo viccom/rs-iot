@@ -12,6 +12,7 @@
 //!
 //! 历史时序表明确不做（spec §0「最小」语义），本表只存**当前活跃**。
 
+use crate::db::embedded_to_string;
 use crate::error::RsIotError;
 use lux::EmbeddedClient;
 
@@ -203,22 +204,6 @@ pub async fn list(c: &EmbeddedClient) -> Result<Vec<AlarmItem>, RsIotError> {
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts));
     Ok(out)
-}
-
-/// HGET/HGETALL 值 → 字符串（Nil/空 → `None`，语义同 `secrets::embedded_to_string`）。
-fn embedded_to_string(v: lux::EmbeddedValue) -> Option<String> {
-    match v {
-        lux::EmbeddedValue::Bulk(b) => {
-            let s = String::from_utf8_lossy(&b).into_owned();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        lux::EmbeddedValue::Simple(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
