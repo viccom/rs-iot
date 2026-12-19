@@ -7,7 +7,7 @@
 //!   `build_rtdata_lux_config` / `shutdown_rtdata_lux`（rtdata 内存 lux 生命周期）、`identity`（引导）；
 //! - **存储原语**（纯读写，无外部副作用）：`rtdata` / `luakv` / `stat` / `secrets`；
 //! - **领域服务**（跨表级联或发 EventBus）：`alarms`（fire/clear + SSE 事件）、
-//!   `ext_token`（签发/校验/吊销）、`dev_registry`（dev2inst 归属治理）。
+//!   `ext_token`（签发/校验/删除）、`dev_registry`（dev2inst 归属治理）。
 //!
 //! 判据：新增函数若发 EventBus 或做跨表级联，属领域服务——理想位置是顶层域模块，
 //! 退而求其次也要与纯存储原语在文档/命名上可区分（`alarms.rs` 头注即此先例）。

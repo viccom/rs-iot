@@ -1,9 +1,9 @@
 //! Lua 插件配置：传输 / 周期 / 沙箱参数 / `parse_cfg`（解析 `app_config`）。
 //!
-//! `LuaCfg` struct 级 `#[allow(dead_code)]`：`serial_port`（serial 后端 Plan 6）、
-//! `timeout_ms`（Lua 侧 `ctx:request` 显式传）、`recv_mode`（MVP 总 `Timeout`）三字段
-//! lib build 仍未读，struct 级 allow 抑制字段级 dead_code；其余项（`parse_cfg`/
-//! `Transport`/`RecvMode`）已被 `run` 消费，不再 dead。
+//! `LuaCfg` struct 级 `#[allow(dead_code)]`：`timeout_ms`（Lua 侧 `ctx:request`
+//! 显式传）、`recv_mode`（MVP 总 `Timeout`）、`reconnect_secs`（v1 重连由 collect
+//! period 天然限速，`run` 对显式配置只 warn 不生效）三字段 lib build 只解析不读；
+//! 其余字段（含 `serial_port`，serial 后端已落地）均被 `run` 消费。
 
 // ---------- luaClient 表单默认值（审计 C1；前端 pluginSchemas.ts 镜像契约，改动须双侧同步） ----------
 pub(crate) const DEFAULT_PERIOD_SECS: u64 = 3;

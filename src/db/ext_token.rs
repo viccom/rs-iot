@@ -1,7 +1,12 @@
-//! 外部插件 bridge 的 token 签发/校验/吊销。
+//! 外部插件 bridge 的 token 签发/校验。
 //!
-//! lux Hash `ext_tokens`：field=`inst_id`，value=JSON`{token_hash, created_at, enabled}`。
+//! lux Hash `ext_tokens`：field=`inst_id`，value=JSON`{token_hash, created_at}`。
 //! `token_hash = hmac_sha256(jwt_secret, token)` 的 hex。
+//!
+//! 吊销能力**未接线**：原 `revoke`（置 `enabled=false`）自引入起无任何调用方
+//! （无 REST 入口），2026-12-19 死代码审查连同 `enabled` 字段一并删除。存量记录
+//! 多出的 `enabled` 键被 serde 忽略，仍可校验；需要吊销时应作为新功能立项
+//! （REST 入口 + 审计 + e2e），不要复活死函数。
 //!
 //! 为何不用 bcrypt：acceptor 对每个外部连接校验一次，bcrypt 故意慢（~100ms）会成为
 //! 连接风暴下的瓶颈；token 本身是 256bit 高熵随机串、不怕离线爆破，hmac 足够快且
@@ -26,8 +31,6 @@ struct TokenRecord {
     token_hash: String,
     /// 签发时间（Unix 秒）。
     created_at: i64,
-    /// 是否启用（false = 已吊销）。
-    enabled: bool,
 }
 
 /// 字节 → 小写 hex 字符串（零依赖手写，避免引入 hex crate）。
@@ -88,16 +91,15 @@ pub async fn issue(
     let rec = TokenRecord {
         token_hash: compute_hash(jwt_secret, &token)?,
         created_at: chrono::Local::now().timestamp(),
-        enabled: true,
     };
     let v = serde_json::to_string(&rec)?;
     crate::db::execute_write(c, "HSET", &["ext_tokens", inst_id, &v]).await?;
     Ok(token)
 }
 
-/// 校验：token 与 lux 存的 hmac hash 比对，且 `enabled=true`。
+/// 校验：token 与 lux 存的 hmac hash 比对。
 ///
-/// 返回 `false` 的情形：inst_id 无记录、`enabled=false`（已吊销）、hash 不匹配（错误 token）。
+/// 返回 `false` 的情形：inst_id 无记录、hash 不匹配（错误 token）。
 pub async fn verify(
     c: &EmbeddedClient,
     jwt_secret: &str,
@@ -107,9 +109,6 @@ pub async fn verify(
     let Some(rec) = get(c, inst_id).await? else {
         return Ok(false);
     };
-    if !rec.enabled {
-        return Ok(false);
-    }
     // 常量时间比较（`mac.verify_slice`），避免 `==` 短路时序泄漏。
     // stored 损坏（非合法 hex）视为校验失败而非错误（拒绝接入）。
     let Some(stored) = hex_decode(&rec.token_hash) else {
@@ -119,16 +118,6 @@ pub async fn verify(
         .map_err(|e| RsIotError::Config(format!("hmac key error: {e}")))?;
     mac.update(token.as_bytes());
     Ok(mac.verify_slice(&stored).is_ok())
-}
-
-/// 吊销：置 `enabled=false`（保留记录便于审计/重放追溯）。
-pub async fn revoke(c: &EmbeddedClient, inst_id: &str) -> Result<(), RsIotError> {
-    if let Some(mut rec) = get(c, inst_id).await? {
-        rec.enabled = false;
-        let v = serde_json::to_string(&rec)?;
-        crate::db::execute_write(c, "HSET", &["ext_tokens", inst_id, &v]).await?;
-    }
-    Ok(())
 }
 
 /// 删除实例时彻底清除 token 记录（实例没了，token 必失效——安全底线）。
@@ -157,6 +146,28 @@ async fn get(c: &EmbeddedClient, inst_id: &str) -> Result<Option<TokenRecord>, R
 mod tests {
     use super::*;
 
+    /// 唯一临时 data_dir（照 secrets::tests 模式；handle forget 保活）。
+    async fn test_client(tag: &str) -> EmbeddedClient {
+        let cfg = crate::config::AppConfig {
+            lux: crate::config::LuxConfig {
+                port: 0,
+                data_dir: std::env::temp_dir()
+                    .join(format!("ext-token-{tag}-{}", std::process::id()))
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let handle = lux::run_with_config(crate::db::build_lux_config(&cfg))
+            .await
+            .expect("lux");
+        let client = handle.client();
+        std::mem::forget(handle);
+        client
+    }
+
     #[test]
     fn hex_encode_basic() {
         assert_eq!(hex_encode(&[]), "");
@@ -176,5 +187,27 @@ mod tests {
         assert_ne!(h1, h4, "不同 key → 不同 hash（绑 jwt_secret）");
         // hmac-sha256 输出 32 字节 = 64 hex 字符
         assert_eq!(h1.len(), 64);
+    }
+
+    /// 2026-12-19：`enabled` 字段随无调用方的 `revoke` 删除后，存量记录（含
+    /// `enabled` 键）仍必须可校验——serde 忽略未知键，升级不能让全部外部
+    /// 插件掉线。
+    #[tokio::test]
+    async fn legacy_record_with_enabled_key_still_verifies() {
+        let c = test_client("legacy-enabled").await;
+        let token = "legacy-token-0123456789abcdef";
+        let legacy = serde_json::json!({
+            "token_hash": compute_hash("secret", token).unwrap(),
+            "created_at": 1_700_000_000,
+            "enabled": true,
+        });
+        crate::db::execute_write(&c, "HSET", &["ext_tokens", "ext1", &legacy.to_string()])
+            .await
+            .unwrap();
+        assert!(
+            verify(&c, "secret", "ext1", token).await.unwrap(),
+            "旧格式记录（含 enabled 键）必须仍能通过校验"
+        );
+        assert!(!verify(&c, "secret", "ext1", "wrong-token").await.unwrap());
     }
 }

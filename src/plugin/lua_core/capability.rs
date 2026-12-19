@@ -74,7 +74,6 @@ pub(crate) struct CapabilityCard {
 }
 
 /// builtin 单段模块名（require 路由的 Builtin 层名单，§3.1；T6 loader 消费）。
-#[allow(dead_code)] // T6 loader 接线前仅本文件测试消费
 pub(crate) const BUILTIN_MODULES: &[&str] = &["json"];
 
 /// 宿主当前 ctx API 版本（设计 §4.4 API_VER 协商）。
