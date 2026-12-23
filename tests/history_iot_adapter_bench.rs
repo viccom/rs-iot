@@ -17,6 +17,8 @@
 //! cargo test --release -j 2 --features history \
 //!   --test history_iot_adapter_bench -- --ignored --nocapture
 //! ```
+//! 默认保留结果目录；删目录需 `RSIOT_IOT_BENCH_KEEP=0`，清理已有非空目录需
+//! 显式设置 `RSIOT_IOT_BENCH_CLEAN=1`。
 
 #![cfg(feature = "history")]
 
@@ -45,6 +47,8 @@ const DEFAULT_READ_SECS: u64 = 60;
 const DEFAULT_MIXED_SECS: u64 = 60;
 const QUERY_LIMIT: usize = 10_000;
 const QUERY_WINDOW_MS: i64 = 3_600_000;
+const QUERY_WINDOW_PRE_ROLL_MS: i64 = 1_800_000;
+const QUERY_WINDOW_TAIL_MARGIN_MS: i64 = 60_000;
 const HWID: &str = "iot-bench-hwid";
 
 fn now_secs() -> i64 {
@@ -60,6 +64,43 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(default)
+}
+
+fn keep_benchmark_dir(env_value: Option<&str>) -> bool {
+    env_value != Some("0")
+}
+
+fn prepare_benchmark_dir(dir: &std::path::Path, allow_clean: bool) -> Result<(), String> {
+    if dir.exists() {
+        if !dir.is_dir() {
+            return Err(format!(
+                "benchmark path {} exists but is not a directory",
+                dir.display()
+            ));
+        }
+        let has_entries = fs::read_dir(dir)
+            .map_err(|error| format!("read benchmark dir {}: {error}", dir.display()))?
+            .next()
+            .is_some();
+        if has_entries {
+            if !allow_clean {
+                return Err(format!(
+                    "refusing to remove non-empty benchmark dir {}; set RSIOT_IOT_BENCH_CLEAN=1 to allow",
+                    dir.display()
+                ));
+            }
+            fs::remove_dir_all(dir)
+                .map_err(|error| format!("clean benchmark dir {}: {error}", dir.display()))?;
+        }
+    }
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("create benchmark dir {}: {error}", dir.display()))
+}
+
+fn query_window_ms(data_start_ms: i64, data_end_ms: i64) -> (i64, i64) {
+    let start_ms = data_start_ms - QUERY_WINDOW_PRE_ROLL_MS;
+    let end_ms = (start_ms + QUERY_WINDOW_MS).max(data_end_ms + QUERY_WINDOW_TAIL_MARGIN_MS);
+    (start_ms, end_ms)
 }
 
 fn dev_name(index: usize) -> String {
@@ -487,11 +528,9 @@ fn history_iot_adapter_100dev_1000pts() {
                 now_secs()
             ))
         });
-    let keep = std::env::var("RSIOT_IOT_BENCH_KEEP").ok().as_deref() == Some("1");
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("clean benchmark data dir");
-    }
-    fs::create_dir_all(&dir).expect("create benchmark data dir");
+    let keep = keep_benchmark_dir(std::env::var("RSIOT_IOT_BENCH_KEEP").ok().as_deref());
+    let allow_clean = std::env::var("RSIOT_IOT_BENCH_CLEAN").ok().as_deref() == Some("1");
+    prepare_benchmark_dir(&dir, allow_clean).expect("prepare benchmark data dir");
 
     let cfg = HistoryConfig {
         enabled: true,
@@ -536,8 +575,7 @@ fn history_iot_adapter_100dev_1000pts() {
     let data_start_ms = base_sec * 1_000;
     let data_end_ms =
         (base_sec + write_secs as i64 + mixed_secs as i64 + read_secs as i64 + 5) * 1_000;
-    let window_start_ms = data_start_ms - 1_800_000;
-    let window_end_ms = window_start_ms + QUERY_WINDOW_MS;
+    let (window_start_ms, window_end_ms) = query_window_ms(data_start_ms, data_end_ms);
     assert!(window_end_ms > data_end_ms, "query window must cover data");
 
     let read = run_read_phase(
@@ -654,5 +692,89 @@ fn history_iot_adapter_100dev_1000pts() {
     }
     if !keep {
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "rsiot-iot-bench-test-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn benchmark_dir_refuses_to_wipe_non_empty_without_explicit_clean() {
+        let dir = unique_dir("refuse-clean");
+        fs::create_dir_all(&dir).expect("create test dir");
+        let marker = dir.join("keep.txt");
+        fs::write(&marker, "keep").expect("write marker");
+
+        let error = prepare_benchmark_dir(&dir, false).expect_err("must refuse cleanup");
+
+        assert!(
+            marker.exists(),
+            "existing data must be preserved on refusal"
+        );
+        assert!(error.contains("RSIOT_IOT_BENCH_CLEAN=1"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn benchmark_dir_removes_non_empty_when_clean_is_explicit() {
+        let dir = unique_dir("allow-clean");
+        fs::create_dir_all(&dir).expect("create test dir");
+        let marker = dir.join("old.txt");
+        fs::write(&marker, "old").expect("write marker");
+
+        prepare_benchmark_dir(&dir, true).expect("explicit clean should succeed");
+
+        assert!(dir.is_dir(), "clean must recreate the directory");
+        assert!(!marker.exists(), "explicit clean must remove old files");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn benchmark_dir_accepts_a_new_path() {
+        let dir = unique_dir("new");
+
+        prepare_benchmark_dir(&dir, false).expect("new path should be accepted");
+
+        assert!(dir.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn benchmark_keep_defaults_to_true() {
+        assert!(keep_benchmark_dir(None));
+    }
+
+    #[test]
+    fn benchmark_keep_only_deletes_on_explicit_zero() {
+        assert!(!keep_benchmark_dir(Some("0")));
+    }
+
+    #[test]
+    fn query_window_keeps_one_hour_for_default_phases() {
+        let (start_ms, end_ms) = query_window_ms(1_000_000, 1_425_000);
+
+        assert_eq!((start_ms, end_ms), (-800_000, 2_800_000));
+    }
+
+    #[test]
+    fn query_window_extends_for_long_phases() {
+        let data_end_ms = 4_000_000;
+
+        let (_, end_ms) = query_window_ms(1_000_000, data_end_ms);
+
+        assert_eq!(end_ms, data_end_ms + QUERY_WINDOW_TAIL_MARGIN_MS);
     }
 }

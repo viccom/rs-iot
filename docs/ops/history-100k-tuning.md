@@ -136,9 +136,14 @@ per-query 15% / query result 10%，其余 5% 为开销。低于 64 MiB 直接 `i
 
 ## 一之二、旧历史库升级到 4,096 行组
 
-**先说结论：改 `row_group_size` 只会影响新写入的 segment，旧 segment 不会自动变小。**
+**先说结论：改 `row_group_size` 只影响之后产生的 segment（新 flush 与 compaction 输出），
+已有 segment 不会原地变小。**
 普通 compaction 只会处理有多个段的组；如果旧库是“每小时一个 segment”，它不会因为
 等待 compaction 而自动重写。因此旧库提速必须迁移或重写，不能只改配置。
+
+**升级兼容**：存量 rs-iot 配置没有 `row_group_size` 时，升级后经 `serde(default)` 自动采用
+4,096；需要保持旧布局的现场应显式设置 `row_group_size = 65536`。回退到 65,536 也只影响
+之后的新段与 compaction 输出，不会自动合并已有的 4,096 行组。
 
 ### 方案 A：零停机迁移（推荐，需要一次性迁移工具）
 

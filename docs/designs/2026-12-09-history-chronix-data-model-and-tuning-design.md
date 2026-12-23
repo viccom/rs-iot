@@ -74,8 +74,8 @@ Point{ series_key: SeriesKey{measurement, tags}, fields, timestamp }
 - **一个 flush = 每个 measurement 一个 segment**（单 measurement 超 256 MiB 才再切）。
   `chronix-engine/src/memtable/flush.rs` 的 `write_batch_chunk` 按 measurement batch 生成 job，
   每个 job 一个 `.csx`。
-- **segment 内部**：列式 row group（引擎默认 65,536 行/组；rs-iot `[history].row_group_size`
-  默认 4,096），每列专用编码
+- **segment 内部**：列式 row group（引擎与 rs-iot `[history].row_group_size` 默认均为
+  4,096 行/组，允许 1..=65,536；见 §10.5 补充），每列专用编码
   （时间戳 Pco/Delta-of-Delta、浮点 Chimp/ALP、整数 delta/FOR、字符串字典、bool bitmap），
   再做 LZ4/Zstd；每列带 min/max/null/sum/distinct stats；**tag 列带 segment 级与 row-group 级 bloom**。
 - **排序**：段内按 `measurement → tag（基数从低到高）→ timestamp` 排序
@@ -94,11 +94,12 @@ Point{ series_key: SeriesKey{measurement, tags}, fields, timestamp }
 | tag 倒排索引 | `TagInvertedIndex`：tag 值 → segment 集合 | **无效**：每个 segment 都含全部 devid |
 | segment 级 bloom | tag 列整段 bloom | **无效**：同上 |
 | series bloom（segment 级） | 完整 series key 的 bloom | **启用**（rs-iot 的 `WHERE devid AND hwid` 恰好覆盖 schema 全部 tag，`complete_series_key` 为 Some）；但布局 A 下每段都含全部 series ⇒ bloom 对每段都答"可能在"，**正确但无信息量** |
-| row-group bloom / 列 stats | 每 row group 的 tag bloom | **仅当单个 row group 不含全部设备**才有效；布局 A 下段内按 tag 基数排序、每 RG 仍覆盖全部 devid ⇒ 剪不掉 |
+| row-group bloom / 列 stats | 每 row group 的 tag bloom | **仅当单个 row group 不含全部设备**才有效；旧 65,536 行组下布局 A 的每个 RG 仍覆盖全部 devid ⇒ 剪不掉；改 4,096 后单 RG 设备数下降，开始有效（§10.5 补充） |
 
-结论：在"同点位多设备共段"的布局下，devid 过滤的 segment/RG 级剪枝全部失效，
+结论（改动前 65,536 行组基线）：在"同点位多设备共段"的布局下，devid 过滤的 segment/RG 级剪枝失效，
 退化为**逐行过滤**（DataFusion 在 Arrow batch 上做 `devid = …` 的行级比较），
-读放大 ≈ 该 measurement 在窗口内的全部行数 ÷ 目标 series 行数 ≈ D。
+读放大 ≈ 该 measurement 在窗口内的全部行数 ÷ 目标 series 行数 ≈ D。改为 4,096 行组后，
+row-group 级剪枝恢复部分效果，实际读放大取决于单 RG 内设备数（§10.5 补充）。
 
 > 这是源码复核后对 v2 的修正：v2 写"segment 级 tag 剪枝无效"容易被读成 bloom 没启用。
 实际是**启用且正确**，但布局让它的答案永远是"可能"。两者的修法不同：前者要修代码，
@@ -130,11 +131,11 @@ compaction 组数也 ×8。它**不能直接照搬**，除非引擎改为"按表
 - **measurement 数 = 100**（点位名去重后），**series 数 = 80,000**。
 - 80k 点/秒、72 B/点时，flush 阈值 614 MiB ≈ 112s 触发一次 flush，一次约 **895 万点**。
 - 一次 flush：100 个 measurement × 每个 1 段 = **100 段**，每段约 **89,500 行**
-  （800 series × 112 点），跨 2 个 row group（65,536 行/组）。
+  （800 series × 112 点），按改动前默认 65,536 行/组跨 2 个 row group。
 - 段产生速率 ≈ 100 ÷ 112 ≈ **0.9 段/秒**，c8 compaction 可消化。
-- 查询"某设备某点位 1 小时"：1 measurement × 32 段（每小时 32 次 flush）× 89,500 行
-  ≈ **287 万行扫描**，取 3,600 点 → **800× 读放大**（§1.1 的四层剪枝在此布局下都剪不掉 devid；
-  段内有 2 个 row group，但每个 row group 仍含全部 800 设备，bloom 剪不掉）。
+- 查询"某设备某点位 1 小时"（改动前 65,536 行组基线）：1 measurement × 32 段
+  （每小时 32 次 flush）× 89,500 行 ≈ **287 万行扫描**，取 3,600 点 → **800× 读放大**
+  （段内 2 个 row group 仍各含全部 800 设备，bloom 剪不掉；4,096 行组下的收益见 §10.5 补充）。
 - 查询"全厂某点位"：同样 287 万行全部有用，是高效形状。
 - 30 天总段数下界：100 × 720 = **72,000 段**（无跨 shard compaction，N6）。
 
@@ -545,13 +546,15 @@ STT 小文件按 `sttTrigger` 进位合并，堆到 `3×trigger` 阻塞 commit�
 - `memtable_memory_percent + segment_cache_percent + per_query_memory_percent +
   query_result_percent ≤ 95`。
 - `flush_threshold_percent < memtable_memory_percent`（否则 flush 阈值高于硬上限）。
+- `row_group_size ∈ 1..=65,536`（rs-iot 配置入口与 Chronix 引擎双层校验）。
 - `max_unflushed_age_secs` 与 `maintenance_interval_secs` 独立校验；日志回显两者。
 - 显式配置 `shard_duration_secs` 时打印一行 WARN：它与 retention 不联动，由用户负责。
 
 ### 9.4 不建议外置的项
 
-- `row_group_size`、`target_segment_size_bytes`：与编码器/内存强耦合，误配会直接 OOM；
+- `target_segment_size_bytes`：与编码器/内存强耦合，误配会直接 OOM；
   确有需要再按场景加 preset（如 `history.preset = "scada" | "iot" | "high-frequency"`）。
+  `row_group_size` 已按 1..=65,536 上限开放（见 §10.5 补充），不再属于“不建议外置”。
 - `bloom_fpr`：默认 1% 足够。
 - compaction 内部切分常量：已有 `compaction_max_input_bytes`/`max_inflight_bytes` 两个上层键。
 
@@ -661,8 +664,8 @@ memtable/bloom 过滤后的段上界并在完整扫描后回填缓存；详见�
 **补充（2026-12-21，row group 粒度）**：先落地了成本更低的 (a) 前一步——引擎新增
 `row_group_size`，rs-iot `[history]` 默认 4,096。独立 `chronixd` 同机 A/B（100 设备共享
 `cpu` measurement、单设备 1h 查询）显示：4,096 行组纯查询 556.6 QPS / p99 171.7ms，
-默认 65,536 为 248.5 QPS / p99 292.4ms（复测 524.5 / 193.9ms）；50k/s 混合写入时
-375.3 QPS / p99 289.9ms，默认 192.5 QPS / p99 443.0ms。写入维持约 5 万行/秒，
+对照档 65,536（改动前默认）为 248.5 QPS / p99 292.4ms（复测 524.5 / 193.9ms）；50k/s 混合写入时
+375.3 QPS / p99 289.9ms，对照档 192.5 QPS / p99 443.0ms。写入维持约 5 万行/秒，
 纯写入损失在个位数百分比。证据：`../chronix-test-artifacts/20261221-chronix-rowgroup-tuning/`。
 段内排序未改；更多组让单设备数据更容易落入独立 row group，从而使既有 RG bloom 有效。
 “按指定 tag 显式聚簇”与“每设备独立 segment”仍未实施。

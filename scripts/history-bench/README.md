@@ -68,22 +68,26 @@ bash scripts/history-bench/run-profile-b.sh
 ```
 
 物联网适配层形状（100 设备 × 1000 点位 = 100,000 series；纯写 5 分钟 + 纯查 60 秒 +
-混合 60 秒，走真实 `fan_out -> HistoryHandle -> Chronix writer` 与 `HistoryReader`）：
+混合 60 秒，走真实 `fan_out -> HistoryHandle -> Chronix writer` 与 `HistoryReader`；
+默认保留数据目录）：
 
 ```bash
 RSIOT_IOT_BENCH_DIR="$PWD/../chronix-test-artifacts/iot-adapter/data" \
 RSIOT_IOT_BENCH_RESULT="$PWD/../chronix-test-artifacts/iot-adapter/result.json" \
 RSIOT_IOT_BENCH_WRITE_CSV="$PWD/../chronix-test-artifacts/iot-adapter/write.csv" \
-RSIOT_IOT_BENCH_KEEP=1 \
 LD_PRELOAD=/lib/x86_64-linux-gnu/libjemalloc.so.2 \
 MALLOC_CONF='dirty_decay_ms:3000,muzzy_decay_ms:3000' \
 cargo test --release -j 2 --features history \
   --test history_iot_adapter_bench -- --ignored --nocapture
 ```
 
+默认保留数据目录，便于随后用真实 rs-iot 主二进制打开同一份数据，验证 `/api/v1/history`；
+仅在显式设置 `RSIOT_IOT_BENCH_KEEP=0` 时结束清理。若 `RSIOT_IOT_BENCH_DIR` 已存在且非空，
+默认拒绝删除；确认可覆盖后设置 `RSIOT_IOT_BENCH_CLEAN=1` 才会清空该目录。
+
 可用 `RSIOT_IOT_BENCH_WRITE_SECS` / `RSIOT_IOT_BENCH_READ_SECS` /
-`RSIOT_IOT_BENCH_MIXED_SECS` 缩短或延长各相位。默认保留数据目录，便于随后用真实
-rs-iot 主二进制打开同一份数据，验证 `/api/v1/history`。
+`RSIOT_IOT_BENCH_MIXED_SECS` 缩短或延长各相位；查询窗口默认 1 小时，总相位变长时会自动
+扩展到数据结束时间之后。
 
 大 WAL 回放：
 
