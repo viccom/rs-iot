@@ -1,11 +1,11 @@
 # 设备模型平台消费侧分期实施计划（P0–P3）
 
-> **状态**：partially-implemented（P0–P2 已落地；P3 待实施）
+> **状态**：partially-implemented（P0–P2 与 P3 契约级测试已落地；T3.3 真实部署人工联调待现场）
 > **日期**：2026-12-22
-> **实施**：2026-12-23 完成 P0 + P1（字段/校验/批量写入/同步端点/只读闸/e2e）与 P2（前端只读态/徽标/外链 + `devreg/retarget` + 批量升级向导/重启提示）；深度审查修复：update provenance 注入闸、注册表写锁、retarget 幂等 `skipped`、平台 `source_url`、统一错误体解析、组件级测试
-> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
-> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
-> **遗留**：P3（投影 golden + MCP `semantic` 透出）
+> **实施**：2026-12-23 完成 P0 + P1（字段/校验/批量写入/同步端点/只读闸/e2e）与 P2（前端只读态/徽标/外链 + `devreg/retarget` + 批量升级向导/重启提示）；深度审查修复：update provenance 注入闸、注册表写锁、retarget 幂等 `skipped`、平台 `source_url`、统一错误体解析、组件级测试；P3 完成 T3.1 平台真实 bundle 快照 golden 与 T3.2 MCP 平台元数据透传测试
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`crates/rsiot-mcp/src/server.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
+> **测试**：`tests/model_sync_e2e.rs`、`tests/model_sync_projection_e2e.rs`、`tests/fixtures/sync_projection.json`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`crates/rsiot-mcp/src/server.rs` 内契约测试、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
+> **遗留**：P3 T3.3 真实部署人工验收（平台同步器 CLI 下发真实 bundle、现场 `sync/status` 核对）；其余已落地
 > **决策**：[2026-12-22-device-model-platform-sync.md](../decisions/2026-12-22-device-model-platform-sync.md)（D1–D7，执行不再议）
 > **契约权威源**：平台仓库 `device-model-platform` 的 `docs/designs/2026-12-22-platform-architecture.md` §四。本计划不复述平台义务，只写 rs-iot 侧的实现与验收。
 > **规范**：[`plugin-development-guide.md`](../guides/plugin-development-guide.md) §4（模型展开链路）、[`documentation.md`](../conventions/documentation.md)（文档义务）
@@ -243,11 +243,11 @@ bundle 格式、版本单调、发布不可变、投影裁剪、`model_code` slu
 
 | 任务 | 文件 | 改动 | 预期失败测试 |
 |---|---|---|---|
-| T3.1 | `tests/fixtures/sync_projection.json`（计划新增） | 平台 bundle → rs-iot models 的 golden | 逐字节比对 |
-| T3.2 | `crates/rsiot-mcp/src/server.rs` 契约测试 | `semantic` 随 `rsiot_list_devmodels` 透出 | 字段断言 |
-| T3.3 | 联调 | 平台首个真实投影下发 + `sync/status` 核对 | 人工验收记录 |
+| T3.1 | `tests/fixtures/sync_projection.json` | 平台 TestApp 实际 `rs-iot-edge@3` bundle 快照 → rs-iot models 的 golden（`tests/model_sync_projection_e2e.rs` 走真实 `sync::apply_bundle`） | 已完成：逐字节比对 + apply/status + 二次 apply `skipped` |
+| T3.2 | `crates/rsiot-mcp/src/server.rs` 契约测试 | `semantic`/`provenance`/`comm_profiles`/`business_fields`/`x_` 随 `rsiot_list_devmodels` 原样透出 | 已完成：字段断言 + query 编码断言 |
+| T3.3 | 联调 | 平台首个真实投影下发 + `sync/status` 核对 | **契约级已完成**：平台真实 bundle 快照经 rs-iot 写入/回读验证；真实部署的人工下发验收待现场 |
 
-验证：`cargo test -j 2 --test model_sync_e2e` + `just check`。
+验证：`cargo test -j 2 --test model_sync_projection_e2e` + `cargo test -j 2 -p rsiot-mcp list_devmodels` + `just check`。fixture 仅在平台投影契约有意变更时重生成，并同时审查两仓 golden 断言。
 
 ## 七、测试策略与验收门禁
 

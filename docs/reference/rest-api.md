@@ -428,7 +428,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 
 - 键契约：**MUST `^x_[A-Za-z0-9_]+$`**（模型级与 tag 级 extra 顶层键均查）；违规 → **400**（`ModelError` 既有映射）
 - 语义：宿主**不解释**扩展键（采集/归档/生效链路零消费）——供外置应用（报警/资产/协议元数据等）经 GET 读取；读写原样保留（跨版本读-改-写不丢）
-- GET `/api/v1/devmodels` 全量回显扩展键；前端 ModelForm 只读展示；MCP 工具 `rsiot_list_devmodels` 可读
+- GET `/api/v1/devmodels` 全量回显平台元数据（`provenance`/`comm_profiles`/`business_fields`/tag `semantic`）与 `x_` 扩展键；前端 ModelForm 只读展示；MCP 工具 `rsiot_list_devmodels` 原样透传
 
 ```bash
 # 带扩展键建模型（合法 x_ 键随 GET 原样回显；"vendo" 这类非 x_ 键会被 400 拒绝）

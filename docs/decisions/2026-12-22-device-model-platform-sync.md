@@ -1,11 +1,11 @@
 # rs-iot 消费设备模型平台：托管只读、版本物化与 pin
 
-> **状态**：partially-implemented（P0–P2 已落地；P3 待实施）
+> **状态**：partially-implemented（P0–P2 与 P3 契约级测试已落地；T3.3 真实部署人工联调待现场）
 > **日期**：2026-12-22
-> **实施**：2026-12-23 完成 P0（`Provenance`/`semantic`/`comm_profiles`/`business_fields`、校验、存量零迁移）、P1（`set_models_batch`、`model/sync.rs`、`routes_sync` 五端点、只读闸、`model_sync_e2e`）与 P2（前端只读态/徽标/外链、`devreg/retarget`、批量升级向导与重启提示）；同日深度审查修复：`devmodel/update` 拒绝 provenance 注入、进程内注册表写锁串行化读-判-写、`retarget` 幂等 `skipped`、平台 `source_url`、前端统一错误体解析与组件级测试
-> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
-> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
-> **遗留**：P3（投影 golden + MCP `semantic` 透出）
+> **实施**：2026-12-23 完成 P0（`Provenance`/`semantic`/`comm_profiles`/`business_fields`、校验、存量零迁移）、P1（`set_models_batch`、`model/sync.rs`、`routes_sync` 五端点、只读闸、`model_sync_e2e`）与 P2（前端只读态/徽标/外链、`devreg/retarget`、批量升级向导与重启提示）；同日深度审查修复：`devmodel/update` 拒绝 provenance 注入、进程内注册表写锁串行化读-判-写、`retarget` 幂等 `skipped`、平台 `source_url`、前端统一错误体解析与组件级测试；P3 完成 T3.1 跨仓投影 golden（平台 TestApp 实际 bundle 快照 → rs-iot apply/status e2e）与 T3.2 MCP 平台元数据原样透传测试
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`crates/rsiot-mcp/src/server.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
+> **测试**：`tests/model_sync_e2e.rs`、`tests/model_sync_projection_e2e.rs`、`tests/fixtures/sync_projection.json`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`crates/rsiot-mcp/src/server.rs` 内契约测试、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
+> **遗留**：P3 T3.3 真实部署人工验收（平台同步器 CLI 下发真实 bundle、现场 `sync/status` 核对）；其余已落地
 > **关联**：[元数据唯一来源决策](2026-08-25-device-model-registry.md)（本决策在其宪法原则内划出「平台托管」子集，不推翻它）、[扩展槽决策](2026-08-27-model-extension-slot.md)（`x_` 透传是平台扩展字段的承载面）、[分期实施计划](../designs/2026-12-22-device-model-platform-sync-plan.md)
 > **契约权威源**：平台仓库 `device-model-platform` 的 `docs/designs/2026-12-22-platform-architecture.md` §四（bundle 格式、版本规则、投影裁剪、错误码语义）。本文只定 **rs-iot 消费侧**的行为；两边冲突时以平台契约为准，并回改本文。
 

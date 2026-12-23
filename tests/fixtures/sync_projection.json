@@ -1,0 +1,79 @@
+{
+  "description": "Snapshot of device-model-platform bundle (projection rs-iot-edge@3, model acme-dtz341@1); expected_models values are exact rs-iot DeviceModel serialization strings.",
+  "bundle": {
+    "generated_at": 1798017112,
+    "models": [
+      {
+        "category": "电表",
+        "comm_profiles": [
+          {
+            "addressing": {
+              "unit_id": "1"
+            },
+            "capabilities": [
+              "read",
+              "write"
+            ],
+            "defaults": {
+              "timeout_ms": "1000"
+            },
+            "desc": null,
+            "profile_id": "mb-tcp",
+            "protocol": "modbus-tcp",
+            "serial": null,
+            "transport": "tcp"
+          }
+        ],
+        "model_id": "acme-dtz341@1",
+        "model_no": "DTZ341",
+        "params": [
+          "base"
+        ],
+        "provenance": {
+          "content_hash": "sha256:c66e8c0315c8a6360cef0bf7f1041c6980722a395d72e7dcc7a769418a2758db",
+          "projection": "rs-iot-edge@3",
+          "source": "platform",
+          "source_id": "acme-dtz341",
+          "source_revision": 1,
+          "source_url": "https://platform.example/api/v1/models/acme-dtz341",
+          "source_version": "2024 年款",
+          "synced_at": 1798017112
+        },
+        "tags": [
+          {
+            "addr": "holding:{base}:f32",
+            "data_type": "f32",
+            "desc": "A 相电压",
+            "name": "ua",
+            "props": {
+              "deadband": 0.5,
+              "history": true
+            },
+            "rw": "r",
+            "semantic": "meter.voltage_a",
+            "unit": "V",
+            "x_scale": 0.1
+          },
+          {
+            "addr": "holding:{base}+10:u32",
+            "data_type": "f64",
+            "name": "energy_total",
+            "props": {
+              "deadband": null,
+              "history": true
+            },
+            "rw": "r",
+            "semantic": "meter.energy_import",
+            "unit": "kWh"
+          }
+        ],
+        "vendor": "ACME"
+      }
+    ],
+    "projection": "rs-iot-edge@3",
+    "schema": 1
+  },
+  "expected_models": {
+    "acme-dtz341@1": "{\"model_id\":\"acme-dtz341@1\",\"vendor\":\"ACME\",\"model_no\":\"DTZ341\",\"category\":\"电表\",\"desc\":null,\"params\":[\"base\"],\"tags\":[{\"name\":\"ua\",\"data_type\":\"f32\",\"desc\":\"A 相电压\",\"unit\":\"V\",\"addr\":\"holding:{base}:f32\",\"rw\":\"r\",\"props\":{\"history\":true,\"deadband\":0.5,\"desc\":null,\"unit\":null,\"owner_inst\":\"\"},\"semantic\":\"meter.voltage_a\",\"x_scale\":0.1},{\"name\":\"energy_total\",\"data_type\":\"f64\",\"desc\":null,\"unit\":\"kWh\",\"addr\":\"holding:{base}+10:u32\",\"rw\":\"r\",\"props\":{\"history\":true,\"deadband\":null,\"desc\":null,\"unit\":null,\"owner_inst\":\"\"},\"semantic\":\"meter.energy_import\"}],\"provenance\":{\"source\":\"platform\",\"source_id\":\"acme-dtz341\",\"source_version\":\"2024 年款\",\"source_revision\":1,\"projection\":\"rs-iot-edge@3\",\"synced_at\":1798017112,\"content_hash\":\"sha256:c66e8c0315c8a6360cef0bf7f1041c6980722a395d72e7dcc7a769418a2758db\",\"source_url\":\"https://platform.example/api/v1/models/acme-dtz341\"},\"comm_profiles\":[{\"addressing\":{\"unit_id\":\"1\"},\"capabilities\":[\"read\",\"write\"],\"defaults\":{\"timeout_ms\":\"1000\"},\"desc\":null,\"profile_id\":\"mb-tcp\",\"protocol\":\"modbus-tcp\",\"serial\":null,\"transport\":\"tcp\"}]}"
+  }
+}

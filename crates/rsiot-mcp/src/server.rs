@@ -826,11 +826,12 @@ impl RsiotMcpServer {
 
     /// `rsiot_list_devmodels`：列设备模型。映射 `GET /api/v1/devmodels`。
     ///
-    /// 返回 `{model_id: DeviceModel}` 全量 map（`extra` 扩展槽原样透传）；
+    /// 返回 `{model_id: DeviceModel}` 全量 map（semantic/provenance/comm_profiles/
+    /// business_fields 与 `extra` 扩展槽原样透传）；
     /// 传 `model_id` 只回该模型（单键，未命中为空对象）。模型是多设备共享模板
     /// （create-only），本工具是模型注册表的只读入口——绑定设备/建实例前查模板。
     #[tool(
-        description = "List device models from the model registry: {model_id: DeviceModel} map (extra extension fields passed through as-is). Pass model_id to return only that model. Read-only.",
+        description = "List device models from the model registry: {model_id: DeviceModel} map (semantic/provenance/comm_profiles/business_fields and extra extension fields passed through as-is). Pass model_id to return only that model. Read-only.",
         annotations(read_only_hint = true)
     )]
     async fn rsiot_list_devmodels(
@@ -1630,6 +1631,62 @@ mod tests {
         assert_eq!(
             backend.recorded_paths()[1],
             "/api/v1/devmodels?model_id=mdlA"
+        );
+    }
+
+    /// P3 T3.2：平台模型字段必须原样透出给 agent（薄翻译层不裁剪）。
+    #[tokio::test]
+    async fn list_devmodels_passes_through_platform_metadata() {
+        let backend = Arc::new(FakeBackend::new(json!({
+            "acme-dtz341@1": {
+                "model_id": "acme-dtz341@1",
+                "tags": [{
+                    "name": "ua",
+                    "data_type": "f32",
+                    "semantic": "meter.voltage_a"
+                }],
+                "provenance": {
+                    "source": "platform",
+                    "source_id": "acme-dtz341",
+                    "source_version": "2024 年款",
+                    "source_revision": 1,
+                    "projection": "rs-iot-edge@3",
+                    "synced_at": 1798017112,
+                    "content_hash": "sha256:c66e8c0315c8a6360cef0bf7f1041c6980722a395d72e7dcc7a769418a2758db",
+                    "source_url": "https://platform.example/api/v1/models/acme-dtz341"
+                },
+                "comm_profiles": [{"profile_id": "mb-tcp", "protocol": "modbus-tcp"}],
+                "business_fields": [{"field_id": "tariff", "value": "industrial"}],
+                "x_asset_category": "动力配电"
+            }
+        })));
+        let server = RsiotMcpServer::new(
+            backend.clone() as Arc<dyn RsiotBackend>,
+            RiskPolicy::default(),
+        );
+        let result = server
+            .rsiot_list_devmodels(Parameters(ListDevmodelsRequest {
+                model_id: Some("acme-dtz341@1".into()),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        let body: Value = serde_json::from_str(text_of(&result)).expect("tool JSON text");
+        let model = &body["acme-dtz341@1"];
+        assert_eq!(model["tags"][0]["semantic"], "meter.voltage_a");
+        assert_eq!(model["provenance"]["source_id"], "acme-dtz341");
+        assert_eq!(model["provenance"]["source_revision"], 1);
+        assert_eq!(model["provenance"]["projection"], "rs-iot-edge@3");
+        assert_eq!(
+            model["provenance"]["source_url"],
+            "https://platform.example/api/v1/models/acme-dtz341"
+        );
+        assert_eq!(model["comm_profiles"][0]["profile_id"], "mb-tcp");
+        assert_eq!(model["business_fields"][0]["field_id"], "tariff");
+        assert_eq!(model["x_asset_category"], "动力配电");
+        assert_eq!(
+            backend.recorded_paths()[0],
+            "/api/v1/devmodels?model_id=acme-dtz341%401"
         );
     }
 
