@@ -146,6 +146,7 @@ impl ChronixEngine {
             .data_dir(&cfg.data_dir)
             .max_memtable_memory(mem.saturating_mul(35) / 100 * MIB)
             .memtable_flush_threshold(flush_threshold_bytes)
+            .row_group_size(cfg.row_group_size)
             .segment_cache_size(mem.saturating_mul(25) / 100 * MIB)
             .per_query_memory_limit(mem.saturating_mul(15) / 100 * MIB)
             .max_query_result_bytes(mem.saturating_mul(10) / 100 * MIB)
@@ -1250,6 +1251,15 @@ mod tests {
         configure(&mut cfg);
         let engine = ChronixEngine::open(&cfg).expect("Chronix must open at 64 MiB");
         (engine, dir)
+    }
+
+    #[test]
+    fn configured_row_group_size_is_forwarded_to_the_engine() {
+        let (mut engine, dir) =
+            open_test_engine("row-group-size", |cfg| cfg.row_group_size = 2_048);
+        assert_eq!(engine.db.config().row_group_size, 2_048);
+        engine.close().expect("close");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn sample(devid: &str, tag: &str, ts_ms: i64, value: SampleValue) -> HistoryRow {

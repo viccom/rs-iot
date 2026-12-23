@@ -85,6 +85,7 @@ enabled = true
 data_dir = "<独立数据目录>"
 memory_limit_mb = 4096          # Chronix 最低 64；目标档 4 GiB
 flush_threshold_percent = 15    # profile A 长跑收敛值（10 会在整点边界放大冻结队列峰值）；默认 10
+row_group_size = 4096           # 多设备共享 measurement 时的查询剪枝粒度；默认 4096
 cardinality_limit = 0           # 0=自动档，固定 1,000,000（D7）
 retention_days = 30
 wal_sync_ms = 500               # >0 → PerBatch；0 → PerWrite
@@ -132,6 +133,44 @@ query_parallelism = 1           # 0/1=Serial
 
 `memory_limit_mb` 按 §8 拆为：memtable 35% / flush 阈值 10% / segment cache 25% /
 per-query 15% / query result 10%，其余 5% 为开销。低于 64 MiB 直接 `init_failed`。
+
+## 一之二、旧历史库升级到 4,096 行组
+
+**先说结论：改 `row_group_size` 只会影响新写入的 segment，旧 segment 不会自动变小。**
+普通 compaction 只会处理有多个段的组；如果旧库是“每小时一个 segment”，它不会因为
+等待 compaction 而自动重写。因此旧库提速必须迁移或重写，不能只改配置。
+
+### 方案 A：零停机迁移（推荐，需要一次性迁移工具）
+
+1. 新建 `data/history-next`，用独立端口启动第二套 rs-iot；两套实例使用相同采集配置，
+   新库显式设 `row_group_size = 4096`。生产读请求仍走旧实例，采集继续。
+2. 用宿主侧回填工具把旧库历史复制到新库：按 measurement/时间窗读取旧 `HistoryReader`，
+   转成 `Point` 后分批调用新引擎的 `insert_batch`（历史数据使用 backfill 模式）。
+   工具必须保留 `devid`、`hwid`、tag、timestamp 和字段类型；按时间窗分批，避免一次性
+   把 30 天数据读入内存。
+3. 对比两库的 series 数、首末时间、抽样点值和行数；确认新库查询 p99 和旧库一致或更好。
+4. 将读流量切到新实例，旧目录保留只读回滚；观察一个完整业务周期后再删除旧库。
+
+**当前 rs-iot 没有内置的旧库回填命令**，方案 A 的迁移工具需要单独开发/执行；不要把
+“切换 data_dir”误当成数据迁移，切换后旧库不会出现在新实例的查询结果里。
+
+### 方案 B：短停机重建（旧历史可丢弃时最简单）
+
+本项目 2026-12-14 已确认旧历史数据不需要迁移。若现场也接受丢弃旧历史：
+
+1. 正常停止 rs-iot，确认 history 已 flush/close（不要直接 kill -9）。
+2. 把 `data/history` 改名为 `data/history.old-YYYYMMDD-HHMMSS` 保留，不要覆盖。
+3. 保持 `[history] row_group_size = 4096`（当前默认），启动 rs-iot，新库从零重建。
+4. 旧目录只用于回滚；确认新库稳定后再按备份策略清理。
+
+这不是在线重写，但停机时间最短、风险最低。
+
+### 方案 C：原地在线重写（需要新增维护接口）
+
+真正的原地在线重写需要引擎提供“读旧 segment → 写新 segment → 原子切换 catalog”的维护操作：
+旧文件在新文件登记前仍可读，切换后旧文件由租约保护，查询不会看到半成品。当前版本没有
+这个 HTTP/CLI 入口；不要手工修改 `.csx` 文件或 catalog，否则会破坏段索引、tombstone 和
+last-write-wins 语义。需要原地在线重写时，应先补该维护接口并做并发读写测试。
 
 Linux 服务环境额外设置：
 

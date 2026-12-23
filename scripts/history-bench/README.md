@@ -67,6 +67,24 @@ profile B（1001 measurement / 100001 series；默认 30min 写 + 30min 混跑�
 bash scripts/history-bench/run-profile-b.sh
 ```
 
+物联网适配层形状（100 设备 × 1000 点位 = 100,000 series；纯写 5 分钟 + 纯查 60 秒 +
+混合 60 秒，走真实 `fan_out -> HistoryHandle -> Chronix writer` 与 `HistoryReader`）：
+
+```bash
+RSIOT_IOT_BENCH_DIR="$PWD/../chronix-test-artifacts/iot-adapter/data" \
+RSIOT_IOT_BENCH_RESULT="$PWD/../chronix-test-artifacts/iot-adapter/result.json" \
+RSIOT_IOT_BENCH_WRITE_CSV="$PWD/../chronix-test-artifacts/iot-adapter/write.csv" \
+RSIOT_IOT_BENCH_KEEP=1 \
+LD_PRELOAD=/lib/x86_64-linux-gnu/libjemalloc.so.2 \
+MALLOC_CONF='dirty_decay_ms:3000,muzzy_decay_ms:3000' \
+cargo test --release -j 2 --features history \
+  --test history_iot_adapter_bench -- --ignored --nocapture
+```
+
+可用 `RSIOT_IOT_BENCH_WRITE_SECS` / `RSIOT_IOT_BENCH_READ_SECS` /
+`RSIOT_IOT_BENCH_MIXED_SECS` 缩短或延长各相位。默认保留数据目录，便于随后用真实
+rs-iot 主二进制打开同一份数据，验证 `/api/v1/history`。
+
 大 WAL 回放：
 
 ```bash

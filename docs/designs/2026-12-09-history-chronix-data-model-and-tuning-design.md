@@ -74,7 +74,8 @@ Point{ series_key: SeriesKey{measurement, tags}, fields, timestamp }
 - **一个 flush = 每个 measurement 一个 segment**（单 measurement 超 256 MiB 才再切）。
   `chronix-engine/src/memtable/flush.rs` 的 `write_batch_chunk` 按 measurement batch 生成 job，
   每个 job 一个 `.csx`。
-- **segment 内部**：列式 row group（默认 65,536 行/组），每列专用编码
+- **segment 内部**：列式 row group（引擎默认 65,536 行/组；rs-iot `[history].row_group_size`
+  默认 4,096），每列专用编码
   （时间戳 Pco/Delta-of-Delta、浮点 Chimp/ALP、整数 delta/FOR、字符串字典、bool bitmap），
   再做 LZ4/Zstd；每列带 min/max/null/sum/distinct stats；**tag 列带 segment 级与 row-group 级 bloom**。
 - **排序**：段内按 `measurement → tag（基数从低到高）→ timestamp` 排序
@@ -656,6 +657,15 @@ memtable/bloom 过滤后的段上界并在完整扫描后回填缓存；详见�
 - **前置**：10.3 的"单设备读"基线给出 ×D 读放大的真实数字；若 p99 已可接受（<100ms），
   本项降级为"不做"。
 - **验证**：同一 shape 下 p99 与扫描行数对比；段数不显著增加；compaction 不退化。
+
+**补充（2026-12-21，row group 粒度）**：先落地了成本更低的 (a) 前一步——引擎新增
+`row_group_size`，rs-iot `[history]` 默认 4,096。独立 `chronixd` 同机 A/B（100 设备共享
+`cpu` measurement、单设备 1h 查询）显示：4,096 行组纯查询 556.6 QPS / p99 171.7ms，
+默认 65,536 为 248.5 QPS / p99 292.4ms（复测 524.5 / 193.9ms）；50k/s 混合写入时
+375.3 QPS / p99 289.9ms，默认 192.5 QPS / p99 443.0ms。写入维持约 5 万行/秒，
+纯写入损失在个位数百分比。证据：`../chronix-test-artifacts/20261221-chronix-rowgroup-tuning/`。
+段内排序未改；更多组让单设备数据更容易落入独立 row group，从而使既有 RG bloom 有效。
+“按指定 tag 显式聚簇”与“每设备独立 segment”仍未实施。
 
 ### 10.6 【P1】参数外置（§9）
 

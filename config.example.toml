@@ -51,6 +51,8 @@ max_size_mb = 0       # 0=不限；>0 时按目录总大小删最旧
 [history]
 enabled = true
 data_dir = "./data/history"
+# 多设备共享 measurement 时，较小 row group 能让 devid 过滤跳过更多数据。
+row_group_size = 4096
 
 # 画面/主题文档版本管理（P0，design 2026-10-30-screen-versioning）。
 # 版本正文 TTL 自动淘汰旧版；每画面元数据超 2×cap 触发紧缩（保留最新 cap 条）。

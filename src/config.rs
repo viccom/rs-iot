@@ -246,6 +246,13 @@ pub struct HistoryConfig {
     /// memtable flush 阈值（占内存预算百分比；默认 10，范围 5..=30）。
     /// 调大可减少 flush 次数与 measurement 段数，但会增加单次 flush 与内存峰值。
     pub flush_threshold_percent: usize,
+    /// Chronix 单段内 row group 的最大行数（默认 4096，范围 1..=65536）。
+    ///
+    /// 工业现场常见“一点位一 measurement、多设备共享”：同一 measurement
+    /// 的 segment 含多台设备。较小的 row group 让每台设备的数据更容易
+    /// 落在独立组内，查询按 devid 过滤时可跳过更多数据；代价是更多组元数据
+    /// 与更多编码/压缩调用。4,096 行实测查询提升明显，写入损失仅为个位数百分比。
+    pub row_group_size: usize,
     /// series 基数上限;0=自动档（固定 1,000,000，D7）
     pub cardinality_limit: usize,
     /// 保留期(天),D6
@@ -369,6 +376,7 @@ impl Default for HistoryConfig {
             data_dir: "./data/history".into(),
             memory_limit_mb: 256,
             flush_threshold_percent: 10,
+            row_group_size: 4_096,
             cardinality_limit: 0,
             retention_days: 30,
             wal_sync_ms: 500,
@@ -451,6 +459,12 @@ impl HistoryConfig {
             return Err(format!(
                 "flush_threshold_percent 必须在 5..=30，实际 {}",
                 self.flush_threshold_percent
+            ));
+        }
+        if self.row_group_size < 1 || self.row_group_size > 65_536 {
+            return Err(format!(
+                "row_group_size 必须在 1..=65536，实际 {}",
+                self.row_group_size
             ));
         }
         if self.wal_size_limit_mb < 1 || self.wal_size_limit_mb > 1 << 20 {
@@ -988,6 +1002,7 @@ compaction_concurrency = 8
 maintenance_interval_secs = 30
 max_unflushed_age_secs = 45
 shard_duration_secs = 7200
+row_group_size = 8192
 compaction_pass_budget_secs = 120
 compaction_count_trigger = 2
 wal_group_commit_delay_ms = 5
@@ -1017,6 +1032,7 @@ max_active_queries = 16"#,
         assert_eq!(h.maintenance_interval_secs, 30);
         assert_eq!(h.max_unflushed_age_secs, 45);
         assert_eq!(h.shard_duration_secs, Some(7_200));
+        assert_eq!(h.row_group_size, 8_192);
         assert_eq!(h.compaction_pass_budget_secs, 120);
         assert_eq!(h.compaction_count_trigger, 2);
         assert_eq!(h.wal_group_commit_delay_ms, 5);
@@ -1058,6 +1074,7 @@ max_active_queries = 16"#,
         assert_eq!(h.writer_threads, 1);
         assert_eq!(h.max_unflushed_age_secs, 60);
         assert_eq!(h.shard_duration_secs, None);
+        assert_eq!(h.row_group_size, 4_096);
         assert_eq!(h.effective_shard_duration_secs(), 12 * 3_600);
     }
 
@@ -1178,6 +1195,14 @@ alarm_drop_ratio = 0.05"#,
         let mut c = base.clone();
         c.batch_max_rows = 0;
         assert!(c.validate().is_err(), "batch_max_rows=0 必须拒绝");
+
+        let mut c = base.clone();
+        c.row_group_size = 0;
+        assert!(c.validate().is_err(), "row_group_size=0 必须拒绝");
+
+        let mut c = base.clone();
+        c.row_group_size = 65_537;
+        assert!(c.validate().is_err(), "row_group_size 超上限必须拒绝");
 
         let mut c = base.clone();
         c.memory_limit_mb = 1 << 40;
