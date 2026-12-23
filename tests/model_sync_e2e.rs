@@ -401,6 +401,17 @@ async fn adopt_replaces_local_then_apply_skips() {
     let (status, body) = post_json(&app, &token, "/api/v1/sync/adopt", missing).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error_code(&body), "not_found");
+
+    // 源模型不存在 → 404（缺省 devids 时也不能静默 200/0）
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "nope", "to_model": "acme-dtz341@4"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error_code(&body), "not_found");
 }
 
 /// adopt 引用设备预检：替换后 overrides 不在新 tags → 409 reference_conflict，不改写本地模型。
@@ -605,4 +616,190 @@ async fn apply_rejects_malformed_bundle() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_code(&body), "validation_failed");
+}
+
+/// P2 T2.3：devreg/retarget 批量升级——目标存在、逐台引用预检、整批 409、缺省全量。
+#[tokio::test]
+async fn retarget_moves_devices_and_rejects_conflicts() {
+    let (app, _handle) = test_app("devreg-retarget").await;
+    let token = jwt(&app).await;
+
+    // 源模型 @3 含 ghost tag；目标 @4 只含 ua；目标 @5 多声明 db 参数。
+    let mut v3 = local_model_body("acme-dtz341@3");
+    v3["tags"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "ghost", "data_type": "f32"}));
+    for body in [
+        v3,
+        local_model_body("acme-dtz341@4"),
+        json!({"model_id": "acme-dtz341@5", "params": ["base", "db"], "tags": []}),
+    ] {
+        let (status, resp) = post_json(&app, &token, "/api/v1/devmodel/set", body).await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+    }
+
+    for (devid, overrides) in [
+        ("d1", json!({})),
+        ("d2", json!({"ghost": {"deadband": 0.5}})),
+        ("d3", json!({})),
+        ("d4", json!({})),
+    ] {
+        let (status, resp) = post_json(
+            &app,
+            &token,
+            "/api/v1/devreg/set",
+            json!({
+                "devid": devid,
+                "model": "acme-dtz341@3",
+                "params": {"base": "100"},
+                "overrides": overrides
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{resp}");
+    }
+
+    // 目标模型不存在 → 404
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "nope", "devids": ["d1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error_code(&body), "not_found");
+
+    // 覆盖 tag 不在新模型 → 409 明细；整批原子（d1 也不得改写）
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@4", "devids": ["d1", "d2"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["status"], "conflict");
+    let conflicts = body["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0]["devid"], "d2");
+    assert!(conflicts[0]["reason"].as_str().unwrap().contains("ghost"));
+    let (_, devs) = get_json(&app, &token, "/api/v1/devreg").await;
+    assert_eq!(devs["d1"]["model"], "acme-dtz341@3", "整批拒绝不落盘");
+
+    // 参数不齐 → 409 明细
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@5", "devids": ["d4"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let conflicts = body["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts[0]["devid"], "d4");
+    assert!(conflicts[0]["reason"].as_str().unwrap().contains("db"));
+
+    // 当前模型不等于 from_model / 设备不存在 → 409 明细
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@4", "to_model": "acme-dtz341@4", "devids": ["d1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["conflicts"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("不等于"));
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@4", "devids": ["d1", "ghost-dev"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["conflicts"][0]["devid"], "ghost-dev");
+
+    // 显式 devids 成功（重复 id 去重）
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@4", "devids": ["d1", "d1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retargeted"], 1);
+    assert_eq!(body["devids"], json!(["d1"]));
+    assert_eq!(body["skipped"], json!([]));
+    assert_eq!(body["restart_required"], true);
+    let (_, devs) = get_json(&app, &token, "/api/v1/devreg?devid=d1").await;
+    assert_eq!(devs["d1"]["model"], "acme-dtz341@4");
+
+    // 重试同一显式请求幂等：已在目标模型 → skipped，不再 409
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@4", "devids": ["d1", "d1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retargeted"], 0);
+    assert_eq!(body["skipped"], json!(["d1"]));
+    assert_eq!(body["restart_required"], false);
+
+    // 缺省 devids = 全部引用 from_model 的设备（先删冲突设备 d2/d4，剩 d3）
+    for devid in ["d2", "d4"] {
+        let (status, _) = post_json(
+            &app,
+            &token,
+            "/api/v1/devreg/delete",
+            json!({"devid": devid}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/retarget",
+        json!({"from_model": "acme-dtz341@3", "to_model": "acme-dtz341@4"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retargeted"], 1);
+    assert_eq!(body["devids"], json!(["d3"]));
+    assert_eq!(body["skipped"], json!([]));
+    assert_eq!(body["restart_required"], true);
+    let (_, devs) = get_json(&app, &token, "/api/v1/devreg?model=acme-dtz341@3").await;
+    assert_eq!(devs, json!({}), "无设备仍指向旧模型");
+}
+
+/// P1 修复：本地模型不能经 devmodel/update 注入 provenance 变成平台托管。
+#[tokio::test]
+async fn devmodel_update_rejects_provenance_injection() {
+    let (app, _handle) = test_app("update-provenance").await;
+    let token = jwt(&app).await;
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/set",
+        local_model_body("acme-dtz341@3"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_json(&app, &token, "/api/v1/devmodel/update", platform_model()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(error_code(&body), "validation_failed");
+    let (_, models) = get_json(&app, &token, "/api/v1/devmodels?model_id=acme-dtz341%403").await;
+    assert!(
+        models["acme-dtz341@3"].get("provenance").is_none(),
+        "本地记录不得被 update 注入 provenance"
+    );
+    assert_eq!(models["acme-dtz341@3"]["vendor"], "本地");
 }

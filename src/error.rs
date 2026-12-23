@@ -159,6 +159,15 @@ pub enum ModelError {
         /// 非法值。
         value: String,
     },
+    /// 平台 wire 已知字段形状非法（如 `comm_profiles` / `business_fields` 非数组）。
+    InvalidPlatformField {
+        /// 模型 id。
+        model: String,
+        /// 字段名。
+        field: &'static str,
+        /// 非法原因。
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for ModelError {
@@ -204,6 +213,11 @@ impl std::fmt::Display for ModelError {
                 f,
                 "模型 {model} 的 tag {tag:?} semantic {value:?} 非法：须为小写点分标识符"
             ),
+            Self::InvalidPlatformField {
+                model,
+                field,
+                reason,
+            } => write!(f, "模型 {model} 的 {field} 非法：{reason}"),
         }
     }
 }

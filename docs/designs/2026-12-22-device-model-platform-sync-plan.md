@@ -1,11 +1,11 @@
 # 设备模型平台消费侧分期实施计划（P0–P3）
 
-> **状态**：partially-implemented（P0/P1 已落地；P2/P3 待实施）
+> **状态**：partially-implemented（P0–P2 已落地；P3 待实施）
 > **日期**：2026-12-22
-> **实施**：2026-12-23 完成 P0 + P1（字段/校验/批量写入/同步端点/只读闸/e2e）
-> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/mod.rs`
-> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测
-> **遗留**：P2（前端只读态 + `devreg/retarget`）、P3（投影 golden + MCP `semantic` 透出）
+> **实施**：2026-12-23 完成 P0 + P1（字段/校验/批量写入/同步端点/只读闸/e2e）与 P2（前端只读态/徽标/外链 + `devreg/retarget` + 批量升级向导/重启提示）；深度审查修复：update provenance 注入闸、注册表写锁、retarget 幂等 `skipped`、平台 `source_url`、统一错误体解析、组件级测试
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
+> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
+> **遗留**：P3（投影 golden + MCP `semantic` 透出）
 > **决策**：[2026-12-22-device-model-platform-sync.md](../decisions/2026-12-22-device-model-platform-sync.md)（D1–D7，执行不再议）
 > **契约权威源**：平台仓库 `device-model-platform` 的 `docs/designs/2026-12-22-platform-architecture.md` §四。本计划不复述平台义务，只写 rs-iot 侧的实现与验收。
 > **规范**：[`plugin-development-guide.md`](../guides/plugin-development-guide.md) §4（模型展开链路）、[`documentation.md`](../conventions/documentation.md)（文档义务）
@@ -142,7 +142,7 @@ model_id = <model_code>@<revision>
 | POST | `/api/v1/sync/detach` | 摘掉 provenance → 转本地可编辑副本 |
 | POST | `/api/v1/sync/retire` | 删除未被设备引用的平台版本 |
 | GET | `/api/v1/sync/status` | 回读各托管记录的 `source_id/revision/projection/synced_at` |
-| POST | `/api/v1/devreg/retarget` | 批量把设备从旧版本指向新版本（P2，本地操作） |
+| POST | `/api/v1/devreg/retarget` | 批量把设备从旧版本指向新版本（P2，本地操作；已在目标模型的设备幂等 `skipped`，源/目标缺失 404） |
 
 鉴权：复用既有 JWT / `X-Access-Key`；建议为平台签发专用 access key，不新增鉴权面。
 
@@ -187,6 +187,7 @@ model_id = <model_code>@<revision>
 |---|---|---|
 | `POST /devmodel/set` | body 含 `provenance` | 400（只能经同步端点创建） |
 | `POST /devmodel/update` | 目标有 `provenance` | 409 `platform_managed` |
+| `POST /devmodel/update` | body 含 `provenance`（目标为本地） | 400（只能经同步端点写入） |
 | `POST /devmodel/delete` | 目标有 `provenance` | 409 `platform_managed` |
 | `POST /discovery/adopt` | 目标模型有 `provenance` | 409 `platform_managed` |
 | `devreg/set\|delete` | — | **不设闸**（devreg 全本地） |
@@ -226,6 +227,8 @@ bundle 格式、版本单调、发布不可变、投影裁剪、`model_code` slu
 验证：`cargo test -j 2 --lib model::` + `cargo test -j 2 --test model_sync_e2e` + `just check`。
 
 ### P2 — 前端只读态与版本升级
+
+**实施状态**：已完成（2026-12-23）。
 
 | 任务 | 文件 | 改动 | 预期失败测试 |
 |---|---|---|---|

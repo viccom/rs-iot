@@ -25,6 +25,65 @@ export interface ConflictInfo {
   conflicts?: { devid: string; reason: string }[]
 }
 
+interface ApiErrorEnvelope {
+  error?: {
+    code?: string
+    message?: string
+    conflicts?: { devid: string; reason: string }[]
+    referenced_by?: string[]
+  }
+  conflicts?: { devid: string; reason: string }[]
+  referenced_by?: string[]
+}
+
+interface ParsedApiError {
+  code: string
+  message: string
+  conflicts: { devid: string; reason: string }[]
+  referencedBy: string[]
+}
+
+/** 统一错误体 `{error:{code,message}}` 与旧 `ConflictInfo` 兼容解析。 */
+async function parseErrorResponse(r: Response): Promise<ParsedApiError> {
+  let text = ''
+  try {
+    text = await r.text()
+  } catch {
+    text = ''
+  }
+  let body: ApiErrorEnvelope | null = null
+  if (text) {
+    try {
+      body = JSON.parse(text) as ApiErrorEnvelope
+    } catch {
+      body = null
+    }
+  }
+  const unified = body?.error
+  return {
+    code: unified?.code ?? '',
+    message: unified?.message ?? (body ? '' : text),
+    conflicts: unified?.conflicts ?? body?.conflicts ?? [],
+    referencedBy: unified?.referenced_by ?? body?.referenced_by ?? [],
+  }
+}
+
+/** 批量升级（POST /devreg/retarget）请求：整批从 from_model 指向 to_model。 */
+export interface RetargetBody {
+  from_model: string
+  to_model: string
+  /** 限定设备；缺省 = 全部当前引用 from_model 的设备。 */
+  devids?: string[]
+}
+
+/** 批量升级结果摘要。 */
+export interface RetargetResult {
+  retargeted: number
+  devids: string[]
+  skipped: string[]
+  restart_required: boolean
+}
+
 /** 发现队列条目（GET /discoveries；count 降序）。 */
 export interface DiscoveryItem {
   devid: string
@@ -142,15 +201,19 @@ export const useDevregStore = defineStore('devreg', () => {
     if (!r) return false
     if (!r.ok) {
       if (r.status === 409) {
-        try {
-          const info = (await r.json()) as ConflictInfo
-          const lines = (info.conflicts ?? []).map(c => `${c.devid}: ${c.reason}`)
+        const info = await parseErrorResponse(r)
+        if (info.code === 'platform_managed') {
+          await loadAll()
+          error.value = `模型 ${m.model_id} 为平台托管只读`
+        } else if (info.conflicts.length) {
+          const lines = info.conflicts.map(c => `${c.devid}: ${c.reason}`)
           error.value = `更新被引用设备拒绝——${lines.join('；')}`
-        } catch {
-          error.value = '更新与引用设备冲突'
+        } else {
+          error.value = info.message || '更新与引用设备冲突'
         }
       } else {
-        error.value = await r.text()
+        const info = await parseErrorResponse(r)
+        error.value = info.message || `更新失败 (${r.status})`
       }
       return false
     }
@@ -164,14 +227,18 @@ export const useDevregStore = defineStore('devreg', () => {
     if (!r) return false
     if (!r.ok) {
       if (r.status === 409) {
-        try {
-          const info = (await r.json()) as ConflictInfo
-          error.value = `模型被设备引用（${(info.referenced_by ?? []).join(', ')}），先删设备`
-        } catch {
-          error.value = '模型被设备引用'
+        const info = await parseErrorResponse(r)
+        if (info.code === 'platform_managed') {
+          await loadAll()
+          error.value = `模型 ${modelId} 为平台托管只读`
+        } else if (info.referencedBy.length) {
+          error.value = `模型被设备引用（${info.referencedBy.join(', ')}），先删设备`
+        } else {
+          error.value = info.message || '模型被设备引用'
         }
       } else {
-        error.value = await r.text()
+        const info = await parseErrorResponse(r)
+        error.value = info.message || `删除失败 (${r.status})`
       }
       return false
     }
@@ -200,6 +267,41 @@ export const useDevregStore = defineStore('devreg', () => {
     }
     await loadAll()
     return true
+  }
+
+  /** 批量升级/改绑模型（P2）：整批原子，409 带逐台冲突明细。 */
+  async function retargetDevices(body: RetargetBody): Promise<RetargetResult | null> {
+    const r = await postJson('/api/rsiot/api/v1/devreg/retarget', body)
+    if (!r) return null
+    if (!r.ok) {
+      if (r.status === 409) {
+        try {
+          const info = (await r.json()) as ConflictInfo
+          const lines = (info.conflicts ?? []).map(c => `${c.devid}: ${c.reason}`)
+          error.value = `升级被拒绝——${lines.join('；')}`
+        } catch {
+          error.value = '升级与设备冲突'
+        }
+      } else if (r.status === 404) {
+        error.value = `目标模型 ${body.to_model} 不存在`
+      } else {
+        error.value = await r.text()
+      }
+      return null
+    }
+    try {
+      const v = (await r.json()) as Partial<RetargetResult>
+      const out: RetargetResult = {
+        retargeted: v.retargeted ?? 0,
+        devids: v.devids ?? [],
+        skipped: v.skipped ?? [],
+        restart_required: v.restart_required ?? false,
+      }
+      await loadAll()
+      return out
+    } catch {
+      return null
+    }
   }
 
   /** 一次性迁移旧内联点表（幂等）。返回结果摘要或 null（失败）。 */
@@ -271,13 +373,23 @@ export const useDevregStore = defineStore('devreg', () => {
   async function adopt(modelId: string, tags: AdoptTagReq[]): Promise<AdoptResult | null> {
     const r = await postJson('/api/rsiot/api/v1/discovery/adopt', { model_id: modelId, tags })
     if (!r || !r.ok) {
-      error.value = r
-        ? r.status === 404
-          ? `目标模型 ${modelId} 不存在`
-          : r.status === 400 || r.status === 409
-            ? await r.text()
-            : `adopt 失败 (${r.status})`
-        : '网络错误'
+      if (!r) {
+        error.value = '网络错误'
+        return null
+      }
+      if (r.status === 404) {
+        error.value = `目标模型 ${modelId} 不存在`
+        return null
+      }
+      const info = await parseErrorResponse(r)
+      if (info.code === 'platform_managed') {
+        await loadAll()
+        error.value = `模型 ${modelId} 为平台托管只读`
+      } else if (info.conflicts.length) {
+        error.value = `采纳被拒绝——${info.conflicts.map(c => `${c.devid}: ${c.reason}`).join('；')}`
+      } else {
+        error.value = info.message || `adopt 失败 (${r.status})`
+      }
       return null
     }
     try {
@@ -306,6 +418,7 @@ export const useDevregStore = defineStore('devreg', () => {
     deleteModel,
     saveDevice,
     deleteDevice,
+    retargetDevices,
     migrateInline,
     fetchEffectiveTags,
     tagBatch,

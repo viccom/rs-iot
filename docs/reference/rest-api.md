@@ -412,14 +412,17 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 |---|---|---|---|---|
 | GET | `/api/v1/devmodels` | JWT | `?model_id=`（单查） | `{model_id: DeviceModel}` |
 | POST | `/api/v1/devmodel/set` | JWT | DeviceModel JSON（**create-only**：重名 409；不接受 `provenance` → 400） | `{"status":"ok","model_id"}` |
-| POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
+| POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细；平台托管 → 409 `platform_managed`；请求体带 provenance → 400） | `{"status":"ok"}` |
 | POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
 | GET | `/api/v1/devreg` | JWT | `?devid=` `?model=` | `{devid: {…DeviceEntry, effective}}` |
 | POST | `/api/v1/devreg/set` | JWT | DeviceEntry JSON（upsert；写前三级校验：模型存在/params 齐/覆盖 tag ∈ 模型） | `{"status":"ok","devid"}` |
 | POST | `/api/v1/devreg/delete` | JWT | `{"devid"}`（级联：**解绑实例引用** + dev2inst + rtdata；历史不动） | `{"status":"ok","unbound_instances":n}` |
+| POST | `/api/v1/devreg/retarget` | JWT | `{"from_model","to_model","devids"?}`（批量改绑；源/目标不存在 404；逐台预检失败 409 带 `conflicts`） | `{"status":"ok","from_model","to_model","retargeted":n,"devids":[...],"skipped":[...],"restart_required":bool}` |
 | POST | `/api/v1/migrate/inline-devices` | JWT | —（幂等；M-2 起**升级必经**——旧内联形态无法反序列化） | `{converted_models, converted_devices, converted_instances, failures}` |
 
 > 平台托管模型（`provenance` 存在）只读；`/api/v1/sync/*` 同步端点与 409/400 矩阵见 §4.20。
+>
+> `devreg/retarget` 用于批量把设备从旧版本指向新版本（或把本地模型迁到平台模型）。整批原子：源/目标模型不存在 → 404；任一设备不存在 / 当前模型既非 `from_model` 也非 `to_model` / 新模型下 params 不齐或覆盖 tag 不在 tags → 409 `{"status":"conflict","conflicts":[{devid,reason}]}`，全部不写；`devids` 缺省 = 所有当前引用 `from_model` 的设备。已在 `to_model` 的设备幂等跳过（`skipped`），重试不会 409。点表在实例启动时展开，仅实际移动设备时 `restart_required=true`（运行中的采集实例需重启后按新模型采集）。
 
 **开放扩展槽**（设计 [2026-08-27-model-extension-slot-design.md](../designs/2026-08-27-model-extension-slot-design.md)）：DeviceModel 与每个 tag 均可携带 `x_` 前缀扩展键（wire 上顶层平铺，如 `"x_asset_category":"动力配电"`；tag 级如 `"x_scale":{"k":0.1}`）。
 
@@ -639,7 +642,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **apply 判定**（先全量校验，任一冲突整批拒绝、不落盘）：新 id → `applied`；同 id 同 hash → `skipped`；同 id 不同 hash → 409 `immutability_violation`；同 id 本地记录 → 409 `local_collision`；hash / model_id / 结构校验失败 → 400 `validation_failed`。
 - **adopt**：仅针对已存在的本地记录（`model_id == source_id@revision`），用平台模型**替换**并挂 provenance；引用设备在新模型下仍须合法（否则 409 `reference_conflict`）；已托管 → 409 `platform_managed`；不存在 → 404。
 - **detach / retire**：`detach` 摘掉 provenance、保留 model_id 与内容转本地可编辑；`retire` 仅托管记录，有设备引用 → 409 `referenced`（附 `referenced_by`），无引用删除。
-- **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update|delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
+- **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update` 请求体带 provenance（本地记录）→ 400、目标为托管记录 → 409 `platform_managed`；`devmodel/delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
 - **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
 
 ## 5. 数据模型（`src/types.rs`）

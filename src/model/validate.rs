@@ -41,6 +41,20 @@ pub fn validate_model(m: &DeviceModel) -> Result<(), ModelError> {
     if let Some(provenance) = &m.provenance {
         validate_provenance(m, provenance)?;
     }
+    for (field, value) in [
+        ("comm_profiles", &m.comm_profiles),
+        ("business_fields", &m.business_fields),
+    ] {
+        if let Some(value) = value {
+            if !value.is_array() {
+                return Err(ModelError::InvalidPlatformField {
+                    model: m.model_id.clone(),
+                    field,
+                    reason: "必须为 JSON 数组".into(),
+                });
+            }
+        }
+    }
     for key in m.extra.keys() {
         if !valid_extra_key(key) {
             return Err(ModelError::BadExtraKey {
@@ -104,7 +118,7 @@ fn validate_provenance(m: &DeviceModel, p: &Provenance) -> Result<(), ModelError
     if p.source.trim().is_empty() || p.source.chars().any(char::is_whitespace) {
         return Err(fail("source 必须非空且不含空白".into()));
     }
-    if !valid_id(&p.source_id) {
+    if !valid_id(&p.source_id) || p.source_id.contains('@') {
         return Err(fail(format!("source_id {:?} 非法", p.source_id)));
     }
     if p.source_revision == 0 {
@@ -122,8 +136,12 @@ fn validate_provenance(m: &DeviceModel, p: &Provenance) -> Result<(), ModelError
     let Some(hex) = p.content_hash.strip_prefix("sha256:") else {
         return Err(fail("content_hash 必须以 sha256: 开头".into()));
     };
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(fail("content_hash 必须是 64 位 hex".into()));
+    if hex.len() != 64
+        || !hex
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    {
+        return Err(fail("content_hash 必须是 64 位小写 hex".into()));
     }
     let expected = format!("{}@{}", p.source_id, p.source_revision);
     if m.model_id != expected {
@@ -570,6 +588,49 @@ mod tests {
         assert!(matches!(
             validate_model(&m),
             Err(ModelError::BadSemantic { .. })
+        ));
+    }
+
+    #[test]
+    fn provenance_source_id_with_at_rejected() {
+        let mut m = platform_model();
+        m.provenance.as_mut().unwrap().source_id = "a@b".into();
+        m.model_id = "a@b@3".into();
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidProvenance { .. })
+        ));
+    }
+
+    #[test]
+    fn provenance_uppercase_hash_rejected() {
+        let mut m = platform_model();
+        m.provenance.as_mut().unwrap().content_hash = format!("sha256:{}", "A".repeat(64));
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidProvenance { .. })
+        ));
+    }
+
+    #[test]
+    fn platform_array_fields_shape_enforced() {
+        let mut m = platform_model();
+        m.comm_profiles = Some(serde_json::json!({"not": "array"}));
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidPlatformField {
+                field: "comm_profiles",
+                ..
+            })
+        ));
+        let mut m = platform_model();
+        m.business_fields = Some(serde_json::json!("not-array"));
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidPlatformField {
+                field: "business_fields",
+                ..
+            })
         ));
     }
 }

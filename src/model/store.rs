@@ -1,6 +1,6 @@
 //! 模型/设备注册表 lux 存储（Hash `devmodels` field=model_id / `devreg`
-//! field=devid；口径同 `db/dev_registry.rs`：EmbeddedClient 直连、RMW 非事务
-//! 原子——管理面数据最终一致可接受）。
+//! field=devid；口径同 `db/dev_registry.rs`：EmbeddedClient 直连；进程内写路径
+//! 由 `lock_registry_write` 串行化「读-判-写」，跨进程仍由 lux 最终一致）。
 //!
 //! T4：devmodels CRUD + 删除引用校验；T5：devreg CRUD。
 
@@ -10,11 +10,36 @@ use crate::model::types::{DeviceEntry, DeviceModel};
 use crate::model::validate;
 use lux::EmbeddedClient;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
 /// 模型表名。
 const MODELS: &str = "devmodels";
 /// 设备注册表名（T4 只读引用统计；T5 补 CRUD）。
 const DEVICES: &str = "devreg";
+
+static REGISTRY_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// 进程内串行化模型/设备注册表写路径。
+///
+/// lux 单条命令原子但「读-判-写」跨多条命令非事务；同步只增不改、本地记录
+/// 不被覆盖、retire 仅删托管等不变量依赖检查与写入之间不被并发写打断。
+/// 跨进程仍由 lux 最终一致（当前单进程部署）。
+pub(crate) async fn lock_registry_write() -> tokio::sync::MutexGuard<'static, ()> {
+    REGISTRY_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .await
+}
+
+/// create-only 写入结果（[`create_model`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateOutcome {
+    /// 已创建。
+    Created,
+    /// 同 id 模型已存在（REST 映射 409）。
+    AlreadyExists,
+}
 
 /// 模型删除结果：被 devreg 引用时拒绝（REST 409 载荷为引用方 devid 列表）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +69,8 @@ pub enum UpdateOutcome {
     NotFound,
     /// 平台托管模型只读（REST 映射 409 `platform_managed`）。
     PlatformManaged,
+    /// 请求体携带 provenance（只能经 `sync/apply|adopt` 写入；REST 映射 400）。
+    ProvenanceNotAllowed,
     /// 新模板与既有引用设备冲突（REST 409 载荷）；`(devid, 原因)` 列表。
     Conflict(Vec<(String, validate::ModelError)>),
 }
@@ -54,11 +81,23 @@ pub async fn update_model(
     c: &EmbeddedClient,
     m: &DeviceModel,
 ) -> Result<UpdateOutcome, RsIotError> {
+    let _guard = lock_registry_write().await;
+    update_model_unlocked(c, m).await
+}
+
+/// 更新模型（调用方须已持有 [`lock_registry_write`]）。
+pub(crate) async fn update_model_unlocked(
+    c: &EmbeddedClient,
+    m: &DeviceModel,
+) -> Result<UpdateOutcome, RsIotError> {
     let Some(existing) = get_model(c, &m.model_id).await? else {
         return Ok(UpdateOutcome::NotFound);
     };
     if existing.provenance.is_some() {
         return Ok(UpdateOutcome::PlatformManaged);
+    }
+    if m.provenance.is_some() {
+        return Ok(UpdateOutcome::ProvenanceNotAllowed);
     }
     validate::validate_model(m)?;
     let refs = referencing_devices(c, &m.model_id).await?;
@@ -73,20 +112,54 @@ pub async fn update_model(
     if !conflicts.is_empty() {
         return Ok(UpdateOutcome::Conflict(conflicts));
     }
-    set_model(c, m).await?;
+    set_model_unlocked(c, m).await?;
     Ok(UpdateOutcome::Updated)
 }
 
 /// 写入模型：先 [`validate::validate_model`] 结构校验，再 HSET JSON。
 ///
-/// upsert 语义（同 id 整体替换）——REST 层建模型走 create-only（重名 409），
-/// adopt/迁移等内部更新路径直用本函数。
+/// upsert 语义（同 id 整体替换）——本地模型路径；平台托管模型只能经
+/// `model::sync` 持写锁调用 [`set_model_unlocked`] 写入。
 pub async fn set_model(c: &EmbeddedClient, m: &DeviceModel) -> Result<(), RsIotError> {
+    if m.provenance.is_some() {
+        return Err(RsIotError::Model(validate::ModelError::InvalidProvenance {
+            model: m.model_id.clone(),
+            reason: "平台托管模型只能经 sync 路径写入".into(),
+        }));
+    }
+    let _guard = lock_registry_write().await;
+    set_model_unlocked(c, m).await
+}
+
+/// 写模型（调用方须已持有 [`lock_registry_write`]）。
+pub(crate) async fn set_model_unlocked(
+    c: &EmbeddedClient,
+    m: &DeviceModel,
+) -> Result<(), RsIotError> {
     validate::validate_model(m)?;
     let raw = serde_json::to_string(m)?;
     crate::db::execute_write(c, "HSET", &[MODELS, &m.model_id, &raw]).await?;
     crate::model::cache::refresh_after_write(c).await;
     Ok(())
+}
+
+/// 建模型（create-only 原子版）：写锁内检查不存在再写入。
+pub async fn create_model(
+    c: &EmbeddedClient,
+    m: &DeviceModel,
+) -> Result<CreateOutcome, RsIotError> {
+    if m.provenance.is_some() {
+        return Err(RsIotError::Model(validate::ModelError::InvalidProvenance {
+            model: m.model_id.clone(),
+            reason: "平台托管模型只能经 sync 路径写入".into(),
+        }));
+    }
+    let _guard = lock_registry_write().await;
+    if get_model(c, &m.model_id).await?.is_some() {
+        return Ok(CreateOutcome::AlreadyExists);
+    }
+    set_model_unlocked(c, m).await?;
+    Ok(CreateOutcome::Created)
 }
 
 /// 批量写入模型：先全部校验，再逐条 HSET，末尾只刷新一次 effective 缓存。
@@ -95,6 +168,21 @@ pub async fn set_model(c: &EmbeddedClient, m: &DeviceModel) -> Result<(), RsIotE
 /// 可能写入多条模型——逐条刷新是 O(n²) 全表重建（同 `set_devices` P2-1 教训）。
 /// 任一条校验失败则整批不写（调用方拿到 Err 时 lux 与缓存都是旧态）。
 pub async fn set_models_batch(
+    c: &EmbeddedClient,
+    models: &[DeviceModel],
+) -> Result<(), RsIotError> {
+    if let Some(m) = models.iter().find(|m| m.provenance.is_some()) {
+        return Err(RsIotError::Model(validate::ModelError::InvalidProvenance {
+            model: m.model_id.clone(),
+            reason: "平台托管模型只能经 sync 路径写入".into(),
+        }));
+    }
+    let _guard = lock_registry_write().await;
+    set_models_batch_unlocked(c, models).await
+}
+
+/// 批量写模型（调用方须已持有 [`lock_registry_write`]）。
+pub(crate) async fn set_models_batch_unlocked(
     c: &EmbeddedClient,
     models: &[DeviceModel],
 ) -> Result<(), RsIotError> {
@@ -175,13 +263,14 @@ pub async fn delete_model(
     c: &EmbeddedClient,
     model_id: &str,
 ) -> Result<Option<DeleteOutcome>, RsIotError> {
+    let _guard = lock_registry_write().await;
     let Some(existing) = get_model(c, model_id).await? else {
         return Ok(None);
     };
     if existing.provenance.is_some() {
         return Ok(Some(DeleteOutcome::PlatformManaged));
     }
-    let outcome = delete_model_after_gate(c, model_id)
+    let outcome = delete_model_after_gate_unlocked(c, model_id)
         .await?
         .map(|o| match o {
             DeleteGuardOutcome::Deleted => DeleteOutcome::Deleted,
@@ -190,8 +279,8 @@ pub async fn delete_model(
     Ok(outcome)
 }
 
-/// 删除模型（跳过平台只读闸，仅供 `model::sync::retire` 在自检 provenance 后调用）。
-pub(crate) async fn delete_model_after_gate(
+/// 删除模型（跳过平台只读闸；调用方须已持有 [`lock_registry_write`]）。
+pub(crate) async fn delete_model_after_gate_unlocked(
     c: &EmbeddedClient,
     model_id: &str,
 ) -> Result<Option<DeleteGuardOutcome>, RsIotError> {
@@ -214,6 +303,11 @@ pub(crate) async fn delete_model_after_gate(
 /// upsert 语义（同 devid 整体替换）——设备覆盖编辑（三态 overrides）是常规
 /// 工作流，与模型的 create-only（REST 重名 409）不同。
 pub async fn set_device(c: &EmbeddedClient, dev: &DeviceEntry) -> Result<(), RsIotError> {
+    let _guard = lock_registry_write().await;
+    set_device_unlocked(c, dev).await
+}
+
+async fn set_device_unlocked(c: &EmbeddedClient, dev: &DeviceEntry) -> Result<(), RsIotError> {
     validate::validate_device_id(dev)?;
     let model = get_model(c, &dev.model).await?.ok_or_else(|| {
         RsIotError::Model(validate::ModelError::ModelNotFound {
@@ -237,9 +331,17 @@ pub async fn set_device(c: &EmbeddedClient, dev: &DeviceEntry) -> Result<(), RsI
 /// 后再逐条 HSET，最后统一 `reload` 一次；任一条校验失败则**整批不写**
 /// （比逐条写一半再失败更好推理——调用方拿到 Err 时 lux 与缓存都是旧态）。
 ///
-/// 注意：模型引用的校验基于**调用时**的模型表快照；与并发写模型存在竞态，
-/// 但这与逐条 `set_device` 语义相同（非事务），不是本函数新增的弱点。
+/// 写路径持有注册表写锁（与模型写/删除/同步串行）；跨进程仍由 lux 最终一致。
 pub async fn set_devices(c: &EmbeddedClient, devs: &[DeviceEntry]) -> Result<(), RsIotError> {
+    let _guard = lock_registry_write().await;
+    set_devices_unlocked(c, devs).await
+}
+
+/// 批量写设备（调用方须已持有 [`lock_registry_write`]）。
+pub(crate) async fn set_devices_unlocked(
+    c: &EmbeddedClient,
+    devs: &[DeviceEntry],
+) -> Result<(), RsIotError> {
     if devs.is_empty() {
         return Ok(());
     }
@@ -302,6 +404,7 @@ pub async fn delete_device(
     rtdata: &EmbeddedClient,
     devid: &str,
 ) -> Result<Option<usize>, RsIotError> {
+    let _guard = lock_registry_write().await;
     if get_device(c, devid).await?.is_none() {
         return Ok(None);
     }
@@ -769,7 +872,11 @@ mod tests {
     async fn platform_managed_model_is_read_only() {
         let c = test_client("managed-ro").await;
         let m = managed_model();
-        set_model(&c, &m).await.unwrap();
+        assert!(
+            set_model(&c, &m).await.is_err(),
+            "公共 set_model 不得写 provenance"
+        );
+        set_model_unlocked(&c, &m).await.unwrap();
         assert_eq!(
             update_model(&c, &m).await.unwrap(),
             UpdateOutcome::PlatformManaged,
@@ -781,5 +888,50 @@ mod tests {
             "托管模型 delete 被 store 层只读闸拒绝"
         );
         assert!(get_model(&c, "acme-dtz341@3").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn create_model_is_create_only() {
+        let c = test_client("create-only").await;
+        assert_eq!(
+            create_model(&c, &sample_model()).await.unwrap(),
+            CreateOutcome::Created
+        );
+        let mut changed = sample_model();
+        changed.vendor = Some("other".into());
+        assert_eq!(
+            create_model(&c, &changed).await.unwrap(),
+            CreateOutcome::AlreadyExists
+        );
+        assert_eq!(
+            get_model(&c, "vx_dtz341").await.unwrap().unwrap(),
+            sample_model(),
+            "已存在时不得覆盖"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_model_rejects_provenance_on_local_model() {
+        let c = test_client("update-provenance").await;
+        set_model(&c, &local_managed_shape()).await.unwrap();
+        let mut injected = local_managed_shape();
+        injected.provenance = managed_model().provenance;
+        assert_eq!(
+            update_model(&c, &injected).await.unwrap(),
+            UpdateOutcome::ProvenanceNotAllowed
+        );
+        let got = get_model(&c, "acme-dtz341@3").await.unwrap().unwrap();
+        assert!(
+            got.provenance.is_none(),
+            "本地记录不得被 update 注入 provenance"
+        );
+        assert_eq!(got.vendor.as_deref(), Some("本地"));
+    }
+
+    fn local_managed_shape() -> DeviceModel {
+        let mut m = sample_model();
+        m.model_id = "acme-dtz341@3".into();
+        m.vendor = Some("本地".into());
+        m
     }
 }

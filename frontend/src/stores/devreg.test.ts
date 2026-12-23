@@ -16,7 +16,7 @@ function stubFetch(resps: Record<string, { ok: boolean; status: number; body?: u
       ok: r.ok,
       status: r.status,
       json: async () => r.body,
-      text: async () => String(r.body ?? ''),
+      text: async () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? '')),
     } as unknown as Response
   }))
   return calls
@@ -255,5 +255,144 @@ describe('devreg store 标签运营（D2：tag/batch + effective 视图）', () 
     const v = await s.fetchEffectiveTags()
     expect(v?.['d1.ua']?._source).toBe('model')
     expect(v?.['d1.ua']?.unit).toBe('V')
+  })
+})
+
+describe('devreg store 批量升级（P2 retarget）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    const store: Record<string, string> = {}
+    ;(globalThis as { localStorage?: Storage }).localStorage = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+      clear: () => { for (const k of Object.keys(store)) delete store[k] },
+      key: (i: number) => Object.keys(store)[i] ?? null,
+      get length() { return Object.keys(store).length },
+    } as Storage
+    useAuthStore().setAuth('tok', 'admin')
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('retargetDevices 成功提交并刷新双表', async () => {
+    const calls = stubFetch({
+      '/api/rsiot/api/v1/devreg/retarget': {
+        ok: true, status: 200,
+        body: { status: 'ok', retargeted: 2, devids: ['d1', 'd2'], skipped: [], restart_required: true },
+      },
+      '/api/rsiot/api/v1/devmodels': { ok: true, status: 200, body: {} },
+      '/api/rsiot/api/v1/devreg': { ok: true, status: 200, body: {} },
+    })
+    const s = useDevregStore()
+    const r = await s.retargetDevices({
+      from_model: 'm1@1', to_model: 'm1@2', devids: ['d1', 'd2'],
+    })
+    expect(r).toEqual({ retargeted: 2, devids: ['d1', 'd2'], skipped: [], restart_required: true })
+    const call = calls.find(c => c.url.includes('/devreg/retarget'))
+    expect(call?.init?.method).toBe('POST')
+    expect(JSON.parse(String(call?.init?.body))).toEqual({
+      from_model: 'm1@1', to_model: 'm1@2', devids: ['d1', 'd2'],
+    })
+    expect(calls.filter(c => c.url.endsWith('/devmodels'))).toHaveLength(1)
+  })
+
+  it('retargetDevices 409 带逐台冲突明细', async () => {
+    stubFetch({
+      '/api/rsiot/api/v1/devreg/retarget': {
+        ok: false, status: 409,
+        body: { status: 'conflict', conflicts: [{ devid: 'd2', reason: '覆盖的 tag "ghost" 不在模型 tags' }] },
+      },
+    })
+    const s = useDevregStore()
+    expect(await s.retargetDevices({ from_model: 'm1@1', to_model: 'm1@2' })).toBeNull()
+    expect(s.error).toContain('d2')
+    expect(s.error).toContain('ghost')
+  })
+
+  it('retargetDevices 重试幂等：已在目标模型的设备进 skipped、无需重启', async () => {
+    stubFetch({
+      '/api/rsiot/api/v1/devreg/retarget': {
+        ok: true, status: 200,
+        body: { status: 'ok', retargeted: 0, devids: [], skipped: ['d1'], restart_required: false },
+      },
+      '/api/rsiot/api/v1/devmodels': { ok: true, status: 200, body: {} },
+      '/api/rsiot/api/v1/devreg': { ok: true, status: 200, body: {} },
+    })
+    const s = useDevregStore()
+    const r = await s.retargetDevices({
+      from_model: 'm1@1', to_model: 'm1@2', devids: ['d1'],
+    })
+    expect(r).toEqual({ retargeted: 0, devids: [], skipped: ['d1'], restart_required: false })
+  })
+
+  it('retargetDevices 404 提示目标模型不存在', async () => {
+    stubFetch({
+      '/api/rsiot/api/v1/devreg/retarget': { ok: false, status: 404, body: { error: { code: 'not_found' } } },
+    })
+    const s = useDevregStore()
+    expect(await s.retargetDevices({ from_model: 'm1@1', to_model: 'm1@9' })).toBeNull()
+    expect(s.error).toContain('m1@9')
+  })
+})
+
+describe('devreg store 只读闸错误体（platform_managed + 刷新）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    const store: Record<string, string> = {}
+    ;(globalThis as { localStorage?: Storage }).localStorage = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+      clear: () => { for (const k of Object.keys(store)) delete store[k] },
+      key: (i: number) => Object.keys(store)[i] ?? null,
+      get length() { return Object.keys(store).length },
+    } as Storage
+    useAuthStore().setAuth('tok', 'admin')
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('updateModel 409 platform_managed → 提示只读并刷新双表', async () => {
+    const calls = stubFetch({
+      '/api/rsiot/api/v1/devmodel/update': {
+        ok: false, status: 409,
+        body: { error: { code: 'platform_managed', message: 'model m1 is platform-managed and read-only' } },
+      },
+      '/api/rsiot/api/v1/devmodels': { ok: true, status: 200, body: {} },
+      '/api/rsiot/api/v1/devreg': { ok: true, status: 200, body: {} },
+    })
+    const s = useDevregStore()
+    expect(await s.updateModel(model)).toBe(false)
+    expect(s.error).toContain('平台托管')
+    expect(calls.some(c => c.url.includes('/devmodels'))).toBe(true)
+  })
+
+  it('deleteModel 409 platform_managed → 提示只读并刷新双表', async () => {
+    const calls = stubFetch({
+      '/api/rsiot/api/v1/devmodel/delete': {
+        ok: false, status: 409,
+        body: { error: { code: 'platform_managed', message: 'model m1 is platform-managed and read-only' } },
+      },
+      '/api/rsiot/api/v1/devmodels': { ok: true, status: 200, body: {} },
+      '/api/rsiot/api/v1/devreg': { ok: true, status: 200, body: {} },
+    })
+    const s = useDevregStore()
+    expect(await s.deleteModel('m1')).toBe(false)
+    expect(s.error).toContain('平台托管')
+    expect(calls.some(c => c.url.includes('/devmodels'))).toBe(true)
+  })
+
+  it('adopt 409 platform_managed → 提示只读并刷新双表', async () => {
+    const calls = stubFetch({
+      '/api/rsiot/api/v1/discovery/adopt': {
+        ok: false, status: 409,
+        body: { error: { code: 'platform_managed', message: 'model m1 is platform-managed and read-only' } },
+      },
+      '/api/rsiot/api/v1/devmodels': { ok: true, status: 200, body: {} },
+      '/api/rsiot/api/v1/devreg': { ok: true, status: 200, body: {} },
+    })
+    const s = useDevregStore()
+    expect(await s.adopt('m1', [{ name: 'ghost', data_type: 'f32' }])).toBeNull()
+    expect(s.error).toContain('平台托管')
+    expect(calls.some(c => c.url.includes('/devmodels'))).toBe(true)
   })
 })

@@ -4,7 +4,10 @@
 // 提交前跑 validateModel 镜像校验（后端仍是权威，400 会回显）。
 import { computed, reactive, ref, watch } from 'vue'
 import { useDevregStore } from '../../stores/devreg'
-import { validateModel, type DeviceModel, type TagTemplate } from '../../lib/devmeta'
+import {
+  isPlatformManaged, safeSourceUrl, validateModel,
+  type DeviceModel, type TagTemplate,
+} from '../../lib/devmeta'
 
 const props = defineProps<{
   mode: 'create' | 'update'
@@ -30,6 +33,9 @@ function blankTag(): TagTemplate {
 }
 
 const form = reactive<DeviceModel>(props.modelValue ? JSON.parse(JSON.stringify(props.modelValue)) as DeviceModel : blank())
+/** 平台托管模型只读态（P2）：表单全禁用、隐藏保存。 */
+const readOnly = computed(() => props.mode === 'update' && isPlatformManaged(form))
+const sourceUrl = computed(() => safeSourceUrl(form))
 /** 参数声明的编辑态（逗号分隔字符串 → 数组）。 */
 const paramsText = ref(form.params.join(', '))
 
@@ -62,6 +68,7 @@ function addTag() { form.tags.push(blankTag()) }
 function removeTag(i: number) { form.tags.splice(i, 1) }
 
 async function onSubmit() {
+  if (readOnly.value) return
   store.clearError()
   saving.value = true
   error.value = ''
@@ -93,24 +100,36 @@ async function onSubmit() {
   <div class="modal-mask" @click.self="emit('close')">
     <div class="modal">
       <div class="modal-head">
-        <h3>{{ mode === 'create' ? '新建设备模型' : `编辑模型 ${form.model_id}` }}</h3>
+        <h3>{{ readOnly ? `查看平台模型 ${form.model_id}` : (mode === 'create' ? '新建设备模型' : `编辑模型 ${form.model_id}`) }}</h3>
         <button class="x" @click="emit('close')">✕</button>
       </div>
 
       <div class="form-body">
+        <div v-if="readOnly && form.provenance" class="prov-readonly">
+          <div class="prov-line">
+            <span class="prov-badge">平台托管 · 只读</span>
+            <a v-if="sourceUrl" :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="prov-link">查看档案</a>
+          </div>
+          <p>
+            来源 {{ form.provenance.source_id }} · 版本 {{ form.provenance.source_version }}
+            （rev {{ form.provenance.source_revision }}） · 投影 {{ form.provenance.projection }}
+          </p>
+          <p>同步时间 {{ new Date(form.provenance.synced_at * 1000).toLocaleString() }}</p>
+        </div>
+
         <div class="grid2">
           <label>
             <span>model_id（唯一，不可含空白与 . * { } ,）</span>
-            <input v-model="form.model_id" :disabled="mode === 'update'" class="mono" placeholder="vx_dtz341">
+            <input v-model="form.model_id" :disabled="mode === 'update' || readOnly" class="mono" placeholder="vx_dtz341">
           </label>
           <label>
             <span>实例化参数（逗号分隔；地址模板用 {name} 引用）</span>
-            <input v-model="paramsText" class="mono" placeholder="base, db">
+            <input v-model="paramsText" :disabled="readOnly" class="mono" placeholder="base, db">
           </label>
-          <label><span>厂商</span><input v-model="form.vendor" placeholder="威胜"></label>
-          <label><span>型号</span><input v-model="form.model_no" placeholder="DTZ34Z"></label>
-          <label><span>类别</span><input v-model="form.category" placeholder="电表"></label>
-          <label><span>描述</span><input v-model="form.desc" placeholder="三相电能表"></label>
+          <label><span>厂商</span><input v-model="form.vendor" :disabled="readOnly" placeholder="威胜"></label>
+          <label><span>型号</span><input v-model="form.model_no" :disabled="readOnly" placeholder="DTZ34Z"></label>
+          <label><span>类别</span><input v-model="form.category" :disabled="readOnly" placeholder="电表"></label>
+          <label><span>描述</span><input v-model="form.desc" :disabled="readOnly" placeholder="三相电能表"></label>
         </div>
 
         <div v-if="modelExtra" class="extra-block">
@@ -120,7 +139,7 @@ async function onSubmit() {
 
         <div class="tags-head">
           <p class="table-label">标签模板（{{ form.tags.length }}）——模板默认属性 = 同型号设备基线</p>
-          <button class="btn-add" @click="addTag">+ 标签</button>
+          <button class="btn-add" :disabled="readOnly" @click="addTag">+ 标签</button>
         </div>
         <table class="mini-table">
           <thead>
@@ -132,19 +151,19 @@ async function onSubmit() {
           <tbody>
             <template v-for="(t, i) in form.tags" :key="i">
               <tr>
-                <td><input v-model="t.name" class="cell mono" placeholder="ua"></td>
-                <td><input v-model="t.data_type" class="cell mono w70" placeholder="f32"></td>
-                <td><input v-model="t.addr" class="cell mono" placeholder="holding:{base}:f32"></td>
+                <td><input v-model="t.name" :disabled="readOnly" class="cell mono" placeholder="ua"></td>
+                <td><input v-model="t.data_type" :disabled="readOnly" class="cell mono w70" placeholder="f32"></td>
+                <td><input v-model="t.addr" :disabled="readOnly" class="cell mono" placeholder="holding:{base}:f32"></td>
                 <td>
-                  <select v-model="t.rw" class="cell w60">
+                  <select v-model="t.rw" :disabled="readOnly" class="cell w60">
                     <option value="r">只读</option>
                     <option value="rw">读写</option>
                   </select>
                 </td>
-                <td><input v-model="t.props.history" type="checkbox" class="cb"></td>
-                <td><input :value="deadbandText(t)" class="cell mono w70" placeholder="（无）" @input="setDeadband(t, ($event.target as HTMLInputElement).value)"></td>
-                <td><input v-model="t.unit" class="cell w60" placeholder="V"></td>
-                <td><button class="btn-rm" @click="removeTag(i)">✕</button></td>
+                <td><input v-model="t.props.history" :disabled="readOnly" type="checkbox" class="cb"></td>
+                <td><input :value="deadbandText(t)" :disabled="readOnly" class="cell mono w70" placeholder="（无）" @input="setDeadband(t, ($event.target as HTMLInputElement).value)"></td>
+                <td><input v-model="t.unit" :disabled="readOnly" class="cell w60" placeholder="V"></td>
+                <td><button class="btn-rm" :disabled="readOnly" @click="removeTag(i)">✕</button></td>
               </tr>
               <tr v-if="extraOf(t)" class="tag-extra-row">
                 <td colspan="8">
@@ -164,8 +183,9 @@ async function onSubmit() {
       </div>
 
       <div class="modal-foot">
-        <button class="op-cancel" @click="emit('close')">取消</button>
-        <button class="op-save" :disabled="saving || errs.length > 0" @click="onSubmit">
+        <span v-if="readOnly" class="readonly-note">平台托管模型只读（同步端点管理）</span>
+        <button class="op-cancel" @click="emit('close')">{{ readOnly ? '关闭' : '取消' }}</button>
+        <button v-if="!readOnly" class="op-save" :disabled="saving || errs.length > 0" @click="onSubmit">
           {{ saving ? '保存中…' : (mode === 'create' ? '创建' : '保存更新') }}
         </button>
       </div>
@@ -198,7 +218,7 @@ input, select {
   padding: 7px 10px; border-radius: 8px; font-size: 13px;
   border: 1px solid var(--card-border); background: var(--card-bg); color: inherit;
 }
-input:disabled { opacity: 0.55; }
+input:disabled, select:disabled { opacity: 0.55; }
 
 .tags-head { display: flex; justify-content: space-between; align-items: center; }
 .table-label { margin: 0; font-size: 11px; color: var(--color-ink-muted); }
@@ -206,6 +226,7 @@ input:disabled { opacity: 0.55; }
   padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer;
   border: 1px solid var(--color-primary); color: var(--color-primary); background: transparent;
 }
+.btn-add:disabled, .btn-rm:disabled { opacity: 0.4; cursor: not-allowed; }
 .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .mini-table th {
   text-align: left; font-weight: 500; color: var(--color-ink-dim);
@@ -231,6 +252,19 @@ input:disabled { opacity: 0.55; }
   color: var(--color-ink-dim);
 }
 .tag-extra-row td { background: rgba(0, 0, 0, 0.02); }
+
+/* 平台托管只读态（P2） */
+.prov-readonly {
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+  font-size: 12px; color: var(--color-ink-secondary);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.prov-readonly p { margin: 0; }
+.prov-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.prov-badge { font-weight: 600; color: var(--color-primary); }
+.prov-link { color: var(--color-primary); text-decoration: underline; font-size: 12px; }
+.readonly-note { font-size: 12px; color: var(--color-ink-dim); align-self: center; }
 
 .errs { margin: 0; padding-left: 18px; color: var(--color-danger); font-size: 12px; }
 .errs li { margin: 2px 0; }

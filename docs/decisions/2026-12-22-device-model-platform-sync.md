@@ -1,11 +1,11 @@
 # rs-iot 消费设备模型平台：托管只读、版本物化与 pin
 
-> **状态**：partially-implemented（P0/P1 已落地；P2/P3 待实施）
+> **状态**：partially-implemented（P0–P2 已落地；P3 待实施）
 > **日期**：2026-12-22
-> **实施**：2026-12-23 完成 P0（`Provenance`/`semantic`/`comm_profiles`/`business_fields`、校验、存量零迁移）与 P1（`set_models_batch`、`model/sync.rs`、`routes_sync` 五端点、只读闸、`model_sync_e2e`）
-> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/mod.rs`
-> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测
-> **遗留**：P2（前端只读态 + `devreg/retarget`）、P3（投影 golden + MCP `semantic` 透出）
+> **实施**：2026-12-23 完成 P0（`Provenance`/`semantic`/`comm_profiles`/`business_fields`、校验、存量零迁移）、P1（`set_models_batch`、`model/sync.rs`、`routes_sync` 五端点、只读闸、`model_sync_e2e`）与 P2（前端只读态/徽标/外链、`devreg/retarget`、批量升级向导与重启提示）；同日深度审查修复：`devmodel/update` 拒绝 provenance 注入、进程内注册表写锁串行化读-判-写、`retarget` 幂等 `skipped`、平台 `source_url`、前端统一错误体解析与组件级测试
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/routes_devreg.rs`、`src/api/mod.rs`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
+> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测、`frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/components/devmeta/ModelForm.test.ts`、`frontend/src/views/DeviceModels.test.ts`
+> **遗留**：P3（投影 golden + MCP `semantic` 透出）
 > **关联**：[元数据唯一来源决策](2026-08-25-device-model-registry.md)（本决策在其宪法原则内划出「平台托管」子集，不推翻它）、[扩展槽决策](2026-08-27-model-extension-slot.md)（`x_` 透传是平台扩展字段的承载面）、[分期实施计划](../designs/2026-12-22-device-model-platform-sync-plan.md)
 > **契约权威源**：平台仓库 `device-model-platform` 的 `docs/designs/2026-12-22-platform-architecture.md` §四（bundle 格式、版本规则、投影裁剪、错误码语义）。本文只定 **rs-iot 消费侧**的行为；两边冲突时以平台契约为准，并回改本文。
 
@@ -33,6 +33,7 @@
 - 同步端点**只做插入**，永不改写已有版本——从结构上保证「同步不会改掉一台正在采集的设备的点表」。
 - 旧版本由平台发 `retire` 清理，rs-iot 用现有引用守卫拒绝删还在用的。
 - `DeviceModel` 新增可选字段 `provenance`、`comm_profiles`、`business_fields`；`TagTemplate` 新增可选 `semantic`。全部 `serde(default, skip_serializing_if = "Option::is_none")`，平台 wire 已知字段落具名字段、不落 `extra`（`extra` 仍只允许 `x_*`）。
+- `provenance.source_url` 由平台配置 `server.public_url` 时写入（`/api/v1/models/<model_code>`），rs-iot 只做 http(s) 安全校验与展示；未配置则省略。
 
 **D3 pin 语义：设备引用具体版本，新建默认取最新已发布。**
 - `DeviceEntry.model` 指向 `model_code@revision`，不指向「最新」。
@@ -50,7 +51,8 @@
 **D5 端点与闸门。**
 - 新增 `POST /api/v1/sync/apply`（幂等、只增）、`sync/adopt`（收编存量）、`sync/detach`（脱管转本地）、`sync/retire`（删未引用版本）、`GET /api/v1/sync/status`（回读）。
 - `sync/adopt` 为**替换式收编**：仅对已存在且 `model_id == source_id@revision` 的本地记录，用平台 bundle 模型替换并挂 provenance（先校验原始 JSON hash + 引用设备仍合法）；旧本地 id 不原地改名，迁移走平台模型 + 显式 `devreg/retarget`（P2）。
-- 既有写端点加闸：`devmodel/set` 拒绝携带 provenance 的请求体；`devmodel/update|delete` 遇平台托管记录 → 409；`discovery/adopt` 写平台托管模型 → 409（否则发现队列会绕过只读闸）。
+- 既有写端点加闸：`devmodel/set` 拒绝携带 provenance 的请求体；`devmodel/update` 目标为平台托管 → 409、请求体携带 provenance 的本地模型更新 → 400；`devmodel/delete` 遇平台托管记录 → 409；`discovery/adopt` 写平台托管模型 → 409（否则发现队列会绕过只读闸）。
+- 注册表写路径持进程内异步写锁串行化「读-判-写」：apply 的幂等/不可变判定、adopt 的引用预检、retire/detach 的托管状态判定、create-only 与 retarget 不再与并发请求交错；跨进程仍由 lux 最终一致。
 - 冲突一律显式：同 id 的本地记录未被 `adopt` 前，同步绝不覆盖。
 
 **D6 兼容：新增字段全部 `serde(default)` + 空不序列化，存量零迁移。**

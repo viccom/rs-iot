@@ -12,7 +12,8 @@ import { useDevregStore, type DiscoveryItem } from '../stores/devreg'
 import { useWorkspacePage } from '../composables/useWorkspacePage'
 import {
   baseProps, extractParams, mergeTagProps, triStateText,
-  validateDevice, validateModel,
+  isPlatformManaged, latestRevisionModel, retargetConflicts,
+  safeSourceUrl, validateDevice, validateModel,
   type DeviceEntry, type DeviceModel, type TagOverride, type TagTemplate,
 } from '../lib/devmeta'
 import {
@@ -29,6 +30,8 @@ const selectedModelId = ref('')
 const selectedModel = computed<DeviceModel | null>(
   () => store.models[selectedModelId.value] ?? null,
 )
+const selectedProvenance = computed(() => selectedModel.value?.provenance ?? null)
+const selectedSourceUrl = computed(() => safeSourceUrl(selectedModel.value))
 /** 参数声明摘要文本（{base} {db} 形态）。 */
 const paramsSummary = computed(() => {
   const m = selectedModel.value
@@ -50,14 +53,14 @@ function onNewModel() {
   showModelForm.value = true
 }
 function onEditModel() {
-  if (!selectedModel.value) return
+  if (!selectedModel.value || isPlatformManaged(selectedModel.value)) return
   modelFormMode.value = 'update'
   modelFormValue.value = JSON.parse(JSON.stringify(selectedModel.value)) as DeviceModel
   showModelForm.value = true
 }
 async function onDeleteModel() {
   const m = selectedModel.value
-  if (!m || opBusy.value) return
+  if (!m || opBusy.value || isPlatformManaged(m)) return
   if (!confirm(`确定删除模型 ${m.model_id}？此操作不可撤销。`)) return
   opBusy.value = true
   const ok = await store.deleteModel(m.model_id)
@@ -92,6 +95,82 @@ async function onDeleteDevice() {
   if (!ok) return
   selectedDevid.value = ''
   notify('设备已删除（级联清理完成）')
+}
+
+// ---- 批量升级（P2：devreg/retarget，整批原子 + 重启提示）----
+const showRetarget = ref(false)
+const retargetFrom = ref('')
+const retargetTo = ref('')
+const retargetPicked = ref(new Set<string>())
+const retargetBusy = ref(false)
+const retargetNotice = ref('')
+const retargetError = ref('')
+
+/** 可选源模型：只列当前有设备引用的模型。 */
+const retargetSources = computed(() => {
+  const ids = new Set<string>()
+  for (const d of deviceList.value) ids.add(d.model)
+  return [...ids].sort((a, b) => a.localeCompare(b))
+})
+const retargetCandidates = computed(() =>
+  deviceList.value.filter(d => d.model === retargetFrom.value))
+/** 本地预检（与后端 validate_device_entry 同口径）；非空则禁提交。 */
+const retargetPreviewConflicts = computed(() => {
+  const target = store.models[retargetTo.value]
+  if (!target) return []
+  const picked = retargetCandidates.value.filter(d => retargetPicked.value.has(d.devid))
+  return retargetConflicts(picked, target)
+})
+
+function selectAllRetargetDevices() {
+  retargetPicked.value = new Set(retargetCandidates.value.map(d => d.devid))
+}
+function onRetargetFromChange() {
+  retargetPicked.value = new Set(retargetCandidates.value.map(d => d.devid))
+  const latest = latestRevisionModel(modelList.value, retargetFrom.value)
+  retargetTo.value = latest && latest.model_id !== retargetFrom.value ? latest.model_id : ''
+  retargetError.value = ''
+  retargetNotice.value = ''
+}
+function onRetargetToggle() {
+  showRetarget.value = !showRetarget.value
+  if (!showRetarget.value) return
+  const preferred = selectedModelId.value && refsOf(selectedModelId.value).length
+    ? selectedModelId.value
+    : retargetSources.value[0] ?? ''
+  retargetFrom.value = preferred
+  onRetargetFromChange()
+}
+function toggleRetargetPick(devid: string) {
+  const next = new Set(retargetPicked.value)
+  if (next.has(devid)) next.delete(devid)
+  else next.add(devid)
+  retargetPicked.value = next
+}
+async function onRetargetSubmit() {
+  if (retargetBusy.value || !retargetFrom.value || !retargetTo.value || !retargetPicked.value.size) return
+  if (retargetPreviewConflicts.value.length) {
+    retargetError.value = '存在参数/覆盖不兼容，请先修正设备或改选目标模型'
+    return
+  }
+  retargetBusy.value = true
+  retargetError.value = ''
+  retargetNotice.value = ''
+  store.clearError()
+  const r = await store.retargetDevices({
+    from_model: retargetFrom.value,
+    to_model: retargetTo.value,
+    devids: [...retargetPicked.value],
+  })
+  retargetBusy.value = false
+  if (!r) {
+    retargetError.value = store.error || '升级失败'
+    return
+  }
+  retargetNotice.value = r.retargeted > 0
+    ? `已升级 ${r.retargeted} 台设备到 ${retargetTo.value}${r.skipped.length ? `（跳过已在目标模型的 ${r.skipped.length} 台）` : ''}${r.restart_required ? '；运行中的采集实例需重启后才按新点表采集。' : '。'}`
+    : `没有设备需要升级${r.skipped.length ? `（${r.skipped.length} 台已在目标模型）` : ''}。`
+  retargetPicked.value = new Set()
 }
 
 // ---- 标签总览（全设备 effective 平铺 + 过滤）----
@@ -399,13 +478,24 @@ useWorkspacePage(() => ({
           class="model-item" :class="{ active: m.model_id === selectedModelId }"
           @click="selectedModelId = m.model_id"
         >
-          <span class="mid">{{ m.model_id }}</span>
+          <span class="mid-row">
+            <span class="mid">{{ m.model_id }}</span>
+            <span v-if="isPlatformManaged(m)" class="prov-tag">平台托管</span>
+          </span>
           <span class="mmeta">{{ m.tags.length }} tag · {{ m.params.length }} 参数 · 引用 {{ refsOf(m.model_id).length }} 台</span>
         </button>
         <p v-if="!modelList.length" class="empty">暂无模型。点「+ 新建模型」或执行一次性迁移。</p>
       </div>
 
       <div v-if="selectedModel" class="model-detail">
+        <div v-if="selectedProvenance" class="prov-bar">
+          <div class="prov-head">
+            <span class="prov-tag">平台托管 · 只读</span>
+            <a v-if="selectedSourceUrl" :href="selectedSourceUrl" target="_blank" rel="noopener noreferrer" class="prov-link">查看档案</a>
+          </div>
+          <span>来源 {{ selectedProvenance.source_id }} · 版本 {{ selectedProvenance.source_version }}（rev {{ selectedProvenance.source_revision }}）</span>
+          <span>投影 {{ selectedProvenance.projection }} · 同步 {{ new Date(selectedProvenance.synced_at * 1000).toLocaleString() }}</span>
+        </div>
         <div class="detail-grid">
           <div class="detail-card"><span>厂商</span><strong>{{ selectedModel.vendor || '—' }}</strong></div>
           <div class="detail-card"><span>型号</span><strong>{{ selectedModel.model_no || '—' }}</strong></div>
@@ -430,8 +520,10 @@ useWorkspacePage(() => ({
           </tbody>
         </table>
         <div class="ops">
-          <button class="op op-edit" @click="onEditModel">编辑模板</button>
-          <button class="op op-del" :disabled="opBusy" @click="onDeleteModel">删除模型</button>
+          <button class="op op-edit" :disabled="isPlatformManaged(selectedModel)" @click="onEditModel">
+            {{ isPlatformManaged(selectedModel) ? '平台只读' : '编辑模板' }}
+          </button>
+          <button class="op op-del" :disabled="opBusy || isPlatformManaged(selectedModel)" @click="onDeleteModel">删除模型</button>
         </div>
       </div>
     </article>
@@ -445,7 +537,62 @@ useWorkspacePage(() => ({
         </div>
         <div class="head-actions">
           <span class="count">{{ deviceList.length }} 台</span>
+          <button class="btn-ghost" :disabled="!deviceList.length || !modelList.length" @click="onRetargetToggle">
+            {{ showRetarget ? '收起升级' : '批量升级' }}
+          </button>
           <button class="btn-new" @click="onNewDevice" :disabled="!modelList.length">+ 建设备</button>
+        </div>
+      </div>
+
+      <div v-if="showRetarget" class="retarget-zone">
+        <div class="retarget-row">
+          <label class="disc-field">
+            <span>源模型（设备当前引用）</span>
+            <select v-model="retargetFrom" @change="onRetargetFromChange">
+              <option v-for="id in retargetSources" :key="id" :value="id">{{ id }}（{{ refsOf(id).length }} 台）</option>
+            </select>
+          </label>
+          <label class="disc-field">
+            <span>目标模型</span>
+            <select v-model="retargetTo">
+              <option value="">（选择目标模型）</option>
+              <option v-for="m in modelList" :key="m.model_id" :value="m.model_id">
+                {{ m.model_id }}{{ isPlatformManaged(m) ? ' · 平台' : '' }}
+              </option>
+            </select>
+          </label>
+          <button class="btn-ghost" :disabled="!retargetCandidates.length" @click="selectAllRetargetDevices">全选设备</button>
+        </div>
+        <p class="batch-hint">
+          升级后运行中的采集实例需重启才会按新模型点表采集（点表在实例启动时展开）。
+        </p>
+        <table v-if="retargetCandidates.length" class="mini-table">
+          <thead><tr><th></th><th>设备</th><th>当前模型</th><th>参数</th><th>覆盖数</th></tr></thead>
+          <tbody>
+            <tr v-for="d in retargetCandidates" :key="d.devid" :class="{ picked: retargetPicked.has(d.devid) }">
+              <td><input type="checkbox" :checked="retargetPicked.has(d.devid)" @change="toggleRetargetPick(d.devid)" /></td>
+              <td class="mono">{{ d.devid }}</td>
+              <td class="mono">{{ d.model }}</td>
+              <td class="mono">{{ Object.entries(d.params).map(([k, v]) => `${k}=${v}`).join(' · ') || '—' }}</td>
+              <td>{{ Object.keys(d.overrides).length }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="empty">当前源模型下没有设备。</p>
+        <div v-if="retargetPreviewConflicts.length" class="retarget-conflicts">
+          <p class="op-error">预检不通过（后端会整批拒绝）：</p>
+          <ul>
+            <li v-for="(c, i) in retargetPreviewConflicts" :key="`${c.devid}.${i}`" class="mono">{{ c.devid }}: {{ c.reason }}</li>
+          </ul>
+        </div>
+        <div class="retarget-row">
+          <button
+            class="btn-adopt"
+            :disabled="retargetBusy || !retargetTo || !retargetPicked.size || retargetPreviewConflicts.length > 0"
+            @click="onRetargetSubmit"
+          >{{ retargetBusy ? '升级中…' : `升级所选（${retargetPicked.size} 台）` }}</button>
+          <span v-if="retargetNotice" class="op-ok">{{ retargetNotice }}</span>
+          <span v-if="retargetError" class="op-error">{{ retargetError }}</span>
         </div>
       </div>
 
@@ -758,6 +905,21 @@ useWorkspacePage(() => ({
   border-color: var(--color-divider-strong);
 }
 .mid, .did { font-family: Consolas, monospace; font-weight: 600; }
+.mid-row { display: flex; align-items: center; gap: 6px; }
+.prov-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 6px;
+  border: 1px solid var(--color-primary); color: var(--color-primary);
+  font-size: 10px; white-space: nowrap;
+}
+.prov-bar {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px; margin-bottom: 12px; border-radius: 10px;
+  border: 1px solid var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+  font-size: 12px; color: var(--color-ink-secondary);
+}
+.prov-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.prov-link { color: var(--color-primary); text-decoration: underline; font-size: 12px; }
 .mmeta, .dmeta { color: var(--color-ink-muted); font-size: 11px; }
 .empty { color: var(--color-ink-dim); padding: 14px 0; font-size: 13px; }
 
@@ -814,6 +976,15 @@ useWorkspacePage(() => ({
 }
 .batch-hint em { font-style: normal; color: var(--color-ink-dim); }
 .batch-hint .mono { font-size: 11px; }
+
+/* 批量升级向导（P2 retarget） */
+.retarget-zone {
+  margin-bottom: 12px; padding: 12px; border-radius: 10px;
+  border: 1px dashed var(--color-primary); background: var(--card-bg);
+}
+.retarget-row { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.retarget-conflicts { margin: 8px 0; font-size: 12px; }
+.retarget-conflicts ul { margin: 4px 0 0; padding-left: 18px; }
 
 /* 发现队列面板 */
 .disc-toolbar {

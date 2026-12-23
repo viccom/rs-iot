@@ -6,7 +6,7 @@
 //! - `POST /api/v1/devmodel/delete`：删模型（被 devreg 引用 → 409 + 引用列表）。
 
 use crate::api::{error_json, AppState};
-use crate::model::store::{self, DeleteOutcome};
+use crate::model::store::{self, CreateOutcome, DeleteOutcome};
 use crate::model::types::DeviceModel;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -57,21 +57,17 @@ pub async fn set(State(st): State<AppState>, Json(m): Json<DeviceModel>) -> Resp
             json!({"model_id": m.model_id}),
         );
     }
-    match store::get_model(&st.lux, &m.model_id).await {
-        Ok(Some(_)) => {
-            return err(
-                StatusCode::CONFLICT,
-                &format!(
-                    "model {} already exists（create-only；删除后重建或走迁移）",
-                    m.model_id
-                ),
-            );
+    match store::create_model(&st.lux, &m).await {
+        Ok(CreateOutcome::AlreadyExists) => err(
+            StatusCode::CONFLICT,
+            &format!(
+                "model {} already exists（create-only；删除后重建或走迁移）",
+                m.model_id
+            ),
+        ),
+        Ok(CreateOutcome::Created) => {
+            Json(json!({"status": "ok", "model_id": m.model_id})).into_response()
         }
-        Ok(None) => {}
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
-    match store::set_model(&st.lux, &m).await {
-        Ok(()) => Json(json!({"status": "ok", "model_id": m.model_id})).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &e.to_string()),
     }
 }
@@ -97,6 +93,12 @@ pub async fn update(State(st): State<AppState>, Json(m): Json<DeviceModel>) -> R
             StatusCode::CONFLICT,
             "platform_managed",
             format!("model {} is platform-managed and read-only", m.model_id),
+            json!({"model_id": m.model_id}),
+        ),
+        Ok(store::UpdateOutcome::ProvenanceNotAllowed) => error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "devmodel/update 不接受 provenance；平台模型请走 /api/v1/sync/apply 或 sync/adopt",
             json!({"model_id": m.model_id}),
         ),
         Ok(store::UpdateOutcome::Conflict(list)) => {

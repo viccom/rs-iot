@@ -91,6 +91,7 @@ pub struct AdoptReq {
 /// 一键建模：tag 并入模型（引用预检 409/结构校验 400）→ 队列对账清除
 /// （effective 缓存刷新后已建模条目出队）。返回 `{merged, swept}`。
 pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Response {
+    let _guard = store::lock_registry_write().await;
     let mut model = match store::get_model(&st.lux, &req.model_id).await {
         Ok(Some(m)) => m,
         Ok(None) => return err(StatusCode::NOT_FOUND, "model not found"),
@@ -135,7 +136,7 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
             Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
     }
-    match store::update_model(&st.lux, &model).await {
+    match store::update_model_unlocked(&st.lux, &model).await {
         Ok(UpdateOutcome::Updated) => {
             // set_model 写路径已刷新 effective 缓存；sweep 清除已建模队列条目。
             let eff = crate::model::cache::effective();
@@ -152,6 +153,12 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
             StatusCode::CONFLICT,
             "platform_managed",
             format!("model {} is platform-managed and read-only", req.model_id),
+            json!({"model_id": req.model_id}),
+        ),
+        Ok(UpdateOutcome::ProvenanceNotAllowed) => error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "更新请求不得携带 provenance",
             json!({"model_id": req.model_id}),
         ),
         Ok(UpdateOutcome::Conflict(list)) => {

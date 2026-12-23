@@ -279,6 +279,7 @@ pub async fn apply_bundle(c: &EmbeddedClient, envelope: &Value) -> Result<ApplyR
     let mut applied = Vec::new();
     let mut skipped = Vec::new();
     let mut to_write = Vec::new();
+    let _guard = store::lock_registry_write().await;
     for model in parsed {
         match store::get_model(c, &model.model_id).await? {
             None => {
@@ -308,7 +309,7 @@ pub async fn apply_bundle(c: &EmbeddedClient, envelope: &Value) -> Result<ApplyR
         }
     }
     if !to_write.is_empty() {
-        store::set_models_batch(c, &to_write).await?;
+        store::set_models_batch_unlocked(c, &to_write).await?;
     }
     Ok(ApplyReport { applied, skipped })
 }
@@ -319,6 +320,7 @@ pub async fn apply_bundle(c: &EmbeddedClient, envelope: &Value) -> Result<ApplyR
 /// （params 齐套 / overrides ∈ tags）；任一失败不落盘。
 pub async fn adopt(c: &EmbeddedClient, model_value: &Value) -> Result<DeviceModel, SyncError> {
     let model = parse_platform_model(model_value)?;
+    let _guard = store::lock_registry_write().await;
     let existing = store::get_model(c, &model.model_id)
         .await?
         .ok_or_else(|| SyncError::NotFound(format!("model {} not found", model.model_id)))?;
@@ -342,12 +344,13 @@ pub async fn adopt(c: &EmbeddedClient, model_value: &Value) -> Result<DeviceMode
             conflicts,
         });
     }
-    store::set_model(c, &model).await?;
+    store::set_model_unlocked(c, &model).await?;
     Ok(model)
 }
 
 /// 摘掉 provenance，保留 model_id 与内容，转为本地可编辑副本。
 pub async fn detach(c: &EmbeddedClient, model_id: &str) -> Result<DeviceModel, SyncError> {
+    let _guard = store::lock_registry_write().await;
     let mut model = store::get_model(c, model_id)
         .await?
         .ok_or_else(|| SyncError::NotFound(format!("model {model_id} not found")))?;
@@ -357,12 +360,13 @@ pub async fn detach(c: &EmbeddedClient, model_id: &str) -> Result<DeviceModel, S
         });
     }
     model.provenance = None;
-    store::set_model(c, &model).await?;
+    store::set_model_unlocked(c, &model).await?;
     Ok(model)
 }
 
 /// 删除未被设备引用的平台托管版本（有引用 → 409 带引用列表）。
 pub async fn retire(c: &EmbeddedClient, model_id: &str) -> Result<(), SyncError> {
+    let _guard = store::lock_registry_write().await;
     let model = store::get_model(c, model_id)
         .await?
         .ok_or_else(|| SyncError::NotFound(format!("model {model_id} not found")))?;
@@ -371,7 +375,7 @@ pub async fn retire(c: &EmbeddedClient, model_id: &str) -> Result<(), SyncError>
             model_id: model_id.to_string(),
         });
     }
-    match store::delete_model_after_gate(c, model_id).await? {
+    match store::delete_model_after_gate_unlocked(c, model_id).await? {
         None => Err(SyncError::NotFound(format!("model {model_id} not found"))),
         Some(DeleteGuardOutcome::Deleted) => Ok(()),
         Some(DeleteGuardOutcome::Referenced(devices)) => Err(SyncError::Referenced {
@@ -761,5 +765,131 @@ mod tests {
         assert_eq!(items[0].source_id, "acme-dtz341");
         assert_eq!(items[0].source_revision, 3);
         assert_eq!(items[0].content_hash, FIXTURE_HASH);
+    }
+
+    #[tokio::test]
+    async fn concurrent_apply_same_id_has_single_winner() {
+        let c = test_client("apply-race").await;
+        let mut other = fixture_model();
+        other["vendor"] = json!("OTHER");
+        let other_hash = content_hash(&other);
+        let other_model = with_provenance(other, &other_hash);
+        let envelope_a = json!({"models": [platform_model()]});
+        let envelope_b = json!({"models": [other_model]});
+        let (first, second) =
+            tokio::join!(apply_bundle(&c, &envelope_a), apply_bundle(&c, &envelope_b),);
+        assert_eq!(
+            usize::from(first.is_ok()) + usize::from(second.is_ok()),
+            1,
+            "exactly one apply wins: {first:?} / {second:?}"
+        );
+        let loser = if first.is_err() {
+            first.unwrap_err()
+        } else {
+            second.unwrap_err()
+        };
+        assert!(
+            matches!(loser, SyncError::ImmutabilityViolation { .. }),
+            "loser must see immutability violation: {loser:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_create_and_apply_has_single_winner() {
+        let c = test_client("create-apply-race").await;
+        let local = local_model("acme-dtz341@3");
+        let envelope = json!({"models": [platform_model()]});
+        let (created, applied) =
+            tokio::join!(store::create_model(&c, &local), apply_bundle(&c, &envelope),);
+        match (created.unwrap(), applied) {
+            (store::CreateOutcome::Created, Err(SyncError::LocalCollision { .. })) => {
+                assert!(
+                    store::get_model(&c, "acme-dtz341@3")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .provenance
+                        .is_none(),
+                    "local create wins: model stays local"
+                );
+            }
+            (store::CreateOutcome::AlreadyExists, Ok(report)) => {
+                assert_eq!(report.applied, vec!["acme-dtz341@3"]);
+                assert!(
+                    store::get_model(&c, "acme-dtz341@3")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .provenance
+                        .is_some(),
+                    "apply wins: model is platform-managed"
+                );
+            }
+            other => panic!("unexpected create/apply outcome: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_adopt_and_device_create_preserves_validity() {
+        let c = test_client("adopt-device-race").await;
+        let mut local = local_model("acme-dtz341@3");
+        local.tags.push(TagTemplate {
+            name: "ghost".into(),
+            data_type: "f32".into(),
+            ..Default::default()
+        });
+        store::set_model(&c, &local).await.unwrap();
+        let dev = DeviceEntry {
+            devid: "d1".into(),
+            model: "acme-dtz341@3".into(),
+            params: [("base".to_string(), "100".to_string())].into(),
+            overrides: [("ghost".to_string(), TagOverride::default())].into(),
+            desc: None,
+        };
+        let incoming = platform_model();
+        let (adopted, dev_created) =
+            tokio::join!(adopt(&c, &incoming), store::set_device(&c, &dev),);
+        match (adopted, dev_created) {
+            (Ok(_), Err(_)) => {
+                assert!(
+                    store::get_device(&c, "d1").await.unwrap().is_none(),
+                    "adopt wins: incompatible device must not exist"
+                );
+            }
+            (Err(SyncError::ReferenceConflict { .. }), Ok(())) => {
+                let model = store::get_model(&c, "acme-dtz341@3")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    model.provenance.is_none(),
+                    "device create wins: model stays local"
+                );
+                assert!(store::get_device(&c, "d1").await.unwrap().is_some());
+            }
+            other => panic!("unexpected adopt/device outcome: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_retire_and_detach_preserves_invariant() {
+        let c = test_client("retire-detach-race").await;
+        store::set_model(&c, &local_model("acme-dtz341@3"))
+            .await
+            .unwrap();
+        adopt(&c, &platform_model()).await.unwrap();
+        let (retired, detached) =
+            tokio::join!(retire(&c, "acme-dtz341@3"), detach(&c, "acme-dtz341@3"),);
+        let final_model = store::get_model(&c, "acme-dtz341@3").await.unwrap();
+        match (retired, detached) {
+            (Ok(()), Err(SyncError::NotFound(_))) => {
+                assert!(final_model.is_none(), "retire wins: model deleted");
+            }
+            (Err(SyncError::NotPlatformManaged { .. }), Ok(_)) => {
+                let model = final_model.expect("detach wins: local model remains");
+                assert!(model.provenance.is_none(), "detached model stays local");
+            }
+            other => panic!("unexpected retire/detach outcome: {other:?}"),
+        }
     }
 }

@@ -232,16 +232,10 @@ pub async fn run(c: &EmbeddedClient) -> Result<MigrationSummary, RsIotError> {
         let outcome = convert(&legacy);
         // 缺才建；模型仍逐条（数量少），设备走批量写（P2-1：整批只刷一次
         // effective 缓存——逐条 set_device 每写全表重建，万点迁移是 O(n²)）。
-        let mut new_models = Vec::new();
         for m in &outcome.models {
-            if store::get_model(c, &m.model_id).await?.is_some() {
-                continue;
-            }
-            new_models.push(m.clone());
-        }
-        for m in &new_models {
-            match store::set_model(c, m).await {
-                Ok(()) => sum.converted_models += 1,
+            match store::create_model(c, m).await {
+                Ok(store::CreateOutcome::Created) => sum.converted_models += 1,
+                Ok(store::CreateOutcome::AlreadyExists) => {}
                 Err(e) => sum.failures.push(format!("model {}: {e}", m.model_id)),
             }
         }

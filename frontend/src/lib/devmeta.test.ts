@@ -4,13 +4,20 @@ import {
   extractParams,
   isValidId,
   baseProps,
+  isPlatformManaged,
+  latestRevisionModel,
   mergeTagProps,
+  modelCodeOf,
+  retargetConflicts,
+  revisionOf,
+  safeSourceUrl,
   triStateText,
   validateDevice,
   validateModel,
   type TagTemplate,
   type DeviceEntry,
   type DeviceModel,
+  type Provenance,
 } from './devmeta'
 
 function model(): DeviceModel {
@@ -159,5 +166,68 @@ describe('baseProps（模板顶层 unit/desc 垫底，镜像后端 effective_tag
   })
   it('desc 同款垫底', () => {
     expect(baseProps(tmpl(null, null)).desc).toBe('顶层描述')
+  })
+})
+
+describe('平台托管只读态（P2）', () => {
+  const provenance: Provenance = {
+    source: 'platform',
+    source_id: 'acme-dtz341',
+    source_version: '1.4.0',
+    source_revision: 3,
+    projection: 'rs-iot-edge@3',
+    synced_at: 1734835200,
+    content_hash: 'sha256:' + 'a'.repeat(64),
+    source_url: 'https://platform.example/models/acme-dtz341',
+  }
+
+  it('isPlatformManaged：有 provenance 即平台托管（按钮禁用判据）', () => {
+    expect(isPlatformManaged(model())).toBe(false)
+    expect(isPlatformManaged(null)).toBe(false)
+    expect(isPlatformManaged({ ...model(), provenance })).toBe(true)
+  })
+
+  it('safeSourceUrl：仅放行 http(s)，拒绝 javascript: 与空值', () => {
+    const managed = { ...model(), provenance }
+    expect(safeSourceUrl(managed)).toBe(provenance.source_url)
+    expect(safeSourceUrl({ ...managed, provenance: { ...provenance, source_url: 'javascript:alert(1)' } })).toBeNull()
+    expect(safeSourceUrl({ ...managed, provenance: { ...provenance, source_url: null } })).toBeNull()
+    expect(safeSourceUrl(model())).toBeNull()
+  })
+
+  it('modelCodeOf / revisionOf：解析 code@revision，非平台形态返回 null', () => {
+    expect(modelCodeOf('acme-dtz341@3')).toBe('acme-dtz341')
+    expect(revisionOf('acme-dtz341@3')).toBe(3)
+    expect(modelCodeOf('vx_dtz341')).toBeNull()
+    expect(revisionOf('vx_dtz341')).toBeNull()
+    expect(revisionOf('acme@abc')).toBeNull()
+    expect(revisionOf('acme@0')).toBeNull()
+  })
+
+  it('latestRevisionModel：同 model_code 取最大 revision，忽略其它型号与本地模型', () => {
+    const models: DeviceModel[] = [
+      { ...model(), model_id: 'acme-dtz341@3' },
+      { ...model(), model_id: 'acme-dtz341@10' },
+      { ...model(), model_id: 'acme-dtz341@4' },
+      { ...model(), model_id: 'acme-other@99' },
+      { ...model(), model_id: 'vx_dtz341' },
+    ]
+    expect(latestRevisionModel(models, 'acme-dtz341@3')?.model_id).toBe('acme-dtz341@10')
+    expect(latestRevisionModel(models, 'vx_dtz341')).toBeNull()
+  })
+
+  it('retargetConflicts：缺参数 / 未知覆盖均报，兼容设备零冲突', () => {
+    const target = model()
+    const okDev: DeviceEntry = {
+      devid: 'd1', model: 'vx_dtz341', params: { base: '100' }, overrides: {}, desc: null,
+    }
+    expect(retargetConflicts([okDev], target)).toEqual([])
+    const badDev: DeviceEntry = {
+      devid: 'd2', model: 'vx_dtz341', params: {}, overrides: { ghost: {} }, desc: null,
+    }
+    const conflicts = retargetConflicts([badDev], target)
+    expect(conflicts.map(c => c.devid)).toEqual(['d2', 'd2'])
+    expect(conflicts.some(c => c.reason.includes('{base}'))).toBe(true)
+    expect(conflicts.some(c => c.reason.includes('ghost'))).toBe(true)
   })
 })

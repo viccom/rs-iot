@@ -25,9 +25,23 @@ export interface TagTemplate {
   addr: string | null
   rw: TagRw
   props: TagProps
+  /** 品类级语义点 id（平台投影下发，rs-iot 只透传）。 */
+  semantic?: string | null
   /** 开放扩展槽（外置应用数据，前端只读透传）。注意：wire 上平铺为顶层
    *  `x_` 前缀键（后端 serde flatten），响应里没有 `extra` 嵌套键。 */
   extra?: Record<string, unknown>
+}
+
+/** 平台来源与治理信息（仅平台托管模型携带；缺省 = 本地记录）。 */
+export interface Provenance {
+  source: string
+  source_id: string
+  source_version: string
+  source_revision: number
+  projection: string
+  synced_at: number
+  content_hash: string
+  source_url?: string | null
 }
 
 /** 设备模型（物模型）。 */
@@ -39,6 +53,12 @@ export interface DeviceModel {
   desc: string | null
   params: string[]
   tags: TagTemplate[]
+  /** 平台托管标记；存在 = 只读（同步端点拥有，前端禁编辑/删除）。 */
+  provenance?: Provenance | null
+  /** 平台通讯档案（只保存/透传，不参与运行时装配）。 */
+  comm_profiles?: unknown[] | null
+  /** 平台业务扩展字段（只保存/透传，不参与运行时装配）。 */
+  business_fields?: unknown[] | null
   /** 开放扩展槽（语义同 TagTemplate.extra，模型级）。 */
   extra?: Record<string, unknown>
 }
@@ -105,6 +125,62 @@ export function validateModel(m: DeviceModel): string[] {
     }
   }
   return errs
+}
+
+/** 平台托管模型判定（只读闸：禁编辑/删除/发现队列 adopt）。 */
+export function isPlatformManaged(m: DeviceModel | null | undefined): boolean {
+  return !!m?.provenance
+}
+
+/** 平台档案外链安全化：仅放行 http(s)（后端已校验，前端防御 javascript:）。 */
+export function safeSourceUrl(m: DeviceModel | null | undefined): string | null {
+  const url = m?.provenance?.source_url?.trim()
+  if (!url) return null
+  return /^https?:\/\//i.test(url) ? url : null
+}
+
+/** 平台形态 id 的模型编码段（`code@revision` → `code`；非平台形态 → null）。 */
+export function modelCodeOf(modelId: string): string | null {
+  const at = modelId.lastIndexOf('@')
+  if (at <= 0 || at === modelId.length - 1) return null
+  return modelId.slice(0, at)
+}
+
+/** 平台形态 id 的修订号段（`code@revision` → 正整数；非平台形态 → null）。 */
+export function revisionOf(modelId: string): number | null {
+  const at = modelId.lastIndexOf('@')
+  if (at <= 0 || at === modelId.length - 1) return null
+  const raw = modelId.slice(at + 1)
+  if (!/^\d+$/.test(raw)) return null
+  const rev = Number(raw)
+  return Number.isSafeInteger(rev) && rev > 0 ? rev : null
+}
+
+/** 同 `model_code` 的最新 revision 模型（无同码版本 → null；用于升级向导默认目标）。 */
+export function latestRevisionModel(
+  models: DeviceModel[],
+  fromModelId: string,
+): DeviceModel | null {
+  const code = modelCodeOf(fromModelId)
+  if (!code) return null
+  let best: { model: DeviceModel; rev: number } | null = null
+  for (const model of models) {
+    if (modelCodeOf(model.model_id) !== code) continue
+    const rev = revisionOf(model.model_id)
+    if (rev === null) continue
+    if (!best || rev > best.rev) best = { model, rev }
+  }
+  return best?.model ?? null
+}
+
+/** 批量升级预检（镜像后端 retarget 的 validate_device_entry 逐台校验）。 */
+export function retargetConflicts(
+  devices: DeviceEntry[],
+  target: DeviceModel,
+): { devid: string; reason: string }[] {
+  return devices.flatMap(d =>
+    validateDevice(d, target).map(reason => ({ devid: d.devid, reason })),
+  )
 }
 
 /** 单 tag 三态合并（镜像后端 effective::merge_tag_props）。 */
