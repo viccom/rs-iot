@@ -15,5 +15,6 @@ pub mod effective;
 pub mod expand;
 pub mod migrate;
 pub mod store;
+pub mod sync;
 pub mod types;
 pub mod validate;

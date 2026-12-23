@@ -5,7 +5,7 @@
 //! 引用完整性（T5 补）：模型存在、参数齐套、覆盖 tag ∈ 模型、绑定合法。
 
 use crate::model::addr;
-use crate::model::types::{DeviceEntry, DeviceModel};
+use crate::model::types::{DeviceEntry, DeviceModel, Provenance};
 use std::collections::BTreeSet;
 
 // 校验错误类型定义在 `error`（`RsIotError::Model(#[from] …)` 直接持有它；定义在
@@ -38,6 +38,9 @@ pub fn validate_model(m: &DeviceModel) -> Result<(), ModelError> {
             value: m.model_id.clone(),
         });
     }
+    if let Some(provenance) = &m.provenance {
+        validate_provenance(m, provenance)?;
+    }
     for key in m.extra.keys() {
         if !valid_extra_key(key) {
             return Err(ModelError::BadExtraKey {
@@ -55,6 +58,9 @@ pub fn validate_model(m: &DeviceModel) -> Result<(), ModelError> {
                 what: "tag",
                 value: t.name.clone(),
             });
+        }
+        if let Some(semantic) = &t.semantic {
+            validate_semantic(&m.model_id, &t.name, semantic)?;
         }
         if !seen.insert(t.name.as_str()) {
             return Err(ModelError::DuplicateTag {
@@ -88,6 +94,76 @@ pub fn validate_model(m: &DeviceModel) -> Result<(), ModelError> {
         }
     }
     Ok(())
+}
+
+fn validate_provenance(m: &DeviceModel, p: &Provenance) -> Result<(), ModelError> {
+    let fail = |reason: String| ModelError::InvalidProvenance {
+        model: m.model_id.clone(),
+        reason,
+    };
+    if p.source.trim().is_empty() || p.source.chars().any(char::is_whitespace) {
+        return Err(fail("source 必须非空且不含空白".into()));
+    }
+    if !valid_id(&p.source_id) {
+        return Err(fail(format!("source_id {:?} 非法", p.source_id)));
+    }
+    if p.source_revision == 0 {
+        return Err(fail("source_revision 必须 >= 1".into()));
+    }
+    if p.source_version.trim().is_empty() {
+        return Err(fail("source_version 不能为空".into()));
+    }
+    if p.projection.trim().is_empty() || p.projection.chars().any(char::is_whitespace) {
+        return Err(fail("projection 必须非空且不含空白".into()));
+    }
+    if p.synced_at < 0 {
+        return Err(fail("synced_at 不能为负".into()));
+    }
+    let Some(hex) = p.content_hash.strip_prefix("sha256:") else {
+        return Err(fail("content_hash 必须以 sha256: 开头".into()));
+    };
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(fail("content_hash 必须是 64 位 hex".into()));
+    }
+    let expected = format!("{}@{}", p.source_id, p.source_revision);
+    if m.model_id != expected {
+        return Err(fail(format!(
+            "model_id 必须等于 source_id@source_revision（{expected}）"
+        )));
+    }
+    if let Some(url) = &p.source_url {
+        let lower = url.to_ascii_lowercase();
+        if url.len() > 2048
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !(lower.starts_with("http://") || lower.starts_with("https://"))
+        {
+            return Err(fail("source_url 必须为 http(s) URL".into()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_semantic(model: &str, tag: &str, value: &str) -> Result<(), ModelError> {
+    let segments: Vec<&str> = value.split('.').collect();
+    let ok = segments.len() >= 2
+        && segments.iter().all(|segment| {
+            segment
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase())
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(ModelError::BadSemantic {
+            model: model.to_string(),
+            tag: tag.to_string(),
+            value: value.to_string(),
+        })
+    }
 }
 
 /// 设备条目结构自校验（devid 非空合法；引用完整性见 T5 的 devreg 写入校验）。
@@ -443,5 +519,57 @@ mod tests {
                 tag: "nope".into()
             })
         );
+    }
+
+    fn platform_model() -> DeviceModel {
+        let mut m = ok_model();
+        m.model_id = "acme-dtz341@3".into();
+        m.tags[0].semantic = Some("meter.voltage_a".into());
+        m.provenance = Some(Provenance {
+            source: "platform".into(),
+            source_id: "acme-dtz341".into(),
+            source_version: "1.4.0".into(),
+            source_revision: 3,
+            projection: "rs-iot-edge@3".into(),
+            synced_at: 1_734_835_200,
+            content_hash: format!("sha256:{}", "a".repeat(64)),
+            source_url: None,
+        });
+        m
+    }
+
+    #[test]
+    fn platform_model_with_provenance_passes() {
+        assert_eq!(validate_model(&platform_model()), Ok(()));
+    }
+
+    #[test]
+    fn provenance_model_id_mismatch_rejected() {
+        let mut m = platform_model();
+        m.model_id = "acme-dtz341@4".into();
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidProvenance { .. })
+        ));
+    }
+
+    #[test]
+    fn provenance_bad_hash_rejected() {
+        let mut m = platform_model();
+        m.provenance.as_mut().unwrap().content_hash = "md5:abc".into();
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::InvalidProvenance { .. })
+        ));
+    }
+
+    #[test]
+    fn bad_semantic_rejected() {
+        let mut m = platform_model();
+        m.tags[0].semantic = Some("Meter.Voltage".into());
+        assert!(matches!(
+            validate_model(&m),
+            Err(ModelError::BadSemantic { .. })
+        ));
     }
 }

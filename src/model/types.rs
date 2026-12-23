@@ -9,6 +9,28 @@ use std::collections::BTreeMap;
 
 // ---------- 模型侧（lux Hash `devmodels`，field = model_id） ----------
 
+/// 平台来源与治理信息（仅平台托管记录携带；None = 本地记录）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Provenance {
+    /// 来源系统标识（当前固定 `"platform"`）。
+    pub source: String,
+    /// 平台模型编码（全局唯一、永不复用）。
+    pub source_id: String,
+    /// 平台人类可读版本（如 `"1.4.0"`），仅展示。
+    pub source_version: String,
+    /// 平台单调修订号；`model_id` 的版本段取此值。
+    pub source_revision: u64,
+    /// 消费投影标识（如 `"rs-iot-edge@3"`）。
+    pub projection: String,
+    /// 同步时刻（Unix 秒）。
+    pub synced_at: i64,
+    /// 平台编译模型规范化 JSON 的 sha256（不含 provenance）。
+    pub content_hash: String,
+    /// 平台档案页链接（可选，前端「查看档案」用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+}
+
 /// 设备模型（物模型，"型号即模板"）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct DeviceModel {
@@ -33,6 +55,15 @@ pub struct DeviceModel {
     /// 标签模板集合（name 模型内唯一）。
     #[serde(default)]
     pub tags: Vec<TagTemplate>,
+    /// 平台托管标记；None = 本地记录（可编辑），Some = 只读。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
+    /// 平台通讯档案数组（只保存/透传，不参与运行时装配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comm_profiles: Option<serde_json::Value>,
+    /// 平台业务扩展字段数组（只保存/透传，不参与运行时装配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_fields: Option<serde_json::Value>,
     /// 开放扩展槽：捕获 wire 上未匹配已知字段的键，读-改-写原样保留
     /// （前向兼容——旧代码不丢新版本写入的扩展字段；同款先例
     /// `db::stat::InstanceStat.extra`）。空时不序列化，不用扩展槽的
@@ -63,6 +94,9 @@ pub struct TagTemplate {
     /// 型号级默认属性（Phase 1a `TagProps` 转任模板默认结构）。
     #[serde(default)]
     pub props: TagProps,
+    /// 品类级语义点 id（如 `"meter.voltage_a"`）；平台投影下发，rs-iot 只透传。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<String>,
     /// 开放扩展槽（语义同 [`DeviceModel::extra`]，tag 级）。
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -208,14 +242,75 @@ mod tests {
                 extra: [("x_scale".into(), serde_json::json!(0.1))]
                     .into_iter()
                     .collect(),
+                ..Default::default()
             }],
             extra: [("x_code".into(), serde_json::json!(7))]
                 .into_iter()
                 .collect(),
+            ..Default::default()
         };
         let back: DeviceModel =
             serde_json::from_value(serde_json::to_value(&full).unwrap()).unwrap();
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn legacy_model_wire_is_byte_stable() {
+        let m = DeviceModel {
+            model_id: "m1".into(),
+            vendor: Some("ACME".into()),
+            model_no: Some("M1".into()),
+            category: Some("电表".into()),
+            desc: Some("desc".into()),
+            params: vec!["base".into()],
+            tags: vec![TagTemplate {
+                name: "ua".into(),
+                data_type: "f32".into(),
+                desc: None,
+                unit: Some("V".into()),
+                addr: Some("holding:{base}:f32".into()),
+                rw: TagRw::R,
+                props: TagProps {
+                    history: true,
+                    deadband: Some(0.5),
+                    ..Default::default()
+                },
+                extra: [("x_scale".into(), serde_json::json!(0.1))]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }],
+            extra: [("x_code".into(), serde_json::json!(7))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&m).unwrap();
+        assert_eq!(
+            raw,
+            r#"{"model_id":"m1","vendor":"ACME","model_no":"M1","category":"电表","desc":"desc","params":["base"],"tags":[{"name":"ua","data_type":"f32","desc":null,"unit":"V","addr":"holding:{base}:f32","rw":"r","props":{"history":true,"deadband":0.5,"desc":null,"unit":null,"owner_inst":""},"x_scale":0.1}],"x_code":7}"#
+        );
+        let back: DeviceModel = serde_json::from_str(&raw).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), raw);
+    }
+
+    #[test]
+    fn platform_model_fields_roundtrip() {
+        let raw = r#"{"model_id":"acme-dtz341@3","vendor":"ACME","model_no":"DTZ341","category":"电表","params":["base"],"tags":[{"name":"ua","data_type":"f32","unit":"V","addr":"holding:{base}:f32","rw":"r","semantic":"meter.voltage_a"}],"comm_profiles":[],"business_fields":[],"provenance":{"source":"platform","source_id":"acme-dtz341","source_version":"1.4.0","source_revision":3,"projection":"rs-iot-edge@3","synced_at":1734835200,"content_hash":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"#;
+        let m: DeviceModel = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.provenance.as_ref().map(|p| p.source_revision), Some(3));
+        assert_eq!(m.tags[0].semantic.as_deref(), Some("meter.voltage_a"));
+        assert_eq!(m.comm_profiles, Some(serde_json::json!([])));
+        let back = serde_json::to_value(&m).unwrap();
+        assert_eq!(back["provenance"]["source_id"], "acme-dtz341");
+        assert_eq!(back["comm_profiles"], serde_json::json!([]));
+        assert_eq!(back["tags"][0]["semantic"], "meter.voltage_a");
+
+        let local: DeviceModel = serde_json::from_str(r#"{"model_id":"m1"}"#).unwrap();
+        let local_json = serde_json::to_value(&local).unwrap();
+        for key in ["provenance", "comm_profiles", "business_fields"] {
+            assert!(local_json.get(key).is_none(), "{key} must be omitted");
+        }
     }
 
     #[test]

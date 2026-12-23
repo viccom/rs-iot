@@ -6,7 +6,7 @@
 //!   建议（名/类型/地址/单位）并入模型 tags（同名跳过，模型是共享模板不误改），
 //!   成功后对账清除队列中已建模条目（[`model::discovery::sweep_modeled`]）。
 
-use crate::api::AppState;
+use crate::api::{error_json, AppState};
 use crate::model::discovery;
 use crate::model::store::{self, UpdateOutcome};
 use crate::model::types::TagTemplate;
@@ -96,6 +96,14 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
         Ok(None) => return err(StatusCode::NOT_FOUND, "model not found"),
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
+    if model.provenance.is_some() {
+        return error_json(
+            StatusCode::CONFLICT,
+            "platform_managed",
+            format!("model {} is platform-managed and read-only", req.model_id),
+            json!({"model_id": req.model_id}),
+        );
+    }
     let known: std::collections::BTreeSet<String> =
         model.tags.iter().map(|t| t.name.clone()).collect();
     let mut merged = 0usize;
@@ -140,6 +148,12 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
         }
         // update_model 语义上模型必存在（上文已查），NotFound 是并发删除的罕见竞态。
         Ok(UpdateOutcome::NotFound) => err(StatusCode::NOT_FOUND, "model not found"),
+        Ok(UpdateOutcome::PlatformManaged) => error_json(
+            StatusCode::CONFLICT,
+            "platform_managed",
+            format!("model {} is platform-managed and read-only", req.model_id),
+            json!({"model_id": req.model_id}),
+        ),
         Ok(UpdateOutcome::Conflict(list)) => {
             let conflicts: Vec<serde_json::Value> = list
                 .iter()

@@ -23,6 +23,16 @@ pub enum DeleteOutcome {
     Deleted,
     /// 被 devreg 设备引用，拒绝删除。
     Referenced(Vec<String>),
+    /// 平台托管模型只读（REST 映射 409 `platform_managed`）。
+    PlatformManaged,
+}
+
+/// 删除守卫结果（不含平台只读闸——由调用方决定是否允许删除）。
+pub(crate) enum DeleteGuardOutcome {
+    /// 已删除。
+    Deleted,
+    /// 被 devreg 设备引用，拒绝删除。
+    Referenced(Vec<String>),
 }
 
 /// 模型更新结果（[`update_model`]）：引用完整性预检不通过时拒绝落盘。
@@ -32,6 +42,8 @@ pub enum UpdateOutcome {
     Updated,
     /// 模型不存在（REST 映射 404）。
     NotFound,
+    /// 平台托管模型只读（REST 映射 409 `platform_managed`）。
+    PlatformManaged,
     /// 新模板与既有引用设备冲突（REST 409 载荷）；`(devid, 原因)` 列表。
     Conflict(Vec<(String, validate::ModelError)>),
 }
@@ -42,8 +54,11 @@ pub async fn update_model(
     c: &EmbeddedClient,
     m: &DeviceModel,
 ) -> Result<UpdateOutcome, RsIotError> {
-    if get_model(c, &m.model_id).await?.is_none() {
+    let Some(existing) = get_model(c, &m.model_id).await? else {
         return Ok(UpdateOutcome::NotFound);
+    };
+    if existing.provenance.is_some() {
+        return Ok(UpdateOutcome::PlatformManaged);
     }
     validate::validate_model(m)?;
     let refs = referencing_devices(c, &m.model_id).await?;
@@ -70,6 +85,29 @@ pub async fn set_model(c: &EmbeddedClient, m: &DeviceModel) -> Result<(), RsIotE
     validate::validate_model(m)?;
     let raw = serde_json::to_string(m)?;
     crate::db::execute_write(c, "HSET", &[MODELS, &m.model_id, &raw]).await?;
+    crate::model::cache::refresh_after_write(c).await;
+    Ok(())
+}
+
+/// 批量写入模型：先全部校验，再逐条 HSET，末尾只刷新一次 effective 缓存。
+///
+/// 语义与逐条 [`set_model`] 一致（同 id 后者覆盖前者），但同步器一次 apply
+/// 可能写入多条模型——逐条刷新是 O(n²) 全表重建（同 `set_devices` P2-1 教训）。
+/// 任一条校验失败则整批不写（调用方拿到 Err 时 lux 与缓存都是旧态）。
+pub async fn set_models_batch(
+    c: &EmbeddedClient,
+    models: &[DeviceModel],
+) -> Result<(), RsIotError> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    for m in models {
+        validate::validate_model(m)?;
+    }
+    for m in models {
+        let raw = serde_json::to_string(m)?;
+        crate::db::execute_write(c, "HSET", &[MODELS, &m.model_id, &raw]).await?;
+    }
     crate::model::cache::refresh_after_write(c).await;
     Ok(())
 }
@@ -137,16 +175,36 @@ pub async fn delete_model(
     c: &EmbeddedClient,
     model_id: &str,
 ) -> Result<Option<DeleteOutcome>, RsIotError> {
+    let Some(existing) = get_model(c, model_id).await? else {
+        return Ok(None);
+    };
+    if existing.provenance.is_some() {
+        return Ok(Some(DeleteOutcome::PlatformManaged));
+    }
+    let outcome = delete_model_after_gate(c, model_id)
+        .await?
+        .map(|o| match o {
+            DeleteGuardOutcome::Deleted => DeleteOutcome::Deleted,
+            DeleteGuardOutcome::Referenced(refs) => DeleteOutcome::Referenced(refs),
+        });
+    Ok(outcome)
+}
+
+/// 删除模型（跳过平台只读闸，仅供 `model::sync::retire` 在自检 provenance 后调用）。
+pub(crate) async fn delete_model_after_gate(
+    c: &EmbeddedClient,
+    model_id: &str,
+) -> Result<Option<DeleteGuardOutcome>, RsIotError> {
     if get_model(c, model_id).await?.is_none() {
         return Ok(None);
     }
     let refs = referencing_devices(c, model_id).await?;
     if !refs.is_empty() {
-        return Ok(Some(DeleteOutcome::Referenced(refs)));
+        return Ok(Some(DeleteGuardOutcome::Referenced(refs)));
     }
     crate::db::execute_write(c, "HDEL", &[MODELS, model_id]).await?;
     crate::model::cache::refresh_after_write(c).await;
-    Ok(Some(DeleteOutcome::Deleted))
+    Ok(Some(DeleteGuardOutcome::Deleted))
 }
 
 // ---------- devreg（T5） ----------
@@ -647,5 +705,81 @@ mod tests {
             i3_raw,
             "无绑定实例不动"
         );
+    }
+
+    // ===== P1：批量写模型 + 平台托管只读闸 =====
+
+    fn managed_model() -> DeviceModel {
+        DeviceModel {
+            model_id: "acme-dtz341@3".into(),
+            provenance: Some(crate::model::types::Provenance {
+                source: "platform".into(),
+                source_id: "acme-dtz341".into(),
+                source_version: "1.4.0".into(),
+                source_revision: 3,
+                projection: "rs-iot-edge@3".into(),
+                synced_at: 1_734_835_200,
+                content_hash: format!("sha256:{}", "0".repeat(64)),
+                source_url: None,
+            }),
+            ..sample_model()
+        }
+    }
+
+    #[tokio::test]
+    async fn set_models_batch_writes_all_and_reloads_once() {
+        let c = test_client("models-bulk").await;
+        let mut m1 = sample_model();
+        m1.model_id = "bm1".into();
+        let mut m2 = sample_model();
+        m2.model_id = "bm2".into();
+        let before = crate::model::cache::test_reload_count();
+        set_models_batch(&c, &[m1.clone(), m2.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::model::cache::test_reload_count() - before,
+            1,
+            "整批只刷新一次 effective 缓存"
+        );
+        assert_eq!(get_model(&c, "bm1").await.unwrap().expect("bm1"), m1);
+        assert_eq!(get_model(&c, "bm2").await.unwrap().expect("bm2"), m2);
+    }
+
+    #[tokio::test]
+    async fn set_models_batch_rejects_whole_batch_on_any_invalid() {
+        let c = test_client("models-bulk-fail").await;
+        let mut good = sample_model();
+        good.model_id = "bm-ok".into();
+        let mut bad = sample_model();
+        bad.model_id = "bm-bad".into();
+        bad.tags.push(TagTemplate {
+            name: "ua".into(),
+            data_type: "f64".into(),
+            ..Default::default()
+        });
+        assert!(set_models_batch(&c, &[good, bad]).await.is_err());
+        assert!(
+            get_model(&c, "bm-ok").await.unwrap().is_none(),
+            "任一条非法时整批不写"
+        );
+    }
+
+    #[tokio::test]
+    async fn platform_managed_model_is_read_only() {
+        let c = test_client("managed-ro").await;
+        let m = managed_model();
+        set_model(&c, &m).await.unwrap();
+        assert_eq!(
+            update_model(&c, &m).await.unwrap(),
+            UpdateOutcome::PlatformManaged,
+            "托管模型 update 被 store 层只读闸拒绝"
+        );
+        assert_eq!(
+            delete_model(&c, "acme-dtz341@3").await.unwrap(),
+            Some(DeleteOutcome::PlatformManaged),
+            "托管模型 delete 被 store 层只读闸拒绝"
+        );
+        assert!(get_model(&c, "acme-dtz341@3").await.unwrap().is_some());
     }
 }

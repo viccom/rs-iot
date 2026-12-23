@@ -1,11 +1,11 @@
 # rs-iot 消费设备模型平台：托管只读、版本物化与 pin
 
-> **状态**：accepted（方向已定稿，待实施；分期任务见配套计划）
+> **状态**：partially-implemented（P0/P1 已落地；P2/P3 待实施）
 > **日期**：2026-12-22
-> **实施**：未开始
-> **代码**：计划新增 `src/model/sync.rs`、`src/api/routes_sync.rs`（拟建）；改动 `src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/mod.rs`、`src/api/routes_devreg.rs`、`frontend/src/components/devmeta/ModelForm.vue`、`frontend/src/views/DeviceModels.vue`
-> **测试**：计划新增 `tests/model_sync_e2e.rs`（拟建）；扩展 `tests/model_registry_e2e.rs`、`src/model/types.rs` 内单测、`frontend/src/lib/devmeta.test.ts`
-> **遗留**：全部（P0–P3 未实施）
+> **实施**：2026-12-23 完成 P0（`Provenance`/`semantic`/`comm_profiles`/`business_fields`、校验、存量零迁移）与 P1（`set_models_batch`、`model/sync.rs`、`routes_sync` 五端点、只读闸、`model_sync_e2e`）
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/model/sync.rs`、`src/api/routes_sync.rs`、`src/api/routes_model.rs`、`src/api/routes_discovery.rs`、`src/api/mod.rs`
+> **测试**：`tests/model_sync_e2e.rs`、`tests/model_registry_e2e.rs`、`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/model/sync.rs` 内单测
+> **遗留**：P2（前端只读态 + `devreg/retarget`）、P3（投影 golden + MCP `semantic` 透出）
 > **关联**：[元数据唯一来源决策](2026-08-25-device-model-registry.md)（本决策在其宪法原则内划出「平台托管」子集，不推翻它）、[扩展槽决策](2026-08-27-model-extension-slot.md)（`x_` 透传是平台扩展字段的承载面）、[分期实施计划](../designs/2026-12-22-device-model-platform-sync-plan.md)
 > **契约权威源**：平台仓库 `device-model-platform` 的 `docs/designs/2026-12-22-platform-architecture.md` §四（bundle 格式、版本规则、投影裁剪、错误码语义）。本文只定 **rs-iot 消费侧**的行为；两边冲突时以平台契约为准，并回改本文。
 
@@ -32,6 +32,7 @@
 - 同一 `model_code` 的 v2 与 v3 在 rs-iot 内**并存**，互不影响。
 - 同步端点**只做插入**，永不改写已有版本——从结构上保证「同步不会改掉一台正在采集的设备的点表」。
 - 旧版本由平台发 `retire` 清理，rs-iot 用现有引用守卫拒绝删还在用的。
+- `DeviceModel` 新增可选字段 `provenance`、`comm_profiles`、`business_fields`；`TagTemplate` 新增可选 `semantic`。全部 `serde(default, skip_serializing_if = "Option::is_none")`，平台 wire 已知字段落具名字段、不落 `extra`（`extra` 仍只允许 `x_*`）。
 
 **D3 pin 语义：设备引用具体版本，新建默认取最新已发布。**
 - `DeviceEntry.model` 指向 `model_code@revision`，不指向「最新」。
@@ -43,15 +44,19 @@
 - 投影内容 = 有 addr 的 tag + `data_type/rw/props` + `params` + `semantic` + 通讯默认参数；资料、业务扩展、条码规则不下发。
 - 需要随模型走的扩展走 `extra` 的 `x_` 键透传（既有机制），宿主不解释。
 - 好处：平台 schema 怎么演进都不影响 rs-iot；`模型版本 + 投影版本 → rs-iot devmodel JSON` 是确定性的，多站点可逐字节对齐、可审计、可复现。
+- **hash 口径**：`content_hash` 由平台对编译模型 JSON（去 provenance）计算；同步器与 rs-iot 入口对**原始 bundle JSON** 复核，rs-iot 不基于本地 `DeviceModel` 重序列化重算（本地缺省字段会补 `null`、`TagProps` 多字段），`provenance.content_hash` 原样保存用于幂等/冲突比较。
+- envelope `attachments`（资料 / profile 定义）不进入 rs-iot V1；rs-iot 只消费 `models[]`。
 
 **D5 端点与闸门。**
 - 新增 `POST /api/v1/sync/apply`（幂等、只增）、`sync/adopt`（收编存量）、`sync/detach`（脱管转本地）、`sync/retire`（删未引用版本）、`GET /api/v1/sync/status`（回读）。
+- `sync/adopt` 为**替换式收编**：仅对已存在且 `model_id == source_id@revision` 的本地记录，用平台 bundle 模型替换并挂 provenance（先校验原始 JSON hash + 引用设备仍合法）；旧本地 id 不原地改名，迁移走平台模型 + 显式 `devreg/retarget`（P2）。
 - 既有写端点加闸：`devmodel/set` 拒绝携带 provenance 的请求体；`devmodel/update|delete` 遇平台托管记录 → 409；`discovery/adopt` 写平台托管模型 → 409（否则发现队列会绕过只读闸）。
 - 冲突一律显式：同 id 的本地记录未被 `adopt` 前，同步绝不覆盖。
 
 **D6 兼容：新增字段全部 `serde(default)` + 空不序列化，存量零迁移。**
-- 存量 JSON 没有 `provenance` → 读入即「本地记录」→ 完全可编辑；写回不产生任何新键，wire 逐字节不变。
-- 唯一的「迁移」是**可选的收编**：把存量本地模型导出成平台格式 → 平台入库 → `adopt` 或重新下发。不做这步，rs-iot 照常独立运行。
+- 存量 JSON 没有 `provenance`/`comm_profiles`/`business_fields`/`semantic` → 读入即「本地记录」→ 完全可编辑；写回不产生任何新键，wire 逐字节不变。
+- 唯一的「迁移」是**可选的收编**：平台建 `code@revision` 模型 → 同步 → 同 id 本地记录用 `adopt` 替换收编（或新 id 直接 `apply` + `devreg/retarget`）。不做这步，rs-iot 照常独立运行。
+- **回滚**：旧二进制把新字段收进 `extra`，读/展开继续可用；写平台模型会被旧 `validate_model` 的 `x_` 键检查安全拒绝；旧二进制没有只读闸，平台同步启用期间不要回滚旧二进制做写入。
 
 **D7 条码不在 rs-iot 职责内。**
 - 设备条码 / 序列号的解析与检索属平台与现场工具；rs-iot 只接收「已定位到的模型 + 现场参数」，不做扫码识别。

@@ -5,7 +5,7 @@
 //!   多设备共享模板，误覆盖代价高；adopt 等更新路径走 store 层）；
 //! - `POST /api/v1/devmodel/delete`：删模型（被 devreg 引用 → 409 + 引用列表）。
 
-use crate::api::AppState;
+use crate::api::{error_json, AppState};
 use crate::model::store::{self, DeleteOutcome};
 use crate::model::types::DeviceModel;
 use axum::extract::{Query, State};
@@ -49,6 +49,14 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Res
 
 /// `POST /api/v1/devmodel/set` body = DeviceModel JSON（缺省字段容错）。
 pub async fn set(State(st): State<AppState>, Json(m): Json<DeviceModel>) -> Response {
+    if m.provenance.is_some() {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "devmodel/set 不接受 provenance；平台模型请走 /api/v1/sync/apply",
+            json!({"model_id": m.model_id}),
+        );
+    }
     match store::get_model(&st.lux, &m.model_id).await {
         Ok(Some(_)) => {
             return err(
@@ -85,6 +93,12 @@ pub async fn update(State(st): State<AppState>, Json(m): Json<DeviceModel>) -> R
             Json(json!({"status": "ok", "model_id": m.model_id})).into_response()
         }
         Ok(store::UpdateOutcome::NotFound) => err(StatusCode::NOT_FOUND, "model not found"),
+        Ok(store::UpdateOutcome::PlatformManaged) => error_json(
+            StatusCode::CONFLICT,
+            "platform_managed",
+            format!("model {} is platform-managed and read-only", m.model_id),
+            json!({"model_id": m.model_id}),
+        ),
         Ok(store::UpdateOutcome::Conflict(list)) => {
             let conflicts: Vec<serde_json::Value> = list
                 .iter()
@@ -104,6 +118,12 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DeleteReq>) -> R
     match store::delete_model(&st.lux, &req.model_id).await {
         Ok(None) => err(StatusCode::NOT_FOUND, "model not found"),
         Ok(Some(DeleteOutcome::Deleted)) => Json(json!({"status": "ok"})).into_response(),
+        Ok(Some(DeleteOutcome::PlatformManaged)) => error_json(
+            StatusCode::CONFLICT,
+            "platform_managed",
+            format!("model {} is platform-managed and read-only", req.model_id),
+            json!({"model_id": req.model_id}),
+        ),
         Ok(Some(DeleteOutcome::Referenced(refs))) => {
             let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
             (

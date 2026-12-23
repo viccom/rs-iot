@@ -16,6 +16,17 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 static CACHE: OnceLock<RwLock<Arc<HashMap<String, TagProps>>>> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static RELOAD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 测试观测：当前线程 `reload` 成功次数（用于断言批量写入只刷新一次）。
+#[cfg(test)]
+pub(crate) fn test_reload_count() -> usize {
+    RELOAD_COUNT.with(|count| count.get())
+}
+
 fn cell() -> &'static RwLock<Arc<HashMap<String, TagProps>>> {
     CACHE.get_or_init(|| RwLock::new(Arc::new(HashMap::new())))
 }
@@ -36,6 +47,8 @@ pub async fn reload(c: &EmbeddedClient) -> Result<HashMap<String, TagProps>, RsI
     let map = crate::model::effective::effective_all(&models, &devs);
     *cell().write().unwrap_or_else(|p| p.into_inner()) = Arc::new(map.clone());
     crate::model::discovery::retain_modeled(&map);
+    #[cfg(test)]
+    RELOAD_COUNT.with(|count| count.set(count.get() + 1));
     Ok(map)
 }
 

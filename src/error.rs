@@ -143,6 +143,22 @@ pub enum ModelError {
         /// 违规键名。
         key: String,
     },
+    /// 平台 provenance 字段非法或与 model_id 不一致。
+    InvalidProvenance {
+        /// 模型 id。
+        model: String,
+        /// 非法原因。
+        reason: String,
+    },
+    /// 语义点 id 非法（须为 `meter.voltage_a` 形态的小写点分标识符）。
+    BadSemantic {
+        /// 模型 id。
+        model: String,
+        /// tag 名。
+        tag: String,
+        /// 非法值。
+        value: String,
+    },
 }
 
 impl std::fmt::Display for ModelError {
@@ -181,6 +197,13 @@ impl std::fmt::Display for ModelError {
                     "模型 {model} 的扩展键 {key:?} 非法：须匹配 ^x_[A-Za-z0-9_]+$"
                 ),
             },
+            Self::InvalidProvenance { model, reason } => {
+                write!(f, "模型 {model} 的 provenance 非法：{reason}")
+            }
+            Self::BadSemantic { model, tag, value } => write!(
+                f,
+                "模型 {model} 的 tag {tag:?} semantic {value:?} 非法：须为小写点分标识符"
+            ),
         }
     }
 }

@@ -77,7 +77,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - `sysstatus` 的 `history` 块：`{"feature":<bool>,"enabled":<bool>,"engine":"ok"|"disabled"|"init_failed","series":<int>,"engine_stats":{...},"archived_tags":<int>,"deadbands":{...},"stats":{...}|null}`——L1 feature 是否编入 / L2 `[history].enabled` 是否启用 / 引擎状态。**engine=`ok` 时**：`series` 与 `engine_stats` 取 Chronix `statistics()`（`segments`/`measurements`/`disk_usage_bytes`/`wal_sequence`/`tombstones`/`leased_segments`/`memory:{memtable,interner,wal_buffer,catalog}`）；`archived_tags` 为 effective 快照 history=true 计数；`deadbands` 为 `{evaluated,ratio}`；`stats` 为应用层十四计数器与五桶 `errors_by_kind`。**engine 非 `ok` 时**这些字段整体省略，`stats` 为 null。语义见 §4.18。
 - `startinst` 南北向均支持（R4 起：南向 `start_source`、北向 `start_sink`，见上行表格）——历史版本曾 400 拒绝北向，已废止
 - `config` 返回**脱敏回显**：顶层 `jwt_secret`、`mqtt.username`/`mqtt.password` 与 `lux.password` 遮蔽为 `"***"`（保留键、替换值），其余字段原样——诊断需看 lux 端口/`data_dir`、bridge bind、log 级别等（供运维与 MCP `get_config` 工具读配置形态）
-- `[history]` 节（L2 部署期开关，缺省整节走默认 `enabled=false`）键清单：`enabled`/`data_dir`/`memory_limit_mb`/`flush_threshold_percent`/`cardinality_limit`/`retention_days`/`wal_sync_ms`/`wal_size_limit_mb`/`channel_capacity`/`batch_max_rows`/`close_timeout_secs`/`writer_threads`/`flush_concurrency`/`compaction_concurrency`/`maintenance_interval_secs`/`compaction_pass_budget_secs`/`compaction_count_trigger`/`wal_group_commit_delay_ms`/`query_timeout_secs`/`ooo_tolerance_shards`/`query_parallelism`/`max_active_queries`/`health_degrading_ratio`/`health_dropping_ratio`/`alarm_drop_rate_per_sec`/`alarm_drop_ratio`（全键定义 `src/config.rs::HistoryConfig`；Chronix 后已删除 `chunk_points`/`partition_secs`/`flush_interval_ms`/`seal_min_points`/`max_head_age_secs`/`catalog_persist_secs`）。`memory_limit_mb<64` 直接 `init_failed`；其余边界：`memory_limit_mb`/`wal_size_limit_mb ∈ [1,2^20]`、`flush_threshold_percent ∈ [5,30]`、`retention_days ∈ [1,36500]`、`channel_capacity ∈ [1,2^24]`、`batch_max_rows ∈ [1,2^20]`、`cardinality_limit ∈ [0,2^24]`、`writer_threads ∈ [1,64]`、`flush/compaction_concurrency ∈ [1,1024]`、`maintenance_interval_secs ∈ [1,3600]`、`compaction_pass_budget_secs ∈ [0,3600]`、`compaction_count_trigger ∈ [2,32]`、`wal_group_commit_delay_ms ∈ [0,1000]`、`query_timeout_secs ∈ [0,3600]`、`ooo_tolerance_shards ∈ [0,64]`、`query_parallelism ∈ [0,64]`（0/1=Serial）、`max_active_queries ∈ [0,64]`、`data_dir` 非空。`wal_sync_ms=0 → PerWrite`，`>0 → PerBatch`；`cardinality_limit=0` 自动档固定 1,000,000（D7）。**告警/健康阈值**：`health_degrading_ratio`（默认 0.005）、`health_dropping_ratio`（默认 0.05，须 > degrading）、`alarm_drop_rate_per_sec`（默认 10.0）、`alarm_drop_ratio`（默认 0.01）。目标 100k/s 档见 `docs/ops/history-100k-tuning.md`。
+- `[history]` 节（L2 部署期开关，缺省整节走默认 `enabled=false`）键清单：`enabled`/`data_dir`/`memory_limit_mb`/`flush_threshold_percent`/`row_group_size`/`cardinality_limit`/`retention_days`/`wal_sync_ms`/`wal_size_limit_mb`/`channel_capacity`/`batch_max_rows`/`close_timeout_secs`/`writer_threads`/`flush_concurrency`/`compaction_concurrency`/`maintenance_interval_secs`/`compaction_pass_budget_secs`/`compaction_count_trigger`/`wal_group_commit_delay_ms`/`query_timeout_secs`/`ooo_tolerance_shards`/`query_parallelism`/`max_active_queries`/`health_degrading_ratio`/`health_dropping_ratio`/`alarm_drop_rate_per_sec`/`alarm_drop_ratio`（全键定义 `src/config.rs::HistoryConfig`；Chronix 后已删除 `chunk_points`/`partition_secs`/`flush_interval_ms`/`seal_min_points`/`max_head_age_secs`/`catalog_persist_secs`）。`memory_limit_mb<64` 直接 `init_failed`；其余边界：`memory_limit_mb`/`wal_size_limit_mb ∈ [1,2^20]`、`flush_threshold_percent ∈ [5,30]`、`row_group_size ∈ [1,65536]`（默认 4096）、`retention_days ∈ [1,36500]`、`channel_capacity ∈ [1,2^24]`、`batch_max_rows ∈ [1,2^20]`、`cardinality_limit ∈ [0,2^24]`、`writer_threads ∈ [1,64]`、`flush/compaction_concurrency ∈ [1,1024]`、`maintenance_interval_secs ∈ [1,3600]`、`compaction_pass_budget_secs ∈ [0,3600]`、`compaction_count_trigger ∈ [2,32]`、`wal_group_commit_delay_ms ∈ [0,1000]`、`query_timeout_secs ∈ [0,3600]`、`ooo_tolerance_shards ∈ [0,64]`、`query_parallelism ∈ [0,64]`（0/1=Serial）、`max_active_queries ∈ [0,64]`、`data_dir` 非空。`wal_sync_ms=0 → PerWrite`，`>0 → PerBatch`；`cardinality_limit=0` 自动档固定 1,000,000（D7）。**告警/健康阈值**：`health_degrading_ratio`（默认 0.005）、`health_dropping_ratio`（默认 0.05，须 > degrading）、`alarm_drop_rate_per_sec`（默认 10.0）、`alarm_drop_ratio`（默认 0.01）。目标 100k/s 档见 `docs/ops/history-100k-tuning.md`。
 - `[meta]` 节（P0 版本管理，2026-10-30）：`versions_ttl_secs`（版本正文 TTL 秒，默认 2592000=30 天；0 视为默认）/ `versions_cap`（每画面保留版本数上限，默认 50，钳制 1..=500；元数据超 2×cap 触发紧缩）——全键定义 `src/config.rs::MetaConfig`，语义见 §4.19
 - `[lux] password`（D-LUX-1）：`bind_host` 非 loopback（非 `127.0.0.1`/`::1`/`localhost`）时**必须**设置，否则启动即拒（错误信息指路：设密码或改回 loopback 绑定）；设置后 RESP 端口强制 AUTH。loopback 部署缺省空串，维持无密码单机信任模型
 - 响应含 `hwid` 覆盖键：空串 = 启动时按硬件自动生成；非空 = 部署期指定的网关 ID（多网关接同一平台需唯一）
@@ -411,13 +411,15 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | Method | Path | 鉴权 | Body/Query | 响应 |
 |---|---|---|---|---|
 | GET | `/api/v1/devmodels` | JWT | `?model_id=`（单查） | `{model_id: DeviceModel}` |
-| POST | `/api/v1/devmodel/set` | JWT | DeviceModel JSON（**create-only**：重名 409） | `{"status":"ok","model_id"}` |
-| POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细） | `{"status":"ok"}` |
-| POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表） | `{"status":"ok"}` |
+| POST | `/api/v1/devmodel/set` | JWT | DeviceModel JSON（**create-only**：重名 409；不接受 `provenance` → 400） | `{"status":"ok","model_id"}` |
+| POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
+| POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
 | GET | `/api/v1/devreg` | JWT | `?devid=` `?model=` | `{devid: {…DeviceEntry, effective}}` |
 | POST | `/api/v1/devreg/set` | JWT | DeviceEntry JSON（upsert；写前三级校验：模型存在/params 齐/覆盖 tag ∈ 模型） | `{"status":"ok","devid"}` |
 | POST | `/api/v1/devreg/delete` | JWT | `{"devid"}`（级联：**解绑实例引用** + dev2inst + rtdata；历史不动） | `{"status":"ok","unbound_instances":n}` |
 | POST | `/api/v1/migrate/inline-devices` | JWT | —（幂等；M-2 起**升级必经**——旧内联形态无法反序列化） | `{converted_models, converted_devices, converted_instances, failures}` |
+
+> 平台托管模型（`provenance` 存在）只读；`/api/v1/sync/*` 同步端点与 409/400 矩阵见 §4.20。
 
 **开放扩展槽**（设计 [2026-08-27-model-extension-slot-design.md](../designs/2026-08-27-model-extension-slot-design.md)）：DeviceModel 与每个 tag 均可携带 `x_` 前缀扩展键（wire 上顶层平铺，如 `"x_asset_category":"动力配电"`；tag 级如 `"x_scale":{"k":0.1}`）。
 
@@ -442,7 +444,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 |---|---|---|---|---|
 | GET | `/api/v1/discoveries` | JWT | `?dev_id=`（按设备过滤） | `[Discovery]`（count 降序） |
 | POST | `/api/v1/discovery/clear` | JWT | `{"dev_id"?}`（缺省全清） | `{"status":"ok","cleared":n}` |
-| POST | `/api/v1/discovery/adopt` | JWT | `{"model_id", "tags":[{name,data_type,addr?,unit?,desc?}]}`（同名跳过；引用预检 409/结构 400/模型缺 404） | `{"status":"ok","merged":n,"swept":n}`（swept=对账清除的已建模队列条目） |
+| POST | `/api/v1/discovery/adopt` | JWT | `{"model_id", "tags":[{name,data_type,addr?,unit?,desc?}]}`（同名跳过；引用预检 409/结构 400/模型缺 404；平台托管 → 409 `platform_managed`） | `{"status":"ok","merged":n,"swept":n}`（swept=对账清除的已建模队列条目） |
 
 ```bash
 # 一键建模：发现的 ghost tag 并入模型 m1，队列自动对账清除
@@ -621,6 +623,25 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 # → {"status":"ok","version":3}
 ```
 
+### 4.20 设备模型平台同步（`routes_sync.rs`，P1）
+
+设备模型平台（`device-model-platform`）作为型号库 master，rs-iot 只读消费其**命名投影**编译产物。契约见 [消费决策](../decisions/2026-12-22-device-model-platform-sync.md) 与 [实施计划](../designs/2026-12-22-device-model-platform-sync-plan.md)；平台侧权威源为 `device-model-platform` 仓库的 `docs/designs/2026-12-22-platform-architecture.md` §四。
+
+| Method | Path | 鉴权 | Body/Query | 成功响应 |
+|---|---|---|---|---|
+| POST | `/api/v1/sync/apply` | JWT | bundle（`{"models":[...]}` 或平台完整 envelope；只消费 `models[]`） | `{"applied":[...],"skipped":[...],"conflicts":[]}` |
+| POST | `/api/v1/sync/adopt` | JWT | 单个平台模型 JSON（即 bundle `models[]` 元素，含 provenance） | `{"status":"ok","model_id"}` |
+| POST | `/api/v1/sync/detach` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
+| POST | `/api/v1/sync/retire` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
+| GET | `/api/v1/sync/status` | JWT | — | `{"models":[{model_id,source,source_id,source_version,source_revision,projection,synced_at,content_hash,source_url?}]}` |
+
+- **hash 口径**：`content_hash = sha256(canonical_json(模型 JSON 去 provenance))`（对象键字典序、数组保序、无空白）。`sync/apply` 与 `sync/adopt` 入口对请求中的**原始模型 JSON** 复核；不基于本地 `DeviceModel` 重序列化重算。
+- **apply 判定**（先全量校验，任一冲突整批拒绝、不落盘）：新 id → `applied`；同 id 同 hash → `skipped`；同 id 不同 hash → 409 `immutability_violation`；同 id 本地记录 → 409 `local_collision`；hash / model_id / 结构校验失败 → 400 `validation_failed`。
+- **adopt**：仅针对已存在的本地记录（`model_id == source_id@revision`），用平台模型**替换**并挂 provenance；引用设备在新模型下仍须合法（否则 409 `reference_conflict`）；已托管 → 409 `platform_managed`；不存在 → 404。
+- **detach / retire**：`detach` 摘掉 provenance、保留 model_id 与内容转本地可编辑；`retire` 仅托管记录，有设备引用 → 409 `referenced`（附 `referenced_by`），无引用删除。
+- **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update|delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
+- **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
+
 ## 5. 数据模型（`src/types.rs`）
 
 ```
@@ -635,8 +656,8 @@ InstConfig {
   host_kind: "builtin"|"external"  // 缺省 builtin
 }
 DeviceBinding { devid, bind:{slave_id?…} }          // 引用 devreg（M-2，旧 DeviceSpec/ChildSpec 已退役）
-DeviceModel  { model_id, vendor?, model_no?, category?, desc?, params:[..], tags:[TagTemplate] }  // lux `devmodels`
-TagTemplate  { name, data_type, desc?, unit?, addr?(参数化), rw:"r"|"rw", props:TagProps }         // addr 语法 {name} 占位 + +N 偏移
+DeviceModel  { model_id, vendor?, model_no?, category?, desc?, params:[..], tags:[TagTemplate], provenance?, comm_profiles?, business_fields? }  // lux `devmodels`；provenance=平台托管只读
+TagTemplate  { name, data_type, desc?, unit?, addr?(参数化), rw:"r"|"rw", props:TagProps, semantic? }         // addr 语法 {name} 占位 + +N 偏移
 DeviceEntry  { devid, model, params:{..}, overrides:{tag→TagOverride}, desc? }                      // lux `devreg`
 TagOverride  { history?, deadband?(双层), desc?, unit? }  // 三态：缺省=继承模板（deadband null=显式关）
 TagProps     { history:bool=false, deadband?:f64, desc?, unit?, owner_inst:Sys }  // 模板默认（effective = 模板 ∪ 覆盖）

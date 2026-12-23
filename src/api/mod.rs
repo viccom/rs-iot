@@ -9,6 +9,7 @@
 #![expect(missing_docs, missing_debug_implementations)]
 
 use crate::plugin::instance::InstanceManager;
+use axum::response::IntoResponse;
 use lux::EmbeddedClient;
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ pub mod routes_rtdata;
 pub mod routes_rtdata_subscribe;
 pub mod routes_secret;
 pub mod routes_stat;
+pub mod routes_sync;
 pub mod routes_sys;
 pub mod routes_tag;
 pub mod routes_trace;
@@ -91,6 +93,27 @@ pub const PUBLIC_PATHS: &[&str] = &["/api/v1/user/login", "/api/v1/user/register
 
 pub fn is_public(path: &str) -> bool {
     PUBLIC_PATHS.contains(&path) || path.starts_with("/apitest") || path.starts_with("/scada")
+}
+
+/// 统一 JSON 错误响应：`{"error":{"code","message",...extra}}`。
+///
+/// 同步端点与只读闸共用（契约见 `docs/decisions/2026-12-22-device-model-platform-sync.md`）。
+pub(crate) fn error_json(
+    status: axum::http::StatusCode,
+    code: &str,
+    message: impl Into<String>,
+    extra: serde_json::Value,
+) -> axum::response::Response {
+    let mut error = serde_json::json!({
+        "code": code,
+        "message": message.into(),
+    });
+    if let (Some(dst), Some(src)) = (error.as_object_mut(), extra.as_object()) {
+        for (key, value) in src {
+            dst.insert(key.clone(), value.clone());
+        }
+    }
+    (status, axum::Json(serde_json::json!({"error": error}))).into_response()
 }
 
 // ---------- 历史治理快照 helper（供 routes_metrics/routes_sys 复用） ----------
@@ -169,6 +192,12 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/devmodel/set", post(routes_model::set))
         .route("/api/v1/devmodel/update", post(routes_model::update))
         .route("/api/v1/devmodel/delete", post(routes_model::delete))
+        // 设备模型平台同步（P1；只增不改 + 只读闸；契约见 docs/decisions/2026-12-22-device-model-platform-sync.md）
+        .route("/api/v1/sync/apply", post(routes_sync::apply))
+        .route("/api/v1/sync/adopt", post(routes_sync::adopt))
+        .route("/api/v1/sync/detach", post(routes_sync::detach))
+        .route("/api/v1/sync/retire", post(routes_sync::retire))
+        .route("/api/v1/sync/status", get(routes_sync::status))
         .route("/api/v1/devreg", get(routes_devreg::list))
         .route("/api/v1/devreg/set", post(routes_devreg::set))
         .route("/api/v1/devreg/delete", post(routes_devreg::delete))
