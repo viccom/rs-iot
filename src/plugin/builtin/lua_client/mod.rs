@@ -245,6 +245,14 @@ impl Source for LuaClient {
             }
         };
         let model_snapshot = core_::api::model_snapshot(&expanded);
+        // P0：实例参数（manifest 默认值 ← app_config.params）；托管包校验失败拒绝启动。
+        let params = match core_::manage::script_params(&scripts_root, &cfg.script, &cfg.params) {
+            Ok(params) => params,
+            Err(e) => {
+                tracing::warn!("[luaClient] inst {} 参数无效：{e}", inst.inst_id);
+                return;
+            }
+        };
         // ApiCtx（9 参收敛 struct，B 阶段 T3）：启动注册与 Evt::Reload 两处共用一份；
         // 字段为廉价句柄克隆 + 借用 inst/scripts_root。role 缺省 Collector（本插件
         // 全量能力，行为零变化；B 阶段 T6 起 north 按 §5.2 矩阵裁剪 C1）。
@@ -262,6 +270,7 @@ impl Source for LuaClient {
             alarm: alarm.clone(),
             model: Some(model_snapshot.clone()),
             gate_rejected: gate_rejected.clone(),
+            params,
         };
         if let Err(e) = core_::api::register(&lua, &ac) {
             tracing::warn!("[luaClient] inst {} ctx API 注册失败：{e}", inst.inst_id);

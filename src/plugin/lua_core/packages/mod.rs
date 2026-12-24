@@ -17,6 +17,7 @@ pub(crate) mod index;
 pub(crate) mod install;
 pub(crate) mod manifest;
 pub(crate) mod ops;
+pub(crate) mod params;
 pub(crate) mod query;
 pub(crate) mod sidecar;
 pub(crate) mod signature;

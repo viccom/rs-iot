@@ -45,13 +45,19 @@ pub(crate) fn install_bytes(
 }
 
 /// 已持锁版本（rollback 复用，避免 std Mutex 重入死锁）。
-pub(crate) fn install_bytes_locked(
+struct ValidatedPackage {
+    extracted: archive::ExtractedPackage,
+    manifest: manifest::PackageManifest,
+    manifest_raw: serde_json::Value,
+    warnings: Vec<String>,
+    install_name: String,
+}
+
+/// 解包 + 清单/能力/契约校验（不写盘，安装与 dry-run 共用）。
+fn parse_and_validate(
     scripts_root: &Path,
     artifact: &[u8],
-    meta: &InstallMeta,
-    overwrite_modified: bool,
-    cache_versions: usize,
-) -> Result<InstallOutcome, PackageError> {
+) -> Result<ValidatedPackage, PackageError> {
     let extracted = archive::extract_package(artifact)?;
     let (manifest, manifest_raw) = manifest::parse(&extracted.manifest_bytes)?;
     let caps = HostCaps::current(scripts_root);
@@ -73,6 +79,42 @@ pub(crate) fn install_bytes_locked(
     let install_name = install_name_for(&manifest.id).ok_or_else(|| {
         PackageError::bad_request("invalid_id", format!("id={:?} 无法派生安装名", manifest.id))
     })?;
+    Ok(ValidatedPackage {
+        extracted,
+        manifest,
+        manifest_raw,
+        warnings,
+        install_name,
+    })
+}
+
+/// 只校验不落盘（`POST /api/v1/lua/packages/import?dry_run=true` 冒烟门禁）。
+pub(crate) fn validate_bytes(
+    scripts_root: &Path,
+    artifact: &[u8],
+) -> Result<(manifest::PackageManifest, Vec<String>, String), PackageError> {
+    let validated = parse_and_validate(scripts_root, artifact)?;
+    Ok((
+        validated.manifest,
+        validated.warnings,
+        validated.install_name,
+    ))
+}
+
+pub(crate) fn install_bytes_locked(
+    scripts_root: &Path,
+    artifact: &[u8],
+    meta: &InstallMeta,
+    overwrite_modified: bool,
+    cache_versions: usize,
+) -> Result<InstallOutcome, PackageError> {
+    let ValidatedPackage {
+        extracted,
+        manifest,
+        manifest_raw,
+        warnings,
+        install_name,
+    } = parse_and_validate(scripts_root, artifact)?;
 
     let target = scripts_root.join(&install_name);
     let existing = match sidecar::read(&target) {
@@ -440,6 +482,23 @@ mod tests {
             trust: PackageTrust::UnsignedImport,
             channel: None,
         }
+    }
+
+    #[test]
+    fn validate_bytes_checks_without_writing() {
+        let root = tmp("validate");
+        let bytes = package("1.0.0", "function collect() end");
+        let (manifest, warnings, install_name) = validate_bytes(&root, &bytes).unwrap();
+        assert_eq!(manifest.id, "viccom/demo");
+        assert_eq!(install_name, "viccom__demo");
+        assert!(warnings.is_empty());
+        assert!(!root.join("viccom__demo").exists(), "dry-run 不落盘");
+        assert!(!root.join("_packages").exists());
+
+        let bad = package("1.0.0", "-- @role transform\nfunction on_timer() end");
+        let err = validate_bytes(&root, &bad).unwrap_err();
+        assert_eq!(err.code, "manifest_mismatch");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

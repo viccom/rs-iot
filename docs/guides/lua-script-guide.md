@@ -120,6 +120,12 @@ luaClient 是 rs-iot 的南向 `Source`（与 modbus/opcua/s7 同构，`inventor
   未绑定设备返空表。
 - `ctx:param(devid, name) -> str|nil`：设备实例化参数（如 `ctx:param("devA","base")` → `"100"`）。
 
+**实例参数 API（P0，三角色统一）**（来源：`manifest.params` 默认值 ← 实例 `app_config.params`，
+启动期已按 manifest 校验类型/必填/min/max/enum；本地脚本无 manifest 时 `app_config.params` 原样注入）：
+- `ctx:cfg(name) -> number|string|boolean|nil`：取单个生效参数；未声明/未给默认 → `nil`。
+- `ctx:params() -> table`：全部生效参数。
+- 与 `ctx:param(devid, name)`（Collector 设备模型实例化参数）语义不同，互不替代。
+
 **M-3 校验闸**（`set_value/set_values`/`collect` 返回值）：devid 必须 ∈ 本实例绑定 ∧
 tag 必须 ∈ 该设备模型点表——**未建模上报被拒**（`set_value` 抛错脚本 `pcall` 可捕获，
 `collect` 未建模 tag 被过滤；宿主 warn + stat `gate_rejected` 计数）。被拒 tag 进

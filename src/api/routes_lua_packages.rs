@@ -137,6 +137,9 @@ pub struct ImportQuery {
     pub all: Option<bool>,
     #[serde(default)]
     pub overwrite_modified: bool,
+    /// 只做归档/清单/能力校验，不落盘（发布前冒烟门禁）。
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /api/v1/lua/packages/import`
@@ -158,6 +161,21 @@ pub async fn import(
     let root = root(&st);
     match content_type.as_str() {
         "application/vnd.iot.luapkg" => {
+            if query.dry_run {
+                return match manage::validate_bytes(&root, &bytes) {
+                    Ok((manifest, warnings, install_name)) => Json(serde_json::json!({
+                        "dry_run": true,
+                        "would_install": {
+                            "id": manifest.id,
+                            "version": manifest.version,
+                            "install_name": install_name,
+                        },
+                        "warnings": warnings,
+                    }))
+                    .into_response(),
+                    Err(error) => map_error(error),
+                };
+            }
             let meta = manage::InstallMeta {
                 source: manage::PackageSource::Import,
                 trust: manage::PackageTrust::UnsignedImport,
@@ -284,10 +302,16 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
             )
         }
     };
-    let keys = match manage::package_verify_keys(&st.config.lua_package_verify_keys) {
-        Ok(keys) => keys,
+    let trust = match manage::catalog_verify_keys(
+        &catalog_url,
+        &st.config.lua_package_catalog_trust,
+        &st.config.lua_package_verify_keys,
+    ) {
+        Ok(trust) => trust,
         Err(error) => return map_error(error),
     };
+    let keys = trust.keys.clone();
+    let trust_bound = trust.trust_bound;
     let request = manage::SyncRequest {
         catalog_url,
         channel: body.channel.clone().unwrap_or_else(|| "stable".into()),
@@ -295,13 +319,14 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
         mode,
         dry_run: body.dry_run,
         overwrite_modified: body.overwrite_modified,
+        allowed_publishers: trust.allowed_publishers,
     };
     let token = body
         .catalog_token
         .clone()
         .or_else(|| st.config.lua_package_catalog_token.clone());
     let root = root(&st);
-    let outcome = match manage::sync_packages(
+    let mut outcome = match manage::sync_packages(
         &root,
         request,
         &keys,
@@ -313,6 +338,11 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
         Ok(outcome) => outcome,
         Err(error) => return map_error(error),
     };
+    if !trust_bound {
+        outcome.warnings.push(
+            "catalog 未在 lua_package_catalog_trust 绑定专用公钥，本次使用全局/官方信任集".into(),
+        );
+    }
     let names: Vec<String> = outcome
         .applied
         .iter()

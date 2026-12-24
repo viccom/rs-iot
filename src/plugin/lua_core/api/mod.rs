@@ -390,6 +390,9 @@ pub(crate) struct ApiCtx<'a> {
     /// 校验闸拒绝计数（M-3，`set_value` 未建模上报；collect 闸用同 Arc 共享，
     /// 壳层 flush 落 stat `gate_rejected`）。
     pub(crate) gate_rejected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// 实例生效参数（P0）：manifest 默认值 ← `app_config.params`；`ctx:cfg`/
+    /// `ctx:params` 数据源（三角色统一注入，`ctx:param(devid,name)` 语义不变）。
+    pub(crate) params: std::sync::Arc<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 /// 在 `lua` 上注册 ctx 全局对象 + host 函数（`run` 调用）。
@@ -428,6 +431,31 @@ pub(crate) struct ApiCtx<'a> {
 /// 组装参数见 [`ApiCtx`]（9 参收敛 struct，阶段 B T3）。
 pub(crate) fn register(lua: &Lua, ac: &ApiCtx<'_>) -> mlua::Result<()> {
     let ctx = lua.create_table()?;
+
+    // --- P0 实例参数：ctx:cfg(name) / ctx:params()（三角色统一，无角色门）---
+    // 生效值 = manifest.params.default ← app_config.params（宿主启动期已校验）。
+    // 与 Collector 的 ctx:param(devid,name)（设备模型实例化参数）是两个语义，互不替代。
+    {
+        let params = ac.params.clone();
+        let cfg_fn = lua.create_function(move |lua, (_self, name): (Value, LuaString)| {
+            let key = name.to_string_lossy().to_string();
+            match params.get(&key) {
+                Some(value) => Ok(lua.to_value(value)?),
+                None => Ok(Value::Nil),
+            }
+        })?;
+        ctx.set("cfg", cfg_fn)?;
+
+        let params = ac.params.clone();
+        let params_fn = lua.create_function(move |lua, _self: Value| {
+            let table = lua.create_table()?;
+            for (key, value) in params.iter() {
+                table.set(key.as_str(), lua.to_value(value)?)?;
+            }
+            Ok(table)
+        })?;
+        ctx.set("params", params_fn)?;
+    }
 
     // --- L1 ctx:request(frame:str, timeout_ms:num) -> resp:str | nil,err ---
     // create_async_function：ctx:request 内部 coroutine.yield 桥接 IO task（spec §8）。

@@ -29,6 +29,20 @@ pub const DEFAULT_JWT_SECRET: &str = "qwerty1234567890asdfgh1234567890";
 /// 配置项经 `BridgeRegistry::with_hb_timeout()` 生效（下限 1s 钳制），本常量只是缺省。
 pub const DEFAULT_HEARTBEAT_TIMEOUT_SECS: u64 = 15;
 
+/// 单条目录源信任绑定（P0）：该 catalog URL 只接受这些 ed25519 公钥签名的索引；
+/// `publishers` 非空时只允许 sync 白名单内 publisher 的包。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogTrust {
+    /// 目录基址（与 sync 的 catalog_url 归一化后精确匹配，如 `https://host/catalog`）。
+    pub url: String,
+    /// 32 字节 ed25519 公钥 hex（不合并全局 `lua_package_verify_keys`）。
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// 允许的 publisher 列表；空 = 不限制。
+    #[serde(default)]
+    pub publishers: Vec<String>,
+}
+
 /// 应用总配置。从 toml 加载，缺失字段走 Default。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,7 +94,11 @@ pub struct AppConfig {
     pub lua_package_catalog_token: Option<String>,
     /// 目录索引额外信任锚（32 字节 ed25519 公钥 hex 数组）。自建 Hub 把发布
     /// 公钥配置在此；内置官方公钥集继续生效（多钥轮换）。
+    /// **P0 起推荐改用 `lua_package_catalog_trust` 按目录绑定**；本键保留为
+    /// 未绑定目录的回退信任集（兼容旧配置）。
     pub lua_package_verify_keys: Vec<String>,
+    /// 按目录源绑定的信任条目（P0）：命中时只用该条目 keys，不合并全局/官方钥。
+    pub lua_package_catalog_trust: Vec<CatalogTrust>,
     /// 每个包本地缓存保留的版本数（默认 3；当前安装版本永不淘汰）。
     pub lua_package_cache_versions: usize,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
@@ -158,6 +176,7 @@ impl Default for AppConfig {
             lua_package_catalog_url: None,
             lua_package_catalog_token: None,
             lua_package_verify_keys: Vec::new(),
+            lua_package_catalog_trust: Vec::new(),
             lua_package_cache_versions: 3,
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),

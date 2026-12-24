@@ -16,6 +16,8 @@ use crate::plugin::lua_core as core_;
 pub(crate) struct NorthCfg {
     /// 脚本目录名（→ `scripts/<script>/main.lua`，与 collector 同校验规则）。
     pub(crate) script: String,
+    /// 实例参数（P0）：`app_config.params` 对象；托管包按 manifest 校验并补默认值。
+    pub(crate) params: serde_json::Map<String, serde_json::Value>,
     /// broker 主机（连接序列消费；parse 校验非空）。
     pub(crate) host: String,
     /// broker 端口（默认 1883）。
@@ -181,8 +183,15 @@ pub(crate) fn parse_north_cfg(app: &serde_json::Value) -> Result<NorthCfg, Strin
         }
     };
 
+    let params = match app.get("params") {
+        None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+        Some(serde_json::Value::Object(map)) => map.clone(),
+        Some(other) => return Err(format!("app_config.params 必须是对象（实 {other}）")),
+    };
+
     Ok(NorthCfg {
         script,
+        params,
         host,
         port: port_v as u16,
         // F-4：三个字符串键类型错（如数字密码 12345）此前静默 None——匿名连接

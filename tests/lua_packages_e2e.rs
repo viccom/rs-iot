@@ -197,6 +197,38 @@ async fn import_query_readonly_rollback_detach_remove() {
     let v1 = package("viccom/demo", "1.0.0", "function collect() end");
     let v2 = package("viccom/demo", "1.1.0", "function collect() end -- v2");
 
+    // dry_run: 校验通过但不落盘（发布前冒烟门禁）。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/import?dry_run=true",
+        &t.token,
+        Some("application/vnd.iot.luapkg"),
+        v1.clone(),
+    )
+    .await;
+    let status = resp.status();
+    let dry = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "{dry:?}");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["would_install"]["install_name"], "viccom__demo");
+    assert_eq!(dry["would_install"]["version"], "1.0.0");
+    let resp = call(
+        &t.app,
+        "GET",
+        "/api/v1/lua/packages",
+        &t.token,
+        None,
+        Vec::new(),
+    )
+    .await;
+    let list = body_json(resp).await;
+    assert_eq!(
+        list["packages"].as_array().map(|items| items.len()),
+        Some(0),
+        "dry-run 不得落盘"
+    );
+
     let resp = call(
         &t.app,
         "POST",

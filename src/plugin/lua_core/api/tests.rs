@@ -74,6 +74,7 @@ async fn register_exposes_ctx_api() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -145,6 +146,7 @@ async fn register_exposes_stdlib_table() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: &tmp,
         },
@@ -203,6 +205,7 @@ async fn kv_set_get_roundtrip() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -307,6 +310,7 @@ async fn send_command_routes_to_target() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -394,6 +398,7 @@ async fn http_get_returns_status_and_body() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -563,6 +568,7 @@ async fn capability_cards_match_registered_ctx() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -744,6 +750,7 @@ async fn set_value_pushes_sample_to_hub() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -806,6 +813,7 @@ async fn set_values_pushes_multi_tag_sample() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -878,6 +886,7 @@ async fn set_value_routes_by_devid() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -946,6 +955,7 @@ async fn get_value_reads_rtdata() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -1018,6 +1028,7 @@ async fn get_device_returns_rtdata_values() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -1084,6 +1095,7 @@ async fn list_devices_returns_inst_devices() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -1207,6 +1219,7 @@ async fn ctx_transport_returns_configured_kind() {
                 alarm: AlarmStats::default(),
                 model: None,
                 gate_rejected: Default::default(),
+                params: Default::default(),
                 transport: kind,
                 scripts_root: Path::new("scripts"),
             },
@@ -1266,6 +1279,7 @@ async fn secret_get_allowlist_semantics() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "tcp",
             scripts_root: Path::new("scripts"),
         },
@@ -1358,6 +1372,7 @@ async fn north_role_skips_c1_request_transport() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "mqtt",
             scripts_root: Path::new("scripts"),
             role: Role::North,
@@ -1428,6 +1443,7 @@ async fn transform_role_trims_c1_c3_c5() {
             alarm: AlarmStats::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
             transport: "none", // 占位（transform 不注册 transport，值不被消费）
             scripts_root: Path::new("scripts"),
             role: Role::Transform,
@@ -1510,6 +1526,7 @@ async fn secret_get_always_registered_with_default_empty_allowlist() {
                 alarm: AlarmStats::default(),
                 model: None,
                 gate_rejected: Default::default(),
+                params: Default::default(),
                 transport: "tcp",
                 scripts_root: Path::new("scripts"),
             },
@@ -1646,6 +1663,7 @@ async fn alarm_vm(
             alarm: alarm.clone(),
             model: None,
             gate_rejected: Default::default(),
+            params: Default::default(),
         },
     )
     .expect("register");
@@ -2051,6 +2069,7 @@ async fn register_with_model(
             alarm: AlarmStats::default(),
             model: Some(snapshot.clone()),
             gate_rejected: gate.clone(),
+            params: Default::default(),
         },
     )
     .expect("register");
@@ -2149,4 +2168,63 @@ async fn set_value_gate_allows_modeled_tag() {
         .expect("set_value ua");
     assert!(ok, "建模 tag 应放行");
     assert_eq!(gate.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// P0：ctx:cfg / ctx:params 暴露实例生效参数（含默认值合并后的结果）。
+#[tokio::test]
+async fn cfg_and_params_expose_effective_params() {
+    let lua = Lua::new();
+    let io = spawn_mock_io();
+    let (ctx_host, _handle, _data_dir) = setup_ctx("api-params").await;
+    let inst = InstConfig {
+        inst_id: "it".into(),
+        inst_name: "it".into(),
+        app_code: PluginName::new("luaClient"),
+        app_type: AppType::South,
+        auto_start: false,
+        app_config: serde_json::json!({"script":"a","endpoint":"x"}),
+        devices: vec![],
+        host_kind: HostKind::Builtin,
+    };
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("period".to_string(), serde_json::json!(5));
+    params.insert("mode".to_string(), serde_json::json!("fast"));
+    register(
+        &lua,
+        &ApiCtx {
+            ctx_host,
+            inst: &inst,
+            io: Some(io),
+            role: Role::default(),
+            tx: mock_hub_tx(),
+            runtime_devs: RuntimeDevs::default(),
+            dropped: zero_dropped(),
+            self_writes: None,
+            alarm: AlarmStats::default(),
+            model: None,
+            gate_rejected: Default::default(),
+            params: std::sync::Arc::new(params),
+            transport: "tcp",
+            scripts_root: Path::new("scripts"),
+        },
+    )
+    .expect("register");
+
+    let period: f64 = lua
+        .load("return ctx:cfg('period')")
+        .eval()
+        .expect("cfg period");
+    assert_eq!(period, 5.0);
+    let mode: String = lua.load("return ctx:cfg('mode')").eval().expect("cfg mode");
+    assert_eq!(mode, "fast");
+    let missing: bool = lua
+        .load("return ctx:cfg('nope') == nil")
+        .eval()
+        .expect("missing");
+    assert!(missing, "未声明参数返回 nil");
+    let from_map: f64 = lua
+        .load("return ctx:params().period")
+        .eval()
+        .expect("params table");
+    assert_eq!(from_map, 5.0);
 }

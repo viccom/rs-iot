@@ -126,6 +126,14 @@ impl Sink for LuaNorth {
             .and_then(|v| v.as_str())
             .unwrap_or(SCRIPTS_ROOT);
         let scripts_root = std::path::Path::new(scripts_root).to_path_buf();
+        // P0：实例参数（manifest 默认值 ← app_config.params）；托管包校验失败拒绝启动。
+        let params = match core_::manage::script_params(&scripts_root, &cfg.script, &cfg.params) {
+            Ok(params) => params,
+            Err(e) => {
+                tracing::warn!("[luaNorth] inst {} 参数无效：{e}", inst.inst_id);
+                return;
+            }
+        };
 
         // 2. ApiCtx（North 角色）：io=None（无传输层，C1 随角色裁剪不注册）。
         //    tx 为黑洞缓冲通道（T6 偏离点 3 定案）：set_value(s) 在 north 角色照常
@@ -151,6 +159,7 @@ impl Sink for LuaNorth {
             alarm: alarm.clone(),
             model: None, // 加工/北向非采集源：无校验闸、无模型感知 API（M-3）
             gate_rejected: Default::default(),
+            params,
         };
 
         // 3. VM 组装：沙箱 → register + cfg 表（先于 load_main——脚本顶层可用

@@ -387,6 +387,8 @@ mod tests {
             alarm: Default::default(),
             model: None,
             gate_rejected: Default::default(),
+            params: core_::manage::script_params(scripts_root, &ncfg.script, &ncfg.params)
+                .expect("compat 参数解析"),
         };
         core_::api::register(&lua, &ac)?;
         let cfg_v = ncfg.to_script_cfg(ctx.hwid.as_str(), inst.inst_id.as_str());

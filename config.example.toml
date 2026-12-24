@@ -3,6 +3,15 @@
 api_port = 8790                       # 默认值（2026-08-26 统一 8790），显式保留供现场调整
 jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在启动日志告警
 
+# Lua 托管包目录（iot-script-hub）。P0 起推荐按目录绑定公钥（命中后只用该条目 keys）：
+# lua_package_catalog_url = "https://luascr.px.metme.top/catalog"
+# [[lua_package_catalog_trust]]
+# url = "https://luascr.px.metme.top/catalog"
+# keys = ["<64 位 hex ed25519 公钥>"]
+# publishers = ["viccom"]        # 可选；空/省略 = 不限制 publisher
+# 旧式全局信任（仅未命中 trust 条目时回退；自建 Hub 不推荐）：
+# lua_package_verify_keys = ["<64 位 hex ed25519 公钥>"]
+
 [lux]
 port = 6390
 # 非 loopback 绑定必须配 password（启动期校验，缺则拒绝启动）

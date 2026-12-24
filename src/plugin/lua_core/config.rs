@@ -110,6 +110,8 @@ pub(crate) struct LuaCfg {
     pub(crate) callback_timeout_ms: u64,
     /// 脚本目录名（→ scripts/<script>/main.lua）。
     pub(crate) script: String,
+    /// 实例参数（P0）：`app_config.params` 对象；托管包按 manifest 校验并补默认值。
+    pub(crate) params: serde_json::Map<String, serde_json::Value>,
 }
 
 /// 解析 `app_config`。tcp 默认；period=0 表示纯被动（仅 on_data，Plan 1 不用，保留）。
@@ -266,7 +268,14 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<LuaCfg, String> {
         .unwrap_or(super::budget::DEFAULT_CALLBACK_TIMEOUT_MS)
         .max(1);
 
+    let params = match app.get("params") {
+        None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+        Some(serde_json::Value::Object(map)) => map.clone(),
+        Some(other) => return Err(format!("app_config.params 必须是对象（实 {other}）")),
+    };
+
     Ok(LuaCfg {
+        params,
         transport,
         endpoint,
         req_topic,

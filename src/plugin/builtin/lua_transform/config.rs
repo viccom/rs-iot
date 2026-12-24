@@ -24,6 +24,8 @@ use crate::plugin::lua_core::loader::SCRIPTS_ROOT;
 pub(crate) struct TransformCfg {
     /// 脚本目录名（→ `scripts/<script>/main.lua`，与 collector 同校验规则）。
     pub(crate) script: String,
+    /// 实例参数（P0）：`app_config.params` 对象；托管包按 manifest 校验并补默认值。
+    pub(crate) params: serde_json::Map<String, serde_json::Value>,
     /// on_timer 周期秒（默认 3，对齐 lua_client；0 = 纯订阅，不调 on_timer）。
     pub(crate) period: u64,
     /// 订阅模式清单（Q6 宿主过滤）：空 = 纯定时（不订 EventBus）。
@@ -126,8 +128,15 @@ pub(crate) fn parse_transform_cfg(app: &serde_json::Value) -> Result<TransformCf
         parse_pattern(p)?;
     }
 
+    let params = match app.get("params") {
+        None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+        Some(serde_json::Value::Object(map)) => map.clone(),
+        Some(other) => return Err(format!("app_config.params 必须是对象（实 {other}）")),
+    };
+
     Ok(TransformCfg {
         script,
+        params,
         period,
         subscribe,
         scripts_root,
@@ -308,6 +317,18 @@ mod tests {
         assert_eq!(cfg.callback_timeout_ms, 500);
         assert_eq!(cfg.mem_limit_mb, 64);
         assert_eq!(cfg.hook_instr_limit, 2000);
+    }
+
+    /// P0：`app_config.params` 对象解析（缺省空；非对象拒）。
+    #[test]
+    fn parse_params_object() {
+        let cfg = parse_transform_cfg(&json!({"script":"a","params":{"period":10,"mode":"fast"}}))
+            .unwrap();
+        assert_eq!(cfg.params.get("period"), Some(&json!(10)));
+        assert_eq!(cfg.params.get("mode"), Some(&json!("fast")));
+        let cfg = parse_transform_cfg(&json!({"script":"a"})).unwrap();
+        assert!(cfg.params.is_empty());
+        assert!(parse_transform_cfg(&json!({"script":"a","params":42})).is_err());
     }
 
     /// script 必填 + 防路径穿越 + 拒空名（与 collector/north 同规则）。

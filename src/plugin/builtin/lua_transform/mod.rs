@@ -91,6 +91,14 @@ impl Source for LuaTransform {
             scripts_root: std::sync::Arc::from(scripts_root.as_path()),
             script_name: std::sync::Arc::<str>::from(cfg.script.as_str()),
         };
+        // P0：实例参数（manifest 默认值 ← app_config.params）；托管包校验失败拒绝启动。
+        let params = match core_::manage::script_params(&scripts_root, &cfg.script, &cfg.params) {
+            Ok(params) => params,
+            Err(e) => {
+                tracing::warn!("[luaTransform] inst {} 参数无效：{e}", inst.inst_id);
+                return;
+            }
+        };
 
         // 2. ApiCtx（Transform 角色）：io=None（无传输层，C1 随角色裁剪不注册）；
         //    tx=hub 发送端——脚本 set_value 写派生点经此回 hub → pipeline 全链路。
@@ -116,6 +124,7 @@ impl Source for LuaTransform {
             alarm: alarm.clone(),
             model: None, // 加工/北向非采集源：无校验闸、无模型感知 API（M-3）
             gate_rejected: Default::default(),
+            params,
         };
 
         // 3. VM 组装（north 序：register 先于 load_main——顶层能力探针可用）+

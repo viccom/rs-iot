@@ -455,6 +455,146 @@ fn unsafe_rel_path(path: &str) -> bool {
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
+/// 参数声明（消费端解析；与 Hub `ParsedParam` / manifest v1 §4.6 对齐）。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParamSpec {
+    pub(crate) name: String,
+    /// `number` / `string` / `boolean`。
+    pub(crate) ty: String,
+    pub(crate) required: bool,
+    pub(crate) default: Option<serde_json::Value>,
+    pub(crate) description: Option<String>,
+    pub(crate) enum_values: Option<Vec<String>>,
+    pub(crate) min: Option<f64>,
+    pub(crate) max: Option<f64>,
+}
+
+fn is_param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn invalid_manifest(message: impl Into<String>) -> PackageError {
+    PackageError::bad_request("manifest_invalid", message)
+}
+
+fn value_matches_type(ty: &str, value: &serde_json::Value) -> bool {
+    match ty {
+        "number" => value.is_number(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        _ => false,
+    }
+}
+
+impl PackageManifest {
+    /// 解析 `params` 声明（v1：name/type/required/default/description/enum/min/max）。
+    pub(crate) fn param_specs(&self) -> Result<Vec<ParamSpec>, PackageError> {
+        let mut specs: Vec<ParamSpec> = Vec::new();
+        if self.params.len() > 64 {
+            return Err(invalid_manifest("params 最多 64 项"));
+        }
+        for item in &self.params {
+            let map = item
+                .as_object()
+                .ok_or_else(|| invalid_manifest("params 元素必须是对象"))?;
+            let name = map
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if name.is_empty() || name.chars().count() > 64 || !is_param_name(&name) {
+                return Err(invalid_manifest(format!("参数名非法：{name:?}")));
+            }
+            if specs.iter().any(|spec| spec.name == name) {
+                return Err(invalid_manifest(format!("参数名重复：{name}")));
+            }
+            let ty = map
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if !matches!(ty.as_str(), "number" | "string" | "boolean") {
+                return Err(invalid_manifest(format!("参数 {name} 类型非法：{ty:?}")));
+            }
+            let required = map
+                .get("required")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let default = map.get("default").filter(|value| !value.is_null()).cloned();
+            if let Some(default) = &default {
+                if !value_matches_type(&ty, default) {
+                    return Err(invalid_manifest(format!(
+                        "参数 {name} default 类型与 {ty} 不符"
+                    )));
+                }
+            }
+            let description = match map.get("description") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(text)) if text.chars().count() <= 200 => {
+                    Some(text.clone())
+                }
+                Some(_) => return Err(invalid_manifest(format!("参数 {name} description 非法"))),
+            };
+            let enum_values = match map.get("enum") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::Array(items)) => {
+                    let mut values = Vec::new();
+                    for item in items {
+                        let text = item.as_str().ok_or_else(|| {
+                            invalid_manifest(format!("参数 {name} enum 必须是字符串数组"))
+                        })?;
+                        values.push(text.to_string());
+                    }
+                    Some(values)
+                }
+                Some(_) => return Err(invalid_manifest(format!("参数 {name} enum 非法"))),
+            };
+            let min = optional_f64(map, "min", &name)?;
+            let max = optional_f64(map, "max", &name)?;
+            if let (Some(min), Some(max)) = (min, max) {
+                if min > max {
+                    return Err(invalid_manifest(format!("参数 {name} min > max")));
+                }
+            }
+            if (min.is_some() || max.is_some()) && ty != "number" {
+                return Err(invalid_manifest(format!(
+                    "参数 {name} 的 min/max 仅适用于 number"
+                )));
+            }
+            specs.push(ParamSpec {
+                name,
+                ty,
+                required,
+                default,
+                description,
+                enum_values,
+                min,
+                max,
+            });
+        }
+        Ok(specs)
+    }
+}
+
+fn optional_f64(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    name: &str,
+) -> Result<Option<f64>, PackageError> {
+    match map.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| invalid_manifest(format!("参数 {name} 的 {key} 必须是数字"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,6 +739,38 @@ mod tests {
                 .code,
             "manifest_mismatch"
         );
+    }
+
+    #[test]
+    fn param_specs_parse_and_validate() {
+        let value = serde_json::json!({
+            "schema":1,"kind":"script","id":"viccom/demo","version":"1.0.0",
+            "name":"Demo","description":"demo","license":"MIT","entrypoint":"main.lua",
+            "runtime":{"kind":"rs-iot-lua","api_ver":1,"features":[],"roles":["transform"]},
+            "dependencies":[],
+            "params":[
+                {"name":"period","type":"number","required":false,"default":5,"min":1,"max":60},
+                {"name":"mode","type":"string","default":"fast","enum":["fast","slow"]}
+            ]
+        });
+        let (manifest, _) = parse(serde_json::to_vec(&value).unwrap().as_slice()).unwrap();
+        let specs = manifest.param_specs().unwrap();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].default, Some(serde_json::json!(5)));
+        assert_eq!(
+            specs[1].enum_values.as_deref(),
+            Some(&["fast".to_string(), "slow".to_string()][..])
+        );
+
+        let mut bad = value.clone();
+        bad["params"][1]["default"] = serde_json::json!(7);
+        let (manifest, _) = parse(serde_json::to_vec(&bad).unwrap().as_slice()).unwrap();
+        assert_eq!(manifest.param_specs().unwrap_err().code, "manifest_invalid");
+
+        let mut bad = value.clone();
+        bad["params"][0]["min"] = serde_json::json!(100);
+        let (manifest, _) = parse(serde_json::to_vec(&bad).unwrap().as_slice()).unwrap();
+        assert_eq!(manifest.param_specs().unwrap_err().code, "manifest_invalid");
     }
 
     #[test]

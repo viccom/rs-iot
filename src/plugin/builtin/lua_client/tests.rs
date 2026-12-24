@@ -566,6 +566,7 @@ async fn reload_vm_rejects_bad_manifest() {
         alarm: Default::default(),
         model: None,
         gate_rejected: Default::default(),
+        params: Default::default(),
         transport: cfg.transport.as_str(),
         scripts_root: &tmp,
     };
@@ -710,6 +711,7 @@ async fn reload_vm_on_init_budget_timeout_falls_back() {
         alarm: Default::default(),
         model: None,
         gate_rejected: Default::default(),
+        params: Default::default(),
         transport: cfg.transport.as_str(),
         scripts_root: &tmp,
     };

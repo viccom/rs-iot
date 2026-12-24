@@ -18,7 +18,7 @@ pub(crate) use crate::plugin::lua_core::stdlib_sync::InventoryEntry;
 // ---- 托管包（.luapkg）管理面（P2）----
 
 pub(crate) use crate::plugin::lua_core::packages::bundle::import_bundle;
-pub(crate) use crate::plugin::lua_core::packages::install::install_bytes;
+pub(crate) use crate::plugin::lua_core::packages::install::{install_bytes, validate_bytes};
 pub(crate) use crate::plugin::lua_core::packages::ops::{detach, remove, rollback};
 pub(crate) use crate::plugin::lua_core::packages::query::{
     capabilities, detail as package_detail, list as package_list, references as package_references,
@@ -29,6 +29,100 @@ pub(crate) use crate::plugin::lua_core::packages::{
     decode_key_hex, InstallMeta, PackageError, PackageSource, PackageTrust, OFFICIAL_VERIFY_KEYS,
     RESERVED_SCRIPT_DIRS,
 };
+
+/// 目录 URL 归一化：去首尾空白/尾斜杠、去 query/fragment，scheme 与 host 小写，路径保留。
+pub(crate) fn normalize_catalog_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let trimmed = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let trimmed = trimmed.trim_end_matches('/');
+    match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = match rest.find('/') {
+                Some(index) => (&rest[..index], &rest[index..]),
+                None => (rest, ""),
+            };
+            format!(
+                "{}://{}{}",
+                scheme.to_ascii_lowercase(),
+                authority.to_ascii_lowercase(),
+                path
+            )
+        }
+        None => trimmed.to_string(),
+    }
+}
+
+/// 一次 sync 的信任决策：公钥集 + publisher 白名单 + 是否命中专用 trust 条目。
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogTrustDecision {
+    pub(crate) keys: Vec<[u8; 32]>,
+    pub(crate) allowed_publishers: Vec<String>,
+    /// true = 命中 `lua_package_catalog_trust`（只用该条目 keys，不合并全局/官方钥）；
+    /// false = 回退全局 `lua_package_verify_keys` + 内置官方钥（兼容旧配置）。
+    pub(crate) trust_bound: bool,
+}
+
+/// 按目录 URL 解析本次 sync 的信任锚（P0）。
+///
+/// - 命中 trust 条目：只用该条目 `keys`；`publishers` 非空时作为白名单。
+/// - 未命中：回退全局 `lua_package_verify_keys` + 内置官方钥（`trust_bound=false`，
+///   调用方应回告 warning）。
+/// - 重复 url / 空 keys → `catalog_invalid`。
+pub(crate) fn catalog_verify_keys(
+    catalog_url: &str,
+    trust: &[crate::config::CatalogTrust],
+    global_keys: &[String],
+) -> Result<CatalogTrustDecision, PackageError> {
+    let target = normalize_catalog_url(catalog_url);
+    let mut matched = trust
+        .iter()
+        .filter(|entry| normalize_catalog_url(&entry.url) == target);
+    let first = matched.next();
+    if matched.next().is_some() {
+        return Err(PackageError::bad_request(
+            "catalog_invalid",
+            format!("lua_package_catalog_trust 存在重复 url: {catalog_url}"),
+        ));
+    }
+    match first {
+        Some(entry) => {
+            if entry.keys.is_empty() {
+                return Err(PackageError::bad_request(
+                    "catalog_invalid",
+                    format!("目录信任条目 {} 未配置 keys", entry.url),
+                ));
+            }
+            let keys = entry
+                .keys
+                .iter()
+                .map(|key| decode_key_hex(key))
+                .collect::<Result<Vec<_>, _>>()?;
+            let allowed_publishers = entry
+                .publishers
+                .iter()
+                .map(|publisher| publisher.trim().to_ascii_lowercase())
+                .filter(|publisher| !publisher.is_empty())
+                .collect();
+            Ok(CatalogTrustDecision {
+                keys,
+                allowed_publishers,
+                trust_bound: true,
+            })
+        }
+        None => {
+            let mut keys = global_keys
+                .iter()
+                .map(|key| decode_key_hex(key))
+                .collect::<Result<Vec<_>, _>>()?;
+            keys.extend_from_slice(OFFICIAL_VERIFY_KEYS);
+            Ok(CatalogTrustDecision {
+                keys,
+                allowed_publishers: Vec::new(),
+                trust_bound: false,
+            })
+        }
+    }
+}
 
 /// 生效的目录验签公钥集：配置钥 + 内置官方钥（去重由调用方按字节自行处理）。
 pub(crate) fn package_verify_keys(configured: &[String]) -> Result<Vec<[u8; 32]>, PackageError> {
@@ -53,6 +147,17 @@ pub(crate) fn is_reserved_top(seg: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn reserved_top() -> &'static [&'static str] {
     crate::plugin::lua_core::loader::RESERVED_TOP
+}
+
+/// 解析实例生效参数（P0）：托管包按 sidecar manifest 合并默认值并校验；
+/// 本地脚本原样透传 `app_config.params`。返回 Arc 供 ApiCtx 共享。
+pub(crate) fn script_params(
+    scripts_root: &Path,
+    script: &str,
+    app_params: &serde_json::Map<String, serde_json::Value>,
+) -> Result<std::sync::Arc<std::collections::BTreeMap<String, serde_json::Value>>, String> {
+    crate::plugin::lua_core::packages::params::load_for_script(scripts_root, script, app_params)
+        .map(std::sync::Arc::new)
 }
 
 /// 本地 stdlib 清单（版本 + 条目）。
@@ -81,4 +186,82 @@ pub(crate) async fn stdlib_sync(
     pin: Option<&str>,
 ) -> Result<crate::plugin::lua_core::stdlib_sync::SyncReport, String> {
     crate::plugin::lua_core::stdlib_sync::sync(upstream, scripts_root, pin).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::CatalogTrust;
+
+    fn hex_key(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    #[test]
+    fn normalize_catalog_url_trims_and_lowercases() {
+        assert_eq!(
+            normalize_catalog_url(" HTTPS://Luascr.PX.Metme.Top/catalog/?channel=stable#x "),
+            "https://luascr.px.metme.top/catalog"
+        );
+        assert_eq!(
+            normalize_catalog_url("https://host/catalog///"),
+            "https://host/catalog"
+        );
+    }
+
+    #[test]
+    fn trust_entry_uses_only_its_keys_not_global() {
+        let trust = vec![CatalogTrust {
+            url: "https://hub.example/catalog/".into(),
+            keys: vec![hex_key(1)],
+            publishers: vec![" Viccom ".into()],
+        }];
+        let global = vec![hex_key(2)];
+        let decision = catalog_verify_keys("https://HUB.example/catalog", &trust, &global).unwrap();
+        assert!(decision.trust_bound);
+        assert_eq!(decision.keys, vec![[1u8; 32]], "不得合并全局钥");
+        assert_eq!(decision.allowed_publishers, vec!["viccom"]);
+    }
+
+    #[test]
+    fn unmatched_catalog_falls_back_to_global_keys() {
+        let trust = vec![CatalogTrust {
+            url: "https://hub.example/catalog".into(),
+            keys: vec![hex_key(1)],
+            publishers: vec![],
+        }];
+        let global = vec![hex_key(2)];
+        let decision =
+            catalog_verify_keys("https://other.example/catalog", &trust, &global).unwrap();
+        assert!(!decision.trust_bound);
+        assert!(decision.keys.contains(&[2u8; 32]));
+        assert!(decision.allowed_publishers.is_empty());
+    }
+
+    #[test]
+    fn duplicate_url_or_empty_keys_rejected() {
+        let dup = vec![
+            CatalogTrust {
+                url: "https://hub.example/catalog".into(),
+                keys: vec![hex_key(1)],
+                publishers: vec![],
+            },
+            CatalogTrust {
+                url: "https://hub.example/catalog/".into(),
+                keys: vec![hex_key(2)],
+                publishers: vec![],
+            },
+        ];
+        let err = catalog_verify_keys("https://hub.example/catalog", &dup, &[]).unwrap_err();
+        assert_eq!(err.code, "catalog_invalid");
+        assert!(err.message.contains("重复"));
+
+        let empty = vec![CatalogTrust {
+            url: "https://hub.example/catalog".into(),
+            keys: vec![],
+            publishers: vec![],
+        }];
+        let err = catalog_verify_keys("https://hub.example/catalog", &empty, &[]).unwrap_err();
+        assert_eq!(err.code, "catalog_invalid");
+    }
 }

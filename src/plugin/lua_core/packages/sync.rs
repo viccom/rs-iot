@@ -31,6 +31,8 @@ pub(crate) struct SyncRequest {
     pub(crate) mode: SyncMode,
     pub(crate) dry_run: bool,
     pub(crate) overwrite_modified: bool,
+    /// 允许的 publisher 白名单（来自目录 trust 条目；空 = 不限制）。
+    pub(crate) allowed_publishers: Vec<String>,
 }
 
 impl SyncRequest {
@@ -159,6 +161,23 @@ where
     let mut seen_targets = BTreeSet::new();
 
     let targets = resolve_targets(request, &catalog, &installed, &mut outcome);
+    if !request.allowed_publishers.is_empty() {
+        if let Some(bad) = targets.iter().find(|target| {
+            !request
+                .allowed_publishers
+                .iter()
+                .any(|publisher| publisher == publisher_of(&target.pkg.id))
+        }) {
+            return Err(PackageError::bad_request(
+                "publisher_not_allowed",
+                format!(
+                    "目录信任条目不接受 publisher {:?}（允许: {}）",
+                    publisher_of(&bad.pkg.id),
+                    request.allowed_publishers.join(",")
+                ),
+            ));
+        }
+    }
     for target in targets {
         if !seen_targets.insert(format!("{}@{}", target.pkg.id, target.pkg.version)) {
             continue;
@@ -229,6 +248,12 @@ fn installed_map(scripts_root: &Path) -> BTreeMap<String, Sidecar> {
         map.insert(sidecar.id.clone(), sidecar);
     }
     map
+}
+
+fn publisher_of(id: &str) -> &str {
+    id.split_once('/')
+        .map(|(publisher, _)| publisher)
+        .unwrap_or("")
 }
 
 fn resolve_targets(
@@ -647,6 +672,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publisher_not_allowed_rejects_whole_sync() {
+        let root = root("pub");
+        let bytes = package("1.0.0");
+        let sha = sha256_hex(&bytes);
+        let (_, index_bytes, sig) = catalog(&[("1.0.0", &sha)]);
+        let fetch = fetcher(index_bytes, sig, BTreeMap::new());
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec!["viccom/demo@1.0.0".into()],
+            mode: SyncMode::Pin,
+            dry_run: false,
+            allowed_publishers: vec!["other".into()],
+            overwrite_modified: false,
+        };
+        let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
+            .verifying_key()
+            .to_bytes()];
+        let err = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "publisher_not_allowed");
+        assert!(!root.join("viccom__demo").exists(), "拒绝时不得落盘");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn dry_run_plans_without_writing() {
         let root = root("dry");
         let bytes = package("1.0.0");
@@ -659,6 +711,7 @@ mod tests {
             packages: vec!["viccom/demo@1.0.0".into()],
             mode: SyncMode::Pin,
             dry_run: true,
+            allowed_publishers: Vec::new(),
             overwrite_modified: false,
         };
         let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
@@ -689,6 +742,7 @@ mod tests {
             packages: vec!["viccom/demo@1.0.0".into()],
             mode: SyncMode::Pin,
             dry_run: false,
+            allowed_publishers: Vec::new(),
             overwrite_modified: false,
         };
         let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
@@ -709,6 +763,7 @@ mod tests {
             packages: vec![],
             mode: SyncMode::Latest,
             dry_run: false,
+            allowed_publishers: Vec::new(),
             overwrite_modified: false,
         };
         let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
@@ -736,6 +791,7 @@ mod tests {
             packages: vec!["viccom/demo@1.0.0".into()],
             mode: SyncMode::Pin,
             dry_run: false,
+            allowed_publishers: Vec::new(),
             overwrite_modified: false,
         };
         let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
@@ -755,6 +811,7 @@ mod tests {
             packages: vec![],
             mode: SyncMode::Latest,
             dry_run: false,
+            allowed_publishers: Vec::new(),
             overwrite_modified: false,
         };
         let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
