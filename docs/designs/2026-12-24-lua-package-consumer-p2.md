@@ -106,9 +106,17 @@ cargo test -j 2 --test lua_packages_e2e # 2 passed
 - 发布 1.0.1 后 `mode=latest` 升级成功（`from=1.0.0,to=1.0.1`），关联 luaClient `reloaded=1`，`vm_restart_count` 增加、`script_version` 切到新哈希，新脚本持续运行无新错误。
 - 联调同时修正两处真实契约差异：索引 `generated_at`/`published_at` 为 unix 整数（消费端宽容接受）；Hub `manifest_sha256` 为 canonical JSON 哈希（消费端改用同口径）。
 
+公网 Hub 联调（2026-12-24，`https://luascr.px.metme.top` 生产实例）：
+
+- 发布三类表计因果模型包 `viccom/{power,water,gas}-meter-causal`（transform 角色，源 `examples/lua-packages/`）；
+  rs-iot 配置 `lua_package_catalog_url`（须带 `/catalog`，根路径为 UI SPA）与 Hub 签名公钥。
+- `sync` dry-run → 真实安装：索引 + 64 字节裸 ed25519 签名验证通过，三个包 `source=hub`/`trust=signed_catalog`。
+- 发布 1.0.1 后 `mode=latest` 升级（`from=1.0.0,to=1.0.1`，`reloaded=3`），`script_version` 切换、
+  派生点持续更新、告警按 kv 阈值变化正确 fire/clear（`cfg_pf_min` 临时调 0.99 触发 `cx_pf_low`，恢复后清除）。
+
 ## 八、遗留与后续
 
-1. 生产部署环境的 iot-script-hub 联调（本地真实 HTTP 联调已完成）。
+1. ~~生产部署环境的 iot-script-hub 联调~~（2026-12-24 已完成公网 Hub 联调，见 §七）。
 2. 实例级角色运行时强制（`role_not_applicable`）与 `roles ∩ 实例角色` 的启动期校验。
 3. 商店 UI（P3）与包详情/README 展示；本轮只交付消费端 API。
 4. `sync` 索引与签名两次 HTTP 请求之间的发布竞态可加一次重取重试（当前签名不符即 502，本地不变）。

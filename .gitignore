@@ -19,6 +19,13 @@ __pycache__/
 .zcode/
 field-kit-dist/
 field-kit-dist.zip
+# Lua 托管包安装产物（Hub sync/install 写入 scripts/<publisher>__<name>/ 与 _packages/ 缓存，
+# 运行时状态；包源码在 examples/lua-packages/，不入库）
+/scripts/*__*/
+/scripts/_packages/
+# 示例包构建产物
+/examples/lua-packages/dist/
+
 # 内置 mqttPub 兼容脚本落盘（宿主首次启动写出的运行时产物，源在
 # src/plugin/builtin/lua_north/compat.rs 的 COMPAT_SCRIPT 内嵌常量，已存在不覆盖）
 /scripts/_builtin-north-compat/

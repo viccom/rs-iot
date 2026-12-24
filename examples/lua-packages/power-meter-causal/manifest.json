@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "kind": "script",
+  "id": "viccom/power-meter-causal",
+  "version": "1.1.0",
+  "name": "电表因果校验（三相）",
+  "description": "由三相电压、电流、功率因数推算功率并积分电能，与电表上报的功率/电能读数做因果一致性校验，输出派生点与告警。",
+  "license": "MIT",
+  "entrypoint": "main.lua",
+  "runtime": {
+    "kind": "rs-iot-lua",
+    "api_ver": 1,
+    "api_ver_max": 1,
+    "features": [],
+    "roles": ["transform"]
+  },
+  "permissions": ["data", "state", "events", "logs"],
+  "params": [
+    { "name": "period", "type": "number", "required": false, "default": 5, "min": 1, "max": 3600, "description": "计算周期秒，应与实例 app_config.period 一致" },
+    { "name": "confirm_s", "type": "number", "required": false, "default": 15, "min": 0, "max": 3600, "description": "模拟量告警确认持续秒" },
+    { "name": "mismatch_pct", "type": "number", "required": false, "default": 15, "min": 1, "max": 100, "description": "U·I·PF 推算功率与表上报有功功率允许偏差 %" },
+    { "name": "drift_pct", "type": "number", "required": false, "default": 5, "min": 1, "max": 100, "description": "累计电能与表读数允许偏差 %" },
+    { "name": "unbalance_pct", "type": "number", "required": false, "default": 5, "min": 1, "max": 50, "description": "三相电压不平衡度告警阈值 %" },
+    { "name": "pf_min", "type": "number", "required": false, "default": 0.9, "min": 0.3, "max": 1, "description": "功率因数下限" },
+    { "name": "freq_nominal", "type": "number", "required": false, "default": 50, "min": 40, "max": 70, "description": "额定频率 Hz" },
+    { "name": "freq_tol", "type": "number", "required": false, "default": 1, "min": 0.1, "max": 5, "description": "频率允许偏差 Hz" }
+  ],
+  "dependencies": [],
+  "applicability": [
+    { "type": "category", "id": "electric-meter" }
+  ],
+  "tags": ["meter", "power", "causal", "transform"]
+}

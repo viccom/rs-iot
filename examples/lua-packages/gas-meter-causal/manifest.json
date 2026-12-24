@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "script",
+  "id": "viccom/gas-meter-causal",
+  "version": "1.1.0",
+  "name": "燃气表因果校验",
+  "description": "按阀门状态积分有效流量并与燃气表读数比对，检查关阀仍流、超压、表故障码、温度与低电量等因果异常。",
+  "license": "MIT",
+  "entrypoint": "main.lua",
+  "runtime": {
+    "kind": "rs-iot-lua",
+    "api_ver": 1,
+    "api_ver_max": 1,
+    "features": [],
+    "roles": ["transform"]
+  },
+  "permissions": ["data", "state", "events", "logs"],
+  "params": [
+    { "name": "period", "type": "number", "required": false, "default": 5, "min": 1, "max": 3600, "description": "计算周期秒，应与实例 app_config.period 一致" },
+    { "name": "confirm_s", "type": "number", "required": false, "default": 15, "min": 0, "max": 3600, "description": "模拟量告警确认持续秒" },
+    { "name": "drift_pct", "type": "number", "required": false, "default": 5, "min": 1, "max": 100, "description": "累计气量与表读数允许偏差 %" },
+    { "name": "p_max", "type": "number", "required": false, "default": 5, "min": 0, "max": 1000, "description": "超压阈值（与 pressure 同单位）" },
+    { "name": "flow_floor", "type": "number", "required": false, "default": 0.05, "min": 0, "max": 100, "description": "关阀仍流判定流量下限（m³/h）" },
+    { "name": "t_min", "type": "number", "required": false, "default": -20, "min": -50, "max": 50, "description": "计量温度下限（°C）" },
+    { "name": "t_max", "type": "number", "required": false, "default": 60, "min": 0, "max": 100, "description": "计量温度上限（°C）" }
+  ],
+  "dependencies": [],
+  "applicability": [
+    { "type": "category", "id": "gas-meter" }
+  ],
+  "tags": ["meter", "gas", "causal", "transform"]
+}

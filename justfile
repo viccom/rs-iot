@@ -25,6 +25,11 @@ check-ws:
 fmt:
     cargo fmt --all --check
 
+# 发布前冒烟：构建示例 luapkg → 本地 rs-iot import?dry_run=true（需 RSIOT_TOKEN）
+[group('quality')]
+lua-pkg-smoke:
+    bash tools/lua-pkg-smoke.sh
+
 # 文档宪法：状态块/实施块/索引/链接（documentation.md §8）
 [group('quality')]
 docs:
