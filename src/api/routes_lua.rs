@@ -29,6 +29,11 @@ use serde::Deserialize;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// 生效的 Lua 脚本根目录（所有 Lua 文件端点与包管理器共用）。
+pub(crate) fn scripts_root(st: &AppState) -> PathBuf {
+    PathBuf::from(&st.config.lua_scripts_root)
+}
+
 /// `?inst_id=<inst>` 查询参数。
 #[derive(Deserialize)]
 pub struct InstQuery {
@@ -77,14 +82,15 @@ pub struct ListQuery {
 /// `GET /api/v1/lua/scripts` → `{ "scripts": ["devA", ...] }`（cwd/scripts 下有
 /// main.lua 的目录）；`?kind=lib` → `{ "libs": ["viccom/hex.lua", ...] }`
 /// （`scripts/_lib/` 下 .lua 相对路径，Recursive，T10/Q13）。
-pub async fn list_scripts(State(_st): State<AppState>, Query(q): Query<ListQuery>) -> Response {
+pub async fn list_scripts(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Response {
+    let root = scripts_root(&st);
     match q.kind.as_deref() {
         None | Some("script") => Json(serde_json::json!({
-            "scripts": scan_scripts(Path::new("scripts"))
+            "scripts": scan_scripts(&root)
         }))
         .into_response(),
         Some("lib") => Json(serde_json::json!({
-            "libs": scan_libs(&Path::new("scripts").join("_lib"))
+            "libs": scan_libs(&root.join("_lib"))
         }))
         .into_response(),
         Some(_) => err(
@@ -106,22 +112,28 @@ pub async fn list_scripts(State(_st): State<AppState>, Query(q): Query<ListQuery
 /// `scripts/_lib/<org>/versions/`，嵌套库为其所在目录，对齐快照目录惯例）。
 /// 写后**不自动 reload**——script 靠 per-instance notify 热加载或手动 reload；
 /// lib 由 `_lib/` 全局 watcher 触发全实例 reload（Q15，计划 T10）。
-pub async fn save_script(State(_st): State<AppState>, Json(req): Json<SaveScriptReq>) -> Response {
+pub async fn save_script(State(st): State<AppState>, Json(req): Json<SaveScriptReq>) -> Response {
+    let root = scripts_root(&st);
     match req.kind.as_deref() {
-        None | Some("script") => match resolve_script_path(&req.name) {
-            Ok(dir) => match write_with_versioning(&dir.join("main.lua"), &req.content) {
-                Ok(version_archived) => Json(serde_json::json!({
-                    "status": "ok",
-                    "kind": "script",
-                    "path": dir.join("main.lua").display().to_string(),
-                    "version_archived": version_archived,
-                }))
-                .into_response(),
-                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            },
+        None | Some("script") => match resolve_script_path_under(&root, &req.name) {
+            Ok(dir) => {
+                if dir.join(".package.json").is_file() {
+                    return package_managed(&req.name);
+                }
+                match write_with_versioning(&dir.join("main.lua"), &req.content) {
+                    Ok(version_archived) => Json(serde_json::json!({
+                        "status": "ok",
+                        "kind": "script",
+                        "path": dir.join("main.lua").display().to_string(),
+                        "version_archived": version_archived,
+                    }))
+                    .into_response(),
+                    Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+                }
+            }
             Err(msg) => err(StatusCode::BAD_REQUEST, msg),
         },
-        Some("lib") => match save_lib_under(Path::new("scripts"), &req.name, &req.content) {
+        Some("lib") => match save_lib_under(&root, &req.name, &req.content) {
             Ok((path, version_archived)) => Json(serde_json::json!({
                 "status": "ok",
                 "kind": "lib",
@@ -165,8 +177,9 @@ pub struct RollbackReq {
 /// kind=script（缺省）：`scripts/<name>/main.lua`；kind=lib：`scripts/_lib/<org>/...lua`
 /// （阶段 A 审查修复——Q13 前端「库」tab 复用编辑器须有读回入口，原先库可写不可读）。
 /// `name` 经白名单（同 save），防路径逃逸。文件不存在 → 404。
-pub async fn get_script(State(_st): State<AppState>, Query(q): Query<NameQuery>) -> Response {
-    let path = match asset_read_path(q.kind.as_deref(), &q.name) {
+pub async fn get_script(State(st): State<AppState>, Query(q): Query<NameQuery>) -> Response {
+    let root = scripts_root(&st);
+    let path = match asset_read_path(&root, q.kind.as_deref(), &q.name) {
         Ok(p) => p,
         Err(msg) => return err(StatusCode::BAD_REQUEST, msg),
     };
@@ -193,10 +206,10 @@ pub async fn get_script(State(_st): State<AppState>, Query(q): Query<NameQuery>)
 
 /// [`get_script`] 的路径解析主体（纯函数便于单测）：kind=script →
 /// `scripts/<name>/main.lua`；kind=lib → 共享库文件本体（`resolve_lib_path` 白名单）。
-fn asset_read_path(kind: Option<&str>, name: &str) -> Result<PathBuf, &'static str> {
+fn asset_read_path(root: &Path, kind: Option<&str>, name: &str) -> Result<PathBuf, &'static str> {
     match kind {
-        None | Some("script") => Ok(resolve_script_path(name)?.join("main.lua")),
-        Some("lib") => resolve_lib_path(name),
+        None | Some("script") => Ok(resolve_script_path_under(root, name)?.join("main.lua")),
+        Some("lib") => resolve_lib_path_under(root, name),
         Some(_) => Err("kind must be \"script\" or \"lib\""),
     }
 }
@@ -205,13 +218,14 @@ fn asset_read_path(kind: Option<&str>, name: &str) -> Result<PathBuf, &'static s
 ///
 /// kind=script（缺省）扫 `scripts/<n>/versions/`；kind=lib 扫目标库文件父目录下
 /// `versions/`。按 ts 降序（新→旧）。无目录或空 → 空数组。
-pub async fn list_versions(State(_st): State<AppState>, Query(q): Query<NameQuery>) -> Response {
+pub async fn list_versions(State(st): State<AppState>, Query(q): Query<NameQuery>) -> Response {
+    let root = scripts_root(&st);
     let versions_dir = match q.kind.as_deref() {
-        None | Some("script") => match resolve_script_path(&q.name) {
+        None | Some("script") => match resolve_script_path_under(&root, &q.name) {
             Ok(dir) => dir.join("versions"),
             Err(msg) => return err(StatusCode::BAD_REQUEST, msg),
         },
-        Some("lib") => match resolve_lib_path(&q.name) {
+        Some("lib") => match resolve_lib_path_under(&root, &q.name) {
             Ok(p) => match p.parent() {
                 Some(d) => d.join("versions"),
                 None => return err(StatusCode::BAD_REQUEST, "lib path has no parent"),
@@ -234,16 +248,15 @@ pub async fn list_versions(State(_st): State<AppState>, Query(q): Query<NameQuer
 ///
 /// 回滚前，当前文件同样先存一个版本快照（保留回滚点，可再回滚回去）。
 /// 版本文件不存在 → 404。
-pub async fn rollback_script(
-    State(_st): State<AppState>,
-    Json(req): Json<RollbackReq>,
-) -> Response {
+pub async fn rollback_script(State(st): State<AppState>, Json(req): Json<RollbackReq>) -> Response {
+    let root = scripts_root(&st);
+    let is_script = matches!(req.kind.as_deref(), None | Some("script"));
     let target = match req.kind.as_deref() {
-        None | Some("script") => match resolve_script_path(&req.name) {
+        None | Some("script") => match resolve_script_path_under(&root, &req.name) {
             Ok(dir) => dir.join("main.lua"),
             Err(msg) => return err(StatusCode::BAD_REQUEST, msg),
         },
-        Some("lib") => match resolve_lib_path(&req.name) {
+        Some("lib") => match resolve_lib_path_under(&root, &req.name) {
             Ok(p) => p,
             Err(msg) => return err(StatusCode::BAD_REQUEST, msg),
         },
@@ -254,6 +267,13 @@ pub async fn rollback_script(
             )
         }
     };
+    if is_script
+        && target
+            .parent()
+            .is_some_and(|dir| dir.join(".package.json").is_file())
+    {
+        return package_managed(&req.name);
+    }
     match rollback_target(&target, req.ts) {
         Ok(()) => Json(serde_json::json!({
             "status": "ok",
@@ -308,7 +328,13 @@ enum RollbackErr {
 /// - 拼接后用 `Path::components` 复核——不得含 `..` 或 `Component::RootDir`（双保险）。
 ///
 /// 返回绝对路径（cwd/scripts/<name>），调用方 join("main.lua")。
+#[cfg(test)]
 fn resolve_script_path(name: &str) -> Result<PathBuf, &'static str> {
+    resolve_script_path_under(Path::new("scripts"), name)
+}
+
+/// [`resolve_script_path`] 的可注入根版本。
+fn resolve_script_path_under(root: &Path, name: &str) -> Result<PathBuf, &'static str> {
     if name.is_empty() {
         return Err("script name must not be empty");
     }
@@ -320,17 +346,19 @@ fn resolve_script_path(name: &str) -> Result<PathBuf, &'static str> {
     }
     // 保留目录名（阶段 A 审查修复）：`_` 在白名单内，不拒则 REST 可创建
     // `scripts/_lib/main.lua` 与共享库/官方镜像目录冲突、混入脚本列表。
-    if matches!(name, "_lib" | "_stdlib") {
-        return Err("script name reserved (_lib/_stdlib)");
+    if matches!(name, "_lib" | "_stdlib" | "_packages" | "_packages.tmp") {
+        return Err("script name reserved (_lib/_stdlib/_packages/_packages.tmp)");
     }
-    let dir = PathBuf::from("scripts").join(name);
+    let rel = PathBuf::from(name);
     // 双保险：字符白名单已排除 `..`/分隔符，这里再验 components 防 future regression。
-    if dir
+    // 只检查相对名（root 可为绝对临时目录，其 RootDir 前缀不在防逃逸范围）。
+    if rel
         .components()
         .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
     {
         return Err("script name must not escape scripts/ directory");
     }
+    let dir = root.join(rel);
     Ok(dir)
 }
 
@@ -406,8 +434,13 @@ fn parse_lib_segments(name: &str) -> Result<Vec<&str>, &'static str> {
 
 /// kind=lib 路径解析（端点用，cwd 相对 `scripts` 基）：`<org>/<...>.lua` →
 /// `scripts/_lib/<org>/<...>.lua`。
+#[cfg(test)]
 fn resolve_lib_path(name: &str) -> Result<PathBuf, &'static str> {
     lib_path_under(Path::new("scripts"), name)
+}
+
+fn resolve_lib_path_under(root: &Path, name: &str) -> Result<PathBuf, &'static str> {
+    lib_path_under(root, name)
 }
 
 /// [`resolve_lib_path`] 的可注入根版本（`scripts_root` 参数化，供单测用临时目录，
@@ -579,6 +612,14 @@ fn scan_scripts(root: &Path) -> Vec<String> {
                     if name == "versions" {
                         continue;
                     }
+                    #[cfg(feature = "lua")]
+                    if crate::plugin::lua_core::manage::RESERVED_SCRIPT_DIRS.contains(&name) {
+                        continue;
+                    }
+                    #[cfg(not(feature = "lua"))]
+                    if matches!(name, "_lib" | "_stdlib" | "_packages" | "_packages.tmp") {
+                        continue;
+                    }
                     names.push(name.to_string());
                 }
             }
@@ -597,8 +638,8 @@ fn scan_scripts(root: &Path) -> Vec<String> {
 /// 兜底），`version` = 本地安装版本轴（无 index → null，§3.7）。scripts 根与
 /// save/scan 端点一致取 cwd 相对 `scripts`。
 #[cfg(feature = "lua")]
-pub async fn stdlib_list(State(_st): State<AppState>) -> Json<serde_json::Value> {
-    Json(stdlib_list_payload(Path::new("scripts")))
+pub async fn stdlib_list(State(st): State<AppState>) -> Json<serde_json::Value> {
+    Json(stdlib_list_payload(&scripts_root(&st)))
 }
 
 /// [`stdlib_list`] 的纯函数主体（无 AppState 依赖，便于单测——本仓无 REST
@@ -663,24 +704,16 @@ fn read_installed_version(scripts_root: &Path) -> Option<String> {
 #[cfg(feature = "lua-http")]
 pub async fn stdlib_sync(State(st): State<AppState>, body: Option<Json<SyncReq>>) -> Response {
     let Json(req) = body.unwrap_or_default();
+    let root = scripts_root(&st);
     let upstream = req
         .upstream
         .clone()
         .unwrap_or_else(|| st.config.lua_stdlib_upstream.clone());
-    let (pin, pin_desc) = resolve_effective_pin(
-        req.pin.as_deref(),
-        st.config.lua_stdlib_pin.as_ref(),
-        Path::new("scripts"),
-    );
+    let (pin, pin_desc) =
+        resolve_effective_pin(req.pin.as_deref(), st.config.lua_stdlib_pin.as_ref(), &root);
     // §3.7 同步审计日志：who 由 JWT 访问日志侧承载，此处落 what/when/result。
     tracing::info!("[lua][audit] stdlib sync 开始：upstream={upstream}，pin 策略={pin_desc}");
-    match crate::plugin::lua_core::manage::stdlib_sync(
-        &upstream,
-        Path::new("scripts"),
-        pin.as_deref(),
-    )
-    .await
-    {
+    match crate::plugin::lua_core::manage::stdlib_sync(&upstream, &root, pin.as_deref()).await {
         Ok(report) => {
             let reloaded =
                 crate::plugin::lua_core::manage::reload_all_lua_instances(&st.lux, &st.mgr).await;
@@ -714,6 +747,16 @@ type Response = axum::response::Response;
 
 fn err(code: StatusCode, msg: &str) -> Response {
     (code, msg.to_string()).into_response()
+}
+
+/// 托管包只读闸：拒绝 `/lua/script/save` 与 `/lua/script/rollback` 改写。
+fn package_managed(name: &str) -> Response {
+    super::error_json(
+        StatusCode::CONFLICT,
+        "package_managed",
+        format!("{name} 是平台托管包，只读；请先 detach 或 fork"),
+        serde_json::json!({ "install_name": name }),
+    )
 }
 
 #[cfg(test)]
@@ -772,7 +815,7 @@ mod tests {
     /// 阶段 A 审查修复：保留目录名不可作为脚本名（白名单含 `_`，须显式拒）。
     #[test]
     fn resolve_rejects_reserved_dir_names() {
-        for bad in ["_lib", "_stdlib"] {
+        for bad in ["_lib", "_stdlib", "_packages", "_packages.tmp"] {
             assert!(resolve_script_path(bad).is_err(), "保留目录名应拒：{bad}");
         }
     }
@@ -782,28 +825,28 @@ mod tests {
     #[test]
     fn asset_read_path_script_and_lib() {
         assert_eq!(
-            asset_read_path(None, "devA").unwrap(),
+            asset_read_path(Path::new("scripts"), None, "devA").unwrap(),
             PathBuf::from("scripts").join("devA").join("main.lua")
         );
         assert_eq!(
-            asset_read_path(Some("script"), "devA").unwrap(),
+            asset_read_path(Path::new("scripts"), Some("script"), "devA").unwrap(),
             PathBuf::from("scripts").join("devA").join("main.lua")
         );
         assert_eq!(
-            asset_read_path(Some("lib"), "viccom/hex.lua").unwrap(),
+            asset_read_path(Path::new("scripts"), Some("lib"), "viccom/hex.lua").unwrap(),
             PathBuf::from("scripts")
                 .join("_lib")
                 .join("viccom")
                 .join("hex.lua")
         );
-        assert!(asset_read_path(Some("bogus"), "x").is_err());
+        assert!(asset_read_path(Path::new("scripts"), Some("bogus"), "x").is_err());
         // 白名单仍生效：lib 单段 / 穿越照拒
-        assert!(asset_read_path(Some("lib"), "foo.lua").is_err());
-        assert!(asset_read_path(Some("lib"), "../evil.lua").is_err());
+        assert!(asset_read_path(Path::new("scripts"), Some("lib"), "foo.lua").is_err());
+        assert!(asset_read_path(Path::new("scripts"), Some("lib"), "../evil.lua").is_err());
         // 撞保留段仅 lua feature 开启时拒绝——is_reserved_lib_top 关档恒
         // false 系设计（require 路由层缺席，保留段语义无从谈起，见其 doc）。
         #[cfg(feature = "lua")]
-        assert!(asset_read_path(Some("lib"), "algo/evil.lua").is_err());
+        assert!(asset_read_path(Path::new("scripts"), Some("lib"), "algo/evil.lua").is_err());
     }
 
     // ---- sync 生效 pin 解析（§3.3 默认锁定，阶段 A 审查修复）----

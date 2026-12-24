@@ -248,13 +248,17 @@ pub async fn config(State(st): State<AppState>) -> Json<serde_json::Value> {
 /// 配置脱敏：深拷贝后遮蔽敏感字段（保留键、替换值为 `"***"`）。
 ///
 /// 纯函数便于单测。遮蔽点：`jwt_secret`（顶层）、`mqtt.password`、`mqtt.username`、
-/// `lux.password`（D-LUX-1：RESP 密码同属凭据，绝不回显明文）。
+/// `lux.password`（D-LUX-1：RESP 密码同属凭据，绝不回显明文）、
+/// `lua_package_catalog_token`（Lua 包目录 Bearer token）。
 /// 其余字段原样（agent 需看 lux 端口/data_dir、bridge bind、log 级别等做诊断）。
 pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
     let mut v = serde_json::to_value(cfg).expect("AppConfig serializable");
     if let Some(obj) = v.as_object_mut() {
         if obj.contains_key("jwt_secret") {
             obj.insert("jwt_secret".into(), serde_json::json!("***"));
+        }
+        if obj.contains_key("lua_package_catalog_token") {
+            obj.insert("lua_package_catalog_token".into(), serde_json::json!("***"));
         }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
@@ -376,6 +380,10 @@ port = 1883
         let v = redact_config(&cfg);
         // 敏感字段必须遮蔽（绝不泄露）。
         assert_eq!(v["jwt_secret"], "***", "jwt_secret must be masked");
+        assert_eq!(
+            v["lua_package_catalog_token"], "***",
+            "lua package catalog token must be masked"
+        );
         assert_eq!(v["mqtt"]["username"], "***", "mqtt username must be masked");
         assert_eq!(v["mqtt"]["password"], "***", "mqtt password must be masked");
         assert_eq!(

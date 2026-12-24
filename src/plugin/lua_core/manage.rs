@@ -10,8 +10,35 @@ use std::path::Path;
 /// 全实例 reload：仅 stdlib sync 端点（`lua-http`）使用。
 #[cfg(feature = "lua-http")]
 pub(crate) use crate::plugin::lua_core::reload::reload_all_lua_instances;
+#[cfg(feature = "lua")]
+pub(crate) use crate::plugin::lua_core::reload::reload_instances_referencing;
 pub(crate) use crate::plugin::lua_core::reload::{reload_lua_inst, ReloadOutcome};
 pub(crate) use crate::plugin::lua_core::stdlib_sync::InventoryEntry;
+
+// ---- 托管包（.luapkg）管理面（P2）----
+
+pub(crate) use crate::plugin::lua_core::packages::bundle::import_bundle;
+pub(crate) use crate::plugin::lua_core::packages::install::install_bytes;
+pub(crate) use crate::plugin::lua_core::packages::ops::{detach, remove, rollback};
+pub(crate) use crate::plugin::lua_core::packages::query::{
+    capabilities, detail as package_detail, list as package_list, references as package_references,
+};
+#[cfg(feature = "lua-http")]
+pub(crate) use crate::plugin::lua_core::packages::sync::{sync_packages, SyncMode, SyncRequest};
+pub(crate) use crate::plugin::lua_core::packages::{
+    decode_key_hex, InstallMeta, PackageError, PackageSource, PackageTrust, OFFICIAL_VERIFY_KEYS,
+    RESERVED_SCRIPT_DIRS,
+};
+
+/// 生效的目录验签公钥集：配置钥 + 内置官方钥（去重由调用方按字节自行处理）。
+pub(crate) fn package_verify_keys(configured: &[String]) -> Result<Vec<[u8; 32]>, PackageError> {
+    let mut keys: Vec<[u8; 32]> = configured
+        .iter()
+        .map(|value| decode_key_hex(value))
+        .collect::<Result<_, _>>()?;
+    keys.extend_from_slice(OFFICIAL_VERIFY_KEYS);
+    Ok(keys)
+}
 
 /// 保留段判定（D11 封闭集，单一事实源 `loader::RESERVED_TOP`）。
 ///

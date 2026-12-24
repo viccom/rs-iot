@@ -1,0 +1,772 @@
+//! 在线目录同步（`lua-http`）：拉取签名索引、解析目标、逐包安装。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use super::index::{self, CatalogIndex, IndexPackage};
+use super::install;
+use super::manifest::{self, HostCaps};
+use super::sidecar::{self, Sidecar};
+use super::signature;
+use super::{
+    install_name_for, sha256_hex, InstallMeta, PackageError, PackageSource, PackageTrust,
+    MAX_ARCHIVE_BYTES,
+};
+
+/// 同步模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncMode {
+    /// 已安装包保持当前版本；未安装包取 channel 最新。
+    Pin,
+    /// 已安装包升级到 channel 最新兼容版本。
+    Latest,
+}
+
+/// 同步请求（catalog_token 已由 route 捕获进 fetch 闭包，不进入本结构）。
+#[derive(Debug, Clone)]
+pub(crate) struct SyncRequest {
+    pub(crate) catalog_url: String,
+    pub(crate) channel: String,
+    pub(crate) packages: Vec<String>,
+    pub(crate) mode: SyncMode,
+    pub(crate) dry_run: bool,
+    pub(crate) overwrite_modified: bool,
+}
+
+impl SyncRequest {
+    pub(crate) fn channel(&self) -> &str {
+        if self.channel.is_empty() {
+            "stable"
+        } else {
+            &self.channel
+        }
+    }
+}
+
+/// 一条将应用/已应用的变更。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct SyncChange {
+    pub(crate) install_name: String,
+    pub(crate) id: String,
+    pub(crate) from: Option<String>,
+    pub(crate) to: String,
+}
+
+/// 跳过项。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct SyncSkip {
+    pub(crate) install_name: String,
+    pub(crate) id: String,
+    pub(crate) version: Option<String>,
+    pub(crate) reason: String,
+    pub(crate) message: String,
+}
+
+/// 失败项。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct SyncFailure {
+    pub(crate) install_name: String,
+    pub(crate) id: String,
+    pub(crate) version: Option<String>,
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+/// 同步结果（dry_run 时 applied 语义为 would_apply）。
+#[derive(Debug, Default, serde::Serialize)]
+pub(crate) struct SyncOutcome {
+    pub(crate) applied: Vec<SyncChange>,
+    pub(crate) skipped: Vec<SyncSkip>,
+    pub(crate) failed: Vec<SyncFailure>,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// 生产入口：reqwest + 可选 Bearer token。
+pub(crate) async fn sync_packages(
+    scripts_root: &Path,
+    request: SyncRequest,
+    keys: &[[u8; 32]],
+    cache_versions: usize,
+    token: Option<String>,
+) -> Result<SyncOutcome, PackageError> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| PackageError::internal(format!("构建 HTTP client 失败: {e}")))?;
+    let fetch = move |url: String| {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            let mut req = client.get(&url);
+            if let Some(token) = token {
+                req = req.bearer_auth(token);
+            }
+            let resp = req.send().await.map_err(|e| format!("GET {url}: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("GET {url}: HTTP {}", resp.status()));
+            }
+            resp.bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| format!("GET {url} 读响应体: {e}"))
+        }
+    };
+    sync_with_fetcher(scripts_root, &request, keys, cache_versions, fetch).await
+}
+
+/// 可注入 fetcher 的同步主体（测试用本地目录映射，生产用 reqwest）。
+pub(crate) async fn sync_with_fetcher<F, Fut>(
+    scripts_root: &Path,
+    request: &SyncRequest,
+    keys: &[[u8; 32]],
+    cache_versions: usize,
+    fetch: F,
+) -> Result<SyncOutcome, PackageError>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let base = request.catalog_url.trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(PackageError::bad_request(
+            "catalog_invalid",
+            "catalog_url 必须是 http/https 地址",
+        ));
+    }
+    let channel = request.channel();
+    if channel != "stable" && channel != "beta" {
+        return Err(PackageError::bad_request(
+            "catalog_invalid",
+            format!("channel={channel:?} 只支持 stable/beta"),
+        ));
+    }
+    let index_url = format!("{base}/index.json?channel={channel}");
+    let sig_url = format!("{base}/index.json.sig?channel={channel}");
+    let index_bytes = fetch(index_url).await.map_err(|e| {
+        PackageError::bad_gateway("catalog_unreachable", format!("拉取 index.json 失败: {e}"))
+    })?;
+    let sig_bytes = fetch(sig_url).await.map_err(|e| {
+        PackageError::bad_gateway(
+            "catalog_unreachable",
+            format!("拉取 index.json.sig 失败: {e}"),
+        )
+    })?;
+    signature::verify_bytes(&index_bytes, &sig_bytes, keys)?;
+    let catalog = index::parse(&index_bytes)?;
+    let caps = HostCaps::current(scripts_root);
+    let installed = installed_map(scripts_root);
+    let mut outcome = SyncOutcome::default();
+    let mut seen_targets = BTreeSet::new();
+
+    let targets = resolve_targets(request, &catalog, &installed, &mut outcome);
+    for target in targets {
+        if !seen_targets.insert(format!("{}@{}", target.pkg.id, target.pkg.version)) {
+            continue;
+        }
+        let install_name =
+            install_name_for(&target.pkg.id).unwrap_or_else(|| target.pkg.id.clone());
+        match prepare(scripts_root, &target, request.overwrite_modified, &caps) {
+            Prepare::Skip(skip) => outcome.skipped.push(skip),
+            Prepare::Fail(failure) => outcome.failed.push(failure),
+            Prepare::Apply { warnings } => {
+                outcome
+                    .warnings
+                    .extend(warnings.into_iter().map(|w| format!("{install_name}: {w}")));
+                if request.dry_run {
+                    outcome.applied.push(SyncChange {
+                        install_name,
+                        id: target.pkg.id,
+                        from: target.from,
+                        to: target.pkg.version,
+                    });
+                    continue;
+                }
+                match download_and_install(
+                    scripts_root,
+                    base,
+                    &target,
+                    cache_versions,
+                    request.overwrite_modified,
+                    &fetch,
+                )
+                .await
+                {
+                    Ok(warnings) => {
+                        outcome
+                            .warnings
+                            .extend(warnings.into_iter().map(|w| format!("{install_name}: {w}")));
+                        outcome.applied.push(SyncChange {
+                            install_name,
+                            id: target.pkg.id,
+                            from: target.from,
+                            to: target.pkg.version,
+                        });
+                    }
+                    Err(error) => outcome.failed.push(SyncFailure {
+                        install_name,
+                        id: target.pkg.id,
+                        version: Some(target.pkg.version),
+                        code: error.code.to_string(),
+                        message: error.message,
+                    }),
+                }
+            }
+        }
+    }
+    outcome.warnings.sort();
+    outcome.warnings.dedup();
+    Ok(outcome)
+}
+
+struct Target {
+    pkg: IndexPackage,
+    from: Option<String>,
+}
+
+fn installed_map(scripts_root: &Path) -> BTreeMap<String, Sidecar> {
+    let mut map = BTreeMap::new();
+    for sidecar in super::query::installed_sidecars(scripts_root) {
+        map.insert(sidecar.id.clone(), sidecar);
+    }
+    map
+}
+
+fn resolve_targets(
+    request: &SyncRequest,
+    catalog: &CatalogIndex,
+    installed: &BTreeMap<String, Sidecar>,
+    outcome: &mut SyncOutcome,
+) -> Vec<Target> {
+    let mut targets = Vec::new();
+    if request.packages.is_empty() {
+        for sidecar in installed.values() {
+            match resolve_installed(request, catalog, sidecar) {
+                Ok(Some(target)) => targets.push(target),
+                Ok(None) => outcome.skipped.push(SyncSkip {
+                    install_name: sidecar.install_name.clone(),
+                    id: sidecar.id.clone(),
+                    version: Some(sidecar.version.clone()),
+                    reason: "up_to_date".into(),
+                    message: "已安装版本不低于目录目标".into(),
+                }),
+                Err(SkipOrFail::Skip(skip)) => outcome.skipped.push(skip),
+                Err(SkipOrFail::Fail(failure)) => outcome.failed.push(failure),
+            }
+        }
+        return targets;
+    }
+    for spec in &request.packages {
+        let (id, explicit) = match spec.rsplit_once('@') {
+            Some((id, version)) => (id, Some(version)),
+            None => (spec.as_str(), None),
+        };
+        if super::split_package_id(id).is_none() {
+            outcome.failed.push(SyncFailure {
+                install_name: spec.clone(),
+                id: spec.clone(),
+                version: None,
+                code: "invalid_id".into(),
+                message: format!("包选择 {spec:?} 非法"),
+            });
+            continue;
+        }
+        let from = installed.get(id).map(|s| s.version.clone());
+        let pkg = match explicit {
+            Some(version) => index::exact(catalog, id, version).cloned().ok_or_else(|| {
+                PackageError::not_found(
+                    "version_yanked",
+                    format!("目录中不存在 {id}@{version}（可能已下架）"),
+                )
+            }),
+            None => {
+                if request.mode == SyncMode::Pin {
+                    if let Some(sidecar) = installed.get(id) {
+                        index::exact(catalog, id, &sidecar.version)
+                            .cloned()
+                            .ok_or_else(|| {
+                                PackageError::not_found(
+                                    "version_yanked",
+                                    format!(
+                                        "已安装 {id}@{} 不在目录中；pin 模式保持现状",
+                                        sidecar.version
+                                    ),
+                                )
+                            })
+                    } else {
+                        index::latest_in_channel(catalog, id, request.channel())
+                            .cloned()
+                            .ok_or_else(|| {
+                                PackageError::not_found(
+                                    "not_found",
+                                    format!("目录 channel={} 中不存在 {id}", request.channel()),
+                                )
+                            })
+                    }
+                } else {
+                    index::latest_in_channel(catalog, id, request.channel())
+                        .cloned()
+                        .ok_or_else(|| {
+                            PackageError::not_found(
+                                "not_found",
+                                format!("目录 channel={} 中不存在 {id}", request.channel()),
+                            )
+                        })
+                }
+            }
+        };
+        match pkg {
+            Ok(pkg) => targets.push(Target { pkg, from }),
+            Err(error) => outcome.failed.push(SyncFailure {
+                install_name: install_name_for(id).unwrap_or_else(|| id.to_string()),
+                id: id.to_string(),
+                version: explicit.map(str::to_string),
+                code: error.code.to_string(),
+                message: error.message,
+            }),
+        }
+    }
+    targets
+}
+
+enum SkipOrFail {
+    Skip(SyncSkip),
+    Fail(SyncFailure),
+}
+
+fn resolve_installed(
+    request: &SyncRequest,
+    catalog: &CatalogIndex,
+    sidecar: &Sidecar,
+) -> Result<Option<Target>, SkipOrFail> {
+    match request.mode {
+        SyncMode::Pin => {
+            if index::exact(catalog, &sidecar.id, &sidecar.version).is_none() {
+                return Err(SkipOrFail::Skip(SyncSkip {
+                    install_name: sidecar.install_name.clone(),
+                    id: sidecar.id.clone(),
+                    version: Some(sidecar.version.clone()),
+                    reason: "version_yanked".into(),
+                    message: "当前版本不在目录中，pin 模式保持现状".into(),
+                }));
+            }
+            Ok(Some(Target {
+                pkg: index::exact(catalog, &sidecar.id, &sidecar.version)
+                    .expect("checked")
+                    .clone(),
+                from: Some(sidecar.version.clone()),
+            }))
+        }
+        SyncMode::Latest => {
+            let Some(pkg) = index::latest_in_channel(catalog, &sidecar.id, request.channel())
+            else {
+                return Err(SkipOrFail::Fail(SyncFailure {
+                    install_name: sidecar.install_name.clone(),
+                    id: sidecar.id.clone(),
+                    version: Some(sidecar.version.clone()),
+                    code: "not_found".into(),
+                    message: format!("目录 channel={} 中不存在 {}", request.channel(), sidecar.id),
+                }));
+            };
+            let current = semver::Version::parse(&sidecar.version).map_err(|_| {
+                SkipOrFail::Fail(SyncFailure {
+                    install_name: sidecar.install_name.clone(),
+                    id: sidecar.id.clone(),
+                    version: Some(sidecar.version.clone()),
+                    code: "invalid_version".into(),
+                    message: "本地 sidecar version 非 SemVer".into(),
+                })
+            })?;
+            let next = semver::Version::parse(&pkg.version).expect("index validated");
+            if next <= current {
+                return Ok(None);
+            }
+            Ok(Some(Target {
+                pkg: pkg.clone(),
+                from: Some(sidecar.version.clone()),
+            }))
+        }
+    }
+}
+
+enum Prepare {
+    Apply { warnings: Vec<String> },
+    Skip(SyncSkip),
+    Fail(SyncFailure),
+}
+
+fn prepare(
+    scripts_root: &Path,
+    target: &Target,
+    overwrite_modified: bool,
+    caps: &HostCaps,
+) -> Prepare {
+    let install_name = install_name_for(&target.pkg.id).unwrap_or_else(|| target.pkg.id.clone());
+    if target.pkg.size > MAX_ARCHIVE_BYTES {
+        return Prepare::Fail(SyncFailure {
+            install_name,
+            id: target.pkg.id.clone(),
+            version: Some(target.pkg.version.clone()),
+            code: "package_too_large".into(),
+            message: format!("目录声明大小 {} 超过上限", target.pkg.size),
+        });
+    }
+    let warnings = match manifest::precheck_index_entry(
+        &target.pkg.kind,
+        target.pkg.api_ver,
+        target.pkg.api_ver_max,
+        &target.pkg.features,
+        &target.pkg.roles,
+        target.pkg.stdlib.as_deref(),
+        caps,
+    ) {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            return Prepare::Fail(SyncFailure {
+                install_name,
+                id: target.pkg.id.clone(),
+                version: Some(target.pkg.version.clone()),
+                code: error.code.to_string(),
+                message: error.message,
+            })
+        }
+    };
+    let dir = scripts_root.join(&install_name);
+    if dir.exists() {
+        match sidecar::read(&dir) {
+            Ok(None) => {
+                return Prepare::Fail(SyncFailure {
+                    install_name,
+                    id: target.pkg.id.clone(),
+                    version: Some(target.pkg.version.clone()),
+                    code: "local_collision".into(),
+                    message: "安装名已被本地脚本占用".into(),
+                })
+            }
+            Err(error) => {
+                return Prepare::Fail(SyncFailure {
+                    install_name,
+                    id: target.pkg.id.clone(),
+                    version: Some(target.pkg.version.clone()),
+                    code: "package_managed".into(),
+                    message: error.message,
+                })
+            }
+            Ok(Some(old)) => {
+                if old.id != target.pkg.id {
+                    return Prepare::Fail(SyncFailure {
+                        install_name,
+                        id: target.pkg.id.clone(),
+                        version: Some(target.pkg.version.clone()),
+                        code: "local_collision".into(),
+                        message: format!("安装名已属于包 {}", old.id),
+                    });
+                }
+                let same_version = old.version == target.pkg.version;
+                let modified = sidecar::modified(&dir, &old);
+                if same_version && !modified {
+                    return Prepare::Skip(SyncSkip {
+                        install_name,
+                        id: target.pkg.id.clone(),
+                        version: Some(target.pkg.version.clone()),
+                        reason: if overwrite_modified {
+                            "up_to_date".into()
+                        } else {
+                            "pinned".into()
+                        },
+                        message: "已安装同一版本".into(),
+                    });
+                }
+                if modified && !overwrite_modified {
+                    if same_version {
+                        return Prepare::Skip(SyncSkip {
+                            install_name,
+                            id: target.pkg.id.clone(),
+                            version: Some(target.pkg.version.clone()),
+                            reason: "locally_modified".into(),
+                            message: "本地修改过，pin 模式不覆盖".into(),
+                        });
+                    }
+                    return Prepare::Fail(SyncFailure {
+                        install_name,
+                        id: target.pkg.id.clone(),
+                        version: Some(target.pkg.version.clone()),
+                        code: "locally_modified".into(),
+                        message: "本地修改过，默认拒绝升级；需 overwrite_modified=true".into(),
+                    });
+                }
+            }
+        }
+    }
+    Prepare::Apply { warnings }
+}
+
+async fn download_and_install<F, Fut>(
+    scripts_root: &Path,
+    base: &str,
+    target: &Target,
+    cache_versions: usize,
+    overwrite_modified: bool,
+    fetch: &F,
+) -> Result<Vec<String>, PackageError>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let url = format!("{base}/artifacts/{}.luapkg", target.pkg.artifact_sha256);
+    let artifact = fetch(url.clone()).await.map_err(|e| {
+        PackageError::bad_gateway("catalog_unreachable", format!("下载 artifact 失败: {e}"))
+    })?;
+    let actual = sha256_hex(&artifact);
+    if actual != target.pkg.artifact_sha256 {
+        return Err(PackageError::bad_request(
+            "hash_mismatch",
+            format!(
+                "artifact sha256 不符：目录 {}，实际 {actual}",
+                target.pkg.artifact_sha256
+            ),
+        ));
+    }
+    super::archive::verify_identity(
+        &artifact,
+        &target.pkg.id,
+        &target.pkg.version,
+        &target.pkg.manifest_sha256,
+    )?;
+    let meta = InstallMeta {
+        source: PackageSource::Hub,
+        trust: PackageTrust::SignedCatalog,
+        channel: Some(target.pkg.channel.clone()),
+    };
+    let installed = install::install_bytes(
+        scripts_root,
+        &artifact,
+        &meta,
+        overwrite_modified,
+        cache_versions,
+    )?;
+    Ok(installed.warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    fn package(version: &str) -> Vec<u8> {
+        let manifest = format!(
+            r#"{{"schema":1,"kind":"script","id":"viccom/demo","version":"{version}","name":"Demo","description":"demo","license":"MIT","entrypoint":"main.lua","runtime":{{"kind":"rs-iot-lua","api_ver":1,"features":[],"roles":["collector"]}},"dependencies":[]}}"#
+        );
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file("manifest.json", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(manifest.as_bytes()).unwrap();
+            writer
+                .start_file("main.lua", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"function collect() end").unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn manifest_sha(version: &str) -> String {
+        // 从 package 里解出 manifest 原始字节，保证目录哈希与 artifact 一致。
+        let bytes = package(version);
+        let extracted = super::super::archive::extract_package(&bytes).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&extracted.manifest_bytes).unwrap();
+        super::super::manifest::sha256_canonical(&value)
+    }
+
+    fn catalog(entries: &[(&str, &str)]) -> (CatalogIndex, Vec<u8>, Vec<u8>) {
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+        let packages: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(version, sha)| {
+                serde_json::json!({
+                    "id": "viccom/demo",
+                    "kind": "script",
+                    "version": version,
+                    "channel": "stable",
+                    "manifest_sha256": manifest_sha(version),
+                    "artifact_sha256": sha,
+                    "size": package(version).len(),
+                    "roles": ["collector"],
+                    "api_ver": 1,
+                    "features": []
+                })
+            })
+            .collect();
+        let index = serde_json::json!({"schema":1,"channel":"stable","packages":packages});
+        let index_bytes = serde_json::to_vec(&index).unwrap();
+        let sig = sk.sign(&index_bytes).to_bytes().to_vec();
+        (index::parse(&index_bytes).unwrap(), index_bytes, sig)
+    }
+
+    fn fetcher(
+        index_bytes: Vec<u8>,
+        sig: Vec<u8>,
+        artifacts: BTreeMap<String, Vec<u8>>,
+    ) -> impl Fn(String) -> std::future::Ready<Result<Vec<u8>, String>> {
+        move |url: String| {
+            std::future::ready({
+                let path = url.split('?').next().unwrap_or(&url);
+                if path.ends_with("/index.json") {
+                    Ok(index_bytes.clone())
+                } else if path.ends_with("/index.json.sig") {
+                    Ok(sig.clone())
+                } else if let Some(sha) = path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|n| n.strip_suffix(".luapkg"))
+                {
+                    artifacts
+                        .get(sha)
+                        .cloned()
+                        .ok_or_else(|| format!("missing artifact {sha}"))
+                } else {
+                    Err(format!("unexpected url {url}"))
+                }
+            })
+        }
+    }
+
+    fn root(tag: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "rsiot-sync-{}-{tag}-{}",
+            std::process::id(),
+            super::super::now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn dry_run_plans_without_writing() {
+        let root = root("dry");
+        let bytes = package("1.0.0");
+        let sha = sha256_hex(&bytes);
+        let (_, index_bytes, sig) = catalog(&[("1.0.0", &sha)]);
+        let fetch = fetcher(index_bytes, sig, BTreeMap::new());
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec!["viccom/demo@1.0.0".into()],
+            mode: SyncMode::Pin,
+            dry_run: true,
+            overwrite_modified: false,
+        };
+        let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
+            .verifying_key()
+            .to_bytes()];
+        let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap();
+        assert_eq!(outcome.applied.len(), 1);
+        assert!(!root.join("viccom__demo").exists(), "dry-run 不写盘");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn applies_pin_and_latest_upgrade() {
+        let root = root("apply");
+        let v1 = package("1.0.0");
+        let v2 = package("1.1.0");
+        let sha1 = sha256_hex(&v1);
+        let sha2 = sha256_hex(&v2);
+        let (_, index_bytes, sig) = catalog(&[("1.0.0", &sha1), ("1.1.0", &sha2)]);
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(sha1.clone(), v1);
+        let fetch = fetcher(index_bytes.clone(), sig.clone(), artifacts.clone());
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec!["viccom/demo@1.0.0".into()],
+            mode: SyncMode::Pin,
+            dry_run: false,
+            overwrite_modified: false,
+        };
+        let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
+            .verifying_key()
+            .to_bytes()];
+        let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap();
+        assert_eq!(outcome.applied.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.applied[0].to, "1.0.0");
+
+        artifacts.insert(sha1, package("1.0.0"));
+        artifacts.insert(sha2, v2);
+        let fetch = fetcher(index_bytes, sig, artifacts);
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec![],
+            mode: SyncMode::Latest,
+            dry_run: false,
+            overwrite_modified: false,
+        };
+        let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap();
+        assert_eq!(outcome.applied.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.applied[0].to, "1.1.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn modified_package_is_not_overwritten_by_default() {
+        let root = root("modified");
+        let v1 = package("1.0.0");
+        let v2 = package("1.1.0");
+        let sha1 = sha256_hex(&v1);
+        let sha2 = sha256_hex(&v2);
+        let (_, index_bytes, sig) = catalog(&[("1.0.0", &sha1), ("1.1.0", &sha2)]);
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(sha1, v1);
+        let fetch = fetcher(index_bytes.clone(), sig.clone(), artifacts);
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec!["viccom/demo@1.0.0".into()],
+            mode: SyncMode::Pin,
+            dry_run: false,
+            overwrite_modified: false,
+        };
+        let keys = [ed25519_dalek::SigningKey::from_bytes(&[5u8; 32])
+            .verifying_key()
+            .to_bytes()];
+        let first = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap();
+        assert_eq!(first.applied.len(), 1, "{first:?}");
+        std::fs::write(root.join("viccom__demo/main.lua"), "local edit").unwrap();
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(sha2, v2);
+        let fetch = fetcher(index_bytes, sig, artifacts);
+        let request = SyncRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            packages: vec![],
+            mode: SyncMode::Latest,
+            dry_run: false,
+            overwrite_modified: false,
+        };
+        let outcome = sync_with_fetcher(&root, &request, &keys, 3, fetch)
+            .await
+            .unwrap();
+        assert_eq!(outcome.failed.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.failed[0].code, "locally_modified");
+        assert_eq!(
+            std::fs::read_to_string(root.join("viccom__demo/main.lua")).unwrap(),
+            "local edit",
+            "默认不得覆盖本地修改"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

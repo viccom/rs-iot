@@ -16,6 +16,7 @@
 use crate::db::instances;
 use crate::plugin::instance::{InstState, InstanceManager};
 use crate::types::InstConfig;
+use std::path::Path;
 /// 单实例 reload 结果（REST `reload` 端点映射 HTTP 码、批量版映射 JSON，
 /// 两出口共用 [`reload_lua_inst`] 的分类语义）。
 pub(crate) enum ReloadOutcome {
@@ -101,6 +102,44 @@ pub(crate) async fn reload_all_lua_instances(
         out.push(serde_json::json!({"inst_id": inst_id, "result": result}));
     }
     out
+}
+
+/// 定向 reload：仅运行中、且引用指定托管包之一的 lua 实例（包安装/回滚后调用）。
+pub(crate) async fn reload_instances_referencing(
+    lux: &lux::EmbeddedClient,
+    mgr: &InstanceManager,
+    scripts_root: &Path,
+    install_names: &[String],
+) -> usize {
+    if install_names.is_empty() {
+        return 0;
+    }
+    let Ok(pairs) = instances::list_raw(lux).await else {
+        return 0;
+    };
+    let states = mgr.status();
+    let mut reloaded = 0usize;
+    for (inst_id, raw) in pairs {
+        let Ok(cfg) = serde_json::from_str::<InstConfig>(&raw) else {
+            continue;
+        };
+        if !matches!(
+            cfg.app_code.as_ref(),
+            "luaClient" | "luaNorth" | "luaTransform"
+        ) || !matches!(states.get(&inst_id), Some(InstState::Running))
+        {
+            continue;
+        }
+        if !install_names.iter().any(|name| {
+            crate::plugin::lua_core::packages::query::inst_references(&cfg, scripts_root, name)
+        }) {
+            continue;
+        }
+        if mgr.ctl_send(&inst_id, "reload", "") {
+            reloaded += 1;
+        }
+    }
+    reloaded
 }
 
 /// 批量 reload 目标判定（纯函数便于单测）：luaClient 且当前 Running 才触发。

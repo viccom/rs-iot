@@ -198,7 +198,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 - 用户组数据**当前不参与任何权限判定**（无授权层）；AccessKey 全局单值，轮换即时生效
 
-### 4.6 Lua 脚本与 stdlib 运维（`routes_lua.rs`）
+### 4.6 Lua 脚本、stdlib 与托管包运维（`routes_lua.rs` / `routes_lua_packages.rs`）
 
 脚本/共享库资产端点（`kind` 参数区分资产类型：`script` 缺省 / `lib` 站点共享库，阶段 A）：
 
@@ -212,9 +212,18 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/script/rollback` | `{"name","ts","kind?"}` | 回滚到 `versions/<ts>.lua`（回滚点另存快照） |
 | GET | `/api/v1/lua/stdlib` | — | `{"version","files":[{name,path,ver,source}]}`（source：`synced`/`seed`；`scripts/` 模板条目不列入） |
 | POST | `/api/v1/lua/stdlib/sync` | `{"upstream?","pin?"}` | `{"status","upstream","pin","report":{added,updated,removed,version},"reloaded":[{inst_id,result}]}`；失败 502 |
+| GET | `/api/v1/lua/capabilities` | — | `{rs_iot_version,api_ver:{min,cur},stdlib_version,features,roles,permissions,builtin_modules}` |
+| GET | `/api/v1/lua/packages` | — | `{"packages":[{install_name,id,version,channel,kind,roles,source,trust,artifact_sha256,installed_at,modified,referenced_by}]}` |
+| GET | `/api/v1/lua/packages/{install_name}` | — | 包详情：摘要 + `manifest_sha256`/`manifest`/`files`；不存在 404 |
+| POST | `/api/v1/lua/packages/sync` | `{"catalog_url?","catalog_token?","channel?","packages?","mode?":"pin\|latest","dry_run?","overwrite_modified?"}` | `{dry_run,applied|would_apply,skipped,failed|would_fail,warnings,reloaded}`；验签失败 502 `signature_invalid`（需 `lua-http`） |
+| POST | `/api/v1/lua/packages/import` | 原始 `.luapkg`（`application/vnd.iot.luapkg`）或 `.luabundle`（`application/vnd.iot.luabundle`；query `packages=id@ver,...`/`overwrite_modified`） | 单包：`{trust:"unsigned_import",installed,warnings,reloaded}`；bundle：`{trust:"signed_bundle",installed,failed,warnings,reloaded}` |
+| POST | `/api/v1/lua/packages/{install_name}/rollback` | `{"version"}` | `{status,install_name,version,reloaded,warnings}`；缓存无版本 404 `version_not_cached` |
+| POST | `/api/v1/lua/packages/{install_name}/detach` | — | 删除 `.package.json`，文件保留为本地脚本；`{status,install_name,kind:"local"}` |
+| POST | `/api/v1/lua/packages/{install_name}/remove` | `{"purge_cache?":false}` | 被实例引用 409 `referenced`（附 `referenced_by`）；否则删除安装目录 |
 
 - `reload` 仅对 `app_code=="luaClient"` 生效（stop+start，IO 重连）；与文件 notify 自动热加载等价
-- `kind=lib` 路径校验：**≥2 段**（`<org>/<库名>.lua`）、首段非官方保留段（`algo`/`codec`/`proto`/`cloud`/`util`/`oo`）、防穿越；脚本名白名单 `[A-Za-z0-9_-]` 且拒绝保留目录 `_lib`/`_stdlib`
+- `kind=lib` 路径校验：**≥2 段**（`<org>/<库名>.lua`）、首段非官方保留段（`algo`/`codec`/`proto`/`cloud`/`util`/`oo`）、防穿越；脚本名白名单 `[A-Za-z0-9_-]` 且拒绝保留目录 `_lib`/`_stdlib`/`_packages`/`_packages.tmp`
+- **托管包**：`save_script`/`rollback_script` 对含 `.package.json` 的目录返回 409 `package_managed`；契约权威源为 `../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md` §4
 - `sync`：ed25519 验签 + 逐文件 sha256 + `_stdlib/` 原子替换（失败本地不动）；**pin 默认锁定**（缺省 = 锁定本地已装版本，`"pin":"auto"` 显式跟随 latest，配置键 `lua_stdlib_pin` 持久化锁定）；成功/失败落审计日志；成功后批量 **VM 级 reload**——运行中实例逐一热加载（失败自动回退旧 VM），非运行实例记 `skipped` 不复活；需 `lua-http` feature（缺省开启）
 - **实例运行指标（含 luaClient）已统一到 `GET /api/v1/inst/stats`**（M4，见 §4.10）；旧 `GET /api/v1/lua/stats` 已移除
 

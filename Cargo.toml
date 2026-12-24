@@ -169,6 +169,13 @@ notify = { version = "8", optional = true }
 # ed25519-dalek 2 默认特性带 rand_core/zeroize，裁掉只留 std（sync 一次验一签，无需 fast 后端）。
 ed25519-dalek = { version = "2", default-features = false, features = ["std"], optional = true }
 
+# Lua 脚本包（.luapkg）读取（lua feature）：ZIP + deflate，仅解包不压缩写出。
+# 与 iot-script-hub 同版本（zip 2），复用依赖缓存且格式行为一致；MIT。
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+# 包 manifest 的 SemVer/范围校验（lua feature）。树内已有 semver 1（其他依赖），
+# 这里只提升为直接依赖，不新增编译单元。
+semver = { version = "1", optional = true }
+
 [dev-dependencies]
 # tokio test-util（start_paused 虚拟时钟）：护栏超时类测试加速（如 lua send 2s 背压
 # 丢样），仅测试构建启用 feature，release 产物不含。
@@ -193,7 +200,7 @@ default = ["lua", "lua-http", "opcua", "modbus"]
 # L2 数据转换（rhai 脚本——已冻结 deprecated：Q7 定案不接线不投入，数据加工走 luaTransform）
 transform = ["dep:rhai"]
 # Lua 动态脚本采集（luaClient，默认开启）；ed25519-dalek = stdlib sync index 验签（T9）
-lua = ["dep:mlua", "dep:notify", "dep:ed25519-dalek"]
+lua = ["dep:mlua", "dep:notify", "dep:ed25519-dalek", "dep:zip", "dep:semver"]
 # Lua HTTP 出站（ctx:http_get/http_post，默认随 lua 开；独立可关以裁 release / 减出站风险面）
 lua-http = ["lua", "dep:reqwest"]
 # 内置南向协议插件（默认全开，向后兼容）。现场可 `--no-default-features --features "..."` 按需裁剪

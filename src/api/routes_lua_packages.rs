@@ -1,0 +1,341 @@
+//! Lua 托管包 REST 端点（P2）：能力探测、已安装查询、sync/import/rollback/detach/remove。
+
+use std::path::PathBuf;
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+
+use crate::api::{error_json, AppState};
+use crate::plugin::lua_core::manage;
+use crate::types::InstConfig;
+
+fn root(st: &AppState) -> PathBuf {
+    PathBuf::from(&st.config.lua_scripts_root)
+}
+
+fn map_error(error: manage::PackageError) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    error_json(status, error.code, error.message, error.extra)
+}
+
+async fn instances(st: &AppState) -> Vec<InstConfig> {
+    let Ok(pairs) = crate::db::instances::list_raw(&st.lux).await else {
+        return Vec::new();
+    };
+    pairs
+        .into_iter()
+        .filter_map(|(_, raw)| serde_json::from_str::<InstConfig>(&raw).ok())
+        .collect()
+}
+
+/// `GET /api/v1/lua/capabilities`
+pub async fn capabilities(State(st): State<AppState>) -> Response {
+    Json(manage::capabilities(&root(&st))).into_response()
+}
+
+/// `GET /api/v1/lua/packages`
+pub async fn list(State(st): State<AppState>) -> Response {
+    let instances = instances(&st).await;
+    Json(manage::package_list(&root(&st), &instances)).into_response()
+}
+
+/// `GET /api/v1/lua/packages/{install_name}`
+pub async fn detail(State(st): State<AppState>, Path(install_name): Path<String>) -> Response {
+    let instances = instances(&st).await;
+    match manage::package_detail(&root(&st), &install_name, &instances) {
+        Ok(detail) => Json(detail).into_response(),
+        Err(error) => map_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RollbackBody {
+    pub version: String,
+}
+
+/// `POST /api/v1/lua/packages/{install_name}/rollback`
+pub async fn rollback(
+    State(st): State<AppState>,
+    Path(install_name): Path<String>,
+    Json(body): Json<RollbackBody>,
+) -> Response {
+    let root = root(&st);
+    let outcome = match manage::rollback(
+        &root,
+        &install_name,
+        &body.version,
+        st.config.lua_package_cache_versions,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => return map_error(error),
+    };
+    let reloaded = manage::reload_instances_referencing(
+        &st.lux,
+        &st.mgr,
+        &root,
+        std::slice::from_ref(&install_name),
+    )
+    .await;
+    Json(serde_json::json!({
+        "status": "ok",
+        "install_name": install_name,
+        "version": outcome.package.version,
+        "reloaded": reloaded,
+        "warnings": outcome.warnings,
+    }))
+    .into_response()
+}
+
+/// `POST /api/v1/lua/packages/{install_name}/detach`
+pub async fn detach(State(st): State<AppState>, Path(install_name): Path<String>) -> Response {
+    match manage::detach(&root(&st), &install_name) {
+        Ok(()) => Json(serde_json::json!({
+            "status": "ok",
+            "install_name": install_name,
+            "kind": "local",
+        }))
+        .into_response(),
+        Err(error) => map_error(error),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct RemoveBody {
+    #[serde(default)]
+    pub purge_cache: bool,
+}
+
+/// `POST /api/v1/lua/packages/{install_name}/remove`
+pub async fn remove(
+    State(st): State<AppState>,
+    Path(install_name): Path<String>,
+    body: Option<Json<RemoveBody>>,
+) -> Response {
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+    let root = root(&st);
+    let instances = instances(&st).await;
+    let referenced = manage::package_references(&instances, &root, &install_name);
+    match manage::remove(&root, &install_name, body.purge_cache, &referenced) {
+        Ok(()) => Json(serde_json::json!({
+            "status": "ok",
+            "install_name": install_name,
+        }))
+        .into_response(),
+        Err(error) => map_error(error),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ImportQuery {
+    /// bundle 选择：逗号分隔的 `publisher/name` 或 `publisher/name@version`。
+    pub packages: Option<String>,
+    /// bundle 全部安装（默认即全部；显式 `all=true` 同义）。
+    pub all: Option<bool>,
+    #[serde(default)]
+    pub overwrite_modified: bool,
+}
+
+/// `POST /api/v1/lua/packages/import`
+pub async fn import(
+    State(st): State<AppState>,
+    Query(query): Query<ImportQuery>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let root = root(&st);
+    match content_type.as_str() {
+        "application/vnd.iot.luapkg" => {
+            let meta = manage::InstallMeta {
+                source: manage::PackageSource::Import,
+                trust: manage::PackageTrust::UnsignedImport,
+                channel: None,
+            };
+            match manage::install_bytes(
+                &root,
+                &bytes,
+                &meta,
+                query.overwrite_modified,
+                st.config.lua_package_cache_versions,
+            ) {
+                Ok(outcome) => {
+                    let reloaded = manage::reload_instances_referencing(
+                        &st.lux,
+                        &st.mgr,
+                        &root,
+                        std::slice::from_ref(&outcome.package.install_name),
+                    )
+                    .await;
+                    Json(serde_json::json!({
+                        "trust": "unsigned_import",
+                        "installed": [outcome.package],
+                        "warnings": outcome.warnings,
+                        "reloaded": reloaded,
+                    }))
+                    .into_response()
+                }
+                Err(error) => map_error(error),
+            }
+        }
+        "application/vnd.iot.luabundle" => {
+            let keys = match manage::package_verify_keys(&st.config.lua_package_verify_keys) {
+                Ok(keys) => keys,
+                Err(error) => return map_error(error),
+            };
+            let selection = query.packages.as_deref().map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+            let selection = selection.filter(|items| !items.is_empty());
+            let _ = query.all; // 默认即全部；all=true 与省略等价
+            match manage::import_bundle(
+                &root,
+                &bytes,
+                &keys,
+                selection.as_deref(),
+                query.overwrite_modified,
+                st.config.lua_package_cache_versions,
+            ) {
+                Ok(outcome) => {
+                    let names: Vec<String> = outcome
+                        .installed
+                        .iter()
+                        .map(|package| package.install_name.clone())
+                        .collect();
+                    let reloaded =
+                        manage::reload_instances_referencing(&st.lux, &st.mgr, &root, &names).await;
+                    Json(serde_json::json!({
+                        "trust": "signed_bundle",
+                        "installed": outcome.installed,
+                        "failed": outcome.failed,
+                        "warnings": outcome.warnings,
+                        "reloaded": reloaded,
+                    }))
+                    .into_response()
+                }
+                Err(error) => map_error(error),
+            }
+        }
+        _ => error_json(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type 必须是 application/vnd.iot.luapkg 或 application/vnd.iot.luabundle",
+            serde_json::json!({}),
+        ),
+    }
+}
+
+#[cfg(feature = "lua-http")]
+#[derive(Deserialize, Default)]
+pub struct SyncBody {
+    pub catalog_url: Option<String>,
+    pub catalog_token: Option<String>,
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub overwrite_modified: bool,
+}
+
+/// `POST /api/v1/lua/packages/sync`（需 `lua-http`）
+#[cfg(feature = "lua-http")]
+pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> Response {
+    let Json(body) = body.unwrap_or_default();
+    let catalog_url = body
+        .catalog_url
+        .clone()
+        .or_else(|| st.config.lua_package_catalog_url.clone());
+    let Some(catalog_url) = catalog_url else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            "缺少 catalog_url（body 或配置 lua_package_catalog_url）",
+            serde_json::json!({}),
+        );
+    };
+    let mode = match body.mode.as_deref().unwrap_or("pin") {
+        "pin" => manage::SyncMode::Pin,
+        "latest" => manage::SyncMode::Latest,
+        other => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "catalog_invalid",
+                format!("mode={other:?} 只支持 pin/latest"),
+                serde_json::json!({}),
+            )
+        }
+    };
+    let keys = match manage::package_verify_keys(&st.config.lua_package_verify_keys) {
+        Ok(keys) => keys,
+        Err(error) => return map_error(error),
+    };
+    let request = manage::SyncRequest {
+        catalog_url,
+        channel: body.channel.clone().unwrap_or_else(|| "stable".into()),
+        packages: body.packages.clone(),
+        mode,
+        dry_run: body.dry_run,
+        overwrite_modified: body.overwrite_modified,
+    };
+    let token = body
+        .catalog_token
+        .clone()
+        .or_else(|| st.config.lua_package_catalog_token.clone());
+    let root = root(&st);
+    let outcome = match manage::sync_packages(
+        &root,
+        request,
+        &keys,
+        st.config.lua_package_cache_versions,
+        token,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => return map_error(error),
+    };
+    let names: Vec<String> = outcome
+        .applied
+        .iter()
+        .map(|change| change.install_name.clone())
+        .collect();
+    let reloaded = if body.dry_run {
+        0
+    } else {
+        manage::reload_instances_referencing(&st.lux, &st.mgr, &root, &names).await
+    };
+    let mut payload = serde_json::json!({
+        "dry_run": body.dry_run,
+        "skipped": outcome.skipped,
+        "warnings": outcome.warnings,
+        "reloaded": reloaded,
+    });
+    let object = payload.as_object_mut().expect("object");
+    if body.dry_run {
+        object.insert("would_apply".into(), serde_json::json!(outcome.applied));
+        object.insert("would_fail".into(), serde_json::json!(outcome.failed));
+    } else {
+        object.insert("applied".into(), serde_json::json!(outcome.applied));
+        object.insert("failed".into(), serde_json::json!(outcome.failed));
+    }
+    Json(payload).into_response()
+}

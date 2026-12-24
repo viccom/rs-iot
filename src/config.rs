@@ -70,6 +70,19 @@ pub struct AppConfig {
     /// sync 解析顺序：body.pin（显式版本或 "auto"）> 此键 > 锁定本地已装版本。
     /// None = 未显式配置（回落"锁定本地已装版本"，首装无 index 时取 latest）。
     pub lua_stdlib_pin: Option<String>,
+    /// Lua 脚本根目录（默认 `scripts`）。测试与非常规部署可覆盖；所有
+    /// `/api/v1/lua/*` 文件端点与包管理器共用同一根目录，避免读写分叉。
+    pub lua_scripts_root: String,
+    /// Lua 包目录源基址（如 `https://script-hub.example/catalog`）。省略时
+    /// `POST /api/v1/lua/packages/sync` 必须显式传 `catalog_url`。
+    pub lua_package_catalog_url: Option<String>,
+    /// Lua 包目录源 Bearer token（可选；绝不回显/落日志）。
+    pub lua_package_catalog_token: Option<String>,
+    /// 目录索引额外信任锚（32 字节 ed25519 公钥 hex 数组）。自建 Hub 把发布
+    /// 公钥配置在此；内置官方公钥集继续生效（多钥轮换）。
+    pub lua_package_verify_keys: Vec<String>,
+    /// 每个包本地缓存保留的版本数（默认 3；当前安装版本永不淘汰）。
+    pub lua_package_cache_versions: usize,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -141,6 +154,11 @@ impl Default for AppConfig {
             meta: MetaConfig::default(),
             lua_stdlib_upstream: "https://rsiot.github.io/lualib/".into(),
             lua_stdlib_pin: None,
+            lua_scripts_root: "scripts".into(),
+            lua_package_catalog_url: None,
+            lua_package_catalog_token: None,
+            lua_package_verify_keys: Vec::new(),
+            lua_package_cache_versions: 3,
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }
@@ -882,6 +900,34 @@ ring_buffer_capacity = 500"#,
         assert_eq!(cfg.lua_stdlib_pin, None, "缺省不配置（锁定本地已装版本）");
         let cfg: AppConfig = toml::from_str(r#"lua_stdlib_pin = "1.2.0""#).unwrap();
         assert_eq!(cfg.lua_stdlib_pin.as_deref(), Some("1.2.0"));
+    }
+
+    #[test]
+    fn lua_package_config_defaults_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.lua_scripts_root, "scripts");
+        assert_eq!(cfg.lua_package_catalog_url, None);
+        assert_eq!(cfg.lua_package_catalog_token, None);
+        assert!(cfg.lua_package_verify_keys.is_empty());
+        assert_eq!(cfg.lua_package_cache_versions, 3);
+
+        let cfg: AppConfig = toml::from_str(
+            r#"
+lua_scripts_root = "/srv/rs-iot/scripts"
+lua_package_catalog_url = "https://hub.example/catalog"
+lua_package_catalog_token = "t"
+lua_package_verify_keys = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+lua_package_cache_versions = 5
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.lua_scripts_root, "/srv/rs-iot/scripts");
+        assert_eq!(
+            cfg.lua_package_catalog_url.as_deref(),
+            Some("https://hub.example/catalog")
+        );
+        assert_eq!(cfg.lua_package_verify_keys.len(), 1);
+        assert_eq!(cfg.lua_package_cache_versions, 5);
     }
 
     /// EventBus 容量配置化（C 阶段 T2 / R6）：缺省 256，显式配置覆盖。

@@ -26,6 +26,8 @@ pub mod routes_history;
 pub mod routes_inst;
 pub mod routes_logs;
 pub mod routes_lua;
+#[cfg(feature = "lua")]
+pub mod routes_lua_packages;
 pub mod routes_meta;
 pub mod routes_metrics;
 pub mod routes_model;
@@ -352,9 +354,37 @@ pub fn build_router(state: AppState) -> axum::Router {
     #[cfg(feature = "lua")]
     let app = app
         .route("/api/v1/lua/reload", post(routes_lua::reload))
-        .route("/api/v1/lua/stdlib", get(routes_lua::stdlib_list));
+        .route("/api/v1/lua/stdlib", get(routes_lua::stdlib_list))
+        .route(
+            "/api/v1/lua/capabilities",
+            get(routes_lua_packages::capabilities),
+        )
+        .route("/api/v1/lua/packages", get(routes_lua_packages::list))
+        .route(
+            "/api/v1/lua/packages/import",
+            post(routes_lua_packages::import)
+                .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/lua/packages/{install_name}",
+            get(routes_lua_packages::detail),
+        )
+        .route(
+            "/api/v1/lua/packages/{install_name}/rollback",
+            post(routes_lua_packages::rollback),
+        )
+        .route(
+            "/api/v1/lua/packages/{install_name}/detach",
+            post(routes_lua_packages::detach),
+        )
+        .route(
+            "/api/v1/lua/packages/{install_name}/remove",
+            post(routes_lua_packages::remove),
+        );
     #[cfg(feature = "lua-http")]
-    let app = app.route("/api/v1/lua/stdlib/sync", post(routes_lua::stdlib_sync));
+    let app = app
+        .route("/api/v1/lua/stdlib/sync", post(routes_lua::stdlib_sync))
+        .route("/api/v1/lua/packages/sync", post(routes_lua_packages::sync));
     #[cfg(not(feature = "lua-http"))]
     let app = app;
 

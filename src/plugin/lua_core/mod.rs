@@ -12,6 +12,8 @@ pub(crate) mod loader;
 /// stdlib_sync/reload 内部（分层门禁 `scripts/check_layers.py`）。
 pub(crate) mod manage;
 pub(crate) mod manifest;
+/// 托管 Lua 包（.luapkg）消费端（P2）：manifest/索引/归档/安装/缓存/同步。
+pub(crate) mod packages;
 /// R2 频控（通用件，阶段 D 起双消费者）：http 能力（`api/http.rs`，lua-http 门控）
 /// 与告警 fire_event（`api/alarm.rs`，lua 门控 20/s）共用——纯 std 实现（原子计数
 /// + Mutex 窗口），不随任一上层 feature 门控（阶段 D T4 复用时解除原 lua-http
