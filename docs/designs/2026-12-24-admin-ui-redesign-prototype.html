@@ -628,7 +628,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <thead><tr><th>模型</th><th>来源</th><th>版本 / 修订</th><th class="num">点数</th><th class="num">引用设备</th><th>同步状态</th><th>编辑</th><th style="text-align:right">操作</th></tr></thead>
             <tbody id="model-body"></tbody>
           </table></div></div>
-          <div class="note" style="margin-top:12px">「新建模型」直接在本机创建本地模型（<span class="mono">POST /api/v1/devmodel/set</span>，界面含实例化参数与标签模板表）；从市场安装的模型为平台托管只读，可在模型详情里<b>复刻为本地</b>（保留原包）或<b>解除托管（原地）</b>。本地模型可「申请发布到市场」——云端账户与导出/打包能力待后端接入，当前仅占位说明。</div>
+          <div class="note" style="margin-top:12px">「新建模型」直接在本机创建本地模型（新建走 <span class="mono">POST /api/v1/devmodel/set</span>，create-only、重名 409；编辑走 <span class="mono">POST /api/v1/devmodel/update</span>，整包替换并做引用完整性预检；更新后引用设备需重启实例生效）。从市场安装的模型为平台托管只读，可在模型详情里<b>复刻为本地</b>（保留原包）或<b>解除托管（原地）</b>。本地模型可「申请发布到市场」——云端账户与导出/打包能力待后端接入，当前仅占位说明。</div>
         </div>
 
         <div class="tabpanel" data-tabpanel="m-devices" hidden>
@@ -1286,7 +1286,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.querySelector('.body').scrollTop=0;
     try{if(location.hash!=='#'+view)history.replaceState(null,'','#'+view)}catch(_e){}
   }
-  /* hash 直达（评审分享 / 截图自检）：#overview #instances #data #alarms #control #models #scripts #market #syslogs #config #design */
+  /* hash 直达（评审分享 / 截图自检）：#overview #instances #data #alarms #control #models #scripts #market #syslogs #integrations #config #design */
   document.addEventListener('click',function(e){
     var t=e.target.closest('[data-view],[data-go],[data-drawer],[data-toast],[data-drawer-row],[data-inst-btn],[data-dev],[data-clone],[data-detach]');
     if(!t)return;
@@ -2248,7 +2248,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         '<td><input class="input" data-mft="desc" value="'+esc(t.desc)+'"></td>'+
         '<td><button class="btn sm danger" data-mf-delt="'+i+'" aria-label="删除标签">✕</button></td></tr>'}).join('')+
       '</tbody></table></div><button class="btn sm" id="mf-addtag" style="margin-top:8px">+ 添加标签模板</button>';
-    h+='<div class="note" style="margin-top:12px">保存走 <span class="mono">POST /api/v1/devmodel/set</span>（本地模型）。变量地址支持 <span class="mono">{param}</span> 占位（如 <span class="mono">holding:{hbase}:u16</span>）；标签 <span class="mono">rw=rw</span> 决定数据页「下置」是否可用。平台托管模型不可直接编辑，可在模型详情里复刻为本地或解除托管。</div>';
+    h+='<div class="note" style="margin-top:12px">新建走 <span class="mono">POST /api/v1/devmodel/set</span>（本地模型，create-only）；编辑走 <span class="mono">POST /api/v1/devmodel/update</span>（整包替换 + 引用完整性预检，引用设备需重启实例生效）。变量地址支持 <span class="mono">{param}</span> 占位（如 <span class="mono">holding:{hbase}:u16</span>）；标签 <span class="mono">rw=rw</span> 决定数据页「下置」是否可用。平台托管模型不可直接编辑，可在模型详情里复刻为本地或解除托管。</div>';
     document.getElementById('mf-body').innerHTML=h;
     document.getElementById('mf-foot').innerHTML='<button class="btn" id="mf-cancel">取消</button><button class="btn primary" id="mf-save">'+(MF.edit?'保存模型':'创建本地模型')+'</button>';
   }
@@ -2295,9 +2295,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }
     var newId=MF.edit||d.id;
     MODELS[newId]=modelRuntimeFromTags(d.name,d.proto,tags);
-    var cb=MF.onSaved;MF.onSaved=null;MF.edit=null;MF.draft=null;
+    var wasEdit=!!MF.edit,cb=MF.onSaved;MF.onSaved=null;MF.edit=null;MF.draft=null;
     closeMForm();renderModelTable();renderMarketPage();renderDevices();
-    toast('已保存模型 '+newId+'（POST /api/v1/devmodel/set，本地，'+tags.length+' 点）');
+    toast('已保存模型 '+newId+'（POST /api/v1/devmodel/'+(wasEdit?'update':'set')+'，本地，'+tags.length+' 点）');
     if(cb)cb(newId);
   }
   document.getElementById('mf-body').addEventListener('click',function(e){
@@ -3032,7 +3032,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var body=document.getElementById('script-body');if(!body)return;
     body.innerHTML=list.length?list.map(function(s){
       var insts=scriptInstances(s.name);
-      return '<tr><td><div class="cell-main mono">'+esc(s.name)+'</div><div class="cell-sub">'+(s.origin?('复刻自 '+esc(s.origin)):esc(s.desc||''))+'</div></td>'+
+      return '<tr><td><div class="cell-main mono">'+esc(s.name)+'</div><div class="cell-sub">'+(s.origin?(s.origin.indexOf('解除托管')===0?esc(s.origin):'复刻自 '+esc(s.origin)):esc(s.desc||''))+'</div></td>'+
         '<td><span class="tag">'+esc(s.role)+'</span></td><td class="num">'+s.version+'</td>'+
         '<td>'+(insts.length?insts.map(function(i){return '<span class="mono cell-sub">'+esc(i)+'</span>'}).join('、'):'<span class="cell-sub">未引用</span>')+'</td>'+
         '<td><div class="row-actions"><button class="btn sm" data-sact="edit" data-sname="'+esc(s.name)+'">编辑 / 反馈</button><button class="btn sm" data-sact="pub" data-sname="'+esc(s.name)+'">申请发布</button></div></td></tr>';
@@ -3108,7 +3108,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       host.innerHTML=trs.length?('<div class="table-wrap"><table><thead><tr><th>等级</th><th>键</th><th>消息</th></tr></thead><tbody>'+trs.map(function(tr){return '<tr><td>'+tr.children[1].innerHTML+'</td><td class="mono">'+esc(tr.getAttribute('data-key'))+'</td><td>'+esc(tr.children[3].textContent)+'</td></tr>'}).join('')+'</tbody></table></div><div class="cell-sub" style="margin-top:6px">GET /api/v1/alarms?source='+esc(SCR.inst)+'（示意）</div>'):'<div class="fb-empty">该实例当前无活跃告警。</div>';
     }else{
       var pkts=instPkts(SCR.inst);
-      host.innerHTML=pkts.length?('<div class="stream" style="max-height:190px">'+pkts.slice(0,6).map(function(r){return '<div class="pkt-row '+r[1]+'"><span class="dir">'+r[1].toUpperCase()+'</span><span>'+r[2]+' B</span><span class="pkt-hex">'+r[3]+'</span><span class="pkt-ascii">'+r[4]+'</span><span class="ts">'+r[0]+'</span></div>'}).join('')+'</div><div class="cell-sub" style="margin-top:6px">luaClient 通讯报文（GET /api/v1/inst/trace?inst_id='+esc(SCR.inst)+' · 示意）</div>'):'<div class="fb-empty">该实例无通讯链路（加工 / 北向 / 系统实例不收发报文）。</div>';
+      host.innerHTML=pkts.length?('<div class="stream" style="max-height:190px">'+pkts.slice(0,6).map(function(r){return '<div class="pkt-row '+r[1]+'"><span class="dir">'+r[1].toUpperCase()+'</span><span>'+r[2]+' B</span><span class="pkt-hex">'+r[3]+'</span><span class="pkt-ascii">'+r[4]+'</span><span class="ts">'+r[0]+'</span></div>'}).join('')+'</div><div class="cell-sub" style="margin-top:6px">luaClient 通讯报文：先 POST /api/v1/inst/trace 激活 60s，再订阅 SSE packet（按 inst_id 过滤）；断连可补拉 GET /logs/recent?target=io_trace&amp;inst_id='+esc(SCR.inst)+'（示意）</div>'):'<div class="fb-empty">该实例无通讯链路（加工 / 北向 / 系统实例不收发报文）。</div>';
     }
   }
   function renderScriptEditor(){
@@ -3127,7 +3127,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     h+='<div class="lua-ed"><div class="lua-bar"><span>Lua 5.4</span><span>UTF-8</span><span>2 空格</span><span class="spacer"></span><span id="se-role-badge"></span></div>'+
       '<div class="lua-wrap"><pre class="lua-gutter" id="se-gutter"></pre><textarea class="lua-ta" id="se-code" spellcheck="false" aria-label="Lua 脚本">'+esc(s.code)+'</textarea></div></div>';
     h+='<div class="ed-hint"><span>角色：由头部 <span class="mono">-- @role</span> 自动解析（不是独立持久化字段）</span><span id="se-role-hint"></span><span style="margin-left:auto">保存走 <span class="mono">POST /api/v1/lua/script/save</span>（自动归档历史版本）</span></div>';
-    h+='<div class="sec-title">历史版本 <span class="cell-sub">GET /lua/script/versions · POST /lua/script/rollback</span></div>';
+    h+='<div class="sec-title">历史版本 <span class="cell-sub">GET /lua/script/versions → {ts, size} 时间戳快照（原型 vN 为示意）· POST /lua/script/rollback</span></div>';
     if(s.mode==='new')h+='<div class="cell-sub">保存后生成 v1；历史版本与回滚在保存后可用。</div>';
     else{
       var vs=[];for(var i=0;i<Math.min(s.version,4);i++)vs.push(s.version-i);
@@ -3573,7 +3573,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }else{
       var i0=it.instances[0];
       if(i0&&i0.state==='running')btns.push('<button class="btn sm" data-intact="stop-instance" data-vinst="0">停止 default</button>');
-      else if(i0)btns.push('<button class="btn primary sm" data-intact="start-instance" data-vinst="0">启动 default</button>');
+      else if(i0)btns.push('<button class="btn primary sm" data-intact="start-instance" data-vinst="0"'+(gate?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>启动 default</button>');
+      else btns.push('<button class="btn primary sm" data-inttab="run">+ 添加配置</button>');
       if(i0)btns.push('<button class="btn sm" data-intact="restart-instance" data-vinst="0">重启 default</button>');
       btns.push('<button class="btn sm" data-intact="check-update">检查更新</button>');
     }
@@ -3584,7 +3585,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       '<div><div class="k">分类</div><div class="v" style="font-size:12px">'+esc(it.category)+'</div></div>'+
       '<div><div class="k">原生控制台</div><div class="v mono" style="font-size:12px">'+esc(it.nativeAddr)+'</div></div>'+
       '<div><div class="k">摘要</div><div class="v" style="font-size:12px">'+esc(it.summary)+'</div></div></div>';
-    h+='<div class="int-actions">'+btns.join('')+'<span class="spacer"></span><span class="cell-sub" style="align-self:center">动作经 <span class="mono">POST /api/v1/integrations/{id}/actions/{action}</span></span></div>';
+    h+='<div class="int-actions">'+btns.join('')+'<span class="spacer"></span><span class="cell-sub" style="align-self:center">动作经 <span class="mono">POST /api/v1/integrations/{id}/actions/{action}</span>（provider 委托 netop / vnt2_web）</span></div>';
     h+='<div class="sec-title">状态探测 <span class="cell-sub">统一探针结果（不阻塞主链路）</span></div><div class="int-sec">'+it.probes.map(function(p){return '<div class="int-sec-row '+(p[2]?'ok':'bad')+'"><span class="ic">'+(p[2]?'✓':'✗')+'</span><span>'+esc(p[0])+'</span><span class="cell-sub">'+esc(p[1])+'</span></div>'}).join('')+'</div>';
     h+='<div class="sec-title">安全 / 边界 <span class="cell-sub">'+(gate?'<span class="badge ok">安全门禁通过</span>':'<span class="badge bad">安全门禁未通过</span>')+'</span></div>';
     h+='<div class="note">'+esc(it.securityNote)+'</div><div class="int-sec" style="margin-top:8px">'+intSecurity(it).map(function(x){return '<div class="int-sec-row '+(x[2]?'ok':'bad')+'"><span class="ic">'+(x[2]?'✓':'✗')+'</span><span>'+esc(x[0])+'</span><span class="cell-sub">'+esc(x[1])+'</span></div>'}).join('')+'</div>';
@@ -3639,7 +3640,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       '<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" id="int-cfg-preview">预览</button><button class="btn sm primary" id="int-cfg-save">保存并添加</button><button class="btn sm" id="int-cfg-cancel">取消</button></div>'+
       '<div class="int-test" id="int-cfg-preview-box">订阅模式先调用 /api/subscription/preview（只读、不落盘、不启动）</div></div>';
     h+='<div class="card"><div class="table-wrap"><table><thead><tr><th>配置</th><th>状态</th><th>虚拟 IP</th><th>组网</th><th>来源</th><th>对端</th><th style="text-align:right">操作</th></tr></thead><tbody>'+
-      (it.instances.length?it.instances.map(function(x,i){return '<tr><td><div class="cell-main mono">'+esc(x.file)+'</div><div class="cell-sub">'+esc(x.name)+' · '+esc(x.server)+'</div></td><td>'+intStateBadge(x.state==='running'?'running':'stopped')+'</td><td class="mono cell-sub">'+esc(x.ip)+'</td><td class="mono cell-sub">'+esc(x.network)+'</td><td><span class="tag">'+esc(x.source)+'</span></td><td class="num">'+esc(x.peers)+'</td><td><div class="row-actions">'+(x.state==='running'?'<button class="btn sm" data-intact="stop-instance" data-vinst="'+i+'">停止</button><button class="btn sm" data-intact="restart-instance" data-vinst="'+i+'">重启</button>':'<button class="btn sm primary" data-intact="start-instance" data-vinst="'+i+'">启动</button><button class="btn sm danger" data-intact="delete-instance" data-vinst="'+i+'">移除</button>')+'</div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有 VPN 配置；可添加订阅码或导入 TOML</div></td></tr>')+
+      (it.instances.length?it.instances.map(function(x,i){return '<tr><td><div class="cell-main mono">'+esc(x.file)+'</div><div class="cell-sub">'+esc(x.name)+' · '+esc(x.server)+'</div></td><td>'+intStateBadge(x.state==='running'?'running':'stopped')+'</td><td class="mono cell-sub">'+esc(x.ip)+'</td><td class="mono cell-sub">'+esc(x.network)+'</td><td><span class="tag">'+esc(x.source)+'</span></td><td class="num">'+esc(x.peers)+'</td><td><div class="row-actions">'+(x.state==='running'?'<button class="btn sm" data-intact="stop-instance" data-vinst="'+i+'">停止</button><button class="btn sm" data-intact="restart-instance" data-vinst="'+i+'">重启</button>':'<button class="btn sm primary" data-intact="start-instance" data-vinst="'+i+'"'+(intGateOk(it)?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>启动</button><button class="btn sm danger" data-intact="delete-instance" data-vinst="'+i+'">移除</button>')+'</div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有 VPN 配置；可添加订阅码或导入 TOML</div></td></tr>')+
       '</tbody></table></div></div>';
     h+='<div class="sec-title">对端（/api/peers） <span class="cell-sub">仅运行中实例有遥测；mode = lan / udp-v4 / udp-v6 / tcp-v4 / tcp-v6 / relay</span></div>';
     var running=it.instances.some(function(x){return x.state==='running'});
@@ -3675,7 +3676,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       else it.config[k]=el.value;
     });
     document.querySelectorAll('[data-intclear]').forEach(function(cb){if(cb.checked)it.secrets[cb.getAttribute('data-intclear')]=false});
-    if(it.config.runtime_mode){it.runtimeMode=it.config.runtime_mode;it.runtimeLabel=it.config.runtime_mode==='managed'?'受管：rs-iot 进程监督':'委托：外部服务 / warden 托管'}
+    if(it.config.runtime_mode){it.runtimeMode=it.config.runtime_mode;it.runtimeLabel=it.config.runtime_mode==='managed'?'受管：rs-iot 进程监督':(it.id==='mole-reverse-proxy'?'委托：warden 托管':'委托：本机 vnt2_web')}
     intChange(it,'已保存 '+it.name+' 配置（PUT /api/v1/integrations/'+it.id+'/config；secrets 写 db/secrets）');
   }
   function intTestConnection(){
@@ -3722,6 +3723,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       toast('检查更新完成：'+(it.id==='mole-reverse-proxy'?'molec ':'vnt2_web ')+it.version+' 已是最新');
     }else if(act==='start-instance'||act==='stop-instance'||act==='restart-instance'){
       var inst=it.instances[i];if(!inst)return;
+      if(act==='start-instance'&&!intGateOk(it)){toast('启动被拒：安全门禁未通过（严格鉴权需配置 web_token，监听需 loopback）');return}
       inst.state=(act==='stop-instance')?'stopped':'running';
       if(act==='start-instance'&&!inst.ip)inst.ip='10.26.0.'+(20+i)+'/24';
       intChange(it,inst.file+' 已'+(act==='start-instance'?'启动':act==='stop-instance'?'停止':'重启')+'（POST /api/'+(act==='start-instance'?'start':act==='stop-instance'?'stop':'restart')+'，原型示意）');
@@ -3751,7 +3753,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       panels:[{id:'tunnels',label:'隧道',type:'table',endpoint:'/api/v1/integrations/{id}/view/tunnels'}],logs:{filter:{target:'integration:mole-reverse-proxy'}}};
     return '<div class="note">外部集成是<b>控制面编排</b>，不是数据面采集 Source / bridge 插件。目标：新增外部程序（mole、vnt2、未来其他）只提供<b>集成清单 manifest + 后端 provider</b>，前端壳层（卡片 / 配置 / 状态 / 动作 / 日志）自动复用，不改导航与布局。</div>'+
       '<div class="sec-title">1. 页面与状态</div>'+
-      '<div class="cell-sub" style="font-size:13px;line-height:1.8">导航固定在「系统 / 外部集成」（系统日志 / 外部集成 / 系统配置）。页面 = 状态筛选 + 集成卡片网格 + 未来集成占位卡片；点卡片开统一宽抽屉，Tab 为 <b>概览 / 配置 / 运行 / 日志 / 清单</b>。状态枚举：<span class="mono">disabled · not-configured · starting · running · degraded · offline · auth_failed · update_available · error</span>；badge 映射：running→运行中、stopped→已停止、not-configured→未配置、update→可更新、error→异常。</div>'+
+      '<div class="cell-sub" style="font-size:13px;line-height:1.8">导航固定在「系统 / 外部集成」（系统日志 / 外部集成 / 系统配置）。页面 = 状态筛选 + 集成卡片网格 + 未来集成占位卡片；点卡片开统一宽抽屉，Tab 为 <b>概览 / 配置 / 运行 / 日志 / 清单</b>。状态枚举：<span class="mono">disabled · not-configured · starting · running · degraded · offline · auth_failed · update · error</span>；badge 映射：running→运行中、stopped→已停止、not-configured→未配置、update→可更新、error→异常。</div>'+
       '<div class="sec-title">2. 集成清单（manifest）字段</div>'+
       '<div class="table-wrap"><table><thead><tr><th>字段</th><th>说明</th></tr></thead><tbody>'+
       '<tr><td class="mono">id / name / mark / category / description</td><td>稳定 id（kebab-case）、展示名、短标记、分类、2 行描述</td></tr>'+
@@ -3801,7 +3803,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   document.getElementById('int-drawer').addEventListener('click',function(e){
     if(e.target.closest('#intw-close,#intw-cancel')){closeInt();return}
     var tab=e.target.closest('[data-inttab]');
-    if(tab){INT_STATE.tab=tab.getAttribute('data-inttab');renderIntDrawer();if(INT_STATE.tab==='logs')renderIntLogs();return}
+    if(tab){INT_STATE.tab=tab.getAttribute('data-inttab');INT_STATE.showTun=false;INT_STATE.showAdd=false;renderIntDrawer();if(INT_STATE.tab==='logs')renderIntLogs();return}
     if(e.target.closest('#int-save')){intSaveConfig();return}
     if(e.target.closest('#int-test')){intTestConnection();return}
     var lvl=e.target.closest('[data-intlvl]');

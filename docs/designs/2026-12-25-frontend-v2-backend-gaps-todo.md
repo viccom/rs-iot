@@ -56,7 +56,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 
 - `GET /api/v1/logs/recent` 增 `?inst_id=`：匹配 `LogEntry.fields.inst_id`（**日志已带该字段**，`src/log_ringbuffer.rs` 的测试即按此断言）；缺省不过滤，保持兼容。
 - 注意语义：ring buffer 是**进程级**的，实例停止后其历史日志仍在缓冲区内，可继续查；重启进程后清空（与现状一致）。
-- v2 实例抽屉的「运行日志」Tab 用此参数；「通讯报文」继续走 `/inst/trace`。
+- v2 实例抽屉的「运行日志」Tab 用此参数；「通讯报文」走 `POST /inst/trace` 激活 60s + SSE `packet`（按 `inst_id` 过滤），断连可补拉 `GET /logs/recent?target=io_trace&inst_id=`。
 - 验收：`?inst_id=` 只返回该实例；无参返回全量；不存在的 `inst_id` 返回 `[]`（不是 404）。
 
 ### G3 可写声明（`TagProps.rw`）

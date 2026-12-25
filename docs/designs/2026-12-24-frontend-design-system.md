@@ -167,11 +167,11 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
   - **外部实例保存后弹一次性 token**：明文只显示这一次，复制交付；再次保存即轮换、旧 token 立即失效（与后端 `set` 语义一致）。
   日志列：时间·级别·消息，支持级别筛选与关键字搜索；报文列：方向·长度·hex·ASCII·时间，支持收发筛选与搜索。
   transform / north 无链路时显示"该实例无通讯链路"。
-- **设备模型**（`/models`）：页头「新建模型」打开宽抽屉表单——基本信息（`model_id` / 显示名称 / 厂商 / 型号 / 品类 / 协议 / 描述）、**实例化参数**（名 / 说明 / 默认值，可增删）、**标签模板表**（tag / 类型 / 参数化地址 / rw / 归档 / 死区 / 单位 / 描述，可增删；地址支持 `{param}` 占位）。保存走 `POST /api/v1/devmodel/set`（本地模型）。平台托管模型只读；模型详情提供「复刻为本地（保留原包）」与「解除托管（原地）」两个动作（语义见市场条）。本地模型行提供「编辑」与「申请发布到市场」。
+- **设备模型**（`/models`）：页头「新建模型」打开宽抽屉表单——基本信息（`model_id` / 显示名称 / 厂商 / 型号 / 品类 / 协议 / 描述）、**实例化参数**（名 / 说明 / 默认值，可增删）、**标签模板表**（tag / 类型 / 参数化地址 / rw / 归档 / 死区 / 单位 / 描述，可增删；地址支持 `{param}` 占位）。新建走 `POST /api/v1/devmodel/set`（本地模型，create-only，重名 409）；编辑走 `POST /api/v1/devmodel/update`（整包替换 + 引用完整性预检，引用设备需重启实例生效）。平台托管模型只读；模型详情提供「复刻为本地（保留原包）」与「解除托管（原地）」两个动作（语义见市场条）。本地模型行提供「编辑」与「申请发布到市场」。
 - **脚本**（`/scripts`）：本地脚本表动态渲染；「新建脚本」打开宽抽屉编辑器：
   - 基本信息：脚本名（`[A-Za-z0-9_-]`，保存后不可改）+ 模板（空白 / 采集 collector / 加工 transform / 北向 mqtt-north）；模板生成 `-- @role` 头部与必需函数骨架（`collect()` / `on_timer()` 或 `on_rtdata()` / `auth()` + `up()`），**角色由脚本头部声明**，不是独立持久化字段；保存前校验 `-- @role` 与角色必需函数。
   - 编辑器：真实前端用 CodeMirror 6（Lua 高亮），保存走 `POST /api/v1/lua/script/save`；历史版本列表（`/lua/script/versions`）与回滚（`/lua/script/rollback`）。
-  - 实时运行反馈：选择关联实例（`luaClient` / `luaTransform` / `luaNorth`，或「新建测试实例」预填脚本）→ 日志（`GET /logs/recent?inst_id=` + SSE）/ 实时数据（rtdata）/ 告警（`/alarms`）/ 通讯报文（`luaClient` 的 `/inst/trace`）；无关联实例时明确显示「脚本已保存，尚未关联运行实例」。
+  - 实时运行反馈：选择关联实例（`luaClient` / `luaTransform` / `luaNorth`，或「新建测试实例」预填脚本）→ 日志（`GET /logs/recent?inst_id=` + SSE `log`）/ 实时数据（rtdata）/ 告警（`/alarms?source=` + SSE `alarm`）/ 通讯报文（`luaClient`：先 `POST /inst/trace` 激活 60s 抓样，再订阅 SSE `packet` 按 `inst_id` 过滤；断连可补拉 `GET /logs/recent?target=io_trace&inst_id=`）；无关联实例时明确显示「脚本已保存，尚未关联运行实例」。`GET /lua/script/versions` 返回 `{ts, size}` 时间戳快照（非 vN 序号）。
   - **边界**：本地脚本当前无语法检查 / 试运行 REST 端点（Hub import dry-run 仅面向托管包），原型不做浏览器内执行；`/api/v1/lua/reload` 文档语义仅 `luaClient`，transform / north 重载方式待后端统一；保存前校验需另立后端 validate 端点。
 - **设备卡片**（宫格，`minmax(248px,1fr)` 自适应）：设备 ID + 模型来源徽标（平台托管/本地）+ 在线状态 +
   2 个关键值 + 点位数 + 最近更新 + 告警数；点击打开设备抽屉。

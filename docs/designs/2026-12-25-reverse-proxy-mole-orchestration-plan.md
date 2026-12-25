@@ -7,7 +7,7 @@
 > **测试**：待补（清单见 §五）
 > **遗留**：全部（编排骨架、进程监督、隧道下发、子域名生成、安全硬化、前端面、ops 文档）
 > **任务前缀**：RPX（沿用 [反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)）
-> **关联**：[反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)（D1–D6、§5 安全边界、§6 T0 待定点、§9 分期）、[外部插件 bridge](../reference/external-plugin-protocol.md)（受管外部进程的风格对照）、[前端设计标准](2026-12-24-frontend-design-system.md)（「远程访问」页的视觉/组件基线）
+> **关联**：[反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)（D1–D6、§5 安全边界、§6 T0 待定点、§9 分期）、[外部插件 bridge](../reference/external-plugin-protocol.md)（受管外部进程的风格对照）、[前端设计标准](2026-12-24-frontend-design-system.md)（§6.5「外部集成 → mole 卡片」的视觉/组件基线）
 > **前端入口（2026-12-26）**：按 [前端设计标准 §6.5](2026-12-24-frontend-design-system.md) 收敛到「系统 / 外部集成 → mole 反代客户端」集成卡片 / 详情抽屉（原「远程访问」页）；本计划的后端任务与验收不变。
 
 **Goal:** 让 rs-iot 在「独立可用、默认关、无配置零变化」的前提下，把「经公网子域名访问本机 admin WEB」做成一个一等可选功能：rs-iot 只做**编排**（受管外部进程 + 隧道下发 + 状态采集 + 前端面），反代数据流由独立程序 mole client ↔ 中心 mole server 承载，rs-iot 二进制不承载反代协议。
