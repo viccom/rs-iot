@@ -1,11 +1,11 @@
 # 数据质量戳（Quality）设计与接口草案
 
-> **状态**：partially-implemented（T-Q1–T-Q5 已落地；T-Q6 未实施）
+> **状态**：implemented（T-Q1–T-Q6 全部落地）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）+ `QLY-T-Q4`（pipeline 聚合带质量、SSE `RtdataSample.quality`、history `HistoryRow.quality`）+ `QLY-T-Q5`（Chronix `v_quality` 列 + raw/last_value/downsample 三条读路径的污染修复 + `HistoryPoint.quality` + REST `quality`/`last_quality`）
-> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）；`src/pipeline.rs`（`RtdataSample` 聚合质量，后写覆盖含清除）、`src/event_bus.rs`（`RtdataSample.quality`）、`src/history/rows.rs`（`HistoryRow.quality`）；`src/history/chronix.rs`（`v_quality` 列 + `encode_quality`/`decode_quality` + 三条读路径排除质量列）、`src/history/mod.rs`（`HistoryPoint.quality`）、`src/api/routes_history.rs`（`quality` 可选键 / `last_quality`）
-> **测试**：`cargo test --features history --lib` 916 passed / 0 failed（T-Q5 新增：`mixed_quality_rows_round_trip_without_polluting_values`、`last_value_keeps_sample_when_quality_column_exists`、`history_batch_and_stats_expose_optional_quality`；反向验证已做——去掉排除条件即重现字符串值被 `bad:BadTimeout` 污染）；`history_bi_e2e`(9)、`history_write_e2e`(2)、`history_dataflow_e2e`(2) 全过；`cargo clippy --all-features --all-targets -D warnings` 零错误
-> **遗留**：T-Q6 未实施（前端/协议收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
+> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）+ `QLY-T-Q4`（pipeline 聚合带质量、SSE `RtdataSample.quality`、history `HistoryRow.quality`）+ `QLY-T-Q5`（Chronix `v_quality` 列 + raw/last_value/downsample 三条读路径的污染修复 + `HistoryPoint.quality` + REST `quality`/`last_quality`）+ `QLY-T-Q6`（sidecar `DataUp` 可选 `q`/`reason`、v1 `RtdataCell` 四元组类型与 SSE 合入、rest-api/外部插件协议/架构文档、v2 原型质量列接真值）
+> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）；`src/pipeline.rs`（`RtdataSample` 聚合质量，后写覆盖含清除）、`src/event_bus.rs`（`RtdataSample.quality`）、`src/history/rows.rs`（`HistoryRow.quality`）；`src/history/chronix.rs`（`v_quality` 列 + `encode_quality`/`decode_quality` + 三条读路径排除质量列）、`src/history/mod.rs`（`HistoryPoint.quality`）、`src/api/routes_history.rs`（`quality` 可选键 / `last_quality`）；`src/plugin/builtin/sidecar_client/mod.rs`（`DataUpSample.q/reason` → `Sample.quality`）；`frontend/src/types.ts`（`QualityLevel`/`QualityCell`/`RtdataCell` 四元组/`RtdataSample.quality`）、`frontend/src/stores/monitor.ts`（SSE 合入质量）、`frontend/src/components/monitor/RtdataPanel.vue`
+> **测试**：`cargo test --features history --lib` 916 passed / 0 failed（T-Q5 新增：`mixed_quality_rows_round_trip_without_polluting_values`、`last_value_keeps_sample_when_quality_column_exists`、`history_batch_and_stats_expose_optional_quality`；反向验证已做——去掉排除条件即重现字符串值被 `bad:BadTimeout` 污染）；T-Q6 新增 `sidecar_client::tests::{decode_dataup_carries_optional_quality,decode_rejects_unknown_quality_token}` + `sidecar_e2e::sidecar_dataup_and_command_roundtrip` 质量四元组断言；前端 `vitest run` 20 文件 230 用例全过（含 `onRtdataNotify 带 quality 时 cell 扩为四元组`）；`history_bi_e2e`(9)、`history_write_e2e`(2)、`history_dataflow_e2e`(2) 全过；`cargo clippy --all-features --all-targets -D warnings` 零错误
+> **遗留**：无（T-Q1–T-Q6 全部落地）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
 > **任务前缀**：QLY
 > **关联**：[前端 v2 后端缺口](2026-12-25-frontend-v2-backend-gaps-todo.md) G4；[前端设计标准](2026-12-24-frontend-design-system.md) §10.5
 
@@ -66,9 +66,9 @@ v2 实时表有一列「质量」，现状只能靠时间戳新鲜度推导。�
 
 曾评估旁路 `rtdata_q:<devid>`（方案 B），**否决**，理由是实测：全仓 **0 处严格长度判定**，6 处 cell 消费者**全部正向索引** `[0]`/`[2]` + `>= 3` 守卫（见 §4.2 证据表）。追加尾部位是安全加法，还省掉旁路键的一致性维护成本。
 
-`q` 形状：`[quality_str, quality_ts, reason?]`，其中：
-- `quality_ts` = 该质量位**最后一次变化**的 Unix 秒（不是采集时刻）——质量稳定时它不动，避免前端因"质量时间戳每次刷"而误判变化；
-- `reason` 可选，缺省省略（数组变长会破坏 `>= 3` 之外无影响，但为省空间建议稳定 3 元）；
+`q` 形状（**R3 裁决后定稿**）：`[quality_str, reason?]`，其中：
+- 质量位**不设独立时间戳**——与 cell 第 1 位 `ts` 同源（采集时刻，见 §9 R3）。初版草案的 `quality_ts`（"质量最后一次变化时刻"）已否决（需额外进程内状态）；将来要精确到变化时刻时在写路径加 per-(devid,tag) 上次质量表即可，cell 形状不变；
+- `reason` 可选，缺省省略（如 `["bad"]` / `["bad","BadTimeout"]`）；
 - **`q` 缺省即 good**：`[ts, localTime, value]`（长度 3）仍合法，读侧 `cell.get(3)` 为 `None` → good。老写入路径零改动，新写入路径可选写第 4 位。
 
 ### D5 历史加 `v_quality` 字段列，但**必须改 raw 读路径**
@@ -192,7 +192,7 @@ tests 分布：`history_write_e2e.rs` 2、`history_dataflow_e2e.rs` 2，其余�
 
 ### 5.1 实时 `GET /api/v1/rtdatas`
 
-cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, reason?]]`。
+cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, reason?]]`（质量与 cell[0] `ts` 同源，R3 裁决）。
 - **不加查询参数**（`[3]` 一直在，前端直接读；方案 A 相比方案 B 省掉 `?with_quality=1`）。
 - 可选优化：`?omit_quality=1` 省带宽（P2，非必需）。
 
@@ -206,13 +206,13 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 
 ### 5.3 SSE `rtdatas/subscribe`（ksub / poll 双读源）
 
-`points` cell 同样变长；`value_str` diff 键仍取 `cell[2]`（`routes_rtdata_subscribe.rs:74-78`），**质量变化不会触发推送**——若需"质量变化即推"，diff 键改为 `(value, q)` 元组（T-Q3 决策点）。
+`points` cell 同样变长；diff 键为 `(cell[2] 值串, cell[3] 质量)` 复合键（**Q1 裁决，T-Q3 已落地**）——值没变但质量变坏/恢复也触发 `datachange`。
 
 ### 5.4 历史 `GET /api/v1/history` / `/history/batch`
 
-`HistoryPoint` 加可选 `quality: Option<String>`：
+`HistoryPoint` 加可选 `quality: Option<String>`（`good|uncertain|bad[:reason]`，缺失 = good）：
 ```json
-{"ts":1735000000,"value":47.6,"quality":"bad"}   // 旧行 quality 缺失 = good
+{"ts":1735000000,"value":47.6,"quality":"bad:BadTimeout"}   // 旧行 quality 缺失 = good
 ```
 `history/stats` 的 `last` 可带质量；`min/max/avg/sum` 仍只算数值 lane（不含质量列）。
 
@@ -275,6 +275,8 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 - `docs/reference/external-plugin-protocol.md`：`DataUp` 可选 `q` 字段。
 - `docs/architecture.md` §存储布局：rtdata cell 与 Chronix 列更新。
 - 外部插件（`sidecar_client/mod.rs:89` `DataUpSample`）加可选 `q`。
+
+**实施状态**：已完成（2026-12-26，`QLY-T-Q6`）。`DataUpSample` 加 `q: Option<Quality>` + `reason: Option<String>`（非法 `q` 整帧拒收，缺省/good 不写条目）；`by_ts` 合并时同步聚合质量进 `Sample.quality`；v1 `RtdataCell` 扩为 `[ts, localTime, value, QualityCell?]`、SSE `applyRtdataSamples` 仅在非 good 时写第 4 位；三份参考文档与 v2 原型质量列同步（原型/设计标准文件仍为待评审工作区改动，未随本提交入库）。
 
 ## 7. 验收
 

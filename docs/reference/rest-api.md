@@ -244,10 +244,11 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 | Method | Path | Query | 响应 |
 |---|---|---|---|
-| GET | `/api/v1/rtdatas` | `?dev_id=`（可选） | 单设备 `{<field>:[ts,localTime,value]}`；不传 `{<devId>:{<field>:...}}` 全量 |
+| GET | `/api/v1/rtdatas` | `?dev_id=`（可选） | 单设备 `{<field>:[ts,localTime,value]}` 或 `[ts,localTime,value,[quality,reason?]]`；不传 `{<devId>:{<field>:...}}` 全量 |
 | GET | `/api/v1/rtdatas/subscribe` | `?dev_id=`（逗号分隔，可选）`&tag=`（可选）`&interval=`（ms，可选，默认 1000，clamp [100,60000]） | SSE：`snapshot`（连接即推，逐设备全量）+ `datachange`（周期，仅值变化/删除）；cell 与 `/rtdatas` 同构（§4.14） |
 
 - 每个 field 值尝试 JSON 解析（失败保留原始字符串）
+- **cell 两形态（QLY）**：无质量 / Good 保持三元组 `[ts, localTime, value]`；非 Good 质量（uncertain/bad）为四元组 `[ts, localTime, value, [quality, reason?]]`——`quality ∈ good|uncertain|bad`，`reason` 可选（如 OPC UA 状态名 `BadTimeout`）。质量与第 1 位 `ts` 同源（采集时刻，无独立质量时间戳，R3 裁决）。坏质量不删值：值沿用上次有效值（RMW），质量单独更新。设计见 `docs/designs/2026-12-26-quality-flag-design.md`
 - **只读最新快照**，无时间范围/分页/聚合——历史查询走 §4.18 `GET /api/v1/history`
 - **实时值不在配置 runtime 的 RESP 口**：`rtdata:<devId>` 属独立 `Memory + Ephemeral` runtime
   （无 RESP/HTTP 监听）。外部客户端连 `:6390` 执行 `HGETALL rtdata:<dev>` **必然读空**，
@@ -346,6 +347,7 @@ curl -X DELETE -H "Authorization: <token>" "localhost:8790/api/v1/alarms?key=dev
 | GET | `/api/v1/events` | JWT | `?types=<逗号分隔 kind>`（缺省/空 = 全推） | `text/event-stream`：每事件一帧 `event: <kind>\ndata: <json>\n\n` |
 
 - **kind 六种**：`rtdata`（实时数据批量帧，Q6 带值：`{dev_ids,count,samples,ts}`——50ms 攒批窗口按 dev 聚合，**不是每点一次**；单批超过点数/字节预算时拆成多个有界事件（每个事件带本块 `dev_ids/samples`，`count` 仍为整批 Sample 条数），不丢点；lagged 丢帧/dev 超限截断时数据不全，前端靠既有 2s 轮询 `GET /rtdatas` 兜底）/ `alarm`（告警 fire/clear）/ `log`（与 `/api/v1/logs/recent` 同构的 LogEntry）/ `packet`（报文 trace hex dump：`{inst_id,dir:"tx"\|"rx",hex,ts}`）/ `state`（实例状态变更：`{inst_id,state,app_code,host_kind,ts}`）/ `screen`（画面/主题文档变更，§4.19）
+- **rtdata 帧 samples 形状（QLY-T-Q4）**：`samples:[{devid, values:{<tag>:value}, ts, quality?:{<tag>:{q,reason?}}}]`——`quality` 为可选键（缺省 = 全 good；只含非 good 条目，旧消费者忽略）；值聚合语义不变
 - **alarm 帧** data 形状：`{"kind":"alarm","action":"fire"|"clear","key","level","source","message","ts"}`（`source` 为宿主注入的实例 ID，不可伪造；一次 `addEventListener("alarm")` 覆盖双向）
 - **screen 帧** data 形状（P0 版本管理，§4.19 发布点 routes_meta）：`{"kind":"screen","id","resource":"screen"|"theme"|"symbol","action":"put"|"delete"|"rollback","version","actor","ts"}`——判重命中（内容未变）**不发帧**；`actor` = JWT sub（hmi-mcp 专用 sub 天然可分辨人/AI）。前端 `addEventListener("screen")` 感知「画面已被他人/AI 修改」（`resource:"symbol"` 为 P3a 符号模板变更，前端按 resource 过滤不误报画面横幅）
 - **鉴权走 cookie**：EventSource 无法带自定义 header，`/login` 已 `Set-Cookie token=...; HttpOnly` 同源自动带（Authorization 头通道同全局中间件，§2，curl 调试可用）
@@ -373,10 +375,10 @@ curl -N -H "Authorization: Bearer $JWT" \
 
 语义保证：
 
-- **值变化只比 cell[2] 值串**——采集插件周期写回同值不产生通知（对标 OPC UA DataChangeFilter 值触发）
+- **变化判定 =（cell[2] 值串, cell[3] 质量）**（QLY Q1 裁决）——采集插件周期写回同值且同质量不产生通知；质量变坏/恢复即使值未变也触发 `datachange`（对标 OPC UA DataChangeFilter 值+状态触发）
 - **断线重连即重新 snapshot 全量重同步**（EventSource 自动重连即可恢复，无需 resync 协议）
 - 设备/点位删除 → `datachange.removed` 列出
-- 与 `GET /api/v1/rtdatas` 的 cell 输出同构（`[ts, localTime, value]` 值串），客户端复用同一解析
+- 与 `GET /api/v1/rtdatas` 的 cell 输出同构（三元组 `[ts, localTime, value]` 或质量四元组 `[ts, localTime, value, [quality, reason?]]`），客户端复用同一解析
 - **tag 命名约束：tag 名不含点（`.`）**——field 形如 `<devid>.<tag>`，ksub 档增量路径按**最后一个**点切分归属设备段（`dev_segment`），tag 含点会误归设备域（表现为多余的删→重推抖动，不丢数据；tag 过滤本身为末段 contains 不受影响）。**碰撞 fail-closed（2026-08-26 审计 C3）**：devid/tag 含点使不同 (devid,tag) 对可映射同一 tag_key（如 (a,b.c) 与 (a.b,c) 同键）——effective 构建时碰撞 key 整体剔除并 warn 列出冲突源（不授权任何一方，防未授权方蹭白名单归档）；现场按日志改不含点命名即恢复
 - 机制为**每连接读侧 poll-diff**（非 EventBus 转发，不受其 dev 截断/丢帧特性影响；设计依据：[2026-08-23-rtdata-subscribe-plan.md](../designs/2026-08-23-rtdata-subscribe-plan.md)）
 - **读源双 impl**（`[rtdata].sub_impl`，Phase 2 订阅升级——SSE 帧/参数/diff 语义**两档完全一致**，行为等价由双档参数化 e2e 守门）：
@@ -499,7 +501,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | `limit` | 否 | 缺省 10000、上限 100000——**取时间升序最旧 n 个**（非最新；raw 路径分页下推免全窗物化，聚合路径取前 n 桶） |
 | `last` | 否 | `1`/`true` = 只取该 series 最新一点（无窗口，不要求 start/end）。与 `start`/`end`/`agg`/`interval`/`limit` **互斥**；`0`/`false` 等价于未设置。走 Chronix `last_value` 路径，不触发 raw 全窗扫描 |
 
-**响应**（200）——`value` **类型保真**（写路径四型直映：Float/Int → JSON number、Bool → boolean、Str → string）；空窗/不存在 series → 200 `points:[]`（历史引擎语义，非错误）：
+**响应**（200）——`value` **类型保真**（写路径四型直映：Float/Int → JSON number、Bool → boolean、Str → string）；空窗/不存在 series → 200 `points:[]`（历史引擎语义，非错误）。点级质量可选键 `quality`（QLY-T-Q5；`good|uncertain|bad[:reason]`，**缺失 = good**；降采样聚合点不携带质量）：
 
 ```json
 {
@@ -507,9 +509,10 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
   "tag": "temp",
   "points": [
     {"ts": 1756080000, "value": 23.5},
-    {"ts": 1756080001, "value": true}
+    {"ts": 1756080001, "value": true},
+    {"ts": 1756080002, "value": 24.1, "quality": "bad:BadTimeout"}
   ],
-  "count": 2
+  "count": 3
 }
 ```
 
@@ -560,7 +563,7 @@ curl -s -H "Authorization: $TOKEN" \
 
 | Method | Path | 鉴权 | Body/Query | 成功响应（200） |
 |---|---|---|---|---|
-| GET | `/api/v1/history/stats` | JWT | `?dev_id=&tag=&start=&end=`（全必填，缺一 400） | `{dev_id, tag, stats:{count,truncated,last,last_ts,avg,min,max,sum}}` |
+| GET | `/api/v1/history/stats` | JWT | `?dev_id=&tag=&start=&end=`（全必填，缺一 400） | `{dev_id, tag, stats:{count,truncated,last,last_ts,last_quality,avg,min,max,sum}}` |
 | POST | `/api/v1/history/batch` | JWT | `{queries:[{dev_id,tag,start,end,agg?,interval?,limit?}]}` | `{results:[…]}`（顺序与 queries 一致） |
 
 - **stats（整窗统计，KPI 一 call 一卡）**：raw 全读（limit 钳到 MAX_LIMIT=100000，护栏同单条读）后进程内聚合。
@@ -568,9 +571,10 @@ curl -s -H "Authorization: $TOKEN" \
   无数值点时四者为 `null`；空窗 `count=0`、其余全 `null`。
   **`truncated`**（2026-10-30）：整窗点数超 MAX_LIMIT 时 raw 读只返回**最旧 100k 点**，聚合基于截断前缀——
   响应置 `truncated:true` 提醒 KPI 调用方（`sum`/`last`/`last_ts` 失真），恰等于上限时保守置 true。
+  **`last_quality`**（QLY-T-Q5）：末点质量（`good|uncertain|bad[:reason]`；good/旧行 → `null`）；`last` 保持纯数值不变（旧 KPI 消费者零破坏）。
 - **batch（多 series 批量）**：≤32 条（`queries` 为空或超限 → 400）；条间并发 cap 4（Semaphore + spawn_blocking，
   引擎查询并发受控）；**单条错误字段化**——参数错/查询失败在对应槽位返回 `{dev_id, tag, error}`，整体仍 200
-  （单图失败不拖全屏）；成功槽位 `{dev_id, tag, points:[{ts,value}], count}`（ts 秒、桶语义同 §4.18.1）。
+  （单图失败不拖全屏）；成功槽位 `{dev_id, tag, points:[{ts,value,quality?}], count}`（ts 秒、桶语义与可选 `quality` 同 §4.18.1）。
 
 ```bash
 # KPI 整窗统计

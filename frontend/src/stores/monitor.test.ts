@@ -233,6 +233,31 @@ describe('monitor store', () => {
     s.stop()
   })
 
+  it('onRtdataNotify 带 quality 时 cell 扩为四元组（QLY：仅非 good 写第 4 位）', () => {
+    // 锁的不变量：与后端 db::rtdata 四元组同构——cell[3] = [quality, reason?]，
+    // good / 缺失 quality 保持三元组；质量与 cell[0] ts 同源（R3 裁决）。
+    const s = useMonitorStore()
+    s.onRtdataNotify({
+      dev_ids: ['devQ'], count: 2, ts: 't',
+      samples: [{
+        devid: 'devQ',
+        values: { temp: 1.5, ok: true, uq: 2.5 },
+        ts: 1700000000,
+        quality: {
+          temp: { q: 'bad', reason: 'BadTimeout' },
+          uq: { q: 'uncertain' },
+          ok: { q: 'good' },
+        },
+      }],
+    })
+    const dev = s.rtdata['devQ']
+    expect(dev['devQ.temp']).toEqual([1700000000, expect.any(String), '1.5', ['bad', 'BadTimeout']])
+    expect(dev['devQ.uq']).toEqual([1700000000, expect.any(String), '2.5', ['uncertain']])
+    // good 不写第 4 位（与后端三元组一致）
+    expect(dev['devQ.ok']).toEqual([1700000000, expect.any(String), 'true'])
+    s.stop()
+  })
+
   it('subscribeLog 激活日志 SSE + 初始拉取 logs/recent（M3 按需订阅）', async () => {
     // 锁的不变量：诊断 Tab 调 subscribeLog 后才建日志 SSE + 拉 logs/recent 历史。
     // start() 不再自动订日志——日志 Tab 不激活时 LogStream 永远空（用户要求"默认不激活"）。

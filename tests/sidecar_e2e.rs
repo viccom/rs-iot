@@ -136,12 +136,20 @@ async fn setup_with(
         vec![DeviceSpec {
             label: "d".into(),
             value: "devS".into(),
-            children: vec![rs_iot::types::ChildSpec {
-                label: "温度".into(),
-                value: "temp".into(),
-                r#type: "float".into(),
-                props: None,
-            }],
+            children: vec![
+                rs_iot::types::ChildSpec {
+                    label: "温度".into(),
+                    value: "temp".into(),
+                    r#type: "float".into(),
+                    props: None,
+                },
+                rs_iot::types::ChildSpec {
+                    label: "温度Q".into(),
+                    value: "temp_q".into(),
+                    r#type: "float".into(),
+                    props: None,
+                },
+            ],
             slave_id: None,
         }],
     )
@@ -386,7 +394,10 @@ async fn sidecar_dataup_and_command_roundtrip() {
     writer
         .send(enc(
             T_DATA_UP,
-            &json!({"devid":"devS","samples":[{"tag":"temp","value":42.5,"ts":1000}]}),
+            &json!({"devid":"devS","samples":[
+                {"tag":"temp","value":42.5,"ts":1000},
+                {"tag":"temp_q","value":43.5,"ts":1000,"q":"bad","reason":"BadTimeout"}
+            ]}),
         ))
         .await
         .expect("send dataup");
@@ -396,6 +407,21 @@ async fn sidecar_dataup_and_command_roundtrip() {
     assert!(
         cell.contains("42.5"),
         "rtdata devS.temp should contain 42.5, got '{cell}'"
+    );
+    assert!(
+        !cell.contains("\"bad\""),
+        "无质量点保持三元组（cell[3] 不写）, got '{cell}'"
+    );
+    // QLY-T-Q6：DataUp 可选 q/reason → rtdata 四元组（质量在 cell[3]）。
+    let qcell = hget_cell(&env.client, "rtdata:devS", "devS.temp_q").await;
+    let qv: serde_json::Value = serde_json::from_str(&qcell).expect("qcell json");
+    let arr = qv.as_array().expect("qcell array");
+    assert_eq!(arr.len(), 4, "质量点应为四元组, got '{qcell}'");
+    assert_eq!(arr[2], json!("43.5"), "值仍为原值");
+    assert_eq!(
+        arr[3],
+        json!(["bad", "BadTimeout"]),
+        "cell[3] = [quality, reason?]"
     );
 
     // 写命令（mgr.send_ctl）→ 外部收 Command → 回 Ack。

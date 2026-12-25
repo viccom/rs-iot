@@ -106,8 +106,21 @@ export interface AlarmItem {
   count: number
 }
 
-/** rtdata cell：`[ts, localTime, value]`（经 lux JSON 序列化，数值可能是字符串）。 */
-export type RtdataCell = [number, string, string | number]
+/** 点级质量档（QLY；对齐后端 `Quality` serde lowercase）。 */
+export type QualityLevel = 'good' | 'uncertain' | 'bad'
+
+/** rtdata cell 第 4 位（QLY）：`[quality, reason?]`——质量与 cell[0] ts 同源（R3 裁决）。 */
+export type QualityCell = [QualityLevel, string?]
+
+/** rtdata cell：`[ts, localTime, value]` 或 `[ts, localTime, value, [quality, reason?]]`
+ *  （经 lux JSON 序列化，数值可能是字符串；无质量点保持三元组）。 */
+export type RtdataCell = [number, string, string | number, QualityCell?]
+
+/** 点级质量（SSE `rtdata` 帧 `quality` 值；后端只发非 good 条目）。 */
+export interface TagQuality {
+  q: QualityLevel
+  reason?: string
+}
 
 /** rtdata 事件带的单设备最新值（后端 RtdataSample，pipeline 按 dev 聚合）。
  *  values 值对标 SampleValue serde untagged：直接是数字/布尔/字符串。 */
@@ -116,6 +129,8 @@ export interface RtdataSample {
   values: Record<string, string | number | boolean>
   /** 该 dev 本批最后一笔的 Unix 秒时间戳。 */
   ts: number
+  /** 可选点级质量（QLY-T-Q4；缺失 = 全 good）。key 同 `values`（tag）。 */
+  quality?: Record<string, TagQuality>
 }
 
 /** rtdata 变更通知事件（SSE `rtdata` kind，pipeline flush_batch 批次级聚合）。

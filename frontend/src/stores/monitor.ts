@@ -200,7 +200,8 @@ export const useMonitorStore = defineStore('monitor', () => {
   /**
    * SSE samples 直合入 rtdata store（Q6 带值直用，C 阶段 T1）。
    *
-   * 值形状严格对齐 loadRtdata 产物：cell `[ts, localTime, value]`——
+   * 值形状严格对齐 loadRtdata 产物：cell `[ts, localTime, value]` 或
+   * `[ts, localTime, value, [quality, reason?]]`（QLY：仅非 good 带第 4 位）——
    * - ts 用样本自身时间戳（Unix 秒）；
    * - localTime 按后端 write_batch 同格式（chrono "%Y-%m-%d %H:%M:%S" 本地时间）生成；
    * - value 字符串化（对齐 lux cell 的 valStr——数字/布尔经 String()，字符串原样）；
@@ -221,7 +222,11 @@ export const useMonitorStore = defineStore('monitor', () => {
         // 交叉，无条件覆盖会短暂倒退显示——ts 不新于现值时跳过（轮询兜底不变）。
         const cur = dev[field]
         if (cur && s.ts < cur[0]) continue
-        dev[field] = [s.ts, localTime, typeof v === 'string' ? v : String(v)]
+        const valueStr = typeof v === 'string' ? v : String(v)
+        const q = s.quality?.[tag]
+        dev[field] = q && q.q !== 'good'
+          ? [s.ts, localTime, valueStr, q.reason ? [q.q, q.reason] : [q.q]]
+          : [s.ts, localTime, valueStr]
       }
     }
   }
