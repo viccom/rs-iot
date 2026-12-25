@@ -141,16 +141,21 @@ export const DATASIM_SCHEMA: PluginField[] = [
  * luaTransform 是订阅型 Source（South），数据加工实例在此列。 */
 export const SOUTH_APP_CODES = ['modbusClient', 'opcuaClient', 's7Client', 'dlt645Client', 'luaClient', 'luaTransform', 'dataSim']
 
-/** 取某 app_code 的 schema；未匹配返空数组（InstanceForm 回退 JSON 文本框）。 */
-export function schemaFor(appCode: string): PluginField[] {
+/** 取某 app_code 的 schema：**后端 schema 优先**（V2G-G5；传入 `remote` 时），
+ *  无则回落本地镜像；仍未匹配返空数组（InstanceForm 回退 JSON 文本框）。 */
+export function schemaFor(appCode: string, remote?: Record<string, PluginField[]> | null): PluginField[] {
+  if (remote?.[appCode]) return remote[appCode]
   if (appCode === 'dataSim') return DATASIM_SCHEMA
   return PLUGIN_SCHEMAS[appCode] ?? []
 }
 
-/** 用 schema 默认值生成空 app_config（新建实例）。 */
-export function defaultAppConfig(appCode: string): Record<string, unknown> {
+/** 用 schema 默认值生成空 app_config（新建实例）。后端 schema 优先（同 schemaFor）。 */
+export function defaultAppConfig(
+  appCode: string,
+  remote?: Record<string, PluginField[]> | null,
+): Record<string, unknown> {
   const cfg: Record<string, unknown> = {}
-  for (const f of schemaFor(appCode)) {
+  for (const f of schemaFor(appCode, remote)) {
     if (f.default !== undefined) cfg[f.key] = f.default
   }
   return cfg

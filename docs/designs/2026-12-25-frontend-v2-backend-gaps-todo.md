@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G1、G2、G3、G4 已落地；G5–G8 未实施）
+> **状态**：partially-implemented（G1–G5 已落地；G6–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G3（2026-12-25）——`/tags` effective 视图暴露 `rw`；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
+> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G3（2026-12-25）——`/tags` effective 视图暴露 `rw`；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）；V2G-G5（2026-12-25）——`/plugins` 下发 app_config schema
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **遗留**：G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -30,7 +30,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 | **G2** | 实例 / 系统日志 | 实例抽屉「运行日志」按实例过滤 | `GET /logs/recent` 仅 `level` / `target` / `limit`；实例标识在 `fields.inst_id` | 新增 `?inst_id=` | **P0** |
 | **G3** | 数据 | 行内「下置」需禁用只读点 | ✅ 已落地（复用既有 `TagTemplate.rw`，在 `/tags` effective 视图暴露 `rw`） | — | P1 |
 | **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
-| **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | `GET /plugins` 只列 Source/Sink 名；字段 schema 由前端镜像维护 | 后端下发字段 schema | P1 |
+| **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | ✅ 已落地（`/plugins` 下发 `schemas` + `schema_version`；前端后端优先、回落本地镜像） | — | P1 |
 | **G6** | 市场 | 脚本市场浏览目录 | 只有「已安装列表」+ `sync` 按名拉取 | 新增目录浏览端点 | P1 |
 | **G7** | 市场 | 设备模型市场浏览并安装 | 网关被动接收（`sync/apply` / `sync/adopt`），无目录与主动拉取 | 目录 + 拉取端点，或平台侧推送 | P1 |
 | **G8** | 数据 | 设备卡片显示该设备告警数 | 告警只有 `source`（实例 ID），无设备维度 | 告警缺设备维度 | P2 |
@@ -85,6 +85,16 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 版本：schema 随插件版本演进，响应里带 `schema_version`，前端遇不识别版本回落 JSON。
 - 验收：前端删掉本地镜像后仍能渲染全部内置插件的表单；默认值与后端 `parse_cfg` 一致（对拍测试）。
 
+### G5 插件 schema 下发
+
+**实施状态**：已完成（2026-12-25，`V2G-G5`）。
+
+- 后端新增 `src/plugin/schema.rs`：`PluginField`/`PluginSchema` 类型 + 各插件字段表（`SCHEMAS`，按 feature 门控——与 `registry::source_names()` 同源，未编入插件不进表）；`default` 引用各插件 config 常量（`DEFAULT_*`，单一事实源），单测对拍锁防漂移。
+- `GET /api/v1/plugins` 增 `schemas`（数组）与 `schema_version`（当前 1）；形状见 rest-api §4.21。
+- 前端 `stores/pluginSchema.ts`：`load()` 拉后端 schema（失败静默、可重试）；`lib/pluginSchemas.ts` 的 `schemaFor`/`defaultAppConfig` 加可选 `remote` 参数——后端优先、取不到回落本地镜像；`InstanceForm` 挂载时 `load()` 并在渲染/默认值处传入后端 schema。
+- **灰度与兼容**：`schema_version` 不识别 → 前端忽略后端 schema 回退本地镜像；旧后端（无 `schemas`）行为与改造前一致。前端本地镜像暂**保留**（离线/旧后端兜底），后续可随稳定删除镜像与 `schema-values.test.ts`。
+- 验收：`cargo test --lib plugin::schema`（3 例：覆盖范围/默认值对拍/JSON 形状）+ `routes_sys::tests::plugins_payload_includes_schema_version_and_schemas`；前端 `pluginSchema.test.ts`（4 例：后端优先/版本不符回退/失败回退/短路）。
+
 ### G6 脚本目录浏览
 
 - 现状：`GET /lua/packages` 只列**已安装**；`POST /lua/packages/sync` 按包名拉取；没有「列目录」。
@@ -117,7 +127,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
-| **P1** | G5、G6、G7（G3、G4 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
+| **P1** | G6、G7（G3、G4、G5 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。

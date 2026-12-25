@@ -159,9 +159,11 @@ const S7_PORT: u16 = 102;
 
 /// 从 `app_config` JSON 解析插件配置。
 // 表单默认值常量（审计 C1；前端 pluginSchemas.ts s7Client 镜像契约）。
-const DEFAULT_PLC_TYPE: &str = "s1200";
-const DEFAULT_PERIOD_SECS: u64 = 2;
-const DEFAULT_TIMEOUT_MS: u64 = 5000;
+pub(crate) const DEFAULT_PLC_TYPE: &str = "s1200";
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 2;
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 5000;
+/// 写后读回校验缺省值（S-1）：开启（tokio-s7 丢弃写应答细节，靠读回确认）。
+pub(crate) const DEFAULT_VERIFY_WRITE: bool = true;
 
 fn parse_cfg(app: &serde_json::Value) -> Result<S7Cfg, String> {
     let endpoint_raw = app
@@ -263,7 +265,7 @@ fn parse_cfg(app: &serde_json::Value) -> Result<S7Cfg, String> {
     let verify_write = app
         .get("verify_write")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(DEFAULT_VERIFY_WRITE);
     Ok(S7Cfg {
         endpoint,
         port,

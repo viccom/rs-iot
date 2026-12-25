@@ -87,7 +87,7 @@
 
 mod address;
 mod codec;
-mod config;
+pub(crate) mod config;
 mod merge;
 mod transport;
 

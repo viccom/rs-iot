@@ -84,22 +84,22 @@ pub(super) struct ModbusCfg {
 // ---------- 表单默认值（单一事实源；前端 pluginSchemas.ts modbusClient 镜像
 // 此组值，改动须双侧同步——镜像契约由 config.rs defaults 锁定测试 +
 // frontend schema-values.test.ts 双向锚定，审计 C1） ----------
-pub(super) const DEFAULT_KIND: &str = "tcp";
-pub(super) const DEFAULT_BAUD_RATE: u64 = 9600;
-pub(super) const DEFAULT_DATA_BITS: u64 = 8;
-pub(super) const DEFAULT_STOP_BITS: u64 = 1;
-pub(super) const DEFAULT_SLAVE_ID: u64 = 1;
-pub(super) const DEFAULT_PERIOD_SECS: u64 = 3;
-pub(super) const DEFAULT_GAP_THRESHOLD: u64 = 16;
-pub(super) const DEFAULT_MAX_REGS: u64 = 100;
-pub(super) const DEFAULT_RECONNECT_SECS: u64 = 2;
-pub(super) const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 2;
+pub(crate) const DEFAULT_KIND: &str = "tcp";
+pub(crate) const DEFAULT_BAUD_RATE: u64 = 9600;
+pub(crate) const DEFAULT_DATA_BITS: u64 = 8;
+pub(crate) const DEFAULT_STOP_BITS: u64 = 1;
+pub(crate) const DEFAULT_SLAVE_ID: u64 = 1;
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 3;
+pub(crate) const DEFAULT_GAP_THRESHOLD: u64 = 16;
+pub(crate) const DEFAULT_MAX_REGS: u64 = 100;
+pub(crate) const DEFAULT_RECONNECT_SECS: u64 = 2;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 2;
 /// region 请求间隔默认值（0 = 关闭；RTU 现场建议 4）。
-pub(super) const DEFAULT_REQUEST_GAP_MS: u64 = 0;
+pub(crate) const DEFAULT_REQUEST_GAP_MS: u64 = 0;
 /// region 请求间隔上界：超过 1s 已不是帧间静默而是停采（配置错也钳住）。
 pub(super) const MAX_REQUEST_GAP_MS: u64 = 1000;
 /// 写后读回校验缺省值（T2.2）：关闭。
-pub(super) const DEFAULT_VERIFY_WRITE: bool = false;
+pub(crate) const DEFAULT_VERIFY_WRITE: bool = false;
 // match None 分支的默认（parity/flow_control/poll_strategy 无 unwrap_or
 // 字面量，语义即缺省）：parity=none / flow=none / poll=round_robin。
 

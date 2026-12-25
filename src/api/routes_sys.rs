@@ -228,11 +228,26 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
+/// `GET /api/v1/plugins`：插件清单 + **app_config 字段 schema**（V2G-G5）。
+///
+/// - `sources`/`sinks`：注册表（编入的插件名）。
+/// - `schemas`：各插件 `app_config` 字段表（默认值引用各 config 常量，单一事实源）；
+///   前端优先用本表渲染表单，未登记的 `app_code`（`schemas` 无条目）回退 JSON
+///   文本框——与旧前端镜像行为一致（非回归）。
+/// - `schema_version`：形状版本；前端遇不识别版本整体回退本地镜像/JSON 文本框。
 pub async fn plugins(State(_st): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+    Json(plugins_payload())
+}
+
+/// `GET /api/v1/plugins` 响应体（纯函数，便于单测形状）。
+#[must_use]
+pub fn plugins_payload() -> serde_json::Value {
+    serde_json::json!({
         "sources": crate::plugin::registry::source_names(),
         "sinks": crate::plugin::registry::sink_names(),
-    }))
+        "schema_version": crate::plugin::schema::SCHEMA_VERSION,
+        "schemas": crate::plugin::schema::schemas(),
+    })
 }
 
 /// `GET /api/v1/config`：返回脱敏后的配置快照。
@@ -359,6 +374,37 @@ fn err(code: StatusCode, msg: &str) -> Response {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+
+    /// V2G-G5：`/plugins` 下发 schema（形状版本 + 各插件字段表）。
+    #[test]
+    fn plugins_payload_includes_schema_version_and_schemas() {
+        let v = plugins_payload();
+        assert_eq!(
+            v["schema_version"],
+            serde_json::json!(crate::plugin::schema::SCHEMA_VERSION)
+        );
+        assert!(v["sources"].is_array());
+        assert!(v["schemas"].is_array(), "schemas 应为数组: {v}");
+        // 每条 schema 有 app_code 与 fields 数组（前端按 app_code 选表单）。
+        for s in v["schemas"].as_array().expect("schemas array") {
+            assert!(s["app_code"].is_string(), "{s}");
+            assert!(s["fields"].is_array(), "{s}");
+        }
+        // 已登记 schema 的 app_code 必在 sources 里（否则前端无法建该实例）。
+        let sources: Vec<&str> = v["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        for s in v["schemas"].as_array().unwrap() {
+            let code = s["app_code"].as_str().unwrap();
+            assert!(
+                sources.contains(&code) || code == "dataSim",
+                "schema app_code {code} 应在 sources 中（dataSim 特例：无链路 Source）"
+            );
+        }
+    }
 
     /// 敏感字段遮蔽，非敏感保留（规则7：业务逻辑变化时测试要失败——这里锁"绝不泄露密钥"）。
     #[test]

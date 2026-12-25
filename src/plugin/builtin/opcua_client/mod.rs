@@ -79,15 +79,17 @@ use tokio_util::sync::CancellationToken;
 pub struct OpcuaClient;
 
 // 表单默认值常量（审计 C1；前端 pluginSchemas.ts opcuaClient 镜像契约）。
-const DEFAULT_PERIOD_SECS: u64 = 3;
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 3;
 /// 单次 read/write 超时默认值（OPC-10：库默认 60s 会把 select 分支堵死）。
-const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 /// 超时配置下限（100ms）。
 const MIN_REQUEST_TIMEOUT_MS: u64 = 100;
 /// 超时配置上限（120s）。
 const MAX_REQUEST_TIMEOUT_MS: u64 = 120_000;
 /// 服务端未暴露 OperationLimits / 声明 0 时的分批上限（保守值，防超大请求）。
-const DEFAULT_MAX_NODES_PER_READ: usize = 1_000;
+pub(crate) const DEFAULT_MAX_NODES_PER_READ: usize = 1_000;
+/// 写后读回校验缺省值（T2.2）：关闭（部分服务端写后异步落值）。
+pub(crate) const DEFAULT_VERIFY_WRITE: bool = false;
 /// 建连超时（D-1：OS 级 TCP connect 无超时）。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// CloseSession 上限（OPC-13：断开前发 CloseSession，失败仅 warn）。
@@ -177,7 +179,7 @@ fn parse_cfg(app: &serde_json::Value) -> Result<OpcuaCfg, String> {
     let verify_write = app
         .get("verify_write")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(DEFAULT_VERIFY_WRITE);
     Ok(OpcuaCfg {
         endpoint,
         security_policy,

@@ -43,15 +43,15 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub struct Dlt645Client;
 
-const DEFAULT_PERIOD_SECS: u64 = 2;
-const DEFAULT_TIMEOUT_MS: u64 = 1000;
-const DEFAULT_TCP_PORT: u16 = 2404;
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 2;
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 1000;
+pub(crate) const DEFAULT_TCP_PORT: u16 = 2404;
 /// 串口缺省波特率（国标 5.3.5 标准速率，缺省 2400bps）。
-const DEFAULT_BAUD: u32 = 2400;
-const DEFAULT_DATA_BITS: u8 = 8;
-const DEFAULT_STOP_BITS: u8 = 1;
-const DEFAULT_PASSWORD: &str = "00000000";
-const DEFAULT_OPERATOR: &str = "00000000";
+pub(crate) const DEFAULT_BAUD: u32 = 2400;
+pub(crate) const DEFAULT_DATA_BITS: u8 = 8;
+pub(crate) const DEFAULT_STOP_BITS: u8 = 1;
+pub(crate) const DEFAULT_PASSWORD: &str = "00000000";
+pub(crate) const DEFAULT_OPERATOR: &str = "00000000";
 
 /// 传输类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

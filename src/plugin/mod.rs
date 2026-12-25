@@ -6,6 +6,7 @@ pub mod instance;
 pub mod lua_core;
 pub mod registry;
 pub mod sample_sender;
+pub mod schema;
 pub mod stat_tracker;
 pub mod traits;
 #[cfg(any(

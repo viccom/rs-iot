@@ -67,7 +67,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 |---|---|---|---|
 | GET | `/api/v1/sysinfo` | — | `{"hwid":"...","version":"..."}` |
 | GET | `/api/v1/sysstatus` | — | `{"status":"ok","dbsize":<int>,"instances":{<inst>:<state>},"history":{...}}`（history 块见下方 bullet） |
-| GET | `/api/v1/plugins` | — | `{"sources":[...],"sinks":[...]}`（**当前编译面**——随 feature 裁剪变化：默认构建 sources=dataSim/selfMonitor/sidecarClient/modbusClient/opcuaClient/luaClient/luaTransform，sinks=luaNorth；`--features s7,eip` 才含 s7Client/eipClient） |
+| GET | `/api/v1/plugins` | — | `{"sources":[...],"sinks":[...],"schema_version":1,"schemas":[{"app_code","fields":[…]}]}`（`sources`/`sinks` 是**当前编译面**——随 feature 裁剪变化；`schemas` 是各插件 `app_config` 字段表，见 §4.20） |
 | GET | `/api/v1/inststatus` | — | `{<inst>:<state>}` |
 | POST | `/api/v1/startinst` | `{"inst_id":"..."}` | `{"status":"ok"}`；不存在 404；配置非法 400；绑定展开失败 404；**已运行 409**（幂等拒绝）。南向走 `start_source`、北向走 `start_sink`（R4 起均支持） |
 | POST | `/api/v1/stopinst` | `{"inst_id":"..."}` | `{"status":"ok"}` |
@@ -665,6 +665,28 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **detach / retire**：`detach` 摘掉 provenance、保留 model_id 与内容转本地可编辑；`retire` 仅托管记录，有设备引用 → 409 `referenced`（附 `referenced_by`），无引用删除。
 - **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update` 请求体带 provenance（本地记录）→ 400、目标为托管记录 → 409 `platform_managed`；`devmodel/delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
 - **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
+
+### 4.21 插件 app_config schema（`routes_sys::plugins`，V2G-G5）
+
+`GET /api/v1/plugins` 除 `sources`/`sinks` 外下发各插件 `app_config` 字段表，供前端表单化渲染（此前由 `frontend/src/lib/pluginSchemas.ts` 本地镜像维护，存在双侧同步债——审计 C1）。
+
+```json
+{
+  "sources": ["modbusClient", "..."], "sinks": ["luaNorth"],
+  "schema_version": 1,
+  "schemas": [
+    {"app_code": "modbusClient", "fields": [
+      {"key":"kind","label":"传输类型","type":"select","options":["tcp","..."],"default":"tcp","required":true},
+      {"key":"period","label":"采集周期(秒)","type":"number","default":3}
+    ]}
+  ]
+}
+```
+
+- **字段形状**：`{key,label,type,options?,default?,required?,hint?}`；`type ∈ string|number|bool|select|stringarray`（`string[]` 输入逗号分隔、写入拆数组）。
+- **默认值单一事实源**：`default` 引用各插件 config 常量（`DEFAULT_*`），改一处即跟随；后端 `plugin::schema::tests` 对拍锁防漂移。
+- **覆盖范围**：仅登记**编入当前编译面**的插件（feature 门控——与 `sources` 同源）。未登记 `app_code` → 前端回退 JSON 文本框（与旧行为一致）。
+- **`schema_version`**：形状版本（当前 `1`）。前端遇不识别版本整体回退本地镜像/JSON 文本框（灰度期两套并存）。
 
 ## 5. 数据模型（`src/types.rs`）
 
