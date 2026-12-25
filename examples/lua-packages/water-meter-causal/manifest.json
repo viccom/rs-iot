@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "script",
   "id": "viccom/water-meter-causal",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "水表因果校验",
   "description": "按流量积分累计水量并与水表读数比对，同时检查低压、滤网压差与关阀仍流等因果异常，输出派生点与告警。",
   "license": "MIT",

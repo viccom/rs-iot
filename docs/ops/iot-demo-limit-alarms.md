@@ -10,7 +10,7 @@
 
 ```
 simulator 采样 → rs-iot pipeline → EventBus Rtdata → limit_alarm(transform on_rtdata)
-   → ctx:fire_event/clear_event → lux alarms 哈希 → SSE alarm 帧
+   → ctx:fire_event(key, level, msg, devid)/clear_event → lux alarms 哈希 → SSE alarm 帧
    → hmi-studio AlarmStore → 合成点位（__prio/__alarms/__area/__sys）→ 画面
 ```
 
@@ -18,6 +18,7 @@ simulator 采样 → rs-iot pipeline → EventBus Rtdata → limit_alarm(transfo
 - 报警级别映射（HMI）：`error→P1`（红）、`warn→P3`（黄）、`info→P4`（蓝）；P2 预留联锁。
 - key 格式：`<devid>.<tag>.<hh|hi|lo|ll|alarm>`。合成点位按第一个 `.` 取 devid、
   前两段取点字段（`dev_wm1.flow_rate.__prio`）。
+- **设备维度**（V2G-G8）：`fire_event` 第 4 参传 `devid`，告警落库带设备 id（`GET /alarms` 输出 `devid`，可按 `?devid=` 过滤）；设备卡片据此聚合告警数。
 
 ## 2. 阈值（与 `hmi-studio/src/screen-assets/iot-catalog.ts` 的 LIMITS **必须一致**）
 

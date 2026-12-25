@@ -51,7 +51,7 @@ end
 
 local pending, active = {}, {}
 
-local function evaluate(key, level, bad, message, now, confirm_ms)
+local function evaluate(devid, key, level, bad, message, now, confirm_ms)
   if bad then
     if active[key] then return end
     local since = pending[key]
@@ -62,7 +62,7 @@ local function evaluate(key, level, bad, message, now, confirm_ms)
     if now - since >= confirm_ms then
       pending[key] = nil
       active[key] = true
-      ctx:fire_event(key, level, message)
+      ctx:fire_event(key, level, message, devid)
     end
   else
     pending[key] = nil
@@ -123,7 +123,7 @@ function on_timer()
           local expected_total = base + total
           local drift = math.abs(expected_total - t_rep) / math.abs(t_rep) * 100.0
           out.cx_drift_pct = round(drift, 3)
-          evaluate(kp .. "volume_drift", "warn", drift > cfg(devid, "drift_pct", 5),
+          evaluate(devid, kp .. "volume_drift", "warn", drift > cfg(devid, "drift_pct", 5),
             string.format("%s 水量偏差：积分推算 %.2f m³，表读数 %.2f m³（偏差 %.2f%%）", devid, expected_total, t_rep, drift),
             now_ms, confirm_ms)
         end
@@ -133,7 +133,7 @@ function on_timer()
           local dp = pin - pout
           out.cx_dp = round(dp, 4)
           local dp_max = cfg(devid, "dp_max", 0.15)
-          evaluate(kp .. "filter_blockage", "info", dp > dp_max,
+          evaluate(devid, kp .. "filter_blockage", "info", dp > dp_max,
             string.format("%s 进出口压差 %.3f 超过 %.3f（滤网堵塞趋势）", devid, dp, dp_max),
             now_ms, confirm_ms)
         end
@@ -141,14 +141,14 @@ function on_timer()
         local pressure = num(d.pressure)
         if pressure ~= nil then
           local p_min = cfg(devid, "p_min", 0.28)
-          evaluate(kp .. "low_pressure", "warn", pressure < p_min,
+          evaluate(devid, kp .. "low_pressure", "warn", pressure < p_min,
             string.format("%s 供水压力 %.3f 低于 %.3f（泄漏/供水中断风险）", devid, pressure, p_min),
             now_ms, confirm_ms)
         end
 
         local valve_open = is_true(d.valve_status)
         local floor = cfg(devid, "flow_floor", 0.05)
-        evaluate(kp .. "flow_when_closed", "error", (not valve_open) and flow > floor,
+        evaluate(devid, kp .. "flow_when_closed", "error", (not valve_open) and flow > floor,
           string.format("%s 阀门关闭但流量 %.3f m³/h（因果矛盾，疑似旁通/阀门故障）", devid, flow),
           now_ms, 0)
 

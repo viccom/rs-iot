@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "script",
   "id": "viccom/gas-meter-causal",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "燃气表因果校验",
   "description": "按阀门状态积分有效流量并与燃气表读数比对，检查关阀仍流、超压、表故障码、温度与低电量等因果异常。",
   "license": "MIT",

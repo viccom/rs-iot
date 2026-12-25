@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "script",
   "id": "viccom/power-meter-causal",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "电表因果校验（三相）",
   "description": "由三相电压、电流、功率因数推算功率并积分电能，与电表上报的功率/电能读数做因果一致性校验，输出派生点与告警。",
   "license": "MIT",

@@ -23,6 +23,8 @@
 
 ## 告警（key = `<devid>.cx_<name>`）
 
+告警经 `ctx:fire_event(key, level, message, devid)` 报出（V2G-G8）——第 4 参 `devid` 让告警携带**设备维度**，设备卡片据此聚合告警数；宿主校验 `devid` 属本实例绑定设备（不在则拒）。
+
 | key | level | 条件 |
 |---|---|---|
 | `cx_volume_drift` | warn | 水量偏差 > `drift_pct` 持续 `confirm_s` |
