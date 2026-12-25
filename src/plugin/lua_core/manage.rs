@@ -24,6 +24,8 @@ pub(crate) use crate::plugin::lua_core::packages::query::{
     capabilities, detail as package_detail, list as package_list, references as package_references,
 };
 #[cfg(feature = "lua-http")]
+pub(crate) use crate::plugin::lua_core::packages::sync::{fetch_catalog, CatalogRequest};
+#[cfg(feature = "lua-http")]
 pub(crate) use crate::plugin::lua_core::packages::sync::{sync_packages, SyncMode, SyncRequest};
 pub(crate) use crate::plugin::lua_core::packages::{
     decode_key_hex, InstallMeta, PackageError, PackageSource, PackageTrust, OFFICIAL_VERIFY_KEYS,

@@ -106,3 +106,60 @@ describe('lua store · stdlib 清单/同步（阶段 A D1 前端面）', () => {
     expect(s.stdlibLastSync).toBe('')
   })
 })
+
+describe('lua store · 商店目录/已安装/sync（V2G-G6）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(api).mockClear()
+    vi.mocked(api).mockImplementation(async () => new Response('{}'))
+  })
+
+  it('loadCatalog 解析 items（GET /lua/packages/catalog）', async () => {
+    const s = useLuaStore()
+    vi.mocked(api).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          channel: 'stable',
+          items: [
+            { id: 'viccom/demo', publisher: 'viccom', kind: 'script', version: '1.2.0', channel: 'stable', roles: ['collector'], size: 10, installed: true, installed_version: '1.0.0', allowed: true },
+            { id: 'acme/tool', publisher: 'acme', kind: 'script', version: '0.1.0', channel: 'stable', roles: [], size: 5, installed: false, installed_version: null, allowed: false },
+          ],
+        }),
+      ),
+    )
+    expect(await s.loadCatalog()).toBe(true)
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe('/api/rsiot/api/v1/lua/packages/catalog')
+    expect(s.catalog).toHaveLength(2)
+    expect(s.catalog[0].id).toBe('viccom/demo')
+    expect(s.catalog[0].installed).toBe(true)
+    expect(s.catalog[1].allowed).toBe(false)
+  })
+
+  it('loadCatalog 失败路径（502）→ error 含 502，不抛', async () => {
+    const s = useLuaStore()
+    vi.mocked(api).mockResolvedValueOnce(new Response('catalog unreachable', { status: 502 }))
+    expect(await s.loadCatalog()).toBe(false)
+    expect(s.error).toContain('502')
+  })
+
+  it('syncPackage 传 id → body {packages:[id],mode:latest}；成功置结果文案', async () => {
+    const s = useLuaStore()
+    vi.mocked(api).mockResolvedValueOnce(
+      new Response(JSON.stringify({ applied: [{ id: 'viccom/demo' }], failed: [], reloaded: 1 })),
+    )
+    expect(await s.syncPackage('viccom/demo')).toBe(true)
+    const call = vi.mocked(api).mock.calls.at(-1)
+    expect(call?.[0]).toBe('/api/rsiot/api/v1/lua/packages/sync')
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ packages: ['viccom/demo'], mode: 'latest' })
+    expect(s.syncLastResult).toContain('应用 1')
+  })
+
+  it('loadInstalledPackages 解析已安装清单', async () => {
+    const s = useLuaStore()
+    vi.mocked(api).mockResolvedValueOnce(
+      new Response(JSON.stringify({ packages: [{ install_name: 'viccom__demo', id: 'viccom/demo', version: '1.2.0' }] })),
+    )
+    expect(await s.loadInstalledPackages()).toBe(true)
+    expect(s.installed[0].install_name).toBe('viccom__demo')
+  })
+})

@@ -369,3 +369,59 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
     }
     Json(payload).into_response()
 }
+
+/// `GET /api/v1/lua/packages/catalog` query（V2G-G6）。
+#[cfg(feature = "lua-http")]
+#[derive(Deserialize, Default)]
+pub struct CatalogQuery {
+    /// 目录 URL（body 无 → 用配置 `lua_package_catalog_url`）。
+    pub catalog_url: Option<String>,
+    /// 目录 Bearer token（无 → 用配置 `lua_package_catalog_token`）。
+    pub catalog_token: Option<String>,
+    /// 渠道（stable/beta；缺省 stable）。
+    pub channel: Option<String>,
+}
+
+/// `GET /api/v1/lua/packages/catalog`：代理 Hub 目录的**只读投影**（V2G-G6）。
+///
+/// 拉 `index.json` + 验签（与 sync 同信任口径），**不下载 artifact**；每 id 取渠道内
+/// 最高版本，标 `installed`/`installed_version`/`allowed`（publisher 白名单判定）。
+/// 安装仍走 `POST /lua/packages/sync`。
+///
+/// 失败语义：Hub 不可达 → 502 `catalog_unreachable`；缺 URL → 400 `catalog_invalid`。
+#[cfg(feature = "lua-http")]
+pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) -> Response {
+    let catalog_url = q
+        .catalog_url
+        .clone()
+        .or_else(|| st.config.lua_package_catalog_url.clone());
+    let Some(catalog_url) = catalog_url else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            "缺少 catalog_url（query 或配置 lua_package_catalog_url）",
+            serde_json::json!({}),
+        );
+    };
+    let trust = match manage::catalog_verify_keys(
+        &catalog_url,
+        &st.config.lua_package_catalog_trust,
+        &st.config.lua_package_verify_keys,
+    ) {
+        Ok(trust) => trust,
+        Err(error) => return map_error(error),
+    };
+    let request = manage::CatalogRequest {
+        catalog_url,
+        channel: q.channel.clone().unwrap_or_else(|| "stable".into()),
+        allowed_publishers: trust.allowed_publishers,
+    };
+    let token = q
+        .catalog_token
+        .clone()
+        .or_else(|| st.config.lua_package_catalog_token.clone());
+    match manage::fetch_catalog(&root(&st), request, &trust.keys, token).await {
+        Ok(listing) => Json(listing).into_response(),
+        Err(error) => map_error(error),
+    }
+}

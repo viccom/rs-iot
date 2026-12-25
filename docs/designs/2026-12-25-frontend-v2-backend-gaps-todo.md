@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G1–G5 已落地；G6–G8 未实施）
+> **状态**：partially-implemented（G1–G6 已落地；G7–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G3（2026-12-25）——`/tags` effective 视图暴露 `rw`；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）；V2G-G5（2026-12-25）——`/plugins` 下发 app_config schema
+> **实施**：V2G-G1（告警确认/过滤，`ALM-T1`–`T4`）、G2（`/logs/recent?inst_id=`）、G3（`/tags` 暴露 `rw`）、G4（实时质量位，`QLY-T-Q1`–`T-Q7`）、G5（`/plugins` 下发 app_config schema）、G6（`/lua/packages/catalog` 目录浏览）——均 2026-12-25/26 落地
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **遗留**：G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -31,7 +31,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 | **G3** | 数据 | 行内「下置」需禁用只读点 | ✅ 已落地（复用既有 `TagTemplate.rw`，在 `/tags` effective 视图暴露 `rw`） | — | P1 |
 | **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
 | **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | ✅ 已落地（`/plugins` 下发 `schemas` + `schema_version`；前端后端优先、回落本地镜像） | — | P1 |
-| **G6** | 市场 | 脚本市场浏览目录 | 只有「已安装列表」+ `sync` 按名拉取 | 新增目录浏览端点 | P1 |
+| **G6** | 市场 | 脚本市场浏览目录 | ✅ 已落地（`GET /lua/packages/catalog` 只读投影 + 前端 lua store `loadCatalog`/`syncPackage`） | — | P1 |
 | **G7** | 市场 | 设备模型市场浏览并安装 | 网关被动接收（`sync/apply` / `sync/adopt`），无目录与主动拉取 | 目录 + 拉取端点，或平台侧推送 | P1 |
 | **G8** | 数据 | 设备卡片显示该设备告警数 | 告警只有 `source`（实例 ID），无设备维度 | 告警缺设备维度 | P2 |
 
@@ -103,6 +103,16 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 失败语义：Hub 不可达 → 503 + `reason`；白名单外条目照常返回但 `allowed=false`（前端置灰并说明原因）。
 - 验收：市场页能列出未安装包；点击安装走现有 sync；断网时页面给出明确错误。
 
+### G6 脚本目录浏览
+
+**实施状态**：已完成（2026-12-25，`V2G-G6`）。
+
+- 后端 `sync.rs` 增 `fetch_catalog`/`fetch_catalog_with_fetcher`（fetcher 可注入便于测试）+ `CatalogListing`/`CatalogEntry`：拉 `index.json` + 验签（与 sync 同信任口径），**不下载 artifact**；每 id 取渠道内最高版本，标 `installed`/`installed_version`/`allowed`（publisher 白名单判定）。
+- REST：`GET /api/v1/lua/packages/catalog`（`?catalog_url=&catalog_token=&channel=`，缺省用配置）——Hub 不可达 502 `catalog_unreachable`，缺 URL 400 `catalog_invalid`（`lua-http` feature 门控，与 `sync` 同档）。
+- 安装仍复用 `POST /lua/packages/sync`（未改）。
+- 前端 `stores/lua.ts` 增 `loadCatalog`/`loadInstalledPackages`/`syncPackage` 与 `CatalogEntry`/`InstalledPackage` 类型（v1 store 面；v2 市场页 UI 随 v2 前端排期）。
+- 验收：后端 `packages::sync::tests::{catalog_projects_latest_per_id_with_installed_and_allowed, catalog_empty_whitelist_allows_all_and_beta_channel}`；前端 `lua.test.ts` 4 例（目录解析/失败/安装 body/已安装）。
+
 ### G7 设备模型目录浏览与拉取
 
 - 现状：网关**被动接收**——平台同步器推送 bundle，`sync/apply` / `sync/adopt` 落库；`sync/status` 只列本地已托管模型。
@@ -127,7 +137,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
-| **P1** | G6、G7（G3、G4、G5 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
+| **P1** | G7（G3–G6 已完成） | 能力补齐；G7 是设备模型市场页从「示意」变「可用」的前提 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。

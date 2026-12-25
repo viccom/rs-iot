@@ -83,6 +83,177 @@ pub(crate) struct SyncOutcome {
     pub(crate) warnings: Vec<String>,
 }
 
+// ---------- 目录浏览（V2G-G6：只读投影，不安装） ----------
+
+/// 目录一条（每 id 取 channel 内最高版本），供市场页浏览。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct CatalogEntry {
+    /// 包 id（`<publisher>/<name>`）。
+    pub(crate) id: String,
+    /// publisher（id 前缀）。
+    pub(crate) publisher: String,
+    pub(crate) kind: String,
+    pub(crate) version: String,
+    pub(crate) channel: String,
+    pub(crate) roles: Vec<String>,
+    pub(crate) size: u64,
+    /// 该 id 在本地是否已安装。
+    pub(crate) installed: bool,
+    /// 已安装版本（未装 → `null`）。
+    pub(crate) installed_version: Option<String>,
+    /// publisher 是否在信任白名单内（白名单为空 = 不限制 → true）。
+    /// `false` = 前端置灰并说明原因（安装会被 `publisher_not_allowed` 拒）。
+    pub(crate) allowed: bool,
+}
+
+/// 目录浏览结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct CatalogListing {
+    pub(crate) channel: String,
+    pub(crate) generated_at: Option<serde_json::Value>,
+    pub(crate) items: Vec<CatalogEntry>,
+}
+
+/// 目录浏览请求（`catalog_token` 已由 route 捕获进 fetch 闭包）。
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogRequest {
+    pub(crate) catalog_url: String,
+    pub(crate) channel: String,
+    /// publisher 白名单（来自目录 trust 条目；空 = 不限制）。
+    pub(crate) allowed_publishers: Vec<String>,
+}
+
+/// 生产入口：reqwest + 可选 Bearer token。
+#[cfg(feature = "lua-http")]
+pub(crate) async fn fetch_catalog(
+    scripts_root: &Path,
+    request: CatalogRequest,
+    keys: &[[u8; 32]],
+    token: Option<String>,
+) -> Result<CatalogListing, PackageError> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| PackageError::internal(format!("构建 HTTP client 失败: {e}")))?;
+    let fetch = move |url: String| {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            let mut req = client.get(&url);
+            if let Some(token) = token {
+                req = req.bearer_auth(token);
+            }
+            let resp = req.send().await.map_err(|e| format!("GET {url}: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("GET {url}: HTTP {}", resp.status()));
+            }
+            resp.bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| format!("GET {url} 读响应体: {e}"))
+        }
+    };
+    fetch_catalog_with_fetcher(scripts_root, &request, keys, fetch).await
+}
+
+/// 可注入 fetcher 的目录浏览主体（测试用本地目录映射，生产用 reqwest）。
+///
+/// 只拉 `index.json` + 验签，**不下载 artifact**——纯只读投影。每 id 取 channel 内
+/// 最高版本（`index::latest_in_channel`），标 `installed`/`allowed` 供前端展示。
+pub(crate) async fn fetch_catalog_with_fetcher<F, Fut>(
+    scripts_root: &Path,
+    request: &CatalogRequest,
+    keys: &[[u8; 32]],
+    fetch: F,
+) -> Result<CatalogListing, PackageError>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let base = request.catalog_url.trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(PackageError::bad_request(
+            "catalog_invalid",
+            "catalog_url 必须是 http/https 地址",
+        ));
+    }
+    let channel = if request.channel.is_empty() {
+        "stable".to_string()
+    } else {
+        request.channel.clone()
+    };
+    if channel != "stable" && channel != "beta" {
+        return Err(PackageError::bad_request(
+            "catalog_invalid",
+            format!("channel={channel:?} 只支持 stable/beta"),
+        ));
+    }
+    let index_url = format!("{base}/index.json?channel={channel}");
+    let sig_url = format!("{base}/index.json.sig?channel={channel}");
+    let index_bytes = fetch(index_url).await.map_err(|e| {
+        PackageError::bad_gateway("catalog_unreachable", format!("拉取 index.json 失败: {e}"))
+    })?;
+    let sig_bytes = fetch(sig_url).await.map_err(|e| {
+        PackageError::bad_gateway(
+            "catalog_unreachable",
+            format!("拉取 index.json.sig 失败: {e}"),
+        )
+    })?;
+    signature::verify_bytes(&index_bytes, &sig_bytes, keys)?;
+    let catalog = index::parse(&index_bytes)?;
+
+    let installed = installed_map(scripts_root);
+    let allow = |publisher: &str| {
+        request.allowed_publishers.is_empty()
+            || request.allowed_publishers.iter().any(|p| p == publisher)
+    };
+    // 每 id 取 channel 内最高版本。
+    let mut by_id: BTreeMap<String, &IndexPackage> = BTreeMap::new();
+    for pkg in &catalog.packages {
+        if pkg.channel != channel {
+            continue;
+        }
+        match by_id.get(&pkg.id) {
+            Some(existing) if semver_ge(&existing.version, &pkg.version) => {}
+            _ => {
+                by_id.insert(pkg.id.clone(), pkg);
+            }
+        }
+    }
+    let items = by_id
+        .into_values()
+        .map(|pkg| {
+            let publisher = publisher_of(&pkg.id).to_string();
+            let side = installed.get(&pkg.id);
+            CatalogEntry {
+                id: pkg.id.clone(),
+                allowed: allow(&publisher),
+                publisher,
+                kind: pkg.kind.clone(),
+                version: pkg.version.clone(),
+                channel: pkg.channel.clone(),
+                roles: pkg.roles.clone(),
+                size: pkg.size,
+                installed: side.is_some(),
+                installed_version: side.map(|s| s.version.clone()),
+            }
+        })
+        .collect();
+    Ok(CatalogListing {
+        channel,
+        generated_at: catalog.generated_at.clone(),
+        items,
+    })
+}
+
+/// `a >= b`（SemVer；解析失败按字符串兜底）。
+fn semver_ge(a: &str, b: &str) -> bool {
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(va), Ok(vb)) => va >= vb,
+        _ => a >= b,
+    }
+}
+
 /// 生产入口：reqwest + 可选 Bearer token。
 pub(crate) async fn sync_packages(
     scripts_root: &Path,
@@ -669,6 +840,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    /// G6：可注入 fetcher 的目录浏览投影（多 id / 多版本 / installed / allowed）。
+    fn catalog_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+        let mk = |id: &str, version: &str, channel: &str| {
+            serde_json::json!({
+                "id": id, "kind": "script", "version": version, "channel": channel,
+                "manifest_sha256": sha256_hex(b"m"), "artifact_sha256": sha256_hex(b"a"),
+                "size": 10, "roles": ["collector"], "api_ver": 1, "features": []
+            })
+        };
+        // viccom/demo 两个版本（1.0.0 + 1.2.0 stable）+ beta 2.0.0；acme/tool 一个版本。
+        let packages = vec![
+            mk("viccom/demo", "1.0.0", "stable"),
+            mk("viccom/demo", "1.2.0", "stable"),
+            mk("viccom/demo", "2.0.0", "beta"),
+            mk("acme/tool", "0.1.0", "stable"),
+        ];
+        let index = serde_json::json!({"schema":1,"channel":"stable","packages":packages});
+        let index_bytes = serde_json::to_vec(&index).unwrap();
+        let vk_bytes = sk.verifying_key().to_bytes().to_vec();
+        let sig = sk.sign(&index_bytes).to_bytes().to_vec();
+        (index_bytes, sig, vk_bytes)
+    }
+
+    #[tokio::test]
+    async fn catalog_projects_latest_per_id_with_installed_and_allowed() {
+        let (index_bytes, sig, sk) = catalog_fixture();
+        let key: [u8; 32] = sk.try_into().unwrap();
+        let root = root("catalog");
+        // 预装一个包（viccom/demo 1.0.0，install_name = viccom__demo）。
+        {
+            let dir = root.join("viccom__demo");
+            std::fs::create_dir_all(&dir).unwrap();
+            let side = sidecar::build(
+                "viccom/demo",
+                "viccom__demo",
+                "1.0.0",
+                Some("stable".into()),
+                "script",
+                PackageSource::Import,
+                PackageTrust::UnsignedImport,
+                sha256_hex(b"a"),
+                sha256_hex(b"m"),
+                serde_json::json!({"schema":1}),
+                BTreeMap::new(),
+            );
+            sidecar::write(&dir, &side).unwrap();
+        }
+        let fetch = fetcher(index_bytes, sig, BTreeMap::new());
+        let req = CatalogRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "stable".into(),
+            allowed_publishers: vec!["viccom".into()], // 白名单只含 viccom
+        };
+        let listing = fetch_catalog_with_fetcher(&root, &req, &[key], fetch)
+            .await
+            .unwrap();
+        assert_eq!(listing.channel, "stable");
+        // stable 下每 id 取最高版本：demo=1.2.0、tool=0.1.0（beta 2.0.0 被排除）。
+        let demo = listing
+            .items
+            .iter()
+            .find(|i| i.id == "viccom/demo")
+            .unwrap();
+        assert_eq!(demo.version, "1.2.0", "取 stable 最高版本");
+        assert!(demo.installed);
+        assert_eq!(demo.installed_version.as_deref(), Some("1.0.0"));
+        assert!(demo.allowed, "viccom 在白名单");
+        assert_eq!(demo.publisher, "viccom");
+        let tool = listing.items.iter().find(|i| i.id == "acme/tool").unwrap();
+        assert!(!tool.installed);
+        assert!(!tool.allowed, "acme 不在白名单 → allowed=false");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn catalog_empty_whitelist_allows_all_and_beta_channel() {
+        let (index_bytes, sig, sk) = catalog_fixture();
+        let key: [u8; 32] = sk.try_into().unwrap();
+        let root = root("catalog-beta");
+        let fetch = fetcher(index_bytes, sig, BTreeMap::new());
+        let req = CatalogRequest {
+            catalog_url: "http://example/catalog".into(),
+            channel: "beta".into(),
+            allowed_publishers: vec![], // 空 = 不限制
+        };
+        let listing = fetch_catalog_with_fetcher(&root, &req, &[key], fetch)
+            .await
+            .unwrap();
+        assert_eq!(listing.channel, "beta");
+        let demo = listing
+            .items
+            .iter()
+            .find(|i| i.id == "viccom/demo")
+            .unwrap();
+        assert_eq!(demo.version, "2.0.0", "beta 取 2.0.0");
+        assert!(demo.allowed, "空白名单 = 不限制");
+        assert!(!demo.installed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

@@ -214,6 +214,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/stdlib/sync` | `{"upstream?","pin?"}` | `{"status","upstream","pin","report":{added,updated,removed,version},"reloaded":[{inst_id,result}]}`；失败 502 |
 | GET | `/api/v1/lua/capabilities` | — | `{rs_iot_version,api_ver:{min,cur},stdlib_version,features,roles,permissions,builtin_modules}` |
 | GET | `/api/v1/lua/packages` | — | `{"packages":[{install_name,id,version,channel,kind,roles,source,trust,artifact_sha256,installed_at,modified,referenced_by}]}` |
+| GET | `/api/v1/lua/packages/catalog` | `?catalog_url=&catalog_token=&channel=`（缺省用配置） | **商店目录只读投影**（V2G-G6）：`{channel,generated_at,items:[{id,publisher,kind,version,channel,roles,size,installed,installed_version,allowed}]}`；验签失败 502；Hub 不可达 502 `catalog_unreachable`（需 `lua-http`） |
 | GET | `/api/v1/lua/packages/{install_name}` | — | 包详情：摘要 + `manifest_sha256`/`manifest`/`files`；不存在 404 |
 | POST | `/api/v1/lua/packages/sync` | `{"catalog_url?","catalog_token?","channel?","packages?","mode?":"pin\|latest","dry_run?","overwrite_modified?"}` | `{dry_run,applied|would_apply,skipped,failed|would_fail,warnings,reloaded}`；验签失败 502 `signature_invalid`（需 `lua-http`） |
 | POST | `/api/v1/lua/packages/import` | 原始 `.luapkg`（`application/vnd.iot.luapkg`）或 `.luabundle`（`application/vnd.iot.luabundle`；query `packages=id@ver,...`/`overwrite_modified`） | 单包：`{trust:"unsigned_import",installed,warnings,reloaded}`；bundle：`{trust:"signed_bundle",installed,failed,warnings,reloaded}` |
@@ -222,6 +223,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/packages/{install_name}/remove` | `{"purge_cache?":false}` | 被实例引用 409 `referenced`（附 `referenced_by`）；否则删除安装目录 |
 
 - `reload` 仅对 `app_code=="luaClient"` 生效（stop+start，IO 重连）；与文件 notify 自动热加载等价
+- **`/lua/packages/catalog`（V2G-G6）**：代理 Hub 目录的**只读投影**——拉 `index.json` + 验签（与 `sync` 同信任口径），**不下载 artifact**；每 id 取渠道内最高版本；`installed`/`installed_version` 标本地已装，`allowed` 由 publisher 白名单判定（`false` → 前端置灰，安装会被 `publisher_not_allowed` 拒）。安装仍走 `POST /lua/packages/sync`
 - `kind=lib` 路径校验：**≥2 段**（`<org>/<库名>.lua`）、首段非官方保留段（`algo`/`codec`/`proto`/`cloud`/`util`/`oo`）、防穿越；脚本名白名单 `[A-Za-z0-9_-]` 且拒绝保留目录 `_lib`/`_stdlib`/`_packages`/`_packages.tmp`
 - **托管包**：`save_script`/`rollback_script` 对含 `.package.json` 的目录返回 409 `package_managed`；契约权威源为 `../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md` §4
 - `sync`：ed25519 验签 + 逐文件 sha256 + `_stdlib/` 原子替换（失败本地不动）；**pin 默认锁定**（缺省 = 锁定本地已装版本，`"pin":"auto"` 显式跟随 latest，配置键 `lua_stdlib_pin` 持久化锁定）；成功/失败落审计日志；成功后批量 **VM 级 reload**——运行中实例逐一热加载（失败自动回退旧 VM），非运行实例记 `skipped` 不复活；需 `lua-http` feature（缺省开启）

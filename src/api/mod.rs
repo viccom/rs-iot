@@ -386,7 +386,11 @@ pub fn build_router(state: AppState) -> axum::Router {
     #[cfg(feature = "lua-http")]
     let app = app
         .route("/api/v1/lua/stdlib/sync", post(routes_lua::stdlib_sync))
-        .route("/api/v1/lua/packages/sync", post(routes_lua_packages::sync));
+        .route("/api/v1/lua/packages/sync", post(routes_lua_packages::sync))
+        .route(
+            "/api/v1/lua/packages/catalog",
+            get(routes_lua_packages::catalog),
+        );
     #[cfg(not(feature = "lua-http"))]
     let app = app;
 
