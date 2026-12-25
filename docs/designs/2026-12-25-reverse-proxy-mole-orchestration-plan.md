@@ -3,15 +3,16 @@
 > **状态**：in-review（待评审；本文只分解 ADR 的落地步骤，不动代码）
 > **日期**：2026-12-25
 > **实施**：未开始
-> **代码**：拟新增 rs-iot 侧 `src/netop/`（受管外部进程 + mole 编排）与 `src/api/routes_netop.rs`；前端「远程访问」页；不改 mole 仓库
+> **代码**：拟新增 rs-iot 侧 `src/netop/`（受管外部进程 + mole 编排）与 `src/api/routes_netop.rs`；前端「系统 / 外部集成 → mole 反代客户端」卡片与详情（原「远程访问」页，见前端设计标准 §6.5）；不改 mole 仓库
 > **测试**：待补（清单见 §五）
 > **遗留**：全部（编排骨架、进程监督、隧道下发、子域名生成、安全硬化、前端面、ops 文档）
 > **任务前缀**：RPX（沿用 [反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)）
 > **关联**：[反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)（D1–D6、§5 安全边界、§6 T0 待定点、§9 分期）、[外部插件 bridge](../reference/external-plugin-protocol.md)（受管外部进程的风格对照）、[前端设计标准](2026-12-24-frontend-design-system.md)（「远程访问」页的视觉/组件基线）
+> **前端入口（2026-12-26）**：按 [前端设计标准 §6.5](2026-12-24-frontend-design-system.md) 收敛到「系统 / 外部集成 → mole 反代客户端」集成卡片 / 详情抽屉（原「远程访问」页）；本计划的后端任务与验收不变。
 
 **Goal:** 让 rs-iot 在「独立可用、默认关、无配置零变化」的前提下，把「经公网子域名访问本机 admin WEB」做成一个一等可选功能：rs-iot 只做**编排**（受管外部进程 + 隧道下发 + 状态采集 + 前端面），反代数据流由独立程序 mole client ↔ 中心 mole server 承载，rs-iot 二进制不承载反代协议。
 
-**Architecture:** rs-iot 新增 `src/netop/` 编排域（进程监督 + mole client 内置 REST 受控面 + server 隧道写路径 + 状态采集），REST 面 `src/api/routes_netop.rs`（拟新增）薄委托；前端加「远程访问」页。隧道配置权威源在 mole server，rs-iot 写 server、读回 client 运行态。关闭态与今日逐字节一致。
+**Architecture:** rs-iot 新增 `src/netop/` 编排域（进程监督 + mole client 内置 REST 受控面 + server 隧道写路径 + 状态采集），REST 面 `src/api/routes_netop.rs`（拟新增）薄委托；前端在「系统 / 外部集成」中加入 mole 集成卡片（原「远程访问」页）。隧道配置权威源在 mole server，rs-iot 写 server、读回 client 运行态。关闭态与今日逐字节一致。
 
 **Tech Stack:** 既有栈（axum 0.8 / tokio / reqwest（经 `lua-http` 已引入）/ serde_json / Vue3 + vitest），零新增 Rust 依赖；外部二进制 mole client 随部署包分发。
 
@@ -51,7 +52,7 @@
 | C-10 | rs-iot 无长期外部进程监督先例：`std::process::Command` 仅用于 Windows 服务安装（`src/service/mod.rs`） | `grep -rn "Command::new" src/`（仅命中服务与 ethercat spike） | T3 自管兜底需**新建**子进程监督原语，属新增面积，成本计入 P0 |
 | C-11 | 分层依赖门禁：生产段模块图必须无环，且 `api` 不得引用 `plugin::lua_core` 内部、`plugin` 不得依赖 `history` 等 | `scripts/check_layers.py` | netop 的依赖方向须先定：netop 只依赖 `config`/`types`，`api` 经 `routes_netop` 调 netop 的**公开面** |
 | C-12 | `sysstatus`/`metrics`/日志环是既有可观测面 | `src/api/routes_sys.rs:56` | netop 状态并入 `sysstatus`（反代开关/连接态/隧道名）与日志环，不新造观测端点（除非必要） |
-| C-13 | 前端设计标准 v1 已定（深蓝令牌、Console/Runtime 两变体、v2 信息架构含脚本商店/平台同步/告警页） | `docs/designs/2026-12-24-frontend-design-system.md` | 「远程访问」页按该标准出，不另立视觉 |
+| C-13 | 前端设计标准 v1 已定（深蓝令牌、Console/Runtime 两变体、v2 信息架构含脚本商店/平台同步/告警页/外部集成） | `docs/designs/2026-12-24-frontend-design-system.md` | mole 集成卡片 / 详情按该标准 §6.5 的集成壳层出，不另立视觉 |
 
 **跨仓边界**：本计划只定义 rs-iot 侧实现与验收。mole server/client 的既有 API、泛域名规则、隧道语义以 mole 仓库为准；若实现中需要 server 改动，改走 mole 仓库自身的评审。
 
@@ -73,7 +74,7 @@
 | R0.4 | `src/netop/server_api.rs`（拟新增） | 只读探测 mole server：`GET /api/v1/nodes`、`GET /api/v1/tunnels`（带 token）；解析本机节点与隧道运行态 | 401 → 状态 `auth_failed`；200 → 映射到 `NetopState` |
 | R0.5 | `src/api/routes_netop.rs` + `src/api/mod.rs`（拟新增） | `GET /api/v1/netop/status`（只读，聚合 R0.3/R0.4）；鉴权复用既有 JWT/Access-Key | 未注册 → 404；`enabled=false` → 返回「未启用」 |
 | R0.6 | `src/api/routes_sys.rs` | `sysstatus` 增 `netop` 子对象（enabled/进程态/隧道名/连接态），缺省为「未启用」 | 关闭态 `sysstatus` 与今日逐字段一致（除新增 `netop` 键） |
-| R0.7 | `frontend/src/views/`（新增远程访问页）+ 路由/导航 | 只读页：开关（禁用态）、server/client 连接状态、隧道名/子域名（只读）、版本；按设计标准 v1 出 | vitest：关闭态显示「未启用」；组件级测试 |
+| R0.7 | `frontend/src/views/`（系统 / 外部集成 → mole 卡片）+ 路由/导航 | 只读：开关（禁用态）、server/client 连接状态、隧道名/子域名（只读）、版本；按设计标准 §6.5 集成壳层出 | vitest：关闭态显示「未启用」；组件级测试 |
 
 验证：`cargo test -j 2 --lib netop::` + `cargo test -j 2 --test netop_status_e2e`（REST 只读）+ `python3 scripts/check_layers.py` + `cd frontend && npm run test -- --run` + `just check`。
 
@@ -87,7 +88,7 @@
 | R1.2 | `src/netop/subdomain.rs`（拟新增） | 生成 `mappingName`（默认 `rsiot`）+ `clientId`（T4 来源），拼 `http://<mappingName>-<clientId>.<domain>`；校验字符集（host 合法） | 非法 `client_id` → 拒绝并给可读错误 |
 | R1.3 | `src/netop/lifecycle.rs`（拟新增） | 开/关编排：开启 = 确保 node 存在 → 建隧道 → 读回状态；关闭 = 撤销隧道（保 node）。按 T3 决定是否 spawn | 开→关→再开，状态自洽；关闭后 `GET /netop/status` 报「已关闭」 |
 | R1.4 | `src/api/routes_netop.rs`（拟新增） | `POST /api/v1/netop/enable`、`POST /api/v1/netop/disable`、`POST /api/v1/netop/restart`（薄委托 lifecycle） | 未配置 `server_url` → 409/400 带可读原因 |
-| R1.5 | `frontend/src/views/`（远程访问页） | 一键开/关按钮 + 子域名展示 + 复制按钮 + 连接态刷新；操作反馈（成功/失败原因） | vitest：开→状态变更；失败 → 显示原因 |
+| R1.5 | `frontend/src/views/`（外部集成 → mole 详情） | 一键开/关按钮 + 子域名展示 + 复制按钮 + 连接态刷新；操作反馈（成功/失败原因） | vitest：开→状态变更；失败 → 显示原因 |
 | R1.6 | `tests/netop_tunnel_e2e.rs`（拟新增） | 对**真实 mole server**（px）或本地 mock 的端到端：enable → 隧道存在 → 子域名可达 → disable → 隧道消失 | 逐条断言状态码与隧道列表 |
 
 验证：`cargo test -j 2 --test netop_tunnel_e2e` + 前端构建 + `just check`。**本任务受 §5 安全边界门禁**：未满足安全前置前，R1 只允许在测试环境跑，不上公网。

@@ -134,6 +134,7 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 | 模型与脚本 / 本地脚本 · 已安装托管包 | `/lua` | 页内 Tab 分「本地脚本 / 已安装托管包」；本地脚本补**新建脚本编辑器 + 运行反馈**；已安装页含参数、升级/回滚/复刻/解除托管；页头「浏览脚本市场」直达市场页的**脚本市场** Tab |
 | 模型与脚本 / **云端市场** | — | **新增**：合并脚本商店（Hub）与设备模型平台（DMP），页内以**独立 Tab** 切分「脚本市场 / 设备模型市场」；每个市场自带来源状态条与**子类型分类**（脚本=角色、模型=品类）、状态筛选与安装流程；卡片/列表双视图；安装后分别进入「已安装托管包」与「设备模型」；右上角「我的发布」入口 |
 | 系统 / **系统日志** | — | **新增**：全进程日志，按实例/级别过滤 |
+| 系统 / **外部集成** | — | **新增（2026-12-26）**：受管外部程序（mole 反代 / vnt2 VPN / 未来其他程序）的插件化配置面；集成卡片网格 + 统一详情抽屉（概览 / 配置 / 运行 / 日志 / 清单），由声明式集成清单驱动；详见 §6.5 |
 | 系统 / **系统配置** | — | **新增**：运行时配置只读视图，敏感项脱敏 |
 
 ### 6.2 取消的菜单与去向（避免重叠）
@@ -225,6 +226,97 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 | 发布者 / 云端账户 | 作为有用能力保留占位入口；云端账户体系后期实现 | Hub 已有 Publish / Review 雏形；DMP 账户待补；本地模型导出与 `.luapkg` 打包器未实现；发布凭据不得进浏览器 |
 | 新建脚本 | 补原型：脚本名 / 模板 / `-- @role` 约定 → Lua 编辑器 + 版本历史 → 关联实例的日志 / 实时数据 / 告警 / 报文反馈 | 无本地脚本 validate / 试运行端点；`/lua/reload` 文档语义仅 `luaClient`，transform / north 待统一 |
 
+### 6.5 外部集成（集成插件）界面方案（2026-12-26）
+
+**定位**：外部集成（Integration）用于编排**控制面外部程序 / 服务**——mole 反代 client、vnt2 VPN 及未来其他程序；
+它**不是数据面采集 Source**（与 `plugin/builtin`、bridge 协议、`InstConfig` 无关，也不走采样管道）。
+目标是「**一套集成壳层 + 声明式集成清单（manifest）+ 后端 provider**」：新增程序只加 provider 与清单，
+不改导航、不重写配置表单 / 状态 / 日志 / 确认弹窗。默认关、无配置零行为变化。
+
+#### 6.5.1 导航与页面
+
+- **入口**：`系统 / 外部集成`（系统组：系统日志 / 外部集成 / 系统配置），不为单个集成开孤立分组。
+- **列表页**：说明条（控制面定位、与数据面插件区分）→ 状态筛选（全部 / 运行中 / 已停止 / 未配置 / 可更新）+ 搜索
+  → 集成卡片网格 →「新增集成插件」占位卡 → 集成插件机制三步说明。
+- **集成卡片**：图标（短标记）/ 名称 / id·版本 / 状态徽标 / 2 行描述 / 能力标签 / 运行方式（委托·受管·远程）/
+  一行摘要 / 安全门禁徽标 / 「配置」。
+- **详情宽抽屉（约 980px，Tab）**：
+  - **概览**：状态、版本、运行方式、原生控制台地址（仅展示，不经 rs-iot 代理）、摘要、动作按钮（启用 / 停用 / 重启 / 检查更新 / 自更新）、
+    探针结果、安全 / 边界清单。
+  - **配置**：由 `config_schema` 自动生成（分段字段 + 帮助）；**secret 只写不回显**（显示「已配置」占位、留空保持不变、显式「清除」）；
+    「测试连接」+「保存配置」。保存写入 rs-iot 配置 + `db/secrets`。
+  - **运行**（按集成命名，如「隧道」/「实例 / 对端」）：插件自定义面板——mole 子域名 + 隧道表（新建 / 重启 / 撤销）；
+    vnt2 实例表（启动 / 停止 / 重启 / 移除）+「添加配置」（订阅码预览 / TOML 导入）+ 对端表。
+  - **日志**：复用日志环 / SSE，按 `integration:<id>` 过滤；级别 chips + 关键字。
+  - **清单**：展示该集成的 manifest JSON（评审 / 排障 / 证明前端按清单渲染）。
+- **状态枚举与徽标**：`running` 运行中、`stopped` 已停止、`not-configured` 未配置、`disabled` 已停用、`update` 可更新、
+  `error` 异常；探针失败映射到 `degraded / offline / auth_failed`，不抛 500 裸错。
+- **动作约定**：停用、撤销隧道、自更新、删除实例等有副作用的动作二次确认；安全门禁未通过或状态不允许时禁用按钮并显示原因。
+
+#### 6.5.2 集成清单（manifest）契约
+
+| 字段 | 说明 |
+|---|---|
+| `id / name / mark / category / description` | 稳定 id（kebab-case）、展示名、短标记、分类、2 行描述 |
+| `runtime.mode` | `managed`（rs-iot 拉起并监督）/ `delegated`（warden / systemd / 独立服务已管，只配置 + 探测）/ `remote`（只调远端 API） |
+| `capabilities` | 能力标签（公网反代 / 子域名 / L3 组网 / P2P …） |
+| `config_schema` | 分段字段表：`key / label / type`（string / secret / number / bool / select / textarea）/ `default / options / required / help`；与数据面插件 schema 同字段词汇 |
+| `secrets` | 需存 `db/secrets` 的 key；API 只返回「已配置 / 未配置」，不回显明文；清空用显式 clear |
+| `probes` | 健康探测（HTTP / 进程 / 文件 / 端口）；失败映射离线 / 鉴权失败 / 降级，不阻塞主链路 |
+| `actions` | `id / label / confirm / danger`；标准动作（启用 / 停用 / 重启 / 检查更新 / 自更新）+ 插件动作 |
+| `panels` | 可选自定义面板：`table / kv / checklist / subdomain / form` 等声明式类型，或前端构建期内置组件注册 id；**不加载远端 JS** |
+| `logs` | 日志过滤（如 `target=integration:<id>`），复用既有日志环 / SSE，不另造存储 |
+
+```jsonc
+{
+  "schema_version": 1,
+  "id": "mole-reverse-proxy",
+  "name": "mole 反代客户端",
+  "runtime": { "mode": "managed | delegated | remote", "binary": "molec", "detect": "/api/version" },
+  "capabilities": ["reverse-proxy", "subdomain"],
+  "config_schema": [{ "section": "连接（mole server）", "fields": [
+    { "key": "server_url", "label": "服务器地址", "type": "string", "required": true },
+    { "key": "server_token", "label": "访问令牌", "type": "secret", "required": true }
+  ]}],
+  "secrets": ["server_token"],
+  "probes": [{ "id": "client", "kind": "http", "url": "http://{client_rest}/api/status" }],
+  "actions": [{ "id": "enable", "label": "启用并建隧道" }, { "id": "disable", "label": "停用并撤销隧道", "confirm": true, "danger": true }],
+  "panels": [{ "id": "tunnels", "label": "隧道", "type": "table", "endpoint": "/api/v1/integrations/{id}/view/tunnels" }],
+  "logs": { "filter": { "target": "integration:mole-reverse-proxy" } }
+}
+```
+
+#### 6.5.3 后端接口建议（方案，落地以实现为准）
+
+| 方法 / 路径 | 用途 |
+|---|---|
+| `GET /api/v1/integrations` | 集成注册表 + 每项状态摘要（state / version / latest / probes / 安全门禁） |
+| `GET /api/v1/integrations/{id}` | 单项 manifest、非敏感配置、状态与面板摘要 |
+| `PUT /api/v1/integrations/{id}/config` | 写配置 + secrets（write-only；空 secret 保持，显式 clear）；返回校验结果 |
+| `POST /api/v1/integrations/{id}/actions/{action}` | 启用 / 停用 / 重启 / 检查更新 / 自更新 / 插件动作；统一 `{code, message, details}` 错误 |
+| `GET /api/v1/integrations/{id}/logs` | 按 `level / q` 查集成日志（并入日志环） |
+| `GET /api/v1/integrations/{id}/view/{panel}` | 插件自定义面板数据（mole 隧道、vnt2 实例 / 对端） |
+| SSE `integration` 帧（可选） | 状态 / 版本 / 面板数据变更推送；无 SSE 时前端轮询降级 |
+
+- **聚合层**：`GET /api/v1/integrations` 由统一 registry 汇总各 provider；mole 按已接受的 RPX 计划由 `src/netop/` 提供 provider，
+  vnt2 另立 ADR 后提供 provider；其他域实现同一契约即可。聚合层可先做薄适配，不影响各域实现节奏。
+- **权限与密钥**：管理员 JWT；secret 存 `db/secrets`，API / 状态 / 日志 / 错误信息脱敏；动作审计并入系统日志。
+- **前向兼容**：未知 manifest 字段忽略，未知面板类型降级显示（不整页失败）；前端只按白名单声明式类型或**构建期内置组件**渲染自定义面板。
+
+#### 6.5.4 首批集成（2026-12-26）
+
+| 集成 | 配置字段（schema） | 运行面板 | 动作 | 安全 / 边界 |
+|---|---|---|---|---|
+| `mole-reverse-proxy` | `server_url`、`server_token`（secret）、`mapping_name`、`client_id`、`target`、`runtime_mode`（delegated / managed）、`client_rest`、`probe_secs`、`auto_start` | 派生公网子域名 `<mapping>-<clientId>.px.metme.top` + 隧道表（新建 / 重启 / 撤销）；隧道权威源在 mole server，client 内置 REST 只回读 | 启用并建隧道 / 停用并撤销隧道 / 重启 client / 检查更新 / 自更新 | TLS + 强凭据 + token + RBAC；任一缺失启用被拒；仅当网关无公网 / NAT 后使用（有公网优先 1Panel）；原 RPX「远程访问」页收敛为本集成卡片 |
+| `vnt2-vpn` | `web_addr`（默认 127.0.0.1:19099）、`web_token`（secret）、`auth_strict`、`runtime_mode`、`auto_start`、`poll_secs` | 多实例表（`file_name` 定位；启动 / 停止 / 重启 / 移除）+ 添加配置（订阅码预览 / TOML 导入）+ 对端表（mode = lan / udp-v4 / udp-v6 / tcp-v4 / tcp-v6 / relay，RTT / 丢包） | 启动 / 停止 / 重启实例、添加配置、检查更新 | 只消费本机 `vnt2_web` 管理 API（`/api/instances`、`/api/start|stop|restart`、`/api/config`、`/api/subscription/*`、`/api/peers`），不碰 vnts2 网络级 API；loopback 默认免 token、严格模式需 Bearer；与 mole 互不依赖 |
+
+#### 6.5.5 演进
+
+- **P0**：统一 registry + 只读（mole / vnt2 状态、版本、探针、日志）；关闭态零变化。
+- **P1**：写动作（mole 隧道 / 启停；vnt2 实例 / 订阅）；mole 与 RPX P1 对齐；vnt2 先立 ADR。
+- **P2**：安全硬化（secrets、RBAC、审计、动作确认、自更新源校验）+ ops 文档。
+- **未来程序**：新增 provider + manifest；前端仅在需要专用面板时加构建期内置组件，导航 / 卡片 / 配置 / 日志 / 确认弹窗零改动。
+
 ## 7. 页面模板
 
 - **列表页**：页头（标题 + 说明 + 主操作）→ 筛选栏 → 表格 → 分页；行内操作不超过 3 个，其余入"更多"。
@@ -248,12 +340,15 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 设备模型（平台同步状态 `sync/status` + 新建 / 编辑本地模型抽屉（实例化参数 + 标签模板表）+ 设备注册批量升级 `retarget` 入口）、
 脚本（本地脚本表 + 新建/编辑脚本抽屉：模板 / `-- @role` 校验 / Lua 编辑器 / 历史版本 / 关联实例运行反馈；已安装托管包 + 包详情与参数抽屉）、
 **云端市场（一级 Tab 切分脚本市场 / 设备模型市场；Hub 源状态条含渠道，DMP 源状态条含必填消费投影；各市场内子类型分类，卡片/列表双视图，含安装预检与模型抽屉；已安装条目「复刻为本地（保留原包）」+「解除托管（原地）」；页头「我的发布 / 申请发布」占位）**、
-告警（确认 / 批量确认 / 清除、等级与确认态筛选、设备列、首次触发、确认态）、系统日志、系统配置（含 DMP 源与脱敏目录 token）、
+告警（确认 / 批量确认 / 清除、等级与确认态筛选、设备列、首次触发、确认态）、系统日志、
+**外部集成（集成插件页：mole 反代 / vnt2 VPN 卡片 + 未来集成占位；卡片网格 + 状态筛选；统一详情抽屉「概览 / 配置 / 隧道或实例·对端 / 日志 / 清单」；mole 子域名 / 隧道表 / 安全门禁，vnt2 多实例 / 对端 / 订阅码与 TOML 添加；集成插件规范抽屉）**、
+系统配置（含 DMP 源与脱敏目录 token）、
 控制（归「监控」组，位于数据、告警之后；写点位 / 下发指令 + 请求预览 + 确认弹窗；回执 12s 口径与「本次会话」操作记录）、设计规范；
 数据页含历史趋势图（多序列、双轴、图例显隐、非 good 质量点红圈）与历史表格（质量 ⚠ 标记）；设备抽屉的实时表带**行内「下置 / 历史」面板**（单点写入闭环 + 60–600 秒趋势）与**多选带入历史页**；
-支持浅/深主题与 `#overview` `#instances` `#data` `#alarms` `#control` `#models` `#scripts` `#market` `#syslogs` `#config` `#design` 直达。
+支持浅/深主题与 `#overview` `#instances` `#data` `#alarms` `#control` `#models` `#scripts` `#market` `#syslogs` `#integrations` `#config` `#design` 直达。
 实例名、包名与告警键取自本机真实环境以便对照，数值为示意。2026-12-25 已对齐 G1–G8 与 QLY 已落地能力（告警 ack、目录接口、消费投影、质量位、schema 下发）；
 同日二轮评审更新：导航 3 组收敛与控制归位、设备模型新建表单、实例按模型新建并绑定（前端编排 + 失败回滚演示）、市场复刻 / 解除托管双动作与发布占位、新建脚本编辑器与运行反馈。
+2026-12-26 增补：系统 / 外部集成（集成插件）页面与方案——mole 反代 / vnt2 VPN 两份声明式清单、统一详情抽屉与安全门禁、集成插件规范抽屉（§6.5）。
 
 ## 10. 待裁决
 
@@ -274,3 +369,5 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 12. ~~市场下载物修改语义~~（**已裁决，2026-12-25**）：「复刻为本地（保留原包）」与「解除托管（原地）」**并存**，复刻为推荐修改入口；原托管版本保留可继续升级。后端建议补 `POST /api/v1/sync/clone` / `devmodel/clone` 与脚本整包复制端点（现有 `save_script` 只写 `main.lua`）。
 13. 云端发布者账户与本地导出（后期）：Hub / DMP 发布者账户、审核流程；本地模型导出与 Lua `.luapkg` 打包器（manifest v1 + 签名）；发布凭据由网关配置 / secrets 注入，不进浏览器。原型仅保留「我的发布 / 申请发布」占位。
 14. 本地脚本保存前校验与重载统一（另立后端任务）：本地脚本没有语法检查 / 试运行 REST 端点；`/api/v1/lua/reload` 文档语义当前仅 `luaClient`，transform / north 重载方式待确认与统一。
+15. 外部集成插件后端契约（待实现，2026-12-26 原型方案）：统一 `GET /api/v1/integrations` registry + manifest/provider；mole 按 RPX 计划落 `src/netop/`（P0–P2），vnt2 需另立 ADR；本次只交付原型与界面方案（§6.5），未动后端代码。
+16. 集成安全与审计执行细节（待实现）：secrets 只写不回显、动作二次确认、状态 / 日志 / 错误脱敏、管理员权限与动作审计、自更新源校验；建议与 RPX P2 安全硬化一并落地。
