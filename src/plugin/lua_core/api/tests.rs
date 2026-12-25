@@ -1950,6 +1950,8 @@ struct AlarmFrame {
     source: String,
     message: String,
     #[allow(dead_code)]
+    first_ts: String,
+    #[allow(dead_code)]
     ts: String,
 }
 
@@ -1968,6 +1970,9 @@ async fn recv_alarm(
             level,
             source,
             message,
+            first_ts,
+            ack_by: _,
+            ack_ts: _,
             ts,
         } => AlarmFrame {
             action,
@@ -1975,6 +1980,7 @@ async fn recv_alarm(
             level,
             source,
             message,
+            first_ts,
             ts,
         },
         other => panic!("应收到 Alarm 帧，实得 {other:?}"),

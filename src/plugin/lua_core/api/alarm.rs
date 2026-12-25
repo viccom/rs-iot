@@ -230,7 +230,7 @@ pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> 
                         return Ok((Value::Boolean(false), Value::Nil));
                     }
                     match outcome {
-                        Ok(_count) => {
+                        Ok(crate::db::alarms::FireOutcome::Stored { first_ts, .. }) => {
                             // 审计 key 级（spec §2：不落 message 全文防日志洪水）。
                             tracing::info!("[alarm] fire key={key} level={level} by={inst}");
                             // 同 key 1s 抖动（spec §3）：count 已 ++（风暴可见性），
@@ -242,10 +242,17 @@ pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> 
                                     level,
                                     source: inst,
                                     message,
+                                    first_ts,
+                                    ack_by: None,
+                                    ack_ts: None,
                                     ts,
                                 });
                             }
                             Ok((Value::Boolean(true), Value::Nil))
+                        }
+                        // Capped 已在上方提前返回，此处不可达（保持 arm 穷尽）。
+                        Ok(crate::db::alarms::FireOutcome::Capped) => {
+                            Ok((Value::Boolean(false), Value::Nil))
                         }
                         Err(e) => Err(mlua::Error::RuntimeError(format!("fire_event: {e}"))),
                     }

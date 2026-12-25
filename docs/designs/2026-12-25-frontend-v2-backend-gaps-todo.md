@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G2、G4 已落地；G1、G3、G5–G8 未实施）
+> **状态**：partially-implemented（G1、G2、G4 已落地；G3、G5–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
+> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G1（告警确认与过滤）、G3（`TagProps.rw`）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **遗留**：G3（`TagProps.rw`）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -26,7 +26,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 
 | ID | 视图 | v2 需要 | 后端现状 | 缺口 | 优先级 |
 |---|---|---|---|---|---|
-| **G1** | 告警 | 确认、批量确认、首次触发、按等级筛选 | `GET /alarms` 只支持全量；`DELETE /alarms?key=` | 见告警 P0 文档 | **P0** |
+| **G1** | 告警 | 确认、批量确认、首次触发、按等级筛选 | ✅ 已落地（`ALM-T1`–`T4`）：`/alarms` 过滤 + `/alarms/ack` + `first_ts` + SSE ack | — | **P0** |
 | **G2** | 实例 / 系统日志 | 实例抽屉「运行日志」按实例过滤 | `GET /logs/recent` 仅 `level` / `target` / `limit`；实例标识在 `fields.inst_id` | 新增 `?inst_id=` | **P0** |
 | **G3** | 数据 | 行内「下置」需禁用只读点 | `TagProps` 无读写属性，可写性由协议插件在提交时判定 | 增可写声明 | P1 |
 | **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
@@ -115,7 +115,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 
 | 批次 | 内容 | 理由 |
 |---|---|---|
-| **P0** | G1 + G2 | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
+| **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
 | **P1** | G3、G5、G6、G7（G4 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 

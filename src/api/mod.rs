@@ -159,6 +159,8 @@ pub fn build_router(state: AppState) -> axum::Router {
             "/api/v1/alarms",
             get(routes_alarm::list).delete(routes_alarm::delete),
         )
+        // 告警确认（ALM-T2/§3.3：批量、幂等、仅首次发 Ack 帧）
+        .route("/api/v1/alarms/ack", post(routes_alarm::ack))
         // 系统信息与插件实例
         .route("/api/v1/sysinfo", get(routes_sys::sysinfo))
         .route("/api/v1/sysstatus", get(routes_sys::sysstatus))

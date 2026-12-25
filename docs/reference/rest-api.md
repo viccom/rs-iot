@@ -321,21 +321,27 @@ curl -X DELETE -H "Authorization: <token>" "localhost:8790/api/v1/secret?ref=sec
 
 ### 4.12 活跃告警（`routes_alarm.rs`，Q12 告警最小闭环）
 
-脚本判定的活跃告警清单（lux Hash `alarms`：field = key，value = `{level,source,message,ts,count}`）的查询/手动清除面。只存**当前活跃**（历史时序表明确不做）；lux 持久——重启后活跃清单与 count 保留。
+脚本判定的活跃告警清单（lux Hash `alarms`：field = key，value = `{level,source,message,ts,count,first_ts}`）的查询/确认/手动清除面；确认态存独立 Hash `alarm_acks`（field = key，value = `{by,ts}`）。只存**当前活跃**（历史时序表明确不做）；lux 持久——重启后活跃清单与 count 保留。
 
 | Method | Path | 鉴权 | Body/Query | 响应 |
 |---|---|---|---|---|
-| GET | `/api/v1/alarms` | JWT | — | `[{key,level,source,message,ts,count}, ...]`（按 ts 倒序，空表 `[]`）；lux 故障 500 |
+| GET | `/api/v1/alarms` | JWT | `?level=&source=&ack=&q=&limit=`（全可选） | `[{key,level,source,message,ts,first_ts,count,ack_by,ack_ts}, ...]`（按 ts 倒序，空表 `[]`）；lux 故障 500 |
+| POST | `/api/v1/alarms/ack` | JWT | `{"keys":["k1","k2"]}` | `{"status":"ok","acknowledged":N,"unchanged":M,"missing":K}`（幂等）；lux 故障 500 |
 | DELETE | `/api/v1/alarms` | JWT | `?key=<k>` | `{"status":"ok","key":...}`（幂等：不存在仍 200）；lux 故障 500 |
 
 - **触发（fire）无 REST 端点**——判定归脚本 `ctx:fire_event(key, level, message)`（阈值/迟滞逻辑在 Lua 内）；`source` 由宿主注入实例 ID（API 无 source 参数，脚本不可伪造）
-- `level` ∈ `info`/`warn`/`error`；`count` 为同 key 累计触发次数（重复报警风暴可见性）；同 key **1s 抖动窗口**内重复 fire 不重发 SSE 帧（前端不被同键闪屏）但 count 仍累计；fire 频控 20/s/实例、key 非空且 ≤128 字符、全局活跃键上限 1000（新键拒存，运维清除后恢复容量）
+- `level` ∈ `info`/`warn`/`error`；`count` 为同 key 累计触发次数（重复报警风暴可见性）；**`first_ts`** 首次触发时间（旧记录缺该字段 → 读时回退 `ts`，无需迁移）；同 key **1s 抖动窗口**内重复 fire 不重发 SSE 帧（前端不被同键闪屏）但 count 仍累计；fire 频控 20/s/实例、key 非空且 ≤128 字符、全局活跃键上限 1000（新键拒存，运维清除后恢复容量）
+- **过滤参数**（§ALM-T2）：`level` 逗号分隔多选（值域受限，非法 → 400）；`source` 实例 ID 精确匹配；`ack=true|false`（缺省=全部）；`q` 对 key/message 大小写不敏感子串；`limit` 默认 200 夹 `[1,1000]`（非数字 → 400）。无参 = 全量（形状只增不减，向后兼容）
+- **确认（ack，ALM-T1/T2/T3）**：`POST /alarms/ack` 批量、幂等——已确认再确认保留**最早** `by`/`ts`（审计"第一次有人响应"）；`missing` 的 key 不报错（不写孤儿 ack）。**ack 与 clear 语义分离**：ack = 人已看到、告警**继续活跃**（重复 fire 不重置 ack）；clear = 结束、移出清单（级联删 ack）。确认人取 JWT `user_id`（X-Access-Key 直通路径记 `accesskey`）。**仅首次确认发 `Ack` SSE 帧**（重复 ack 不发，防前端闪屏）
 - DELETE 手动清除（运维兜底）：条目存在才发 Clear SSE 事件（alarm 帧 `action:"clear"`，见 §4.13——前端面板视图收敛）；HDEL→publish 统一序，清除失败整轮报错不发帧
 - **审计 key 级不落 message 全文**（防日志洪水；message 看 REST/SSE）
 
 ```bash
-# 活跃清单（ts 倒序）
-curl -H "Authorization: <token>" localhost:8790/api/v1/alarms
+# 活跃清单（ts 倒序）+ 过滤
+curl -H "Authorization: <token>" "localhost:8790/api/v1/alarms?level=error,warn&ack=false"
+# 批量确认（幂等；仅首次发 Ack 帧）
+curl -X POST -H "Authorization: <token>" -H "Content-Type: application/json" \
+  -d '{"keys":["dev_gm1.cx_flow_when_closed"]}' localhost:8790/api/v1/alarms/ack
 # 手动清除（幂等，前端已接二次确认）
 curl -X DELETE -H "Authorization: <token>" "localhost:8790/api/v1/alarms?key=dev1.temp_high"
 ```
@@ -348,7 +354,7 @@ curl -X DELETE -H "Authorization: <token>" "localhost:8790/api/v1/alarms?key=dev
 
 - **kind 六种**：`rtdata`（实时数据批量帧，Q6 带值：`{dev_ids,count,samples,ts}`——50ms 攒批窗口按 dev 聚合，**不是每点一次**；单批超过点数/字节预算时拆成多个有界事件（每个事件带本块 `dev_ids/samples`，`count` 仍为整批 Sample 条数），不丢点；lagged 丢帧/dev 超限截断时数据不全，前端靠既有 2s 轮询 `GET /rtdatas` 兜底）/ `alarm`（告警 fire/clear）/ `log`（与 `/api/v1/logs/recent` 同构的 LogEntry）/ `packet`（报文 trace hex dump：`{inst_id,dir:"tx"\|"rx",hex,ts}`）/ `state`（实例状态变更：`{inst_id,state,app_code,host_kind,ts}`）/ `screen`（画面/主题文档变更，§4.19）
 - **rtdata 帧 samples 形状（QLY-T-Q4）**：`samples:[{devid, values:{<tag>:value}, ts, quality?:{<tag>:{q,reason?}}}]`——`quality` 为可选键（缺省 = 全 good；只含非 good 条目，旧消费者忽略）；值聚合语义不变
-- **alarm 帧** data 形状：`{"kind":"alarm","action":"fire"|"clear","key","level","source","message","ts"}`（`source` 为宿主注入的实例 ID，不可伪造；一次 `addEventListener("alarm")` 覆盖双向）
+- **alarm 帧** data 形状：`{"kind":"alarm","action":"fire"|"clear"|"ack","key","level","source","message","first_ts","ack_by","ack_ts","ts"}`（`source` 为宿主注入的实例 ID，不可伪造；`first_ts`/`ack_by`/`ack_ts` 为 ALM-T3 新增，`ack_*` 未确认时 `null`；一次 `addEventListener("alarm")` 覆盖 fire/clear/ack 三向）——**仅首次确认发 `ack` 帧**（重复 ack 不发，前端不闪）
 - **screen 帧** data 形状（P0 版本管理，§4.19 发布点 routes_meta）：`{"kind":"screen","id","resource":"screen"|"theme"|"symbol","action":"put"|"delete"|"rollback","version","actor","ts"}`——判重命中（内容未变）**不发帧**；`actor` = JWT sub（hmi-mcp 专用 sub 天然可分辨人/AI）。前端 `addEventListener("screen")` 感知「画面已被他人/AI 修改」（`resource:"symbol"` 为 P3a 符号模板变更，前端按 resource 过滤不误报画面横幅）
 - **鉴权走 cookie**：EventSource 无法带自定义 header，`/login` 已 `Set-Cookie token=...; HttpOnly` 同源自动带（Authorization 头通道同全局中间件，§2，curl 调试可用）
 - broadcast 语义：每连接独立 Receiver；慢客户端缓冲满收 `Lagged` → 丢帧继续不终结流，丢失条数累入 Prometheus `rs_iot_sse_lagged_total`（持续增长提示调大 `event_bus_capacity`，默认 256）

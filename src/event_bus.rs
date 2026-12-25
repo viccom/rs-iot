@@ -38,9 +38,10 @@ pub struct RtdataSample {
     pub ts: i64,
 }
 
-/// 告警动作（Q12 告警最小闭环，spec §1.1）：fire=触发/更新，clear=清除。
+/// 告警动作（Q12 告警最小闭环，spec §1.1；ack 由 ALM-T3 增补）：
+/// fire=触发/更新，clear=清除，ack=已确认（告警仍活跃）。
 ///
-/// serde 小写（`"fire"`/`"clear"`）——SSE JSON 直读，前端无映射表。
+/// serde 小写（`"fire"`/`"clear"`/`"ack"`）——SSE JSON 直读，前端无映射表。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlarmAction {
@@ -48,6 +49,8 @@ pub enum AlarmAction {
     Fire,
     /// 清除（脚本判定恢复或 REST 手动清除；幂等语义由清除方保证）。
     Clear,
+    /// 已确认（人已看到，告警继续活跃；仅首次 ack 发帧，ALM-T3 D5）。
+    Ack,
 }
 
 /// SSE 推送的事件载荷。
@@ -112,7 +115,7 @@ pub enum EventPayload {
     /// （脚本不可伪造）；发布方：脚本面 `ctx:fire_event`/`clear_event`（T4）+
     /// REST 手动清除。
     Alarm {
-        /// 动作（fire/clear）。
+        /// 动作（fire/clear/ack）。
         action: AlarmAction,
         /// 告警键（脚本自定义，如 "dev1.temp_high"）。
         key: String,
@@ -122,6 +125,12 @@ pub enum EventPayload {
         source: String,
         /// 人类可读描述（fire 时）。
         message: String,
+        /// 首次 fire 的 ISO8601 时间戳（ALM-T3；旧记录回退 ts）。
+        first_ts: String,
+        /// 确认人（未确认 → `None`）。
+        ack_by: Option<String>,
+        /// 首次确认时间（未确认 → `None`）。
+        ack_ts: Option<String>,
         /// 时间戳（ISO8601/RFC3339，宿主填）。
         ts: String,
     },

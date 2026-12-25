@@ -1,11 +1,11 @@
 # 告警 P0：确认态、首次触发与查询过滤 TODO
 
-> **状态**：accepted（待实施——本文定边界与接口，当前不动代码）
+> **状态**：partially-implemented（T1–T4 已落地；T5 随 v2 前端排期）
 > **日期**：2026-12-25
-> **实施**：未实施
-> **代码**：现状 `src/db/alarms.rs`（lux `alarms` Hash）、`src/api/routes_alarm.rs`（list/clear）、`src/event_bus.rs`（`Alarm` 变体）、`src/plugin/lua_core/api/alarm.rs`（`ctx:fire_event`/`clear_event` 与护栏）
-> **测试**：待补（清单见 §6）
-> **遗留**：T1–T5 全部未实施；告警历史表、规则引擎、通知渠道不在本篇范围（见 §7 非目标）
+> **实施**：ALM-T1–T4（2026-12-25）——数据层（`first_ts` + `alarm_acks`）、REST（过滤 + `/alarms/ack`）、事件（`AlarmAction::Ack` + 帧字段）、兼容与文档（含 v1 `onAlarm` 修 ack 误判）
+> **代码**：`src/db/alarms.rs`（`AlarmRecord.first_ts`/`AlarmAck`/`ack`/`list_acks`/clear 级联）、`src/api/routes_alarm.rs`（`ListQuery` 过滤 + `ack` handler）、`src/event_bus.rs`（`AlarmAction::Ack` + `first_ts`/`ack_by`/`ack_ts`）、`src/history/alarm.rs`（帧回填）、`src/plugin/lua_core/api/alarm.rs`、`src/api/mod.rs`（路由）、`frontend/src/{types.ts,stores/monitor.ts}`
+> **测试**：`src/db/alarms.rs` 3 例（first_ts 稳定/旧记录回退/ack 幂等+级联）；`tests/alarm_e2e.rs` 4 例（过滤矩阵、非法参数 400、ack 端点 + ack 过滤、SSE 仅首次 ack 发帧）；前端 vitest `onAlarm ack 帧` 1 例
+> **遗留**：T5（v2 前端对接）随 v2 排期；告警历史表、规则引擎、通知渠道不在本篇范围（见 §7 非目标）
 > **任务前缀**：ALM
 
 ## 0. 结论（TL;DR）
@@ -215,6 +215,8 @@ Content-Type: application/json
 | **T2 REST** | `list` 支持 5 个过滤参数与 400 矩阵；新增 `POST /alarms/ack`（幂等 + 审计） | T1 |
 | **T3 事件** | `AlarmAction::Ack`；`EventPayload::Alarm` 增 `first_ts`/`ack_by`/`ack_ts`；仅首次 ack 发帧 | T1 |
 | **T4 兼容与文档** | 旧记录反序列化测试；`docs/reference/rest-api.md` 告警节；`docs/guides/lua-script-guide.md` 告警节补 ack 语义；**修 v1 `frontend/src/stores/monitor.ts` 的 `onAlarm`：`clear` 之后忽略一切非 `fire` 动作**（否则 ack 帧被当作 fire，面板闪动） | T2/T3 |
+
+**实施状态**：T1–T4 已完成（2026-12-25，`ALM-T1`–`T4`）。T1：`AlarmRecord.first_ts`（`serde(default)`，新键写、旧键保持，读取回退 `ts`）+ 独立 `alarm_acks` Hash + `ack()`/`get_ack()`/`list_acks()` + `clear` 级联删 ack + `list` 合并 ack。T2：`GET /alarms` 五过滤参数（level 多选/source/ack/q/limit）与 400 矩阵 + `POST /alarms/ack`（幂等、审计、`acknowledged/unchanged/missing` 计数）。T3：`AlarmAction::Ack` + `EventPayload::Alarm` 增 `first_ts`/`ack_by`/`ack_ts`（fire/clear/ack 三动作回填）+ 仅首次 ack 发帧。T4：v1 `onAlarm` 改「非 fire 不 upsert」（ack 只更新确认态、清 `clear` 外动作忽略）+ rest-api/lua-script-guide/architecture 文档 + 索引/AGENTS 回写。
 | **T5 v2 前端对接** | 告警页接 ack/批量 ack/first_ts/过滤（随 v2 前端实施，不在本仓后端任务内） | T2 |
 
 建议顺序：T1 → T2 → T3 → T4，T5 随 v2 前端排期。T1–T3 预计 ≤1 天，T4 半天。

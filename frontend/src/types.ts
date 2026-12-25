@@ -76,8 +76,9 @@ export interface StateEvent {
   ts: string
 }
 
-/** 告警动作（SSE `alarm` 事件 action 字段，后端 AlarmAction serde 小写）。 */
-export type AlarmAction = 'fire' | 'clear'
+/** 告警动作（SSE `alarm` 事件 action 字段，后端 AlarmAction serde 小写）。
+ *  ack = 已确认（告警仍活跃，ALM-T3）。 */
+export type AlarmAction = 'fire' | 'clear' | 'ack'
 
 /**
  * SSE `alarm` 事件 payload（Q12 告警最小闭环，spec §1.1）。
@@ -93,6 +94,12 @@ export interface AlarmEvent {
   level: string
   source: string
   message: string
+  /** 首次触发（ALM-T3；旧后端缺失时回退 ts）。 */
+  first_ts?: string
+  /** 确认人（未确认 → 缺失/undefined）。 */
+  ack_by?: string | null
+  /** 首次确认时间。 */
+  ack_ts?: string | null
   ts: string
 }
 
@@ -102,8 +109,14 @@ export interface AlarmItem {
   level: string
   source: string
   message: string
+  /** 首次触发（ALM-T1）。 */
+  first_ts: string
   ts: string
   count: number
+  /** 确认人（未确认 → null）。 */
+  ack_by?: string | null
+  /** 首次确认时间（未确认 → null）。 */
+  ack_ts?: string | null
 }
 
 /** 点级质量档（QLY；对齐后端 `Quality` serde lowercase）。 */

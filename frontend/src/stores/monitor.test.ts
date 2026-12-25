@@ -648,7 +648,7 @@ describe('monitor store', () => {
   // ---- 告警（Q12 最小闭环 T5：SSE alarm 帧收敛 + REST 拉取/手动清除）----
 
   /** 构造一条 alarm 事件的简写。 */
-  function alarmEvt(action: 'fire' | 'clear', key: string, extra: Partial<AlarmEvent> = {}): AlarmEvent {
+  function alarmEvt(action: 'fire' | 'clear' | 'ack', key: string, extra: Partial<AlarmEvent> = {}): AlarmEvent {
     return { action, key, level: 'warn', source: 'inst-a', message: `msg-${key}`, ts: `2026-08-21T0${key.length}:00:00+00:00`, ...extra }
   }
 
@@ -692,14 +692,32 @@ describe('monitor store', () => {
     expect(s.alarms.map(a => a.key)).toEqual(['k1'])
   })
 
+  it('onAlarm ack 帧（ALM-T4）：只更新确认态，不 upsert/置顶；未知动作忽略', () => {
+    // 锁的不变量：新增 ack 动作若被"clear 之外全按 fire"误处理，会把该 key 重新
+    // 置顶（面板闪）。正确行为 = 更新 ack_by/ack_ts，不动位置/不动 count；未知动
+    // 作（未来扩展）一律忽略。
+    const s = useMonitorStore()
+    s.onAlarm(alarmEvt('fire', 'k1'))
+    s.onAlarm(alarmEvt('fire', 'k2'))
+    const before = s.alarms.map(a => a.key)
+    s.onAlarm(alarmEvt('ack', 'k1', { ack_by: 'admin', ack_ts: '2026-08-21T09:00:00+00:00' }))
+    expect(s.alarms.map(a => a.key)).toEqual(before)  // ack 不置顶
+    const k1 = s.alarms.find(a => a.key === 'k1')!
+    expect(k1.ack_by).toBe('admin')
+    expect(k1.ack_ts).toBe('2026-08-21T09:00:00+00:00')
+    // ack 未知 key 无害（不新增条目）。
+    s.onAlarm(alarmEvt('ack', 'ghost', { ack_by: 'admin' }))
+    expect(s.alarms.find(a => a.key === 'ghost')).toBeUndefined()
+  })
+
   it('loadAlarms GET /alarms 全量替换（旧条目不残留）', async () => {
     // 锁的不变量：全量替换（后端清单是活跃清单的事实源——被外部 REST 清除/其他端
     // 收敛的条目以拉取为准，不做合并）；携带 Bearer 鉴权（照 loadRtdata 模式）。
     const auth = useAuthStore()
     auth.setAuth('tok', 'admin')
     const items: AlarmItem[] = [
-      { key: 'b', level: 'warn', source: 'inst-b', message: 'm2', ts: '2026-08-21T02:00:00+00:00', count: 3 },
-      { key: 'a', level: 'info', source: 'inst-a', message: 'm1', ts: '2026-08-21T01:00:00+00:00', count: 1 },
+      { key: 'b', level: 'warn', source: 'inst-b', message: 'm2', first_ts: '2026-08-21T02:00:00+00:00', ts: '2026-08-21T02:00:00+00:00', count: 3 },
+      { key: 'a', level: 'info', source: 'inst-a', message: 'm1', first_ts: '2026-08-21T01:00:00+00:00', ts: '2026-08-21T01:00:00+00:00', count: 1 },
     ]
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify(items), { status: 200 }),

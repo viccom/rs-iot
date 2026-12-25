@@ -272,9 +272,29 @@ export const useMonitorStore = defineStore('monitor', () => {
       alarms.value = alarms.value.filter(a => a.key !== e.key)
       return
     }
+    // ALM-T4 兼容修复：新增 ack 动作只更新确认态，**不 upsert/置顶**（此前
+    // 「clear 之外全按 fire」会把 ack 帧当 fire 重新置顶 → 面板闪）。未知动作
+    // （未来扩展）同样忽略，避免误报。
+    if (e.action === 'ack') {
+      alarms.value = alarms.value.map(a =>
+        a.key === e.key ? { ...a, ack_by: e.ack_by ?? a.ack_by, ack_ts: e.ack_ts ?? a.ack_ts } : a,
+      )
+      return
+    }
+    if (e.action !== 'fire') return
     const cur = alarms.value.find(a => a.key === e.key)
     alarms.value = [
-      { key: e.key, level: e.level, source: e.source, message: e.message, ts: e.ts, count: cur?.count ?? 1 },
+      {
+        key: e.key,
+        level: e.level,
+        source: e.source,
+        message: e.message,
+        first_ts: e.first_ts ?? cur?.first_ts ?? e.ts,
+        ts: e.ts,
+        count: cur?.count ?? 1,
+        ack_by: cur?.ack_by ?? null,
+        ack_ts: cur?.ack_ts ?? null,
+      },
       ...alarms.value.filter(a => a.key !== e.key),
     ]
   }

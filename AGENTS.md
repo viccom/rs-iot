@@ -79,8 +79,8 @@ path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详
 按优先级排列的**指针**，不是权威源——每条的状态与细节以目标文档头部块为准；完整清单见 `docs/README.md` 状态列。
 任务登记/跟踪/执行规范：[docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)。
 
-1. **前端 v2 后端适配**——`V2G-G2`（日志按实例过滤，2026-12-25）与 `V2G-G4`（实时质量位，`QLY-T-Q1`–`T-Q7`，2026-12-26）已落地；`V2G-G1`（告警确认与过滤，卡 v2 告警页）、G3/G5–G8 待实施 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
-2. **告警 P0：确认态 / 首次触发 / 查询过滤**（`ALM-T1`–`ALM-T5`）——ADR 与接口草案已定，未动代码 → [alarm-p0-ack-and-query-todo.md](docs/designs/2026-12-25-alarm-p0-ack-and-query-todo.md)
+1. **前端 v2 后端适配**——`V2G-G1`（告警确认/过滤，2026-12-25）、`V2G-G2`（日志按实例过滤，2026-12-25）与 `V2G-G4`（实时质量位，`QLY-T-Q1`–`T-Q7`，2026-12-26）已落地；G3（`TagProps.rw`）、G5–G8 待实施 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
+2. **告警 P0：确认态 / 首次触发 / 查询过滤**（`ALM-T1`–`ALM-T4` 已落地 2026-12-25；`T5` v2 前端对接随排期） → [alarm-p0-ack-and-query-todo.md](docs/designs/2026-12-25-alarm-p0-ack-and-query-todo.md)
 3. **前端设计标准 v1**——`in-review`，待裁决：主色 `#1f4e8c`、深色是否必选交付、是否引入统一组件库 → [frontend-design-system.md](docs/designs/2026-12-24-frontend-design-system.md)
 4. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
 5. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)

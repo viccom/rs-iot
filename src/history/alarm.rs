@@ -170,7 +170,7 @@ impl DropAlarmWatch {
         match crate::db::alarms::fire(lux, ALARM_KEY, ALARM_LEVEL, ALARM_SOURCE, &message, &ts)
             .await
         {
-            Ok(crate::db::alarms::FireOutcome::Stored(_)) => {
+            Ok(crate::db::alarms::FireOutcome::Stored { first_ts, .. }) => {
                 // warn 级（error 留给 T3 closed_latched 引擎僵尸）；key 级审计
                 // 照 lua fire_event 惯例，判定数值是排障上下文随行。
                 tracing::warn!(
@@ -183,6 +183,9 @@ impl DropAlarmWatch {
                     level: ALARM_LEVEL.to_string(),
                     source: ALARM_SOURCE.to_string(),
                     message,
+                    first_ts,
+                    ack_by: None,
+                    ack_ts: None,
                     ts,
                 });
             }
@@ -242,7 +245,7 @@ impl ClosedAlarmWatch {
         )
         .await
         {
-            Ok(crate::db::alarms::FireOutcome::Stored(_)) => {
+            Ok(crate::db::alarms::FireOutcome::Stored { first_ts, .. }) => {
                 // error 级（引擎已僵尸、数据将全丢——比 drop 告警的 warn 高）；
                 // 与 writer 首增时的一次性 error! 呼应：这里承载周期可见性。
                 tracing::error!(
@@ -255,6 +258,9 @@ impl ClosedAlarmWatch {
                     level: CLOSED_ALARM_LEVEL.to_string(),
                     source: ALARM_SOURCE.to_string(),
                     message: message.to_string(),
+                    first_ts,
+                    ack_by: None,
+                    ack_ts: None,
                     ts,
                 });
             }
@@ -469,6 +475,9 @@ mod tests {
                 level,
                 source,
                 message,
+                first_ts: _,
+                ack_by: _,
+                ack_ts: _,
                 ts,
             } => {
                 assert!(matches!(action, AlarmAction::Fire), "应为 Fire 动作");
@@ -589,6 +598,9 @@ mod tests {
                 level,
                 source,
                 message,
+                first_ts: _,
+                ack_by: _,
+                ack_ts: _,
                 ts,
             } => {
                 assert!(matches!(action, AlarmAction::Fire), "应为 Fire 动作");
