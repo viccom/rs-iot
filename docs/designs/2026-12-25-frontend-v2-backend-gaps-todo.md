@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G1–G6 已落地；G7–G8 未实施）
+> **状态**：partially-implemented（G1–G7 已落地；G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G1（告警确认/过滤，`ALM-T1`–`T4`）、G2（`/logs/recent?inst_id=`）、G3（`/tags` 暴露 `rw`）、G4（实时质量位，`QLY-T-Q1`–`T-Q7`）、G5（`/plugins` 下发 app_config schema）、G6（`/lua/packages/catalog` 目录浏览）——均 2026-12-25/26 落地
+> **实施**：V2G-G1（告警确认/过滤，`ALM-T1`–`T4`）、G2（`/logs/recent?inst_id=`）、G3（`/tags` 暴露 `rw`）、G4（实时质量位，`QLY-T-Q1`–`T-Q7`）、G5（`/plugins` 下发 app_config schema）、G6（`/lua/packages/catalog` 目录浏览）、G7（`/devmodel/{catalog,pull}` 主动拉取，方案 A；DMP 侧 `GET /sync/catalog`）——均 2026-12-25/26 落地
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **遗留**：G8（告警设备维度）未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -32,7 +32,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 | **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
 | **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | ✅ 已落地（`/plugins` 下发 `schemas` + `schema_version`；前端后端优先、回落本地镜像） | — | P1 |
 | **G6** | 市场 | 脚本市场浏览目录 | ✅ 已落地（`GET /lua/packages/catalog` 只读投影 + 前端 lua store `loadCatalog`/`syncPackage`） | — | P1 |
-| **G7** | 市场 | 设备模型市场浏览并安装 | 网关被动接收（`sync/apply` / `sync/adopt`），无目录与主动拉取 | 目录 + 拉取端点，或平台侧推送 | P1 |
+| **G7** | 市场 | 设备模型市场浏览并安装 | ✅ 已落地（方案 A：rs-iot `/devmodel/catalog` + `/devmodel/pull`；DMP `GET /sync/catalog` 目录端点） | — | P1 |
 | **G8** | 数据 | 设备卡片显示该设备告警数 | 告警只有 `source`（实例 ID），无设备维度 | 告警缺设备维度 | P2 |
 
 ## 3. 已具备（不用改）
@@ -122,6 +122,15 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 判据：若现场网关普遍出网受限 → 选 B；若需要网关侧自助选型 → 选 A。
 - 验收：市场页能列目录并安装；安装后模型出现在「设备模型」且标记为平台托管只读。
 
+### G7 设备模型目录浏览与拉取
+
+**实施状态**：已完成（2026-12-25，`V2G-G7`，**方案 A**——网关主动拉取）。
+
+- **DMP 侧**：新增 `GET /api/v1/sync/catalog?projection=<name@ver>&vendor=&category=&q=`——列投影可见型号（每型号最高已发布版本）：`{projection,schema,items:[{model_code,model_id,revision,vendor_id,vendor,category_id,category,model_no,name,desc,points}]}`；只列**已发布**投影（草稿 → 409）。DMP 仓的 sync 路由与 `CatalogQuery` 请求类型。
+- **rs-iot 侧**：新增 `src/model/platform.rs`（出站，`lua-http` 门控）——`fetch_catalog`（代理平台 catalog + 标本地 `synced`）/`fetch_bundle`（拉平台 bundle）；REST `GET /api/v1/devmodel/catalog` + `POST /api/v1/devmodel/pull`（pull 拉 bundle 交既有 `sync/apply` 复用全部校验）；配置 `devmodel_catalog_url`/`devmodel_catalog_token`（`redact_config` 脱敏）。
+- 平台被动推送 `sync/apply` 通道**原样保留**，主动拉取与被动推送并存。
+- 验收：DMP `tests/m2_versions.rs::projection_catalog_lists_published_models`；rs-iot `tests/devmodel_pull_e2e.rs`（catalog→pull→status→synced 往返 + 502 失败语义）；`model::platform` 单测 3 例。
+
 ### G8 告警缺设备维度
 
 - 现状：告警只有 `source`（实例 ID）。`limit-alarm` 脚本把 key 写成 `<devid>.<tag>` 前缀，但 **key 是脚本自定义的**，前端按前缀解析设备是脆弱约定；内建系统告警（`src/history/alarm.rs`）的 `source` 是 `rsiot`，根本没有设备维度。
@@ -137,7 +146,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
-| **P1** | G7（G3–G6 已完成） | 能力补齐；G7 是设备模型市场页从「示意」变「可用」的前提 |
+| **P1** | （G3–G7 已完成） | 能力补齐 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。

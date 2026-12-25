@@ -202,6 +202,9 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/sync/detach", post(routes_sync::detach))
         .route("/api/v1/sync/retire", post(routes_sync::retire))
         .route("/api/v1/sync/status", get(routes_sync::status))
+        // 设备模型平台**主动拉取**（V2G-G7 方案 A；出站走 lua-http 的 reqwest）
+        .route("/api/v1/devmodel/catalog", get(routes_sync::catalog))
+        .route("/api/v1/devmodel/pull", post(routes_sync::pull))
         .route("/api/v1/devreg", get(routes_devreg::list))
         .route("/api/v1/devreg/set", post(routes_devreg::set))
         .route("/api/v1/devreg/delete", post(routes_devreg::delete))

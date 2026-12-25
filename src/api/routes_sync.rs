@@ -134,3 +134,135 @@ pub async fn status(State(st): State<AppState>) -> Response {
         Err(e) => map_error(e),
     }
 }
+
+// ---------- V2G-G7 主动拉取（方案 A；出站走 lua-http 的 reqwest） ----------
+
+/// `GET /api/v1/devmodel/catalog` query。
+#[cfg(feature = "lua-http")]
+#[derive(Deserialize)]
+pub struct CatalogQuery {
+    /// 平台基址（缺省用配置 `devmodel_catalog_url`）。
+    pub catalog_url: Option<String>,
+    /// 平台 Bearer token（缺省用配置 `devmodel_catalog_token`）。
+    pub catalog_token: Option<String>,
+    /// 投影 `name@version`（必填；须平台侧已发布）。
+    pub projection: String,
+}
+
+/// `GET /api/v1/devmodel/catalog`：代理平台目录 + 标本地 `synced`（V2G-G7）。
+///
+/// 平台不可达 → 502 `catalog_unreachable`；缺 URL → 400 `catalog_invalid`。
+#[cfg(feature = "lua-http")]
+pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) -> Response {
+    let base = q
+        .catalog_url
+        .clone()
+        .or_else(|| st.config.devmodel_catalog_url.clone());
+    let Some(base) = base else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            "缺少 catalog_url（query 或配置 devmodel_catalog_url）",
+            json!({}),
+        );
+    };
+    let token = q
+        .catalog_token
+        .clone()
+        .or_else(|| st.config.devmodel_catalog_token.clone());
+    let managed = crate::model::platform::local_managed_ids(&st.lux).await;
+    match crate::model::platform::fetch_catalog(&base, &q.projection, token, &managed).await {
+        Ok(listing) => Json(listing).into_response(),
+        Err(crate::model::platform::PlatformError::Invalid(msg)) => {
+            error_json(StatusCode::BAD_REQUEST, "catalog_invalid", msg, json!({}))
+        }
+        Err(crate::model::platform::PlatformError::Unreachable(msg)) => error_json(
+            StatusCode::BAD_GATEWAY,
+            "catalog_unreachable",
+            msg,
+            json!({}),
+        ),
+        Err(crate::model::platform::PlatformError::InvalidBody(msg)) => {
+            error_json(StatusCode::BAD_GATEWAY, "platform_invalid", msg, json!({}))
+        }
+    }
+}
+
+/// `POST /api/v1/devmodel/pull` body（V2G-G7）。
+#[cfg(feature = "lua-http")]
+#[derive(Deserialize)]
+pub struct PullBody {
+    /// 平台基址（缺省用配置）。
+    pub catalog_url: Option<String>,
+    /// 平台 Bearer token（缺省用配置）。
+    pub catalog_token: Option<String>,
+    /// 投影 `name@version`（必填）。
+    pub projection: String,
+    /// 指定型号（`<code>` 取最高已发布版本，或 `<code>@<rev>` 指定）；空 = 全量。
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// 透传平台 `include_retired`（缺省 false）。
+    #[serde(default)]
+    pub include_retired: bool,
+}
+
+/// `POST /api/v1/devmodel/pull`：从平台拉 bundle 并 `apply_bundle` 落库（V2G-G7）。
+///
+/// 复用入站 `sync/apply` 的全部校验（schema/哈希/幂等/只读闸）；拉取失败 → 502
+/// `catalog_unreachable`，apply 冲突 → 与 `sync/apply` 同错误码。
+#[cfg(feature = "lua-http")]
+pub async fn pull(State(st): State<AppState>, Json(req): Json<PullBody>) -> Response {
+    let base = req
+        .catalog_url
+        .clone()
+        .or_else(|| st.config.devmodel_catalog_url.clone());
+    let Some(base) = base else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            "缺少 catalog_url（body 或配置 devmodel_catalog_url）",
+            json!({}),
+        );
+    };
+    let token = req
+        .catalog_token
+        .clone()
+        .or_else(|| st.config.devmodel_catalog_token.clone());
+    let bundle = match crate::model::platform::fetch_bundle(
+        &base,
+        &req.projection,
+        &req.models,
+        req.include_retired,
+        token,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(crate::model::platform::PlatformError::Invalid(msg)) => {
+            return error_json(StatusCode::BAD_REQUEST, "catalog_invalid", msg, json!({}))
+        }
+        Err(crate::model::platform::PlatformError::Unreachable(msg)) => {
+            return error_json(
+                StatusCode::BAD_GATEWAY,
+                "catalog_unreachable",
+                msg,
+                json!({}),
+            )
+        }
+        Err(crate::model::platform::PlatformError::InvalidBody(msg)) => {
+            return error_json(StatusCode::BAD_GATEWAY, "platform_invalid", msg, json!({}))
+        }
+    };
+    match crate::model::sync::apply_bundle(&st.lux, &bundle).await {
+        Ok(report) => Json(json!({
+            "applied": report.applied,
+            "skipped": report.skipped,
+            "conflicts": [],
+        }))
+        .into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+#[cfg(feature = "lua-http")]
+use axum::extract::Query;

@@ -275,6 +275,9 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         if obj.contains_key("lua_package_catalog_token") {
             obj.insert("lua_package_catalog_token".into(), serde_json::json!("***"));
         }
+        if obj.contains_key("devmodel_catalog_token") {
+            obj.insert("devmodel_catalog_token".into(), serde_json::json!("***"));
+        }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
                 lux.insert("password".into(), serde_json::json!("***"));

@@ -101,6 +101,12 @@ pub struct AppConfig {
     pub lua_package_catalog_trust: Vec<CatalogTrust>,
     /// 每个包本地缓存保留的版本数（默认 3；当前安装版本永不淘汰）。
     pub lua_package_cache_versions: usize,
+    /// 设备模型平台基址（V2G-G7 主动拉取，如 `https://models.px.metme.top`）。
+    /// 省略时 `GET /devmodel/catalog` 与 `POST /devmodel/pull` 必须显式传 `catalog_url`。
+    /// 复用 `lua-http` 的 reqwest 出站栈。
+    pub devmodel_catalog_url: Option<String>,
+    /// 设备模型平台 Bearer token（可选；绝不回显/落日志）。
+    pub devmodel_catalog_token: Option<String>,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -178,6 +184,8 @@ impl Default for AppConfig {
             lua_package_verify_keys: Vec::new(),
             lua_package_catalog_trust: Vec::new(),
             lua_package_cache_versions: 3,
+            devmodel_catalog_url: None,
+            devmodel_catalog_token: None,
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }

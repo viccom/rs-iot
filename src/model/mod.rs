@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod effective;
 pub mod expand;
 pub mod migrate;
+pub mod platform;
 pub mod store;
 pub mod sync;
 pub mod types;

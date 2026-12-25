@@ -660,6 +660,8 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/sync/detach` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
 | POST | `/api/v1/sync/retire` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
 | GET | `/api/v1/sync/status` | JWT | — | `{"models":[{model_id,source,source_id,source_version,source_revision,projection,synced_at,content_hash,source_url?}]}` |
+| GET | `/api/v1/devmodel/catalog` | JWT | `?catalog_url=&catalog_token=&projection=`（projection 必填 `<name@ver>`） | **主动拉取-目录**（V2G-G7）：`{projection,schema,items:[{model_code,model_id,revision,vendor,vendor_id,category,category_id,model_no,name,desc,points,synced}]}`；平台不可达 502 `catalog_unreachable`（需 `lua-http`） |
+| POST | `/api/v1/devmodel/pull` | JWT | `{"catalog_url?","catalog_token?","projection","models?","include_retired?"}` | 拉平台 bundle 并 `sync/apply` 落库：`{applied,skipped,conflicts}`；平台不可达 502 `catalog_unreachable`（需 `lua-http`） |
 
 - **hash 口径**：`content_hash = sha256(canonical_json(模型 JSON 去 provenance))`（对象键字典序、数组保序、无空白）。`sync/apply` 与 `sync/adopt` 入口对请求中的**原始模型 JSON** 复核；不基于本地 `DeviceModel` 重序列化重算。
 - **apply 判定**（先全量校验，任一冲突整批拒绝、不落盘）：新 id → `applied`；同 id 同 hash → `skipped`；同 id 不同 hash → 409 `immutability_violation`；同 id 本地记录 → 409 `local_collision`；hash / model_id / 结构校验失败 → 400 `validation_failed`。
@@ -667,6 +669,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **detach / retire**：`detach` 摘掉 provenance、保留 model_id 与内容转本地可编辑；`retire` 仅托管记录，有设备引用 → 409 `referenced`（附 `referenced_by`），无引用删除。
 - **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update` 请求体带 provenance（本地记录）→ 400、目标为托管记录 → 409 `platform_managed`；`devmodel/delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
 - **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
+- **主动拉取（V2G-G7 方案 A）**：网关侧市场页自助选型——`devmodel/catalog` 代理平台 `GET /sync/catalog`（只读投影 + 标本地 `synced`）；`devmodel/pull` 拉平台 `GET /sync/bundle` 交给 `sync/apply`（复用全部校验）。配置 `devmodel_catalog_url`/`devmodel_catalog_token`（缺省可用 query/body 覆盖）；平台被动推送 `sync/apply` 通道**原样保留**，两者不排斥。出站复用 `lua-http` 的 reqwest 栈。
 
 ### 4.21 插件 app_config schema（`routes_sys::plugins`，V2G-G5）
 
