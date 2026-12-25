@@ -278,6 +278,15 @@ fn history_unavailable(st: &AppState) -> Response {
         .into_response()
 }
 
+/// 单点 → REST JSON：`ts`（秒）+ `value` + 可选 `quality`（缺省 = good）。
+fn history_point_json(p: &HistoryPoint) -> serde_json::Value {
+    let mut point = json!({"ts": p.ts_ms / 1000, "value": p.value});
+    if let Some(quality) = &p.quality {
+        point["quality"] = json!(quality);
+    }
+    point
+}
+
 /// 历史读结果 → REST 响应。raw/downsample/last 三个入口共用同一套
 /// 200/400/500/503 语义，避免错误映射漂移。
 fn history_points_response(
@@ -299,10 +308,7 @@ fn history_points_response(
             .into_response(),
         Ok(points) => {
             // ts 秒基线（P2）：ts_ms / 1000；value 经 SampleValue untagged serde。
-            let out: Vec<_> = points
-                .iter()
-                .map(|p| json!({"ts": p.ts_ms / 1000, "value": p.value}))
-                .collect();
+            let out: Vec<_> = points.iter().map(history_point_json).collect();
             let count = out.len();
             Json(json!({
                 "dev_id": dev_id,
@@ -455,10 +461,12 @@ pub async fn history_stats(State(st): State<AppState>, Query(q): Query<HistoryPa
             let mut numeric = 0usize;
             let mut last: Option<&crate::types::SampleValue> = None;
             let mut last_ts: Option<i64> = None;
+            let mut last_quality: Option<&str> = None;
             for p in &points {
                 count += 1;
                 last = Some(&p.value);
                 last_ts = Some(p.ts_ms / 1000);
+                last_quality = p.quality.as_deref();
                 if let Some(x) = match &p.value {
                     crate::types::SampleValue::Float(f) => Some(*f),
                     crate::types::SampleValue::Int(i) => Some(*i as f64),
@@ -489,6 +497,7 @@ pub async fn history_stats(State(st): State<AppState>, Query(q): Query<HistoryPa
                     "truncated": count >= MAX_LIMIT,
                     "last": last.map(|v| serde_json::to_value(v).unwrap_or_default()).unwrap_or(json!(null)),
                     "last_ts": last_ts,
+                    "last_quality": last_quality,
                     "avg": avg, "min": mn, "max": mx, "sum": sm,
                 },
             }))
@@ -589,10 +598,7 @@ pub async fn history_batch(State(st): State<AppState>, Json(req): Json<BatchReq>
             Ok((idx, (devid, tag), outcome)) => {
                 let entry = match outcome {
                     Ok(points) => {
-                        let out: Vec<_> = points
-                            .iter()
-                            .map(|p| json!({"ts": p.ts_ms / 1000, "value": p.value}))
-                            .collect();
+                        let out: Vec<_> = points.iter().map(history_point_json).collect();
                         let count = out.len();
                         json!({"dev_id": devid, "tag": tag, "points": out, "count": count})
                     }

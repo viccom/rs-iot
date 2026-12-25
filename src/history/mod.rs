@@ -42,6 +42,9 @@ pub struct HistoryPoint {
     pub ts_ms: i64,
     /// 采样值（Float/Int/Bool/Str 四型，写路径 lane 保证无 U64/Bytes）。
     pub value: SampleValue,
+    /// 点级质量（QLY-T-Q5；`None` = good / 旧行无 `v_quality` 列）。
+    /// REST 侧输出为 `quality` 字段，前端据此区分坏质量段。
+    pub quality: Option<String>,
 }
 
 /// 降采样聚合函数（P3 六值；不可与整窗聚合混用——

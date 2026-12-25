@@ -1,11 +1,11 @@
 # 数据质量戳（Quality）设计与接口草案
 
-> **状态**：partially-implemented（T-Q1–T-Q4 已落地；T-Q5–T-Q6 未实施）
+> **状态**：partially-implemented（T-Q1–T-Q5 已落地；T-Q6 未实施）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）+ `QLY-T-Q4`（pipeline 聚合带质量、SSE `RtdataSample.quality`、history `HistoryRow.quality`）
-> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）；`src/pipeline.rs`（`RtdataSample` 聚合质量，后写覆盖含清除）、`src/event_bus.rs`（`RtdataSample.quality`）、`src/history/rows.rs`（`HistoryRow.quality`）
-> **测试**：`cargo test --lib` 895 passed / 0 failed（T-Q3 新增 5 例：RMW 保留旧值+质量、无旧值不写孤质量、有效值+uncertain 四元组、无质量仍三元组、diff 键含质量）；`rtdata_isolation_e2e`(4)、`rtdata_subscribe_e2e`(11) 全过；`cargo clippy --all-targets -D warnings` 零错误
-> **遗留**：T-Q5–T-Q6 未实施（Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
+> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）+ `QLY-T-Q4`（pipeline 聚合带质量、SSE `RtdataSample.quality`、history `HistoryRow.quality`）+ `QLY-T-Q5`（Chronix `v_quality` 列 + raw/last_value/downsample 三条读路径的污染修复 + `HistoryPoint.quality` + REST `quality`/`last_quality`）
+> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）；`src/pipeline.rs`（`RtdataSample` 聚合质量，后写覆盖含清除）、`src/event_bus.rs`（`RtdataSample.quality`）、`src/history/rows.rs`（`HistoryRow.quality`）；`src/history/chronix.rs`（`v_quality` 列 + `encode_quality`/`decode_quality` + 三条读路径排除质量列）、`src/history/mod.rs`（`HistoryPoint.quality`）、`src/api/routes_history.rs`（`quality` 可选键 / `last_quality`）
+> **测试**：`cargo test --features history --lib` 916 passed / 0 failed（T-Q5 新增：`mixed_quality_rows_round_trip_without_polluting_values`、`last_value_keeps_sample_when_quality_column_exists`、`history_batch_and_stats_expose_optional_quality`；反向验证已做——去掉排除条件即重现字符串值被 `bad:BadTimeout` 污染）；`history_bi_e2e`(9)、`history_write_e2e`(2)、`history_dataflow_e2e`(2) 全过；`cargo clippy --all-features --all-targets -D warnings` 零错误
+> **遗留**：T-Q6 未实施（前端/协议收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
 > **任务前缀**：QLY
 > **关联**：[前端 v2 后端缺口](2026-12-25-frontend-v2-backend-gaps-todo.md) G4；[前端设计标准](2026-12-24-frontend-design-system.md) §10.5
 
@@ -266,6 +266,8 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 - `HistoryPoint`（`src/history/mod.rs:40`）加 `quality: Option<String>`。
 - `routes_history.rs`：`history` 响应加 `quality`；`stats` 的 `last` 带质量。
 - 验收：**必须**新增回归测试——写含质量的点 + 写不含质量的点 → 混合读 → 断言值不被 `v_quality` 污染、质量正确回读（这是本设计的关键回归锁）。
+
+**实施状态**：已完成（2026-12-26，`QLY-T-Q5`）。`v_quality` 紧凑串编码 `good`/`uncertain`/`bad[:reason]`；三条读路径排除质量列：`select_history_rows` 显式排除 `v_quality` 索引、`select_downsample_rows` 从聚合候选剔除、`point_to_history`（`last_value`）跳过 `v_quality` 防止 `v_str` 点的值被质量串顶替。REST：`/history` 与 `/history/batch` 的点加可选 `quality` 键（good 省略），`/history/stats` 加 `last_quality`（`last` 保持纯数值）。回归锁覆盖 float/str 两 lane、schema 增长两方向、`count`/`avg` 聚合与 `last_value`。
 
 ### T-Q6 前端/协议收尾（P1–P2）
 - 前端 v1 `RtdataCell` 类型扩 4 元（`types.ts:109`）；v2 原型质量列接真值。

@@ -396,12 +396,28 @@ impl HistoryReader for ChronixReader {
 /// rs-iot writes exactly one `v_*` field per point, so the first value field is
 /// the sample. `_start` is filtered by `value_fields()` and is never a sample.
 fn point_to_history(point: &Point) -> Result<HistoryPoint, String> {
-    let Some((field, value)) = point.value_fields().next() else {
-        return Err("history engine: last_value returned a point without value fields".to_string());
-    };
+    // `v_quality` 与 `v_str` 同为 `v_` 前缀且字典序更靠前（BTreeMap 迭代），
+    // 不排除的话字符串点的 last_value 会把质量串当成测量值。
+    let mut value: Option<SampleValue> = None;
+    let mut quality = None;
+    for (field, field_value) in point.value_fields() {
+        if field == "v_quality" {
+            if let FieldValue::String(raw) = field_value {
+                quality = decode_quality(raw).map(|q| encode_quality(&q));
+            }
+            continue;
+        }
+        if value.is_none() {
+            value = Some(field_value_to_sample(field, field_value)?);
+        }
+    }
+    let value = value.ok_or_else(|| {
+        "history engine: last_value returned a point without value fields".to_string()
+    })?;
     Ok(HistoryPoint {
         ts_ms: point.timestamp() / 1_000_000,
-        value: field_value_to_sample(field, value)?,
+        value,
+        quality,
     })
 }
 
@@ -868,6 +884,10 @@ pub fn select_downsample_rows(
         .columns()
         .iter()
         .filter(|column| column.role == ColumnRole::Field)
+        // QLY-T-Q5：`v_quality` 是质量维度不是测量值，必须排除——
+        // 否则 `min/max/count` 会对字符串列聚合（部分引擎可用、部分报错），
+        // `count` 会把每个点多数一次。
+        .filter(|column| column.name != "v_quality")
         .map(|column| (column.name.clone(), column.column_type))
         .collect();
     if fields.is_empty() {
@@ -948,10 +968,31 @@ pub fn select_downsample_rows(
             out.push(HistoryPoint {
                 ts_ms: times.value(row) / 1_000_000,
                 value,
+                quality: None,
             });
         }
     }
     Ok(out)
+}
+
+/// 读 `v_quality` 列（`StringArray`）：null / 非串 → `Ok(None)`（视为 good）。
+fn quality_at(
+    array: &dyn ::chronix::arrow::array::Array,
+    row: usize,
+) -> Result<Option<crate::types::TagQuality>, String> {
+    if array.is_null(row) {
+        return Ok(None);
+    }
+    match array.data_type() {
+        ::chronix::arrow::datatypes::DataType::Utf8 => {
+            let a = array
+                .as_any()
+                .downcast_ref::<::chronix::arrow::array::StringArray>()
+                .ok_or("StringArray downcast failed")?;
+            Ok(decode_quality(a.value(row)))
+        }
+        other => Err(format!("v_quality column is not a string: {other}")),
+    }
 }
 
 fn value_at(array: &dyn ::chronix::arrow::array::Array, row: usize) -> Result<SampleValue, String> {
@@ -1055,12 +1096,18 @@ pub fn select_history_rows(
             .as_any()
             .downcast_ref::<::chronix::arrow::array::Int64Array>()
             .ok_or("_time is not Int64-compatible")?;
+        // QLY-T-Q5：`v_quality` 也带 `v_` 前缀，必须显式排除——否则它会被当成
+        // "第一个非 Null 的 v_ 列"取走，历史值变成质量串（静默污染，且只在有
+        // 坏质量行时出现）。质量从独立索引取。
+        let quality_index = batch.schema().index_of("v_quality").ok();
         let value_indexes: Vec<usize> = batch
             .schema()
             .fields()
             .iter()
             .enumerate()
-            .filter(|(_, field)| field.name().starts_with("v_"))
+            .filter(|(index, field)| {
+                field.name().starts_with("v_") && Some(*index) != quality_index
+            })
             .map(|(index, _)| index)
             .collect();
         for row in 0..batch.num_rows() {
@@ -1072,9 +1119,14 @@ pub fn select_history_rows(
                     break;
                 }
             }
+            let quality = match quality_index {
+                Some(index) => quality_at(batch.column(index).as_ref(), row)?,
+                None => None,
+            };
             out.push(HistoryPoint {
                 ts_ms: times.value(row) / 1_000_000,
                 value,
+                quality: quality.map(|q| encode_quality(&q)),
             });
         }
     }
@@ -1115,6 +1167,32 @@ impl InsertOutcome {
     }
 }
 
+/// `v_quality` 的紧凑编码：`good` / `uncertain` / `bad` / `bad:BadTimeout`。
+///
+/// 用冒号分隔原因；原因本身不含冒号（OPC UA 状态名、`NoValue` 等都是标识符样式），
+/// 解码按**首个冒号**切分即可，即使将来原因含冒号也不丢前缀。
+fn encode_quality(q: &crate::types::TagQuality) -> String {
+    match &q.reason {
+        Some(r) => format!("{}:{r}", q.q.as_str()),
+        None => q.q.as_str().to_string(),
+    }
+}
+
+/// `v_quality` 解码（[`encode_quality`] 的逆）：非法/空 → `None`（视为 good）。
+fn decode_quality(raw: &str) -> Option<crate::types::TagQuality> {
+    let (name, reason) = match raw.split_once(':') {
+        Some((n, r)) => (n, Some(r.to_string())),
+        None => (raw, None),
+    };
+    let q = match name {
+        "good" => crate::types::Quality::Good,
+        "uncertain" => crate::types::Quality::Uncertain,
+        "bad" => crate::types::Quality::Bad,
+        _ => return None,
+    };
+    Some(crate::types::TagQuality { q, reason })
+}
+
 /// 将一批 rs-iot 历史行映射为 Chronix points 并写入。
 ///
 /// `metric=row.tag`，tags=`{devid,hwid}`，五字段
@@ -1126,7 +1204,7 @@ impl InsertOutcome {
 pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOutcome, DbError> {
     let mut points = Vec::with_capacity(rows.len());
     for row in rows {
-        let fields = match &row.value {
+        let mut fields = match &row.value {
             SampleValue::Float(v) => fields! { "v_f64" => *v },
             SampleValue::Int(v) => fields! { "v_i64" => *v },
             SampleValue::UInt(v) => fields! { "v_u64" => *v },
@@ -1134,6 +1212,17 @@ pub fn insert_history_rows(db: &Chronix, rows: &[HistoryRow]) -> Result<InsertOu
             SampleValue::Str(v) => fields! { "v_str" => v.clone() },
             SampleValue::Null => continue,
         };
+        // QLY-T-Q5：质量作为**独立第六字段列** `v_quality`（紧凑串
+        // `good` / `uncertain` / `bad[:reason]`）。仅非 Good 才写——旧行该列为
+        // null，读侧按 good；Good 不写列，避免为健康数据付存储与基数成本。
+        // 注意：读侧 `select_history_rows` 必须排除本列（它按 `v_` 前缀取值）。
+        if let Some(q) = row
+            .quality
+            .as_ref()
+            .filter(|q| q.q != crate::types::Quality::Good)
+        {
+            fields.insert("v_quality".to_string(), encode_quality(q).into());
+        }
         let key = SeriesKey::new(
             &row.tag,
             tags! { "devid" => row.devid.as_str(), "hwid" => row.hwid.as_str() },
@@ -1545,6 +1634,135 @@ mod tests {
             )
             .expect("str min");
         assert!(matches!(&min[0].value, SampleValue::Str(v) if v == "a"));
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// QLY-T-Q5 回归锁：含质量行与无质量行混合时，`v_quality` 不得被当成
+    /// 测量值（`v_` 前缀枚举），也不得进入降采样聚合候选。
+    #[test]
+    fn mixed_quality_rows_round_trip_without_polluting_values() {
+        use crate::types::{Quality, TagQuality};
+
+        let (mut engine, dir) = open_test_engine("mixed-quality", |_| {});
+        let base = now_ms() - 20_000;
+        let good_first = sample("dev_q", "q_raw", base, SampleValue::Float(1.0));
+        let mut bad = sample("dev_q", "q_raw", base + 1_000, SampleValue::Float(2.0));
+        bad.quality = Some(TagQuality::with_reason(Quality::Bad, "BadTimeout"));
+        let mut uncertain = sample("dev_q", "q_raw", base + 2_000, SampleValue::Float(3.0));
+        uncertain.quality = Some(TagQuality::new(Quality::Uncertain));
+        let good_after = sample("dev_q", "q_raw", base + 3_000, SampleValue::Float(4.0));
+        let str_good = sample("dev_q", "q_str", base, SampleValue::Str("ok".into()));
+        let mut str_bad = sample(
+            "dev_q",
+            "q_str",
+            base + 1_000,
+            SampleValue::Str("bad-value".into()),
+        );
+        str_bad.quality = Some(TagQuality::with_reason(Quality::Bad, "BadTimeout"));
+
+        // 方向一：首行无质量（schema 无 v_quality）→ 坏质量行触发 schema 增长。
+        insert_history_rows(engine.db(), &[good_first]).expect("good-first insert");
+        insert_history_rows(engine.db(), &[bad, uncertain]).expect("quality rows insert");
+        // 方向二：列已在 schema 中，但本行不写质量 → 读回 None 而非上一行残留。
+        insert_history_rows(engine.db(), &[good_after]).expect("good-after insert");
+        insert_history_rows(engine.db(), &[str_good]).expect("str good insert");
+        insert_history_rows(engine.db(), &[str_bad]).expect("str bad insert");
+
+        let reader = engine.reader("hw1");
+        let rows = reader
+            .select("q_raw", "dev_q", &query(base, base + 5_000, None, 10))
+            .expect("mixed raw read");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].value, SampleValue::Float(1.0));
+        assert_eq!(rows[0].quality, None, "旧行/无质量行 = good");
+        assert_eq!(
+            rows[1].value,
+            SampleValue::Float(2.0),
+            "值不得被 v_quality 污染"
+        );
+        assert_eq!(rows[1].quality.as_deref(), Some("bad:BadTimeout"));
+        assert_eq!(rows[2].value, SampleValue::Float(3.0));
+        assert_eq!(rows[2].quality.as_deref(), Some("uncertain"));
+        assert_eq!(rows[3].value, SampleValue::Float(4.0));
+        assert_eq!(rows[3].quality, None, "无质量行不得沿用前一行质量");
+
+        // 字符串 lane：`v_quality` 字典序在 `v_str` 之前——不排除就会把质量串当值。
+        let str_rows = reader
+            .select("q_str", "dev_q", &query(base, base + 5_000, None, 10))
+            .expect("str raw read");
+        assert_eq!(str_rows.len(), 2);
+        assert_eq!(str_rows[0].value, SampleValue::Str("ok".into()));
+        assert_eq!(str_rows[0].quality, None);
+        assert_eq!(
+            str_rows[1].value,
+            SampleValue::Str("bad-value".into()),
+            "字符串点值不得被 v_quality 污染"
+        );
+        assert_eq!(str_rows[1].quality.as_deref(), Some("bad:BadTimeout"));
+
+        // 降采样：count 不得把 v_quality 列多数一次；avg 仍只算数值 lane。
+        let count = reader
+            .select(
+                "q_raw",
+                "dev_q",
+                &query(base, base + 5_000, Some((5_000, HistoryAgg::Count)), 10),
+            )
+            .expect("mixed count");
+        assert!(
+            matches!(count[0].value, SampleValue::UInt(4)),
+            "count must ignore v_quality, got {:?}",
+            count[0].value
+        );
+        let avg = reader
+            .select(
+                "q_raw",
+                "dev_q",
+                &query(base, base + 5_000, Some((5_000, HistoryAgg::Avg)), 10),
+            )
+            .expect("mixed avg");
+        assert!(
+            matches!(avg[0].value, SampleValue::Float(v) if (v - 2.5).abs() < f64::EPSILON),
+            "avg must only aggregate numeric lane, got {:?}",
+            avg[0].value
+        );
+        assert_eq!(avg[0].quality, None, "聚合点不携带质量");
+
+        engine.close().expect("close");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// QLY-T-Q5 回归锁：`last_value` 同时存在 `v_quality` 与 `v_str` 时，
+    /// `v_quality` 字典序在前——值仍须是样本字符串且质量正确回读。
+    #[test]
+    fn last_value_keeps_sample_when_quality_column_exists() {
+        use crate::types::{Quality, TagQuality};
+
+        let (mut engine, dir) = open_test_engine("last-value-quality", |_| {});
+        let base = now_ms() - 10_000;
+        let mut str_bad = sample("dev1", "lv_q_str", base, SampleValue::Str("ok".into()));
+        str_bad.quality = Some(TagQuality::new(Quality::Bad));
+        let mut f_bad = sample("dev1", "lv_q_f64", base, SampleValue::Float(7.5));
+        f_bad.quality = Some(TagQuality::with_reason(Quality::Bad, "BadTimeout"));
+        insert_history_rows(engine.db(), &[str_bad]).expect("insert str quality row");
+        insert_history_rows(engine.db(), &[f_bad]).expect("insert f64 quality row");
+
+        let reader = engine.reader("hw1");
+        let str_got = reader
+            .last_value("lv_q_str", "dev1")
+            .expect("last_value str")
+            .expect("str point exists");
+        assert_eq!(str_got.value, SampleValue::Str("ok".into()));
+        assert_eq!(str_got.quality.as_deref(), Some("bad"));
+        let f_got = reader
+            .last_value("lv_q_f64", "dev1")
+            .expect("last_value f64")
+            .expect("f64 point exists");
+        assert_eq!(f_got.value, SampleValue::Float(7.5));
+        assert_eq!(f_got.quality.as_deref(), Some("bad:BadTimeout"));
 
         engine.close().expect("close");
         drop(engine);
