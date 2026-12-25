@@ -123,10 +123,11 @@ export interface TagQuality {
 }
 
 /** rtdata 事件带的单设备最新值（后端 RtdataSample，pipeline 按 dev 聚合）。
- *  values 值对标 SampleValue serde untagged：直接是数字/布尔/字符串。 */
+ *  values 值对标 SampleValue serde untagged：数字/布尔/字符串；**`null` = 坏质量点**
+ *  （后端 `SampleValue::Null`——值不可信，质量见同 tag 的 `quality`，前端不覆盖有效值）。 */
 export interface RtdataSample {
   devid: string
-  values: Record<string, string | number | boolean>
+  values: Record<string, string | number | boolean | null>
   /** 该 dev 本批最后一笔的 Unix 秒时间戳。 */
   ts: number
   /** 可选点级质量（QLY-T-Q4；缺失 = 全 good）。key 同 `values`（tag）。 */

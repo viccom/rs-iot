@@ -466,3 +466,52 @@ async fn opcua_polling_groups_collect_and_report_metrics() {
         "slow 组应有成功拍: {slow:?}"
     );
 }
+
+/// 审查 P0-3 回归：轮询模式下**整设备全坏质量**（点表指向不存在的 NodeId）仍须
+/// 投递 Sample 携带 `quality`——旧实现（F-9）跳过整设备，质量戳在最该报坏的场景静默。
+#[tokio::test]
+async fn opcua_polling_all_bad_quality_still_delivers_marker() {
+    let srv = spawn_server("pollbad").await;
+    let endpoint = format!("opc.tcp://{}", srv.addr);
+    let devices = vec![DeviceSpec {
+        label: "bad".into(),
+        value: "devBad".into(),
+        // 指向服务端不存在的节点 → 每点读回 Bad 状态（BadNodeIdUnknown）。
+        children: vec![mk_child("ghost", "ns=2;s=does-not-exist", "f64")],
+        slave_id: None,
+    }];
+    let app = serde_json::json!({
+        "endpoint": endpoint,
+        "acquisition_mode": "polling",
+        "period": 1,
+        "request_timeout_ms": 2000,
+    });
+    let mut h = start_instance("opcpollbad", app, devices).await;
+
+    // 收到 devBad 的 Sample（全坏）且带非 Good 质量。
+    let mut saw_sample = false;
+    let mut saw_bad_quality = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if saw_sample && saw_bad_quality {
+            break;
+        }
+        match tokio::time::timeout_at(deadline, h.hub_rx.recv()).await {
+            Ok(Some(s)) if s.devid == "devBad" => {
+                saw_sample = true;
+                if let Some(q) = s.quality.get("ghost") {
+                    saw_bad_quality = q.q == rs_iot::types::Quality::Bad;
+                }
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(saw_sample, "全坏设备仍须投递 Sample（携带质量标记）");
+    assert!(saw_bad_quality, "投递的 Sample 须带 Bad 质量且 reason 可读");
+
+    h.shutdown.cancel();
+    h.mgr.stop_all().await;
+    common::stop_lux(h.lux).await;
+    srv.handle.cancel();
+}

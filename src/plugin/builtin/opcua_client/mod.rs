@@ -1260,13 +1260,17 @@ impl Source for OpcuaClient {
                             }
                         }
                     }
-                    // F-9：设备内全部点位坏质量 → 不投递（空/全 Null Sample 无信息量）
+                    // QLY-T-Q5（审查 P0-3）：全部点位坏质量**仍须投递**——本拍 `quality`
+                    // 表携带每个坏点的 bad/reason，是"值不可信"这一事实的载体；旧实现
+                    // （F-9）跳过整设备会让最该报坏的场景在 rtdata/history/SSE 全部静默。
+                    // rtdata 走 RMW 保留旧值 + 更新质量位（D1），history 因值为 `Null`
+                    // 自然跳过（不写坏行），SSE/前端拿到质量。健康信号不受影响——
+                    // `round_status` 仍对全坏拍 tick_fail（本投递不改变 tick 结果）。
                     if dev_good == 0 {
                         tracing::debug!(
-                                    "[opcuaClient] inst {inst_id} dev {} 本拍无有效值（全部坏质量），不投递 Sample",
+                                    "[opcuaClient] inst {inst_id} dev {} 本拍全部点位坏质量，仍投递质量标记（rtdata 保留旧值）",
                                     dev.devid
                                 );
-                        continue;
                     }
                     let sample = Sample {
                         hwid: ctx.hwid.clone(),

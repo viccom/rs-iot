@@ -77,17 +77,31 @@ fn parse_cell_triple(
     Some((a[0].clone(), a[1].clone(), a[2].clone()))
 }
 
-/// 坏质量 RMW 批次：按 devid 收集「field → 新 cell（含质量，值沿用旧 cell）」。
+/// 坏质量 RMW 待写：`(devid, field) → [quality, reason?]`。
 ///
 /// 为什么 RMW：`[ts, localTime, value]` 单 field 同时承载值与质量。坏质量 tick 上
 /// Sample 只有 `Null` + `Some(Bad)`（无值），要让"值 + 新质量"同屏可见（D1 目标），
 /// 必须读回旧 cell 拼四元组。正常点仍走纯 HSET 批量，热路径在健康态零额外往返。
-type RmwPairs<'a> = std::collections::HashMap<&'a str, Vec<(String, serde_json::Value)>>;
+///
+/// **键含 field**以支持批内后写覆盖：同一 (devid, field) 上更晚的有效值写入会移除
+/// 本键的待写坏质量（见 `write_batch_with_limits`），否则"先坏后好"会被 rmw 回滚成
+/// 旧值+坏质量（2026-12-25 审查 P0-1：rmw 在 pending 之后 flush，固定顺序会把批内
+/// 更晚写入的值覆盖掉）。
+type RmwPairs<'a> = std::collections::HashMap<(&'a str, String), serde_json::Value>;
 
 /// flush 坏质量 RMW 批次：每 devid 一次 `HMGET`（多 field）取旧 cell → 合成四元组 →
 /// 一次 `HSET`（多对）。旧 cell 缺失/畸形 → 跳过该点（不写孤质量，保持现状）。
 async fn flush_rmw(c: &EmbeddedClient, rmw: &mut RmwPairs<'_>, outcome: &mut WriteBatchOutcome) {
-    for (devid, pairs) in rmw.drain() {
+    if rmw.is_empty() {
+        return;
+    }
+    // 按 devid 重新分组（保持每 devid 一次 HMGET / 一次 HSET）。
+    let mut by_dev: std::collections::HashMap<&str, Vec<(String, serde_json::Value)>> =
+        std::collections::HashMap::new();
+    for ((devid, field), qcell) in rmw.drain() {
+        by_dev.entry(devid).or_default().push((field, qcell));
+    }
+    for (devid, pairs) in by_dev {
         if pairs.is_empty() {
             continue;
         }
@@ -220,9 +234,7 @@ async fn write_batch_with_limits(
             // 带了质量条目，则走 RMW 把"旧值 + 新质量"写进同一 cell（D1 目标）。
             if matches!(val, SampleValue::Null) {
                 if let Some(q) = s.quality.get(tag) {
-                    rmw.entry(s.devid.as_str())
-                        .or_default()
-                        .push((field, render_qcell(q)));
+                    rmw.insert((s.devid.as_str(), field), render_qcell(q));
                 }
                 continue;
             }
@@ -255,6 +267,9 @@ async fn write_batch_with_limits(
                     serde_json::to_string(&(s.timestamp, local_time.as_str(), val_str.as_ref()))?
                 }
             };
+            // 批内后写覆盖（P0-1）：同一 (devid, field) 早先记为坏质量待写（值为 Null）
+            // 时，本拍有效值须移除该待写项——否则末尾 flush_rmw 会用旧 cell 回滚本值。
+            rmw.remove(&(s.devid.as_str(), field.clone()));
             let pair_bytes = field
                 .len()
                 .saturating_add(cell.len())
@@ -725,6 +740,93 @@ mod batch_tests {
         let cells = cells(&c, "d1").await;
         let t1 = cells.get("d1.t1").expect("t1 写入");
         assert_eq!(t1.as_array().map(|a| a.len()), Some(3), "无质量仍是三元组");
+    }
+
+    /// 审查 P0-1 回归：**同一批内先坏后好**——坏质量 RMW 与有效值 HSET 的顺序
+    /// 必须等价于"按输入顺序后写覆盖"。旧实现先 flush_pending 再 flush_rmw，rmw
+    /// 用旧 cell 把本批更晚写入的有效值回滚成"旧值 + 坏质量"（静默数据损坏）。
+    #[tokio::test]
+    async fn write_batch_intra_batch_bad_then_good_keeps_good_value() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("intra_bad_good").await;
+        // 先落一个基线值，确保 rmw 有旧 cell 可读（否则被测路径退化为"跳过"）。
+        write_batch(&c, &[sample("d1", &[("t1", 1.0)])])
+            .await
+            .unwrap();
+        // 同一批：先坏（Null + bad）后好（有效值）——后者必须胜出。
+        let mut bad = sample("d1", &[]);
+        bad.timestamp = 1_700_000_050;
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        let mut good = sample("d1", &[("t1", 9.9)]);
+        good.timestamp = 1_700_000_100;
+        write_batch(&c, &[bad, good]).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(3),
+            "后写的好值应清除本批早先的坏质量（三元组），实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("9.9"), "值取后写的好值");
+        assert_eq!(t1[0], serde_json::json!(1_700_000_100), "ts 取后写好值");
+    }
+
+    /// 审查 P0-1 回归：**同一批内先好后坏**——坏质量在后，应保留旧值 + 写入质量。
+    #[tokio::test]
+    async fn write_batch_intra_batch_good_then_bad_keeps_value_with_quality() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("intra_good_bad").await;
+        let mut good = sample("d1", &[("t1", 5.0)]);
+        good.timestamp = 1_700_000_000;
+        let mut bad = sample("d1", &[]);
+        bad.timestamp = 1_700_000_050;
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        write_batch(&c, &[good, bad]).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(4),
+            "坏质量在后 → 四元组，实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("5"), "保留本批写入的值");
+        assert_eq!(t1[3], serde_json::json!(["bad", "BadTimeout"]));
+    }
+
+    /// 审查 P0-1 回归：**跨分块**先坏后好（rmw 与 pending 分属不同块）仍后写覆盖。
+    /// max_points=1 强制每个点独立成块，暴露固定 flush 顺序的缺陷。
+    #[tokio::test]
+    async fn write_batch_cross_chunk_bad_then_good_keeps_good() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("cross_bad_good").await;
+        write_batch_with_limits(&c, &[sample("d1", &[("t1", 1.0)])], 1, usize::MAX)
+            .await
+            .unwrap();
+        let mut bad = sample("d1", &[]);
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality
+            .insert("t1".to_string(), TagQuality::new(Quality::Bad));
+        let mut good = sample("d1", &[("t1", 7.5)]);
+        good.timestamp = 1_700_000_100;
+        write_batch_with_limits(&c, &[bad, good], 1, usize::MAX)
+            .await
+            .unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(3),
+            "跨块后写好值仍胜出，实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("7.5"));
     }
 
     /// 启动迁移 / purge 用：只清 `rtdata:*`，不碰其他表 key。

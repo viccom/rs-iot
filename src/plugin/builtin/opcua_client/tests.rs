@@ -95,7 +95,8 @@ fn data_value_bad_status_reports_only_non_good() {
 
 #[test]
 fn round_status_flags_all_bad_quality_without_empty_sample() {
-    // 整轮全坏 → tick_fail（F-9：不再投递空 Sample，由调用方按该错误计失败）
+    // 整轮全坏 → tick_fail（健康信号）。注意：QLY-T-Q5 后仍**投递**携带质量的
+    // Sample（值全 Null + 质量标记，rtdata 走 RMW 保留旧值）——tick 判定不变。
     assert_eq!(
         round_status(3, 0, None).unwrap_err(),
         "all nodes bad quality"

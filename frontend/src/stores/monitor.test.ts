@@ -258,6 +258,47 @@ describe('monitor store', () => {
     s.stop()
   })
 
+  it('onRtdataNotify null 值（坏质量点）不覆盖有效值，只更新质量位（审查 P0-2）', () => {
+    // 锁的不变量：后端坏质量走 RMW 保留旧值（D1），前端 SSE 直合入必须同口径——
+    // 用 "null" 覆盖 cell[2] 会让有效值从界面消失；无旧值时不写孤质量。
+    const s = useMonitorStore()
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{ devid: 'devN', values: { temp: 1.5 }, ts: 1700000000 }],
+    })
+    // 坏质量拍：值 null + quality bad → 保留 "1.5" 与旧 ts/时间，追加质量位。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{
+        devid: 'devN',
+        values: { temp: null },
+        ts: 1700000010,
+        quality: { temp: { q: 'bad', reason: 'BadTimeout' } },
+      }],
+    })
+    expect(s.rtdata['devN']['devN.temp']).toEqual([
+      1700000000, expect.any(String), '1.5', ['bad', 'BadTimeout'],
+    ])
+    // 质量恢复 good（值仍 null）→ 清质量位，保留值。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{ devid: 'devN', values: { temp: null }, ts: 1700000020 }],
+    })
+    expect(s.rtdata['devN']['devN.temp']).toEqual([1700000000, expect.any(String), '1.5'])
+    // 无旧值的坏质量点 → 跳过（不写孤质量 / 不写 "null" 值）。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{
+        devid: 'devN',
+        values: { ghost: null },
+        ts: 1700000030,
+        quality: { ghost: { q: 'bad' } },
+      }],
+    })
+    expect(s.rtdata['devN']['devN.ghost']).toBeUndefined()
+    s.stop()
+  })
+
   it('subscribeLog 激活日志 SSE + 初始拉取 logs/recent（M3 按需订阅）', async () => {
     // 锁的不变量：诊断 Tab 调 subscribeLog 后才建日志 SSE + 拉 logs/recent 历史。
     // start() 不再自动订日志——日志 Tab 不激活时 LogStream 永远空（用户要求"默认不激活"）。

@@ -222,8 +222,21 @@ export const useMonitorStore = defineStore('monitor', () => {
         // 交叉，无条件覆盖会短暂倒退显示——ts 不新于现值时跳过（轮询兜底不变）。
         const cur = dev[field]
         if (cur && s.ts < cur[0]) continue
-        const valueStr = typeof v === 'string' ? v : String(v)
         const q = s.quality?.[tag]
+        // 坏质量点（值 null）：后端不删值、只更新质量位（D1 RMW）。前端 SSE 直合入
+        // 必须同口径——用 "null" 覆盖 cell[2] 会让有效值从界面消失（审查 P0-2）。
+        // 无旧值时无值可保留 → 跳过（对齐后端 flush_rmw「不写孤质量」）。
+        if (v === null) {
+          if (!cur) continue
+          if (q && q.q !== 'good') {
+            dev[field] = [cur[0], cur[1], cur[2], q.reason ? [q.q, q.reason] : [q.q]]
+          } else if (cur.length >= 4) {
+            // 质量恢复为 good：清第 4 位，保留值与旧 ts。
+            dev[field] = [cur[0], cur[1], cur[2]]
+          }
+          continue
+        }
+        const valueStr = typeof v === 'string' ? v : String(v)
         dev[field] = q && q.q !== 'good'
           ? [s.ts, localTime, valueStr, q.reason ? [q.q, q.reason] : [q.q]]
           : [s.ts, localTime, valueStr]

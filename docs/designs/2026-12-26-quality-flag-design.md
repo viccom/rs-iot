@@ -278,6 +278,13 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, reason?]]
 
 **实施状态**：已完成（2026-12-26，`QLY-T-Q6`）。`DataUpSample` 加 `q: Option<Quality>` + `reason: Option<String>`（非法 `q` 整帧拒收，缺省/good 不写条目）；`by_ts` 合并时同步聚合质量进 `Sample.quality`；v1 `RtdataCell` 扩为 `[ts, localTime, value, QualityCell?]`、SSE `applyRtdataSamples` 仅在非 good 时写第 4 位；三份参考文档与 v2 原型质量列同步（原型/设计标准文件仍为待评审工作区改动，未随本提交入库）。
 
+### T-Q7 深度审查修复（2026-12-25，`QLY-T-Q7`）
+
+对 T-Q1–T-Q6 全部提交做深度审查后修复三处缺陷（均含反向验证的回归测试）：
+- **P0-1 批内后写覆盖**（`src/db/rtdata.rs`）：同批"先坏后好"时，旧实现先 `flush_pending`（好值 HSET）再 `flush_rmw`（用旧 cell 拼四元组）——rmw 后执行会把本批更晚写入的有效值回滚成"旧值 + 坏质量"。改为 `RmwPairs = HashMap<(devid, field), qcell>`，有效值写入前 `rmw.remove((devid, field))`，使坏质量 RMW 与值 HSET 的最终结果等价于按输入顺序后写覆盖。回归：`write_batch_intra_batch_bad_then_good_keeps_good_value`、`write_batch_intra_batch_good_then_bad_keeps_value_with_quality`、`write_batch_cross_chunk_bad_then_good_keeps_good`。
+- **P0-2 前端 SSE 合入坏质量值**（`frontend/src/stores/monitor.ts`）：SSE `rtdata` 帧对坏质量点带 `values[tag]=null`（`SampleValue::Null`），旧合入用 `String(null)="null"` 覆盖 `cell[2]`，有效值从界面消失。改为 `null` 值时保留 `cell[2]`、仅更新第 4 位质量（同后端 RMW 语义）；无旧值时跳过（不写孤质量）。类型 `RtdataSample.values` 加 `null`。回归：`onRtdataNotify null 值（坏质量点）不覆盖有效值，只更新质量位`。
+- **P0-3 OPC UA 轮询全坏设备投递**（`src/plugin/builtin/opcua_client/mod.rs`）：旧 F-9 逻辑 `dev_good==0 → continue` 跳过整设备，最该报坏的场景在 rtdata/history/SSE 全部静默。改为仍投递携带 `quality` 的 Sample（值全 `Null`；rtdata 走 RMW 保留旧值 + 更新质量位、history 因值为 `Null` 自然跳过、SSE/前端拿到质量）；`round_status` 的 `tick_fail` 健康信号不变。回归：`opcua_polling_all_bad_quality_still_delivers_marker`（真实 OPC UA server，点表指向不存在节点）。
+
 ## 7. 验收
 
 | 任务 | 测试 |
@@ -303,3 +310,6 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, reason?]]
 - **R3（已决，2026-12-26）**：质量位 `ts` 用**采集时刻**（`sample.timestamp` 同源），不做变化时刻精确化。已知简化：前端看到的是"该质量值所属采集拍"，不是"质量首次变坏的时刻"；连续坏质量的每一拍 `quality_ts` 会前进。要精确时在写路径加 per-(devid,tag) 上次质量表即可，cell 形状不变。
 - **Q1（已决，2026-12-26）**：SSE 订阅 diff **纳入质量**——diff 键从值串改为 `(值, 质量)` 复合键，「值没变但质量变坏」也推 datachange。
 - **Q2**：`v_quality` 用字符串列还是整数码（省空间）。倾向前端可读的字符串（与 simulator-v2 对齐），存储成本可忽略。
+- **R4（已修，2026-12-25）**：`write_batch` 的坏质量 RMW 与值 HSET 的固定 flush 顺序破坏"批内后写覆盖"（先坏后好会把好值回滚成坏质量）。已按 `(devid, field)` 后写覆盖修复，见 T-Q7 P0-1。
+- **R5（已修，2026-12-25）**：SSE 直合入用 `"null"` 覆盖有效值（后端坏质量点是 `Null` 值 + 质量条目）。已改为保留值、只更新质量位，见 T-Q7 P0-2。
+- **R6（已修，2026-12-25）**：OPC UA 轮询"全坏设备"跳过整设备，质量在最该可见处静默。已改为仍投递质量标记，见 T-Q7 P0-3。
