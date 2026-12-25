@@ -258,6 +258,7 @@ async fn seed(lux: &lux::EmbeddedClient, devid: &str, pts: &[(&str, &str)], ts: 
         devid: devid.into(),
         values,
         timestamp: ts,
+        quality: BTreeMap::new(),
     };
     rs_iot::db::rtdata::write_batch(lux, std::slice::from_ref(&s))
         .await

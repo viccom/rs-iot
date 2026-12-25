@@ -176,6 +176,7 @@ async fn chronix_fanout_to_rest_metrics_and_sysstatus() {
             devid: "dev1".into(),
             values: BTreeMap::from([("temp".into(), SampleValue::Float(i as f64))]),
             timestamp: now - 5 + i,
+            quality: BTreeMap::new(),
         };
         fan_out(&[sample], &effective, &handle);
     }

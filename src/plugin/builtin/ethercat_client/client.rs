@@ -1186,6 +1186,7 @@ fn build_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     })
 }
 

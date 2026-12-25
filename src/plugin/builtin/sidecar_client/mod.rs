@@ -631,6 +631,7 @@ impl Source for SidecarClient {
                                             devid: d.devid.clone(),
                                             values,
                                             timestamp: ts,
+                                                quality: BTreeMap::new(),
                                         };
                                         if tx.send(sample).await.is_err() {
                                             break 'outer;

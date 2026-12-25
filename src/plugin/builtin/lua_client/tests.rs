@@ -602,6 +602,7 @@ async fn on_init_budget_timeout_startup_continues() {
         devid: "placeholder".into(),
         values: Default::default(),
         timestamp: 0,
+        quality: std::collections::BTreeMap::new(),
     })
     .unwrap();
 
@@ -694,6 +695,7 @@ async fn reload_vm_on_init_budget_timeout_falls_back() {
         devid: "placeholder".into(),
         values: Default::default(),
         timestamp: 0,
+        quality: std::collections::BTreeMap::new(),
     })
     .unwrap();
 

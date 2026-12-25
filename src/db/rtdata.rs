@@ -69,6 +69,7 @@ pub async fn write(
         devid: devid.to_string(),
         values: values.clone(),
         timestamp,
+        quality: std::collections::BTreeMap::new(),
     };
     write_batch(c, std::slice::from_ref(&sample))
         .await
@@ -290,6 +291,7 @@ mod batch_tests {
             devid: devid.into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         }
     }
 
@@ -590,6 +592,7 @@ mod batch_tests {
                     .map(|i| (format!("t{i}"), SampleValue::Str(payload.clone())))
                     .collect(),
                 timestamp: 1_700_000_000 + round,
+                quality: BTreeMap::new(),
             };
             let outcome = write_batch(&c, std::slice::from_ref(&s)).await.unwrap();
             if !outcome.all_ok() {
@@ -639,6 +642,7 @@ mod batch_tests {
             devid: "devA".into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         };
 
         let before = info_total_commands(&c).await;

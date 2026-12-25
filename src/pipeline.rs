@@ -552,6 +552,7 @@ mod tests {
                 .map(|(t, v)| (t.to_string(), v.clone()))
                 .collect(),
             timestamp: ts,
+            quality: BTreeMap::new(),
         }
     }
 
@@ -789,6 +790,7 @@ mod tests {
             devid: "devA".into(),
             values,
             timestamp: 1,
+            quality: BTreeMap::new(),
         }];
 
         publish_rtdata_notify(&ctx, &buf);

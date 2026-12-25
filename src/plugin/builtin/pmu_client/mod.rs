@@ -569,6 +569,7 @@ async fn run_session(
                                                     devid,
                                                     values: vals,
                                                     timestamp: i64::from(f.soc),
+                                                        quality: BTreeMap::new(),
                                                 };
                                                 if tx.send(sample).await.is_err() {
                                                     return SessionOutcome::Reconnect(

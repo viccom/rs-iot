@@ -217,6 +217,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             timestamp: 0,
+            quality: std::collections::BTreeMap::new(),
         }
     }
 

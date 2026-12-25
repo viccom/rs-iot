@@ -1301,6 +1301,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             timestamp: 222,
+            quality: BTreeMap::new(),
         }];
         let t = batch_to_lua(&lua, &entries, &samples)?;
         let n = t.raw_len();
@@ -1950,6 +1951,7 @@ function down(topic, payload) end"#
                 .into_iter()
                 .collect(),
             timestamp: 1,
+            quality: BTreeMap::new(),
         })
         .await
         .unwrap();
@@ -2133,6 +2135,7 @@ end"#
                 .into_iter()
                 .collect(),
             timestamp: 1,
+            quality: BTreeMap::new(),
         })
         .await
         .unwrap();
@@ -2229,6 +2232,7 @@ end"#
                 .into_iter()
                 .collect(),
             timestamp: 2,
+            quality: BTreeMap::new(),
         })
         .await
         .unwrap();
@@ -2259,6 +2263,7 @@ end"#
                     .into_iter()
                     .collect(),
                 timestamp: nudge,
+                quality: BTreeMap::new(),
             });
             match tokio::time::timeout(std::time::Duration::from_millis(500), peer_ev.poll()).await
             {

@@ -75,6 +75,7 @@ fn mk_samples(n_points: usize, n_samples: usize) -> Vec<Sample> {
             devid: format!("dev{s}"),
             values,
             timestamp: 1_700_000_000 + s as i64,
+            quality: std::collections::BTreeMap::new(),
         });
     }
     out

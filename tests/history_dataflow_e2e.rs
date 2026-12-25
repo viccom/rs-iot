@@ -84,6 +84,7 @@ fn sample(devid: &str, ts: i64, vals: &[(&str, SampleValue)]) -> Sample {
             .map(|(t, v)| ((*t).to_string(), v.clone()))
             .collect::<BTreeMap<_, _>>(),
         timestamp: ts,
+        quality: BTreeMap::new(),
     }
 }
 

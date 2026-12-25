@@ -144,6 +144,7 @@ mod tests {
             devid: "d".into(),
             values,
             timestamp: 0,
+            quality: BTreeMap::new(),
         };
         let out = p.process(s).await.unwrap();
         match out.values.get("temp") {

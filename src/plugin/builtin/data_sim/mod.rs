@@ -110,6 +110,7 @@ impl Source for DataSim {
                             devid: dev.value.clone(),
                             values,
                             timestamp: now,
+                                quality: BTreeMap::new(),
                         };
                         if tx.send(sample).await.is_err() {
                             // pipeline 已关闭。G-1（2026-11-01 审查）：退出整个循环

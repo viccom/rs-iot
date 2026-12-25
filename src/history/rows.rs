@@ -408,6 +408,7 @@ mod tests {
                 .map(|(t, v)| ((*t).to_string(), v.clone()))
                 .collect::<BTreeMap<_, _>>(),
             timestamp: ts,
+            quality: BTreeMap::new(),
         }
     }
 

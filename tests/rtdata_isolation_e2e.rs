@@ -165,6 +165,7 @@ async fn pipeline_routes_rtdata_to_memory_runtime_and_discovery_to_config() {
             devid: "dev_iso_pipe".into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         })
         .await
         .expect("send sample");

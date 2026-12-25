@@ -642,6 +642,7 @@ async fn discover(handle: &lux::ServerHandle, devid: &str, tag: &str, times: usi
             devid: devid.to_string(),
             values,
             timestamp: 1_790_000_000 + i as i64,
+            quality: std::collections::BTreeMap::new(),
         };
         rs_iot::model::discovery::note_with_window(
             &client,

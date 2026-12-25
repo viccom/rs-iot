@@ -363,6 +363,7 @@ impl Source for SelfMonitor {
                         devid: DEVID.to_string(),
                         values: collect(&obs),
                         timestamp: chrono::Local::now().timestamp(),
+                            quality: BTreeMap::new(),
                     };
                     if tx.send(sample).await.is_err() {
                         break; // pipeline 已关闭

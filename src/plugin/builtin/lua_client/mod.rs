@@ -463,6 +463,7 @@ impl Source for LuaClient {
                                     devid,
                                     values,
                                     timestamp: now,
+                                    quality: BTreeMap::new(),
                                 };
                                 let outcome = if hub_stalled {
                                     core_::api::try_send_outcome(&tx, sample)

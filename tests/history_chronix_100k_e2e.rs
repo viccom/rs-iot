@@ -99,6 +99,7 @@ async fn chronix_adapter_100k_rows_per_second() {
                     devid: devid.clone(),
                     values,
                     timestamp: start_sec,
+                    quality: BTreeMap::new(),
                 });
             }
             barrier.wait().await;

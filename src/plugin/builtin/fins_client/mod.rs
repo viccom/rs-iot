@@ -1072,6 +1072,7 @@ async fn send_device_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     tx.send(sample).await.is_ok()
 }

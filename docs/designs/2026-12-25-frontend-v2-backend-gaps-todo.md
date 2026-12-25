@@ -67,7 +67,9 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 兼容：`Option` + `serde(default)`，存量 tags 无需迁移。
 - 验收：设 `rw=false` 后前端按钮禁用；直接 `POST /command/send` 仍由插件拒绝（双保险，不因前端禁用而放松后端）。
 
-### G4 实时质量位（需先决策形状）
+### G4 实时质量位 → 已出设计（[2026-12-26-quality-flag-design.md](2026-12-26-quality-flag-design.md)，`QLY`）
+
+**状态**：设计已定（方案 A），实施见 `QLY-T-Q1`–`T-Q6`。
 
 - 现状：实时 cell 是 `[ts, localTime, value]` 三元组，SSE 与 `/rtdatas` 同构；**改数组长度会破坏既有消费者**（hmi-studio 与 v1 前端）。
 - 两个方案：

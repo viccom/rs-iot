@@ -881,6 +881,7 @@ impl Source for ModbusClient {
                             devid,
                             values,
                             timestamp: now,
+                            quality: BTreeMap::new(),
                         };
                         if tx.send(sample).await.is_err() {
                             break;

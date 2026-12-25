@@ -893,6 +893,7 @@ impl Source for OpcuaClient {
                                 devid,
                                 values,
                                 timestamp: now_ts,
+                                    quality: BTreeMap::new(),
                             };
                             if tx.send(sample).await.is_err() {
                                 send_failed = true;
@@ -1261,6 +1262,7 @@ impl Source for OpcuaClient {
                         values,
                         // OPC-3：接收时刻（服务端时间戳未请求，客户端时钟即口径）
                         timestamp: chrono::Local::now().timestamp(),
+                        quality: BTreeMap::new(),
                     };
                     if tx.send(sample).await.is_err() {
                         send_failed = true;

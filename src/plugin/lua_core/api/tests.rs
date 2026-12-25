@@ -621,6 +621,7 @@ async fn send_with_deadline_drops_on_full_channel() {
                 .into_iter()
                 .collect(),
             timestamp: 0,
+            quality: BTreeMap::new(),
         }
     }
 

@@ -156,6 +156,7 @@ fn chronix_mixed_100k_write_200k_read_rows() {
                     devid: devid.clone(),
                     values,
                     timestamp: start_sec,
+                    quality: BTreeMap::new(),
                 });
             }
             let ticks = secs * WRITER_CHUNKS;

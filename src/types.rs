@@ -105,6 +105,57 @@ pub struct Sample {
     pub values: BTreeMap<String, SampleValue>,
     /// Unix 时间戳（秒）。
     pub timestamp: i64,
+    /// 点级质量，key 与 `values` 同口径（"tag" 或 "devId.tag"）。
+    ///
+    /// **空表 = 全部 good**——无质量字段的协议（Modbus/S7/EIP 等）不填本表，
+    /// 读成功即 good；坏值（读失败）由插件在 `values` 投 `SampleValue::Null` 并
+    /// 在本表标记 `bad`。设计见 `docs/designs/2026-12-26-quality-flag-design.md`。
+    /// `skip_serializing_if`：`Sample` 不上 wire（当前只走内存 channel），但
+    /// 保留该属性防未来序列化把空表写进载荷。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quality: BTreeMap<String, TagQuality>,
+}
+
+/// 点级质量档（小写三档，对齐 simulator-v2 D15）。
+///
+/// `Good` 是缺省语义（`Sample.quality` 无该 key 即 good）；`Uncertain`/`Bad`
+/// 需显式携带。判定归采集插件（OPC UA StatusCode、IEC104 QDS 等）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    /// 值可信。
+    Good,
+    /// 值可能不可信（超量程、脚本判定不确定等）。
+    Uncertain,
+    /// 值不可信（读失败、坏状态码、链路异常等）。
+    Bad,
+}
+
+/// 带原因的质量（`reason` 如 OPC UA StatusCode 名；缺省省略）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagQuality {
+    /// 质量档。
+    pub q: Quality,
+    /// 可选原因（人类可读，如 "BadTimeout"）；缺省不序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl TagQuality {
+    /// 便捷构造（无原因）。
+    #[must_use]
+    pub fn new(q: Quality) -> Self {
+        Self { q, reason: None }
+    }
+
+    /// 便捷构造（带原因）。
+    #[must_use]
+    pub fn with_reason(q: Quality, reason: impl Into<String>) -> Self {
+        Self {
+            q,
+            reason: Some(reason.into()),
+        }
+    }
 }
 
 /// 采样值。`untagged` 让 JSON 直接是数字/布尔/字符串。

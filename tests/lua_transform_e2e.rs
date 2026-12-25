@@ -982,6 +982,7 @@ end
         devid: "placeholder".into(),
         values: BTreeMap::new(),
         timestamp: 0,
+        quality: BTreeMap::new(),
     })
     .unwrap();
 
