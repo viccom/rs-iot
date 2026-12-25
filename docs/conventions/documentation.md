@@ -57,6 +57,7 @@
 | 上游补丁清单 | `ops/lux-upstream-sync-strategy.md` §四 | "清单见 §四"，不复制条数 |
 | 协议/插件清单 | 代码 `name()` + 根 `README` 特性节（穷举的唯一允许处） | 示意性列表须注明"（示意）" |
 | 发布内容 | `ops/releases/`（不可变档案） | 不重复罗列 |
+| 任务状态与待办 | 该文档头部 `**状态**`/`**遗留**` + `docs/README.md` 状态列 | `AGENTS.md`「当前未完成工作」只放指针（≤8 条）——详见 [task-tracking.md](task-tracking.md) |
 
 **防腐三条**（本节是文档类改动的评审依据）：
 
@@ -96,6 +97,7 @@
 > **代码**：落地代码位置（`src/...` / `crates/...`）
 > **测试**：测试位置（`tests/...` / crate 内单测）
 > **遗留**：未实施部分；全部实施写"无"
+> **任务前缀**：可选，`^[A-Z][A-Z0-9]{1,5}$` 且全仓唯一（用于跨文档短号引用，见 [task-tracking.md](task-tracking.md) §2.3）
 ```
 
 **guides / reference / conventions / ops（活文档）用简块**：
@@ -121,6 +123,9 @@
 **实施凭证挖法**：`git log --format="%h %ad %s" --date=short --grep="<关键词>"` 或 `--diff-filter=A -- <代码路径>`。挖不到精确 commit 的用里程碑号（M10/P1#2）代替，但优先 commit——它可点击追溯。
 
 与代码冲突时以代码为准，并回改文档（既有约定，见 designs 文档）。
+
+**任务视角的补充**（登记→评审→实施→回写→归档、任务号与跨文档引用、Agent 30 秒入口）见
+[task-tracking.md](task-tracking.md)；本节只定义状态机与实施块格式，不复述其流程。
 
 ## 4. 索引义务
 

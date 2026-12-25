@@ -1,0 +1,139 @@
+# 前端 v2 后端适配缺口 TODO
+
+> **状态**：accepted（待实施——本文只登记缺口与落地要点，当前不动代码）
+> **日期**：2026-12-25
+> **实施**：未实施
+> **代码**：现状 `src/api/mod.rs`（路由表）、`src/api/routes_logs.rs`、`src/api/routes_alarm.rs`、`src/api/routes_lua_packages.rs`、`src/api/routes_sync.rs`、`src/types.rs`（`TagProps`）
+> **测试**：待补（见 §6）
+> **遗留**：G1–G8 全部未实施；G1 的详细设计见 [2026-12-25-alarm-p0-ack-and-query-todo.md](2026-12-25-alarm-p0-ack-and-query-todo.md)
+> **任务前缀**：V2G
+
+## 0. 结论（TL;DR）
+
+v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**大部分已经具备**：实例增删改、实时点位、单点/多点历史、控制下发、系统配置、报文 trace 都能直接对接。
+
+真正缺的是 **8 项**，按「卡不卡 v2 落地」分三档：
+
+- **P0（小而关键，先做）**：G1 告警确认/过滤、G2 日志按实例过滤。
+- **P1（能力补齐）**：G3 可写声明、G4 质量位、G5 插件 schema 下发、G6 脚本目录浏览、G7 设备模型目录浏览。
+- **P2（数据建模）**：G8 告警缺设备维度。
+
+## 1. 核对方法
+
+以原型视图为索引，逐项对照 `src/api/mod.rs` 的路由表与对应 handler：**只登记「v2 页面要展示或操作、但后端取不到 / 做不到」的项**；原型阶段已确认可用的不列（见 §3）。
+
+## 2. 缺口清单
+
+| ID | 视图 | v2 需要 | 后端现状 | 缺口 | 优先级 |
+|---|---|---|---|---|---|
+| **G1** | 告警 | 确认、批量确认、首次触发、按等级筛选 | `GET /alarms` 只支持全量；`DELETE /alarms?key=` | 见告警 P0 文档 | **P0** |
+| **G2** | 实例 / 系统日志 | 实例抽屉「运行日志」按实例过滤 | `GET /logs/recent` 仅 `level` / `target` / `limit`；实例标识在 `fields.inst_id` | 新增 `?inst_id=` | **P0** |
+| **G3** | 数据 | 行内「下置」需禁用只读点 | `TagProps` 无读写属性，可写性由协议插件在提交时判定 | 增可写声明 | P1 |
+| **G4** | 数据 | 实时表「质量」列 | 实时 cell 为 `[ts, localTime, value]`，无质量位 | 扩展质量位（需决策形状） | P1 |
+| **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | `GET /plugins` 只列 Source/Sink 名；字段 schema 由前端镜像维护 | 后端下发字段 schema | P1 |
+| **G6** | 市场 | 脚本市场浏览目录 | 只有「已安装列表」+ `sync` 按名拉取 | 新增目录浏览端点 | P1 |
+| **G7** | 市场 | 设备模型市场浏览并安装 | 网关被动接收（`sync/apply` / `sync/adopt`），无目录与主动拉取 | 目录 + 拉取端点，或平台侧推送 | P1 |
+| **G8** | 数据 | 设备卡片显示该设备告警数 | 告警只有 `source`（实例 ID），无设备维度 | 告警缺设备维度 | P2 |
+
+## 3. 已具备（不用改）
+
+- **实例**：`GET /inst/roster`（配置 ∪ 运行态，含 `state`）、`POST /inst/set`（整体反序列化校验 + 采集组校验 + 外部实例签发一次性 token）、`POST /inst/delete`（级联清理）、`POST /purge`。
+- **运行态**：`GET /inst/stats`、`POST /startinst` / `stopinst`、`GET /inst/trace`（报文开关）、`POST /lua/reload`。
+- **数据**：`GET /rtdatas`（实时点位）、`GET /history?dev_id&tag&start&end&agg&interval&limit`（单序列）、`POST /history/batch`（多序列，上限见 handler）、`GET /history/stats`。
+- **控制**：`POST /command/send`（`instance + devid + cmd + data`，可等回执）。
+- **系统**：`GET /logs/recent`、`GET /events`（SSE：`log` / `packet` / `state` / `rtdata` / `alarm`）、`GET /config`（脱敏）、`GET /sysinfo` / `sysstatus`。
+- **模型/脚本**：`devmodels` / `devmodel/set|update|delete`、`devreg`、`devices`、`lua/scripts`、`lua/script/save|get|versions|rollback`、`lua/packages` + `import|rollback|detach|remove|sync`、`sync/apply|adopt|detach|retire|status`。
+
+## 4. 各缺口落地要点
+
+### G1 告警确认与过滤 → 见告警 P0 文档
+
+ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-todo.md](2026-12-25-alarm-p0-ack-and-query-todo.md)，本篇不重复。
+
+### G2 日志按实例过滤
+
+- `GET /api/v1/logs/recent` 增 `?inst_id=`：匹配 `LogEntry.fields.inst_id`（**日志已带该字段**，`src/log_ringbuffer.rs` 的测试即按此断言）；缺省不过滤，保持兼容。
+- 注意语义：ring buffer 是**进程级**的，实例停止后其历史日志仍在缓冲区内，可继续查；重启进程后清空（与现状一致）。
+- v2 实例抽屉的「运行日志」Tab 用此参数；「通讯报文」继续走 `/inst/trace`。
+- 验收：`?inst_id=` 只返回该实例；无参返回全量；不存在的 `inst_id` 返回 `[]`（不是 404）。
+
+### G3 可写声明（`TagProps.rw`）
+
+- 现状：`TagProps` 只有 `history` / `deadband` / `desc` / `unit` / `owner_inst`；写只读点时由插件在提交阶段拒绝，前端无法提前禁用。
+- 建议：`TagProps` 增 `rw: Option<bool>`（`None` = 未知，按现状交给插件判定；`Some(false)` = 明确只读，前端禁用；`Some(true)` = 可写）。
+- `tag/set` / `tag/batch` 支持写入；`GET /tags` 输出带 `rw`。
+- 兼容：`Option` + `serde(default)`，存量 tags 无需迁移。
+- 验收：设 `rw=false` 后前端按钮禁用；直接 `POST /command/send` 仍由插件拒绝（双保险，不因前端禁用而放松后端）。
+
+### G4 实时质量位（需先决策形状）
+
+- 现状：实时 cell 是 `[ts, localTime, value]` 三元组，SSE 与 `/rtdatas` 同构；**改数组长度会破坏既有消费者**（hmi-studio 与 v1 前端）。
+- 两个方案：
+  - **A（推荐）**：`/rtdatas` 增 `?with_quality=1`，返回对象形状 `{ts, localTime, value, quality}`；不带参数时形状不变。
+  - **B**：新增独立字段 `quality` 与 `values` 平行（索引兼容），但 SSE 载荷要同步扩，改动面更大。
+- 质量来源：OPC UA 原生 quality 可透传；Modbus 无质量位，需定义映射（如超时=bad、CRC 错=uncertain）。
+- 验收：旧消费者零变化；新参数返回质量；`bad` 时前端置灰。
+
+### G5 插件 schema 下发
+
+- 现状：`GET /api/v1/plugins` 只返回 `source_names` / `sink_names`；表单字段由 `frontend/src/lib/pluginSchemas.ts` 镜像维护（该文件头部已注明「双侧同步」的审计债）。
+- 建议：`GET /api/v1/plugins` 扩为按 `app_code` 返回字段清单——`{key, label, type, default, options, required, hint}`，字段类型枚举 `string|number|bool|select|string[]`（与前端现有 `FieldType` 对齐）。
+- 前端策略：优先用后端 schema，取不到时回落本地镜像（灰度期两套并存）。
+- 版本：schema 随插件版本演进，响应里带 `schema_version`，前端遇不识别版本回落 JSON。
+- 验收：前端删掉本地镜像后仍能渲染全部内置插件的表单；默认值与后端 `parse_cfg` 一致（对拍测试）。
+
+### G6 脚本目录浏览
+
+- 现状：`GET /lua/packages` 只列**已安装**；`POST /lua/packages/sync` 按包名拉取；没有「列目录」。
+- 建议：新增 `GET /api/v1/lua/packages/catalog`——网关代理 Hub 目录，返回 `{items:[{id, name, publisher, version, role, size, signature_ok, allowed}]}`；`allowed` 由 publisher 白名单判定。
+- 安装仍复用 `POST /lua/packages/sync`（已支持未安装包取 channel 最新）。
+- 失败语义：Hub 不可达 → 503 + `reason`；白名单外条目照常返回但 `allowed=false`（前端置灰并说明原因）。
+- 验收：市场页能列出未安装包；点击安装走现有 sync；断网时页面给出明确错误。
+
+### G7 设备模型目录浏览与拉取
+
+- 现状：网关**被动接收**——平台同步器推送 bundle，`sync/apply` / `sync/adopt` 落库；`sync/status` 只列本地已托管模型。
+- 两个方案（取舍待定，见设计标准 §10.9）：
+  - **A**：网关新增 `GET /api/v1/devmodel/catalog` + `POST /api/v1/devmodel/pull`，主动拉取。
+  - **B**：维持推送模型，平台侧提供「推送到此网关」，网关只保留 `sync/status`。
+- 判据：若现场网关普遍出网受限 → 选 B；若需要网关侧自助选型 → 选 A。
+- 验收：市场页能列目录并安装；安装后模型出现在「设备模型」且标记为平台托管只读。
+
+### G8 告警缺设备维度
+
+- 现状：告警只有 `source`（实例 ID）。`limit-alarm` 脚本把 key 写成 `<devid>.<tag>` 前缀，但 **key 是脚本自定义的**，前端按前缀解析设备是脆弱约定；内建系统告警（`src/history/alarm.rs`）的 `source` 是 `rsiot`，根本没有设备维度。
+- 选项：
+  - **A**：把「key 前缀 = devid」写成文档约定，前端按前缀聚合（零后端改动，但脆弱）。
+  - **B（建议）**：`ctx:fire_event` 增可选第 4 参 `devid`，宿主校验该 devid 属于本实例绑定设备后写入记录；`AlarmItem` 增 `devid: Option<String>`（内建系统告警为 `None`）。
+  - **C**：不做设备级，卡片显示「所属实例的告警数」。
+- 代价：B 改 Lua API（Hub 包需同步），且要与 `AlarmRecord` 的字段演进一起做（可并入告警 P1）。
+- 验收：设备卡片告警数与 `GET /alarms?source=<inst>` 的条数对得上。
+
+## 5. 分期建议
+
+| 批次 | 内容 | 理由 |
+|---|---|---|
+| **P0** | G1 + G2 | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
+| **P1** | G3、G4、G5、G6、G7 | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
+| **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
+
+顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。
+
+## 6. 验收
+
+- **G2**：`/logs/recent?inst_id=` 过滤正确；无参兼容；未知 `inst_id` 返回 `[]`。
+- **G3**：`rw=false` 的点在前端禁用；直接调 `command/send` 仍被插件拒绝。
+- **G4**：旧消费者零变化；新形状带 `quality`；OPC UA 质量、Modbus 映射各一条用例。
+- **G5**：前端移除本地 schema 镜像后，全部内置插件表单仍可渲染；默认值与 `parse_cfg` 对拍一致。
+- **G6**：目录可列、可安装、断网有明确错误、白名单外条目置灰。
+- **G7**：按选定方案验收（A：目录+拉取；B：平台推送后网关可见）。
+- **G8**：设备告警数与按 `source` 聚合的条数一致。
+
+门禁统一：`cargo test -p rs-iot --features lua`、`cargo clippy --all-features -- -D warnings`、`just check`。
+
+## 7. 风险
+
+- **G4 形状变更**是唯一可能破坏既有消费者的一项，必须走「可选参数 / 新字段」而非改数组长度。
+- **G5 是新契约**：schema 一旦下发就形成兼容承诺，需要 `schema_version` 与回落策略，避免前端与后端互相锁死。
+- **G7 依赖平台侧**：若选 B，网关侧工作量很小但产品闭环依赖平台排期。
+- **G6/G7 都是出网调用**：需复用现有 HTTP 客户端与超时/重试口径，避免拖慢管理台请求。

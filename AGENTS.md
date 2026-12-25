@@ -74,6 +74,20 @@ history,proto-extra,ethercat,s7,eip`）。旧 tsink 历史库不做导入器、�
 **存储布局与环境依赖**：双 lux runtime（配置库：users/passwords/devmodels/devreg/alarms/discoveries…，Tiered+EverySecond/250ms；rtdata 内存库：`rtdata:*`，Memory+Ephemeral 不落盘）、
 path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详见 [docs/architecture.md](docs/architecture.md) §三**。
 
+## 当前未完成工作（Agent 入口）
+
+按优先级排列的**指针**，不是权威源——每条的状态与细节以目标文档头部块为准；完整清单见 `docs/README.md` 状态列。
+任务登记/跟踪/执行规范：[docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)。
+
+1. **前端 v2 后端适配 P0**（`V2G-G1`/`V2G-G2`：告警确认与过滤、日志按实例过滤）——待实施，直接卡 v2 告警页与实例抽屉 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
+2. **告警 P0：确认态 / 首次触发 / 查询过滤**（`ALM-T1`–`ALM-T5`）——ADR 与接口草案已定，未动代码 → [alarm-p0-ack-and-query-todo.md](docs/designs/2026-12-25-alarm-p0-ack-and-query-todo.md)
+3. **前端设计标准 v1**——`in-review`，待裁决：主色 `#1f4e8c`、深色是否必选交付、是否引入统一组件库 → [frontend-design-system.md](docs/designs/2026-12-24-frontend-design-system.md)
+4. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
+5. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
+6. **Chronix compaction 收敛 T0–T8**——已批准（S+C+A、R=4），未动代码 → [history-chronix-compaction-convergence-plan.md](docs/designs/2026-12-11-history-chronix-compaction-convergence-plan.md)
+7. **Lua 单实例多 VM（T-L1–T-L4）**——待实施，收益最大的是 `vm_shards` 分片并行 → [lua-capacity-and-multi-vm-todo.md](docs/designs/2026-12-18-lua-capacity-and-multi-vm-todo.md)
+8. **多系统网关分层**——`accepted` 待实施，workspace 拆 crate + 配置 v2 → [multi-system-gateway-design.md](docs/designs/2026-08-18-multi-system-gateway-design.md)
+
 ## 架构原则
 
 rs-iot 是**工业协议网关**：南向 N 种设备协议 × 北向 M 种对接协议。分层 + 双总线把 N×M 网状耦合**降维成 N+M**（每个协议只对接总线，不互相适配）。这是生存约束——N、M 都会持续增长，网状结构不可维护。
@@ -231,6 +245,7 @@ cargo build --features "s7,eip"                                      # 加装西
 - **职责与详略基准**：同一事实只有一个权威源，门面/索引类文档精炼（结论 + 指针），
   权威源细化（可照抄执行）——见规范 §1.5 职责矩阵与同步义务清单。
 - **取代回写**：架构级替换（模块搬迁/机制换型）后旧文档必须回写 `superseded` + `**取代者**` 指针，禁止旧文档与新事实并存。
+- **任务视角**：登记→评审→实施→回写→归档、任务号（文档局部，跨文档写 `<文档名>#T3` 或声明唯一前缀）、Agent 30 秒入口见 [docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)；**不建 TODO.md 之类第二份台账**。
 - **归档**：过时文档 `git rm`（git 历史即归档），提交注明 `chore(docs): 归档…`；**归档/移动前必须清理全部引用**（CLAUDE.md、README.md、docs/README.md、源码 `//!`、examples、Cargo.toml 注释）。
 
 ## 安全边界

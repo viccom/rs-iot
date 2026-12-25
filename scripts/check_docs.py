@@ -53,11 +53,30 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def tracked_md_files() -> list[Path]:
-    out = subprocess.run(
+def gate_md_files() -> list[Path]:
+    """全部受门禁约束的 md：已跟踪 + **未跟踪的 docs/**。
+
+    只扫 `git ls-files` 有个盲区（2026-12-25 实测）：新写的 docs 文档在 `git add`
+    之前完全不受检——缺状态块、断链、没登记索引都能"门禁通过"。故补扫
+    `git ls-files --others --exclude-standard -- docs/`，让未跟踪文档与已跟踪文档
+    同一套规则。范围限 docs/：根 README/AGENTS 等本就在跟踪集内。
+    """
+    tracked = subprocess.run(
         ["git", "ls-files", "*.md"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout
-    return sorted(ROOT / line for line in out.splitlines() if line.strip())
+    files = {ROOT / line.strip() for line in tracked.splitlines() if line.strip()}
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "docs/"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    for line in untracked.splitlines():
+        name = line.strip()
+        if name.endswith(".md"):
+            files.add(ROOT / name)
+    return sorted(files)
 
 
 def check_header(path: Path, text: str) -> str | None:
@@ -95,7 +114,10 @@ def check_impl_block(path: Path, text: str, state: str | None) -> None:
             err(f"{rel}: 部分实施必须列明 `**遗留**`（未实施部分，规范 §3）")
 
 
-INDEXED_DIRS = ("designs", "decisions", "guides", "reference", "ops")
+# 六域全部：conventions 曾漏在名单外（2026-12-25 核对），导致规范类文档从不校验
+# 索引登记——与本函数 docstring「六域全部」自相矛盾，且与 conventions/task-tracking.md
+# §3「登记即必须进索引」冲突，补入。
+INDEXED_DIRS = ("designs", "decisions", "guides", "reference", "conventions", "ops")
 
 
 def check_index(path: Path, state: str | None) -> None:
@@ -194,6 +216,36 @@ def check_code_paths(path: Path, text: str) -> None:
                 err(f"{rel}: 引用不存在的代码路径 `{c}`（规范 §3：实施块/正文须指向真实文件）")
 
 
+TASK_PREFIX_RE = re.compile(r"^> ?\*\*任务前缀\*\*[：:]\s*`?([A-Za-z0-9]+)`?\s*$", re.M)
+
+
+def check_task_prefix(files: list[Path]) -> None:
+    """任务前缀全仓唯一（规范 `conventions/task-tracking.md` §2）。
+
+    任务号默认是**文档局部**的（T1/T2/T3 在不同文档里指不同任务，跨文档引用须写
+    `<文档名>#<任务号>`）。声明了前缀的文档可用短号 `ALM-T1`，代价是前缀必须唯一，
+    否则提交信息里的短号会指到错误的文档。
+    """
+    seen: dict[str, str] = {}
+    for path in files:
+        if not path.is_file() or path.suffix != ".md":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        if not (rel.startswith("docs/designs/") or rel.startswith("docs/decisions/")):
+            continue
+        m = TASK_PREFIX_RE.search(read(path))
+        if not m:
+            continue
+        prefix = m.group(1)
+        if not re.fullmatch(r"[A-Z][A-Z0-9]{1,5}", prefix):
+            err(f"{rel}: 任务前缀 `{prefix}` 不合法（2–6 位大写字母/数字，首字符须为字母）")
+            continue
+        if prefix in seen:
+            err(f"{rel}: 任务前缀 `{prefix}` 与 {seen[prefix]} 重复（前缀须全仓唯一）")
+        else:
+            seen[prefix] = rel
+
+
 def check_no_plans_dir() -> None:
     """docs/plans/ 已于 2026-10-27 并入 designs/（宪法 §1 六分域）；禁止再长出该目录。"""
     if (DOCS / "plans").exists():
@@ -231,7 +283,7 @@ def check_stale_counts(path: Path, text: str) -> None:
 
 
 def main() -> int:
-    files = tracked_md_files()
+    files = gate_md_files()
     for path in files:
         if not path.is_file():
             continue
@@ -258,6 +310,8 @@ def main() -> int:
             check_code_paths(path, read(path))
     # 5) 分域约束：plans/ 不得复活
     check_no_plans_dir()
+    # 6) 任务前缀唯一（conventions/task-tracking.md §2）
+    check_task_prefix(files)
     # 7) 易腐坏快照计数（规范 §1.5 防腐第 2 条）
     for path in files:
         if path.is_file() and path.suffix == ".md":
@@ -268,7 +322,7 @@ def main() -> int:
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"docs check: OK（{len(files)} 个 md，状态块/实施块/索引/链接/计数防腐全部通过）")
+    print(f"docs check: OK（{len(files)} 个 md，状态块/实施块/索引/链接/计数防腐/任务前缀全部通过）")
     return 0
 
 

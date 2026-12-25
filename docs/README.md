@@ -52,6 +52,7 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
+| [task-tracking.md](conventions/task-tracking.md) | 任务登记、跟踪与执行规范：不建独立台账（一篇文档=一个任务域）、任务号文档局部（跨文档写 `<文档名>#T3`）或声明全仓唯一前缀、生命周期六阶段与回写义务、Agent 30 秒入口、执行/汇报约定、`just docs` 校验清单与反模式 | 有效 |
 | [documentation.md](conventions/documentation.md) | 文档管理规范：分域/命名/元数据/实施块/索引/归档流程 + 校验脚本 | 有效 |
 | [instrumentation-conventions.md](conventions/instrumentation-conventions.md) | 实例指标埋点宪法（M4）：核心 6 字段、extra 扩展、Prometheus 命名 | 活文档 |
 
@@ -77,6 +78,8 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
+| [2026-12-25-frontend-v2-backend-gaps-todo.md](designs/2026-12-25-frontend-v2-backend-gaps-todo.md) | 前端 v2 后端适配缺口 TODO：以原型 11 个视图为索引逐项对照路由表，登记 G1–G8（告警确认/过滤、日志按实例过滤、`TagProps.rw` 可写声明、实时质量位、插件 schema 下发、脚本目录浏览、设备模型目录浏览/拉取、告警缺设备维度）；含已具备端点清单、每项落地要点与分期（P0：G1+G2） | **待实施**（仅登记，未动代码） |
+| [2026-12-25-alarm-p0-ack-and-query-todo.md](designs/2026-12-25-alarm-p0-ack-and-query-todo.md) | 告警 P0 ADR + 接口草案：`ack` 与 `clear` 语义分离（确认后仍活跃，重复 fire 不清 ack）；ack 状态独立 Hash `alarm_acks`（规避 fire 整包读改写覆盖人动的竞态，备选 B/C 否决）；记录增 `first_ts`（旧记录回退 `ts`，零迁移）；`GET /alarms` 增 `level/source/ack/q/limit` 过滤 + `POST /alarms/ack`（幂等、保留最早确认人）；SSE 增 `ack` 动作与 `first_ts/ack_by/ack_ts`；含 D1–D7 决策、错误码矩阵、T1–T5 分期与验收 | **待实施**（ADR + 接口草案已定，未动代码） |
 | [2026-12-24-frontend-design-system.md](designs/2026-12-24-frontend-design-system.md) | rs-iot 体系前端设计标准 v1：一套令牌、Console/Runtime 两变体；基线取 DMP/Hub 深蓝令牌（含对比度实算）；组件规则；rs-iot 管理台信息架构 v2（补脚本商店、平台同步、告警页）；附[重构原型](designs/2026-12-24-admin-ui-redesign-prototype.html)（mock 数据） | **评审** |
 | [2026-12-24-lua-package-p0-plan.md](designs/2026-12-24-lua-package-p0-plan.md) | Lua 托管包 P0 分期实施计划（P0.1 信任域绑定 / P0.2 参数运行期注入 / P0.3 能力校验与冒烟 / P0.4 文档示例）：任务、验收与 2026-12-24 联调验证记录 | **已实施**（P0.1–P0.4；Hub 已部署、示例 1.1.0 已发布并 sync） |
 | [2026-12-24-lua-package-consumer-p2.md](designs/2026-12-24-lua-package-consumer-p2.md) | Lua 托管包消费端 P2：`.luapkg` 目录/离线导入、sidecar、只读闸、缓存/回滚/detach/remove、签名目录 sync、兼容预检与安全边界 | 已实施 |
