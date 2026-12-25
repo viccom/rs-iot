@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G2 已落地；G1、G3–G8 未实施）
+> **状态**：partially-implemented（G2、G4 已落地；G1、G3、G5–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G2 本提交（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤
-> **代码**：`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）
-> **测试**：`src/log_ringbuffer.rs` 内 4 例（按实例过滤 / 过滤先于 limit / 无 inst_id 不匹配 / level+inst 组合）；`tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`（含未知实例返回空数组、无参全量）
-> **遗留**：G1（告警确认与过滤）、G3（`TagProps.rw`）、G4（实时质量位）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
+> **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
+> **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
+> **遗留**：G1（告警确认与过滤）、G3（`TagProps.rw`）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -29,7 +29,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 | **G1** | 告警 | 确认、批量确认、首次触发、按等级筛选 | `GET /alarms` 只支持全量；`DELETE /alarms?key=` | 见告警 P0 文档 | **P0** |
 | **G2** | 实例 / 系统日志 | 实例抽屉「运行日志」按实例过滤 | `GET /logs/recent` 仅 `level` / `target` / `limit`；实例标识在 `fields.inst_id` | 新增 `?inst_id=` | **P0** |
 | **G3** | 数据 | 行内「下置」需禁用只读点 | `TagProps` 无读写属性，可写性由协议插件在提交时判定 | 增可写声明 | P1 |
-| **G4** | 数据 | 实时表「质量」列 | 实时 cell 为 `[ts, localTime, value]`，无质量位 | 扩展质量位（需决策形状） | P1 |
+| **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
 | **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | `GET /plugins` 只列 Source/Sink 名；字段 schema 由前端镜像维护 | 后端下发字段 schema | P1 |
 | **G6** | 市场 | 脚本市场浏览目录 | 只有「已安装列表」+ `sync` 按名拉取 | 新增目录浏览端点 | P1 |
 | **G7** | 市场 | 设备模型市场浏览并安装 | 网关被动接收（`sync/apply` / `sync/adopt`），无目录与主动拉取 | 目录 + 拉取端点，或平台侧推送 | P1 |
@@ -69,14 +69,12 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 
 ### G4 实时质量位 → 已出设计（[2026-12-26-quality-flag-design.md](2026-12-26-quality-flag-design.md)，`QLY`）
 
-**状态**：设计已定（方案 A），实施见 `QLY-T-Q1`–`T-Q6`。
+**状态**：✅ 已完成（2026-12-26，`QLY-T-Q1`–`T-Q7`，方案 A——**追加 cell 第 4 位**而非可选参数；前置 0 处严格长度判定，6 处 cell 消费者全正向索引，旧消费者零破坏）。
 
-- 现状：实时 cell 是 `[ts, localTime, value]` 三元组，SSE 与 `/rtdatas` 同构；**改数组长度会破坏既有消费者**（hmi-studio 与 v1 前端）。
-- 两个方案：
-  - **A（推荐）**：`/rtdatas` 增 `?with_quality=1`，返回对象形状 `{ts, localTime, value, quality}`；不带参数时形状不变。
-  - **B**：新增独立字段 `quality` 与 `values` 平行（索引兼容），但 SSE 载荷要同步扩，改动面更大。
-- 质量来源：OPC UA 原生 quality 可透传；Modbus 无质量位，需定义映射（如超时=bad、CRC 错=uncertain）。
-- 验收：旧消费者零变化；新参数返回质量；`bad` 时前端置灰。
+- **实现形状**：rtdata cell `[ts, localTime, value]`（good）或 `[ts, localTime, value, [quality, reason?]]`（非 good）；质量与 `ts` 同源（采集时刻）。SSE `RtdataSample.quality`、历史点 `quality`、`/history/stats` `last_quality`。
+- **来源**：OPC UA StatusCode 透传（Bad/Uncertain/Good→None）；无质量协议不伪造字段（缺省 = good）。
+- **前端**：v1 `RtdataCell` 扩 4 元 + SSE 合入（`null` 值不覆盖有效值，只更新质量位）；v2 原型质量列已接真值。
+- 详见 [2026-12-26-quality-flag-design.md](2026-12-26-quality-flag-design.md)（D1–D7、T-Q1–T-Q7、审查修复 P0-1/P0-2/P0-3）。
 
 ### G5 插件 schema 下发
 
@@ -118,7 +116,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2 | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
-| **P1** | G3、G4、G5、G6、G7 | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
+| **P1** | G3、G5、G6、G7（G4 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。
