@@ -77,6 +77,7 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
+| [2026-12-24-frontend-design-system.md](designs/2026-12-24-frontend-design-system.md) | rs-iot 体系前端设计标准 v1：一套令牌、Console/Runtime 两变体；基线取 DMP/Hub 深蓝令牌（含对比度实算）；组件规则；rs-iot 管理台信息架构 v2（补脚本商店、平台同步、告警页）；附[重构原型](designs/2026-12-24-admin-ui-redesign-prototype.html)（mock 数据） | **评审** |
 | [2026-12-24-lua-package-p0-plan.md](designs/2026-12-24-lua-package-p0-plan.md) | Lua 托管包 P0 分期实施计划（P0.1 信任域绑定 / P0.2 参数运行期注入 / P0.3 能力校验与冒烟 / P0.4 文档示例）：任务、验收与 2026-12-24 联调验证记录 | **已实施**（P0.1–P0.4；Hub 已部署、示例 1.1.0 已发布并 sync） |
 | [2026-12-24-lua-package-consumer-p2.md](designs/2026-12-24-lua-package-consumer-p2.md) | Lua 托管包消费端 P2：`.luapkg` 目录/离线导入、sidecar、只读闸、缓存/回滚/detach/remove、签名目录 sync、兼容预检与安全边界 | 已实施 |
 | [2026-12-22-device-model-platform-sync-plan.md](designs/2026-12-22-device-model-platform-sync-plan.md) | 设备模型平台消费侧分期实施计划（P0–P3）：`Provenance`/`semantic` 字段与 `model_id = code@revision` 约定、`sync/apply|adopt|detach|retire|status` 契约与 409/400 矩阵、只读闸（含 `discovery/adopt`）、P0 零行为变化→P1 闸门与同步→P2 前端只读态与批量 retarget→P3 平台真实 bundle golden 与语义/平台元数据透出；平台侧契约只引用不复述；含 C-1~C-10 代码事实、R1~R6 风险与兼容性判据 | **部分实施**（P0–P2 + T3.1/T3.2 已完成；T3.3 现场人工验收待） |
