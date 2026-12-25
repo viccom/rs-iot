@@ -38,11 +38,15 @@ pub struct ListQuery {
     pub history: Option<bool>,
 }
 
-/// effective 视图条目（props + 来源标注）。
+/// effective 视图条目（props + 来源标注 + 读写声明）。
 #[derive(serde::Serialize)]
 struct EffectiveView {
     #[serde(flatten)]
     props: TagProps,
+    /// 读写声明（G3）：取自**模型模板** `TagTemplate.rw`（`"r"`/`"rw"`），非
+    /// `TagProps` 字段——写权限的单一事实源是模板（驱动 `WriteAcl`），
+    /// 前端据此禁用只读点的「下置」；后端写路径仍二次校验（双保险）。
+    rw: crate::model::types::TagRw,
     /// "model"=纯模板派生 / "override"=含设备覆盖。
     _source: &'static str,
 }
@@ -82,6 +86,7 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Res
             }
             let Ok(v) = serde_json::to_value(EffectiveView {
                 props,
+                rw: t.rw,
                 _source: source,
             }) else {
                 continue;

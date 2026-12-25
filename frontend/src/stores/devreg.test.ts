@@ -244,17 +244,19 @@ describe('devreg store 标签运营（D2：tag/batch + effective 视图）', () 
     expect(calls).toHaveLength(1) // 失败不发 loadAll
   })
 
-  it('fetchEffectiveTags 拉全量 effective 视图（_source 标注）', async () => {
+  it('fetchEffectiveTags 拉全量 effective 视图（_source 标注 + rw）', async () => {
     stubFetch({
       '/api/rsiot/api/v1/tags': {
         ok: true, status: 200,
-        body: { 'd1.ua': { history: true, deadband: null, desc: null, unit: 'V', _source: 'model' } },
+        body: { 'd1.ua': { history: true, deadband: null, desc: null, unit: 'V', rw: 'rw', _source: 'model' } },
       },
     })
     const s = useDevregStore()
     const v = await s.fetchEffectiveTags()
     expect(v?.['d1.ua']?._source).toBe('model')
     expect(v?.['d1.ua']?.unit).toBe('V')
+    // G3：读写声明随 effective 视图下发（前端据此禁用只读点的写入口）。
+    expect(v?.['d1.ua']?.rw).toBe('rw')
   })
 })
 

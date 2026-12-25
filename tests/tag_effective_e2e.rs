@@ -215,7 +215,7 @@ async fn seed_device(handle: &lux::ServerHandle, app: &axum::Router, tok: &str, 
         &format!(
             r#"{{"model_id":"{model_id}","tags":[
                 {{"name":"t1","data_type":"f32","unit":"kPa","props":{{"history":false,"deadband":0.5}}}},
-                {{"name":"t2","data_type":"f32"}}]}}"#
+                {{"name":"t2","data_type":"f32","rw":"rw"}}]}}"#
         ),
     )
     .await;
@@ -283,6 +283,9 @@ async fn effective_view_lists_model_tags_with_source() {
     assert_eq!(t1["unit"], serde_json::json!("kPa"), "模板默认属性");
     assert_eq!(t1["deadband"], serde_json::json!(0.5));
     assert_eq!(t1["history"], serde_json::json!(false));
+    // G3：effective 视图暴露读写声明（来自模型模板 TagTemplate.rw；t1 缺省 = r）。
+    assert_eq!(t1["rw"], serde_json::json!("r"), "缺省只读");
+    assert_eq!(m["evA.t2"]["rw"], serde_json::json!("rw"), "模板声明可写");
     assert!(m.contains_key("evA.t2"), "模型全部 tag 都在视图: {m:?}");
     common::stop_lux(handle).await;
 }

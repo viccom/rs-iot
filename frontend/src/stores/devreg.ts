@@ -9,6 +9,7 @@ import { useAuthStore } from './auth'
 import { apiFetch } from '../api/fetch'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 import type { EffectiveProps } from '../lib/tagops'
+import type { TagRw } from '../lib/devmeta'
 
 /** 迁移结果（POST /migrate/inline-devices）。 */
 export interface MigrateResult {
@@ -113,6 +114,9 @@ export interface AdoptTagReq {
  *  形状源 src/api/routes_tag.rs EffectiveView——serde 无 skip 四属性恒在）。 */
 export interface EffectiveTag extends EffectiveProps {
   owner_inst?: string
+  /** 读写声明（G3）：取自模型模板 TagTemplate.rw（"r"/"rw"）——前端据此禁用只读点
+   *  的「下置」；后端写路径仍二次校验（双保险）。 */
+  rw: TagRw
   /** "model"=纯模板派生 / "override"=含设备覆盖。 */
   _source: 'model' | 'override'
 }

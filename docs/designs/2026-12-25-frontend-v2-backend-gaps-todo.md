@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G1、G2、G4 已落地；G3、G5–G8 未实施）
+> **状态**：partially-implemented（G1、G2、G3、G4 已落地；G5–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
+> **实施**：V2G-G2（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤；V2G-G1（2026-12-25，`ALM-T1`–`T4`）——告警确认/过滤（见 [alarm P0](2026-12-25-alarm-p0-ack-and-query-todo.md)）；V2G-G3（2026-12-25）——`/tags` effective 视图暴露 `rw`；V2G-G4（2026-12-26，`QLY-T-Q1`–`T-Q7`）——实时质量位全链路（见 [quality-flag-design.md](2026-12-26-quality-flag-design.md)）
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G3（`TagProps.rw`）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
+> **遗留**：G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -28,7 +28,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 |---|---|---|---|---|---|
 | **G1** | 告警 | 确认、批量确认、首次触发、按等级筛选 | ✅ 已落地（`ALM-T1`–`T4`）：`/alarms` 过滤 + `/alarms/ack` + `first_ts` + SSE ack | — | **P0** |
 | **G2** | 实例 / 系统日志 | 实例抽屉「运行日志」按实例过滤 | `GET /logs/recent` 仅 `level` / `target` / `limit`；实例标识在 `fields.inst_id` | 新增 `?inst_id=` | **P0** |
-| **G3** | 数据 | 行内「下置」需禁用只读点 | `TagProps` 无读写属性，可写性由协议插件在提交时判定 | 增可写声明 | P1 |
+| **G3** | 数据 | 行内「下置」需禁用只读点 | ✅ 已落地（复用既有 `TagTemplate.rw`，在 `/tags` effective 视图暴露 `rw`） | — | P1 |
 | **G4** | 数据 | 实时表「质量」列 | ✅ 已落地（QLY-T-Q1–T-Q7）：cell 第 4 位 `[q, reason?]` + SSE/历史/前端 | — | P1 |
 | **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | `GET /plugins` 只列 Source/Sink 名；字段 schema 由前端镜像维护 | 后端下发字段 schema | P1 |
 | **G6** | 市场 | 脚本市场浏览目录 | 只有「已安装列表」+ `sync` 按名拉取 | 新增目录浏览端点 | P1 |
@@ -61,11 +61,12 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 
 ### G3 可写声明（`TagProps.rw`）
 
-- 现状：`TagProps` 只有 `history` / `deadband` / `desc` / `unit` / `owner_inst`；写只读点时由插件在提交阶段拒绝，前端无法提前禁用。
-- 建议：`TagProps` 增 `rw: Option<bool>`（`None` = 未知，按现状交给插件判定；`Some(false)` = 明确只读，前端禁用；`Some(true)` = 可写）。
-- `tag/set` / `tag/batch` 支持写入；`GET /tags` 输出带 `rw`。
-- 兼容：`Option` + `serde(default)`，存量 tags 无需迁移。
-- 验收：设 `rw=false` 后前端按钮禁用；直接 `POST /command/send` 仍由插件拒绝（双保险，不因前端禁用而放松后端）。
+**实施状态**：已完成（2026-12-25，`V2G-G3`）——**方案修正**：文档初版提议在 `TagProps` 新增 `rw`，但核查发现**设备模型层早已有** `TagTemplate.rw: TagRw`（`r`/`rw`，2026-08-25 M-1 落地），且已驱动装配期写门禁 `WriteAcl`（modbus/s7/s7ppi/dlt645 写路径 `acl.check`；opcua/dlms 用 `target.rw` 校验）。在 `TagProps` 再开一个 `rw` 会造第二事实源、且与插件实际门禁可能漂移。故**复用既有 `TagTemplate.rw`**，只补"暴露"：
+
+- `GET /api/v1/tags` 的 effective 视图每 tag 增 `rw`（`"r"`/`"rw"`），来源即 `TagTemplate.rw`；前端按 `<devid>.<tag>` 键关联，禁用只读点的「下置」。
+- 写入面不变：`rw` 是**模板级**声明（`devmodel/set|update` 的 `tags[].rw`），非设备覆盖（`TagOverride` 不加 `rw`）——可写性是型号语义，不是逐设备差异；确需逐设备差异时后续在 `TagOverride` 加（P2，非本项）。
+- 兼容：`rw` 是响应**新增字段**，旧消费者忽略；`TagRw` 有 `Default = R`（最小权限），存量模型无行为变化。
+- 验收：`GET /tags` 响应含 `rw`；`tests/tag_effective_e2e.rs` 断言模板 `rw=rw` 与缺省 `r`；后端写路径仍由 `WriteAcl`/`target.rw` 独立拒绝（双保险，不因前端禁用而放松）。
 
 ### G4 实时质量位 → 已出设计（[2026-12-26-quality-flag-design.md](2026-12-26-quality-flag-design.md)，`QLY`）
 
@@ -116,7 +117,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
-| **P1** | G3、G5、G6、G7（G4 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
+| **P1** | G5、G6、G7（G3、G4 已完成） | 能力补齐；G6/G7 是市场页从「示意」变「可用」的前提，工作量最大 |
 | **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。

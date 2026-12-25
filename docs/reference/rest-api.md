@@ -401,9 +401,11 @@ curl -N -H "Authorization: Bearer $JWT" \
 
 标签级属性读写全部走**设备模型注册表**（旧 lux `tags` 表已退役——被 `devreg.overrides` 吸收，决策 D-M3）：读侧 = 模板默认 ∪ 覆盖三态合并（effective）；写侧 = 设备覆盖（`TagOverride` 三态）。设计：[2026-08-25-device-model-registry-plan.md](../designs/2026-08-25-device-model-registry-plan.md)。
 
+- **`rw` 读写声明（V2G-G3）**：effective 视图每 tag 带 `rw`（`"r"` 只读 / `"rw"` 可写），**来源是模型模板 `TagTemplate.rw`**（非 `TagProps` 字段）——这是写权限的单一事实源（驱动装配期 `WriteAcl`，写路径二次校验）。前端据此禁用只读点的「下置」；后端写路径仍独立拒绝（双保险，不因前端禁用而放松）。缺省 `"r"`（最小权限）。
+
 | Method | Path | 鉴权 | Body/Query | 响应 |
 |---|---|---|---|---|
-| GET | `/api/v1/tags` | JWT | `?dev_id=<设备ID>` `&history=true`（按 effective 值过滤） | `{"<dev.tag>": {…TagProps, _source: "model" 或 "override"}}` |
+| GET | `/api/v1/tags` | JWT | `?dev_id=<设备ID>` `&history=true`（按 effective 值过滤） | `{"<dev.tag>": {…TagProps, rw: "r"\|"rw", _source: "model" 或 "override"}}` |
 | GET | `/api/v1/tags/legacy-export` | JWT | —（旧 `tags` 表只读快照，升级过渡一个版本） | `{"<dev.tag>": TagProps}` |
 | POST | `/api/v1/tag/set` | JWT | `{"dev_id","tag", history?, deadband?, desc?, unit?}`（三态：缺省=不动，`null`=恢复继承模板，值=覆盖） | `{"status":"ok","key","props"}`（合并后 effective） |
 | POST | `/api/v1/tag/batch` | JWT | `{"pattern":"dev*.temp*","history":true,...}`（glob 批量写覆盖） | `{"status":"ok","matched":n,"updated":n}` |
