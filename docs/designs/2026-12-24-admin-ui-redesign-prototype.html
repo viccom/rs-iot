@@ -8,6 +8,8 @@
   rs-iot 管理台 v2 重构原型。配套标准：2026-12-24-frontend-design-system.md
   纯静态 + mock 数据 + 无外部请求。令牌以 --iot-* 前缀限定在 .app 作用域（标准 D9），
   以便同一文件既能独立打开，也能被宿主容器内嵌展示而不覆盖宿主 :root 令牌。
+  2026-12-25 修订：对齐已落地后端（告警 ack/过滤、模型同步/批量升级 retarget 与市场消费投影、
+  历史点质量位、控制 command/send 回执口径、配置页 DMP 源、插件 schema 下发）。
 -->
 <style>
 /* 外围：独立打开时无框；被内嵌时由 .mock-frame 提供背景 + 16px 内边距 + 宿主圆角 */
@@ -533,19 +535,30 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
 
         <div class="tabpanel" data-tabpanel="m-local">
+          <div class="source-bar">
+            <div class="grow"><div style="font-weight:600">平台同步状态 <span class="badge ok">已连接</span></div><div class="url mono cell-sub">GET /api/v1/sync/status · source=platform · projection=rs-iot-edge@3</div></div>
+            <div><div class="cell-sub">托管模型</div><div>2</div></div>
+            <div><div class="cell-sub">最近同步</div><div>22:48</div></div>
+            <button class="btn" data-toast="已刷新平台同步状态（原型示意）">刷新状态</button>
+          </div>
           <div class="toolbar"><input class="search" placeholder="搜索模型" aria-label="搜索模型"><span class="spacer"></span><span class="tag managed">平台托管 2</span><span class="tag">本地 2</span></div>
           <div class="card"><div class="table-wrap"><table>
-            <thead><tr><th>模型</th><th>来源</th><th>版本</th><th class="num">点数</th><th class="num">引用设备</th><th>编辑</th><th style="text-align:right">操作</th></tr></thead>
+            <thead><tr><th>模型</th><th>来源</th><th>版本 / 修订</th><th class="num">点数</th><th class="num">引用设备</th><th>同步状态</th><th>编辑</th><th style="text-align:right">操作</th></tr></thead>
             <tbody>
-              <tr><td><div class="cell-main">三相电表</div><div class="cell-sub mono">demo_power</div></td><td><span class="tag managed">平台托管</span></td><td class="mono">demo_power@12</td><td class="num">20</td><td class="num">3</td><td><span class="badge off">只读</span></td><td><div class="row-actions"><button class="btn sm" data-toast="查看 demo_power@12 投影（原型未展开）">查看</button></div></td></tr>
-              <tr><td><div class="cell-main">水表</div><div class="cell-sub mono">demo_water</div></td><td><span class="tag managed">平台托管</span></td><td class="mono">demo_water@7</td><td class="num">14</td><td class="num">3</td><td><span class="badge off">只读</span></td><td><div class="row-actions"><button class="btn sm" data-toast="查看 demo_water@7 投影（原型未展开）">查看</button></div></td></tr>
-              <tr><td><div class="cell-main">燃气表</div><div class="cell-sub mono">demo_gas</div></td><td><span class="tag">本地</span></td><td class="mono">—</td><td class="num">12</td><td class="num">2</td><td><span class="badge ok">可编辑</span></td><td><div class="row-actions"><button class="btn sm" data-toast="编辑 demo_gas（原型未展开）">编辑</button></div></td></tr>
-              <tr><td><div class="cell-main">环境传感器</div><div class="cell-sub mono">demo_env</div></td><td><span class="tag">本地</span></td><td class="mono">—</td><td class="num">12</td><td class="num">1</td><td><span class="badge ok">可编辑</span></td><td><div class="row-actions"><button class="btn sm" data-toast="编辑 demo_env（原型未展开）">编辑</button></div></td></tr>
+              <tr><td><div class="cell-main">三相电表</div><div class="cell-sub mono">demo_power</div></td><td><span class="tag managed">平台托管</span></td><td class="mono">demo_power@12</td><td class="num">20</td><td class="num">3</td><td class="cell-sub"><div>source: platform · rev 12</div><div>投影 rs-iot-edge@3</div><div>synced 22:48</div></td><td><span class="badge off">只读</span></td><td><div class="row-actions"><button class="btn sm" data-toast="查看 demo_power@12 投影（原型未展开）">查看</button></div></td></tr>
+              <tr><td><div class="cell-main">水表</div><div class="cell-sub mono">demo_water</div></td><td><span class="tag managed">平台托管</span></td><td class="mono">demo_water@7</td><td class="num">14</td><td class="num">3</td><td class="cell-sub"><div>source: platform · rev 7</div><div>投影 rs-iot-edge@3</div><div>synced 22:48</div></td><td><span class="badge off">只读</span></td><td><div class="row-actions"><button class="btn sm" data-toast="查看 demo_water@7 投影（原型未展开）">查看</button></div></td></tr>
+              <tr><td><div class="cell-main">燃气表</div><div class="cell-sub mono">demo_gas</div></td><td><span class="tag">本地</span></td><td class="mono">—</td><td class="num">12</td><td class="num">2</td><td class="cell-sub">—（本地模型）</td><td><span class="badge ok">可编辑</span></td><td><div class="row-actions"><button class="btn sm" data-toast="编辑 demo_gas（原型未展开）">编辑</button></div></td></tr>
+              <tr><td><div class="cell-main">环境传感器</div><div class="cell-sub mono">demo_env</div></td><td><span class="tag">本地</span></td><td class="mono">—</td><td class="num">12</td><td class="num">1</td><td class="cell-sub">—（本地模型）</td><td><span class="badge ok">可编辑</span></td><td><div class="row-actions"><button class="btn sm" data-toast="编辑 demo_env（原型未展开）">编辑</button></div></td></tr>
             </tbody>
           </table></div></div>
         </div>
 
         <div class="tabpanel" data-tabpanel="m-devices" hidden>
+          <div class="source-bar">
+            <div class="grow"><div style="font-weight:600">批量升级设备模型 <span class="badge off">不自动改动已有设备</span></div><div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div></div>
+            <div><div class="cell-sub">可升级设备</div><div>3</div></div>
+            <button class="btn primary" data-toast="批量升级向导：选择源/目标版本与设备，预览校验冲突后提交 retarget（原型示意）">批量升级向导</button>
+          </div>
           <div class="card"><div class="table-wrap"><table>
             <thead><tr><th>设备</th><th>模型</th><th>实例化参数</th><th>归属实例</th><th>最近采到</th></tr></thead>
             <tbody>
@@ -555,6 +568,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
               <tr><td class="cell-main mono">dev_env1</td><td class="mono">demo_env</td><td class="mono cell-sub">—</td><td>ua_meters</td><td class="cell-sub">3 秒前</td></tr>
             </tbody>
           </table></div></div>
+          <div class="note" style="margin-top:12px">点表在实例启动时展开：<span class="mono">retarget</span> 成功后运行中的采集实例需重启才按新模型采集（响应 <span class="mono">restart_required=true</span>）；任一设备校验失败整批 409 并带冲突明细。</div>
         </div>
 
       </section>
@@ -628,7 +642,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         <div class="tabpanel" data-tabpanel="mk-script">
           <div class="source-bar">
             <div class="grow"><div style="font-weight:600">脚本商店 · Hub <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
-            <div><div class="cell-sub">目录版本</div><div class="mono">1798120105</div></div>
+            <div><div class="cell-sub">渠道</div><div class="mono">stable</div></div>
+            <div><div class="cell-sub">目录时间戳</div><div class="mono">1798120105</div></div>
             <div><div class="cell-sub">上次刷新</div><div>22:47</div></div>
             <button class="btn" data-toast="脚本目录已刷新：6 个包（原型示意）">刷新目录</button>
           </div>
@@ -644,6 +659,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         <div class="tabpanel" data-tabpanel="mk-model" hidden>
           <div class="source-bar">
             <div class="grow"><div style="font-weight:600">设备模型平台 · DMP <span class="badge ok">已连接</span></div><div class="url mono cell-sub">https://models.px.metme.top · 型号库（不是设备档案库）</div></div>
+            <div><div class="cell-sub">消费投影（必填）</div><select class="mini-select" aria-label="消费投影"><option>rs-iot-edge@3</option></select></div>
             <div><div class="cell-sub">型号 / 已安装</div><div>5 <span class="cell-sub">/</span> 2</div></div>
             <div><div class="cell-sub">上次同步</div><div>22:48</div></div>
             <button class="btn" data-toast="模型目录已刷新：5 个型号（原型示意）">刷新目录</button>
@@ -675,29 +691,38 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <thead><tr><th>名称</th><th>类型</th><th>来源</th><th>版本</th><th>状态</th><th class="num">引用</th><th style="text-align:right">操作</th></tr></thead>
           <tbody id="mk-rows"></tbody>
         </table></div></div>
-        <div class="note" style="margin-top:12px">点卡片看详情与<b>安装预检</b>（API 区间、角色、feature、目录签名、publisher 白名单）；安装后脚本进入「已安装托管包」、模型进入「设备模型」。<b>后端缺口</b>：脚本目录浏览与设备模型主动拉取均需新增端点（见标准 §10），安装分别复用 <span class="mono">lua/packages/sync</span> 与 <span class="mono">sync/apply</span>。</div>
+        <div class="note" style="margin-top:12px">目录接口已具备：脚本 <span class="mono">GET /api/v1/lua/packages/catalog</span>（Hub 不可达 502 <span class="mono">catalog_unreachable</span>、缺 URL 400 <span class="mono">catalog_invalid</span>；安装复用 <span class="mono">POST /api/v1/lua/packages/sync</span>）；设备模型 <span class="mono">GET /api/v1/devmodel/catalog?projection=</span> + <span class="mono">POST /api/v1/devmodel/pull</span>（DMP 侧 <span class="mono">GET /api/v1/sync/catalog</span>，错误语义同上）。安装/拉取只新增版本，不改已有设备绑定；已有设备换版本走「设备模型 → 设备注册」的 <span class="mono">POST /api/v1/devreg/retarget</span>。脚本目录投影字段：id / publisher / kind / version / channel / roles / size / installed / installed_version / allowed；模型目录字段：model_code / model_id / revision / vendor_id / vendor / category_id / category / model_no / name? / desc? / points / synced。卡片中的描述、引用数、变更历史、通讯档案为示意；模型「可升级」由前端 join <span class="mono">GET /api/v1/sync/status</span> 推断（<span class="mono">synced</span> 只表示同 model_id 已托管）。</div>
       </section>
 
       <!-- ================= 告警 ================= -->
       <section class="view" id="view-alarms" hidden>
         <div class="page-head">
-          <div><h1>告警</h1><p>脚本判定并写入的活跃告警 · 等级沿用现有口径（error→P1，warn→P3，info→P4）</p></div>
-          <div class="actions"><button class="btn" data-toast="已确认所选告警（原型示意）">批量确认</button></div>
+          <div><h1>告警</h1><p>脚本判定并写入的活跃告警 · 等级沿用现有口径（error→P1，warn→P3，info→P4）；确认（ack）与清除（clear）分离：确认后仍活跃，重复 fire 不清确认</p></div>
+          <div class="actions"><span class="cell-sub" id="alarm-sel-count">已选 0 条</span><button class="btn primary" id="alarm-batch-ack" disabled>批量确认</button></div>
         </div>
-        <div class="toolbar" id="alarm-filter">
-          <button class="chip" aria-pressed="true" data-filter="all">全部 <span class="n">3</span></button>
-          <button class="chip" aria-pressed="false" data-filter="p1">P1 <span class="n">2</span></button>
-          <button class="chip" aria-pressed="false" data-filter="p3">P3 <span class="n">1</span></button>
-          <button class="chip" aria-pressed="false" data-filter="p4">P4 <span class="n">0</span></button>
+        <div class="toolbar" id="alarm-lvlbar">
+          <span class="cell-sub">等级</span>
+          <button class="chip" aria-pressed="true" data-level="all">全部 <span class="n">3</span></button>
+          <button class="chip" aria-pressed="false" data-level="error">P1 <span class="n">2</span></button>
+          <button class="chip" aria-pressed="false" data-level="warn">P3 <span class="n">1</span></button>
+          <button class="chip" aria-pressed="false" data-level="info">P4 <span class="n">0</span></button>
+          <span class="spacer"></span>
+          <span class="cell-sub">确认态</span>
+          <button class="chip" aria-pressed="true" data-ack="all">全部</button>
+          <button class="chip" aria-pressed="false" data-ack="no">未确认 <span class="n">2</span></button>
+          <button class="chip" aria-pressed="false" data-ack="yes">已确认 <span class="n">1</span></button>
+          <input class="search" id="alarm-search" placeholder="搜索键 / 消息 / 来源" aria-label="搜索告警">
         </div>
         <div class="card"><div class="table-wrap"><table id="alarm-table">
-          <thead><tr><th>等级</th><th>键</th><th>消息</th><th>来源实例</th><th class="num">次数</th><th>首次触发</th><th style="text-align:right">操作</th></tr></thead>
-          <tbody>
-            <tr data-level="p1"><td><span class="badge bad">P1</span></td><td class="mono">dev_gm1.cx_flow_when_closed</td><td>阀门关闭但流量 26.707 m³/h（关阀仍流，疑似旁通/阀门内漏）</td><td class="mono cell-sub">cx_gas</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td><div class="row-actions"><button class="btn sm" data-toast="已确认（原型示意）">确认</button><button class="btn sm danger" data-toast="已清除 dev_gm1.cx_flow_when_closed（原型示意）">清除</button></div></td></tr>
-            <tr data-level="p1"><td><span class="badge bad">P1</span></td><td class="mono">dev_gm2.cx_flow_when_closed</td><td>阀门关闭但流量 18.108 m³/h（关阀仍流）</td><td class="mono cell-sub">cx_gas</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td><div class="row-actions"><button class="btn sm" data-toast="已确认（原型示意）">确认</button><button class="btn sm danger" data-toast="已清除 dev_gm2.cx_flow_when_closed（原型示意）">清除</button></div></td></tr>
-            <tr data-level="p3"><td><span class="badge warn">P3</span></td><td class="mono">dev_em2.cx_power_mismatch</td><td>功率不一致：U·I·PF 推算 40.32 kW，表上报 54.00 kW（偏差 34.0%）</td><td class="mono cell-sub">cx_power</td><td class="num">1</td><td class="cell-sub">22:53:40</td><td><div class="row-actions"><button class="btn sm" data-toast="已确认（原型示意）">确认</button><button class="btn sm danger" data-toast="已清除 dev_em2.cx_power_mismatch（原型示意）">清除</button></div></td></tr>
+          <thead><tr><th class="rt-checkcell"><input type="checkbox" class="rt-check" id="alarm-all" aria-label="全选当前告警"></th><th>等级</th><th>键</th><th>消息</th><th>来源实例</th><th>设备</th><th class="num">次数</th><th>首次触发</th><th>确认态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody id="alarm-body">
+            <tr data-level="error" data-ack="no" data-key="dev_gm1.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm1.cx_flow_when_closed" aria-label="选择 dev_gm1.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm1.cx_flow_when_closed</td><td>阀门关闭但流量 26.707 m³/h（关阀仍流，疑似旁通/阀门内漏）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm1</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm1.cx_flow_when_closed">确认</button><button class="btn sm danger" data-alarm-clear="dev_gm1.cx_flow_when_closed">清除</button></div></td></tr>
+            <tr data-level="error" data-ack="no" data-key="dev_gm2.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm2.cx_flow_when_closed" aria-label="选择 dev_gm2.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm2.cx_flow_when_closed</td><td>阀门关闭但流量 18.108 m³/h（关阀仍流）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm2</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm2.cx_flow_when_closed">确认</button><button class="btn sm danger" data-alarm-clear="dev_gm2.cx_flow_when_closed">清除</button></div></td></tr>
+            <tr data-level="warn" data-ack="yes" data-key="dev_em2.cx_power_mismatch"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_em2.cx_power_mismatch" aria-label="选择 dev_em2.cx_power_mismatch"></td><td><span class="badge warn">P3</span></td><td class="mono">dev_em2.cx_power_mismatch</td><td>功率不一致：U·I·PF 推算 40.32 kW，表上报 54.00 kW（偏差 34.0%）</td><td class="mono cell-sub">cx_power</td><td class="mono cell-sub">dev_em2</td><td class="num">1</td><td class="cell-sub">22:53:40</td><td data-role="ack"><span class="badge ok">已确认</span><div class="cell-sub">admin · 22:54:10</div></td><td data-role="ops"><div class="row-actions"><button class="btn sm" disabled>已确认</button><button class="btn sm danger" data-alarm-clear="dev_em2.cx_power_mismatch">清除</button></div></td></tr>
+            <tr id="alarm-empty" hidden><td colspan="10"><div class="muted-box">当前无活跃告警</div></td></tr>
           </tbody>
         </table></div></div>
+        <div class="note" style="margin-top:12px">接口对齐：<span class="mono">GET /api/v1/alarms?level=&amp;source=&amp;ack=&amp;devid=&amp;q=&amp;limit=</span>（level ∈ info|warn|error；ack=true|false；devid=none 只列无设备维度）；<span class="mono">POST /api/v1/alarms/ack</span> body <span class="mono">{keys:[...]}</span> 返回 acknowledged / unchanged / missing（幂等、保留最早确认人）；<span class="mono">DELETE /api/v1/alarms?key=</span> 为清除；SSE 含 ack 帧与 first_ts / ack_by / ack_ts。P1/P3/P4 是展示映射，接口传 error/warn/info。</div>
       </section>
 
       <!-- ================= 数据 ================= -->
@@ -720,7 +745,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <input class="search" id="dev-search" placeholder="搜索设备 / 模型" aria-label="搜索设备">
           </div>
           <div class="dev-grid" id="dev-grid"></div>
-          <div class="note" style="margin-top:12px">点击卡片打开设备明细：行内「下置」只对可写点开放（走控制页通道、计入审计），「历史」在行下方展开该变量 60–600 秒趋势；勾选多个变量后用底部「查看历史（N）」把选择带到历史页。质量列取实时 cell 第 4 位 <code>[quality, reason?]</code>（good / uncertain / bad，缺失 = good；后端 QLY 已落地）。</div>
+          <div class="note" style="margin-top:12px">点击卡片打开设备明细：行内「下置」只对模型声明可写（<code>/tags</code> 的 <code>rw=rw</code>）且非派生的点开放，走控制页同一 <code>command/send</code> 通道；操作记录为本次会话前端暂存（后端暂无审计查询端点）。「历史」在行下方展开该变量 60–600 秒趋势；勾选多个变量后用底部「查看历史（N）」把选择带到历史页。质量列取实时 cell 第 4 位 <code>[quality, reason?]</code>（good / uncertain / bad，缺失 = good；后端 QLY 已落地）。</div>
         </div>
         <div class="tabpanel" data-tabpanel="d-hist" hidden>
           <div class="card"><div class="card-b">
@@ -754,14 +779,14 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <div class="card-b" id="hist-chart-wrap">
               <div class="chips" id="hist-legend" style="margin-bottom:10px"></div>
               <div id="hist-chart"></div>
-              <div class="cell-sub" style="margin-top:6px" id="hist-chart-note">多单位序列按前两个单位分左 / 右轴 · 点击图例显隐序列 · 原始 2,880 点按 5 分钟 avg 降采样为 288 桶</div>
+              <div class="cell-sub" style="margin-top:6px" id="hist-chart-note">多单位序列按前两个单位分左 / 右轴 · 点击图例显隐序列 · 原始 2,880 点按 5 分钟 avg 降采样为 288 桶 · 坏质量点以红圈标注（示意）</div>
             </div>
             <div class="card-b" id="hist-table-wrap" hidden>
               <div class="table-wrap"><table>
                 <thead id="hist-thead"></thead>
                 <tbody id="hist-tbody"></tbody>
               </table></div>
-              <div class="cell-sub" style="margin-top:8px">共 288 行 · 显示前 10 行 · 分页 / 虚拟滚动在实现阶段确定</div>
+              <div class="cell-sub" style="margin-top:8px">共 288 行 · 显示前 10 行 · 分页 / 虚拟滚动在实现阶段确定 · 历史点可选带 quality（如 uncertain / bad:BadTimeout，缺失 = good），非 good 点在数值旁以 ⚠ 标注；/history/stats 提供 last_quality</div>
             </div>
           </div>
         </div>
@@ -770,10 +795,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <!-- ================= 控制 ================= -->
       <section class="view" id="view-control" hidden>
         <div class="page-head">
-          <div><h1>控制</h1><p>向设备写入数据或下发指令 · 写操作有物理副作用，需二次确认并留审计</p></div>
-          <div class="actions"><span class="badge warn">仅管理员</span></div>
+          <div><h1>控制</h1><p>向设备写入数据或下发指令 · 写操作有物理副作用，需二次确认；操作记录仅本次会话前端暂存（审计持久化待后端）</p></div>
+          <div class="actions"><span class="badge warn">仅管理员（角色分级待后端）</span></div>
         </div>
-        <div class="note warn">写寄存器 / 写 OPC UA 节点会改变现场设备状态。建议先在仿真器验证；生产环境建议启用双人复核与写保护白名单（后续设计）。</div>
+        <div class="note warn">写寄存器 / 写 OPC UA 节点会改变现场设备状态。建议先在仿真器验证；生产环境建议启用双人复核与写保护白名单（原型超前项，待后端设计）。</div>
 
         <div class="grid ctl-grid" style="margin-top:16px">
           <div class="card">
@@ -787,10 +812,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
               </div>
 
               <div id="ctl-write">
-                <div class="field"><label>变量</label><select class="mini-select" id="ctl-tag" aria-label="变量"><option>valve_status · 阀门状态（可写）</option><option>setpoint · 设定值（可写）</option><option>energy_total · 电能（只读）</option></select><div class="help">可写性由协议插件判定：模型点表目前没有读写属性，只读点在提交时由插件拒绝</div></div>
+                <div class="field"><label>变量</label><select class="mini-select" id="ctl-tag" aria-label="变量"><option>valve_status · 阀门状态（可写 rw）</option><option>setpoint · 设定值（可写 rw）</option><option disabled>energy_total · 电能（只读 r）</option></select><div class="help">可写性来自模型 <code>TagTemplate.rw</code>（<code>GET /api/v1/tags</code> effective 视图已暴露 <code>rw</code>）；插件写门禁（WriteAcl / target.rw）仍独立拒绝</div></div>
                 <div class="field"><label>协议地址</label><div class="mono cell-sub" id="ctl-addr">holding:10:u16</div></div>
                 <div class="field"><label>写入值</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input class="input" id="ctl-val" value="1" style="width:110px" aria-label="写入值"><span class="cell-sub">布尔：1 = 开 / 0 = 关 · 范围 0–1</span></div><div class="help">值类型与范围按点表校验，越界在提交前拦截</div></div>
-                <div class="field"><label>选项</label><div class="chips"><label class="cell-sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" checked> 写后回读校验（12s 超时）</label><label class="cell-sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" checked> 等待执行回执</label></div></div>
+                <div class="field"><label>选项</label><div class="chips"><label class="cell-sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ctl-ack" checked> 等待写回执（ack=true；最长 12s，超时 504 / 失败 422）</label><span class="cell-sub">写后回读校验由插件 <code>app_config.verify_write</code> 决定，不是请求参数</span></div></div>
                 <div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn primary" id="ctl-submit">下发写命令</button></div>
               </div>
 
@@ -804,8 +829,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           </div>
 
           <div>
-            <div class="card"><div class="card-h">请求预览 <span class="sub">实际发送内容</span></div><div class="card-b"><pre class="preview" id="ctl-preview"></pre></div></div>
-            <div class="card" style="margin-top:12px"><div class="card-h">最近操作 <span class="sub">审计</span></div><div class="table-wrap"><table>
+            <div class="card"><div class="card-h">请求预览 <span class="sub">实际发送内容（data 为 JSON 文本字符串）</span></div><div class="card-b"><pre class="preview" id="ctl-preview"></pre><div class="cell-sub" style="margin-top:8px"><span class="mono">POST /api/v1/command/send</span> · <span class="mono">ack=true</span> 最长等 12s 写回执（200 成功 / 422 明确失败 / 504 超时 / 404 实例未运行）· <span class="mono">data</span> 由插件 <span class="mono">handle_write</span> 解析</div></div></div>
+            <div class="card" style="margin-top:12px"><div class="card-h">最近操作 <span class="sub">本次会话（前端暂存；审计持久化待后端）</span></div><div class="table-wrap"><table>
               <thead><tr><th>时间</th><th>目标</th><th>命令</th><th>状态</th></tr></thead>
               <tbody>
                 <tr><td class="cell-sub">22:41:07</td><td class="mono cell-sub">mb_gateway / dev_wm1</td><td class="mono cell-sub">write</td><td><span class="badge ok">成功 · 已回执</span></td></tr>
@@ -813,7 +838,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
                 <tr><td class="cell-sub">21:58:02</td><td class="mono cell-sub">mb_gateway / dev_gm2</td><td class="mono cell-sub">write</td><td><span class="badge bad">失败 · 超时</span></td></tr>
                 <tr><td class="cell-sub">21:40:19</td><td class="mono cell-sub">ua_meters / dev_pt1</td><td class="mono cell-sub">write</td><td><span class="badge warn">拒绝 · 只读点</span></td></tr>
               </tbody>
-            </table></div></div>
+            </table></div>
+            <div class="card-b"><div class="cell-sub">后端 <span class="mono">POST /api/v1/command/send</span> 当前不落审计记录，也没有审计查询端点；本表仅展示本次会话内前端发起的写命令结果。跨会话审计持久化另立后端任务。</div></div></div>
           </div>
         </div>
       </section>
@@ -835,7 +861,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <label class="cell-sub" style="display:flex;align-items:center;gap:6px"><input type="checkbox" checked> 跟随最新</label>
         </div>
         <div class="stream" id="syslog-list"></div>
-        <div class="note" style="margin-top:10px">日志为全进程流（含所有实例）。本页看全局；单个实例的日志与通讯报文在「采集实例 → 详情」抽屉里按实例过滤。</div>
+        <div class="note" style="margin-top:10px">日志为全进程流（含所有实例）。后端 <span class="mono">GET /api/v1/logs/recent?level=&amp;target=&amp;inst_id=&amp;limit=</span> 支持级别、target 与实例过滤；关键字搜索由前端过滤（该端点暂无 q 参数）。本页看全局；单个实例的日志与通讯报文在「实例 → 详情」抽屉里按实例过滤。</div>
       </section>
 
       <!-- ================= 系统配置 ================= -->
@@ -860,8 +886,15 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <div class="card"><div class="card-h">脚本与包</div><div class="card-b"><div class="stat-list">
             <div><div class="k">脚本根目录</div><div class="v mono">scripts</div></div>
             <div><div class="k">包目录源</div><div class="v mono" style="font-size:12px">luascr.px.metme.top/catalog</div></div>
+            <div><div class="k">目录 token</div><div class="v mono">***（脱敏）</div></div>
             <div><div class="k">信任公钥</div><div class="v">已绑定 1 把（专用）</div></div>
             <div><div class="k">publisher 白名单</div><div class="v mono">viccom</div></div>
+          </div></div></div>
+          <div class="card"><div class="card-h">设备模型平台</div><div class="card-b"><div class="stat-list">
+            <div><div class="k">平台目录源</div><div class="v mono" style="font-size:12px">https://models.px.metme.top</div></div>
+            <div><div class="k">目录 token</div><div class="v mono">***（脱敏）</div></div>
+            <div><div class="k">消费投影</div><div class="v mono">rs-iot-edge@3</div></div>
+            <div><div class="k">托管模型</div><div class="v">2（平台托管只读）</div></div>
           </div></div></div>
           <div class="card"><div class="card-h">北向与日志</div><div class="card-b"><div class="stat-list">
             <div><div class="k">MQTT broker</div><div class="v">未配置（默认发布已关闭）</div></div>
@@ -989,7 +1022,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </tr></thead>
         <tbody id="rt-body"></tbody>
       </table></div>
-      <div class="note" style="margin-top:10px">「下置」只对模型声明为<b>可写</b>且非派生的点位开放，走控制页同一下发通道并计入审计；「历史」在当前行下方展开该变量最近 60–600 秒的趋势。质量取实时 cell 第 4 位 <code>[quality, reason?]</code>（与采集时刻同源）：good / uncertain / bad（可带原因，如 BadTimeout）。</div>
+      <div class="note" style="margin-top:10px">「下置」只对模型声明为<b>可写</b>（<code>/tags</code> 的 <code>rw=rw</code>）且非派生的点位开放，走控制页同一 <code>command/send</code> 通道；操作记录仅本次会话前端暂存（后端暂无审计查询端点）。「历史」在当前行下方展开该变量最近 60–600 秒的趋势。质量取实时 cell 第 4 位 <code>[quality, reason?]</code>（与采集时刻同源）：good / uncertain / bad（可带原因，如 BadTimeout）。</div>
     </div>
     <div class="drawer-f"><button class="btn" id="dev-cancel">关闭</button><button class="btn" id="rt-hist-btn" disabled>查看历史</button></div>
   </aside>
@@ -999,8 +1032,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     <div class="drawer-b">
       <div id="mw-meta"></div>
       <div class="sec-title">包含内容</div><div id="mw-body"></div>
-      <div class="sec-title">版本与变更</div><div id="mw-vers"></div>
-      <div class="note" style="margin-top:14px">安装后为平台托管只读；已有设备不会自动切换，需在「设备注册」显式升级或在新建设备时选用。</div>
+      <div class="sec-title">版本与变更 <span class="cell-sub" style="font-weight:400">· 示意；平台目录仅给当前 revision</span></div><div id="mw-vers"></div>
+      <div class="note" style="margin-top:14px">安装/拉取只在本机新增平台托管只读副本（<span class="mono">POST /api/v1/devmodel/pull</span>），不改已有设备绑定；设备换版本走「设备注册」的 <span class="mono">POST /api/v1/devreg/retarget</span>，成功后运行中的采集实例需重启。</div>
     </div>
     <div class="drawer-f" id="mw-foot"></div>
   </aside>
@@ -1208,7 +1241,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   /* ===== 实例：角色分 Tab + 增删改（对齐 /api/v1/inst/set|delete 与 v1 InstanceForm） ===== */
   var TS=['22:54:03.412','22:54:03.402','22:54:02.402','22:54:01.388','22:54:01.101','22:54:00.395','22:53:59.402','22:53:58.391','22:53:57.409','22:53:56.401'];
   /* 实例类型：role = Tab；family = 采集 Tab 内的协议族；devices = 是否绑定设备；
-     sections = app_config 表单（字段数组 [key,label,type,default,options,hint]）；json = 无表单 schema，回退 JSON。 */
+     sections = 本地镜像分段表单；json = 无本地镜像，回退 JSON。真实前端以 GET /api/v1/plugins 下发 schemas
+     （schema_version=1，7 个 app_code：modbusClient / opcuaClient / s7Client / dlt645Client / luaClient / luaTransform / dataSim）为优先，
+     后端缺失或版本不识别时回落本地镜像，仍无则 JSON 文本框。 */
   var INST_TYPES={
     modbusClient:{role:'collect',family:'modbus',label:'Modbus 主站',devices:true,bind:['slave_id','collect_group','interval_ms'],sections:[
       {t:'连接',f:[
@@ -1545,15 +1580,15 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     if(f.role==='external'){
       h+='<div class="if-field"><label>插件名（外部）</label><input class="input" id="if-appfree" value="'+f.app_code+'" placeholder="外部进程声明的 app_code"><div class="help">外部插件经 bridge 报到，任意语言</div></div>';
     }else{
-      h+='<div class="if-field"><label>插件</label><select class="mini-select" id="if-app"'+(f._edit?' disabled':'')+'>'+Object.keys(INST_TYPES).filter(function(k){return k!=='__external'&&INST_TYPES[k].role===f.role}).map(function(k){return '<option value="'+k+'"'+(f.app_code===k?' selected':'')+'>'+k+' · '+INST_TYPES[k].label+'</option>'}).join('')+'</select><div class="help">决定 app_config 表单；未覆盖 schema 的插件回退 JSON</div></div>';
+      h+='<div class="if-field"><label>插件</label><select class="mini-select" id="if-app"'+(f._edit?' disabled':'')+'>'+Object.keys(INST_TYPES).filter(function(k){return k!=='__external'&&INST_TYPES[k].role===f.role}).map(function(k){return '<option value="'+k+'"'+(f.app_code===k?' selected':'')+'>'+k+' · '+INST_TYPES[k].label+'</option>'}).join('')+'</select><div class="help">决定 app_config 表单：后端 /plugins schemas 优先（7 个 app_code），缺失或不识别版本时回落本地镜像；均无则 JSON 文本框</div></div>';
     }
     h+='<div class="if-field"><label>宿主形态</label><select class="mini-select" id="if-host"'+(f._edit?' disabled':'')+'><option value="builtin"'+(f.host_kind==='builtin'?' selected':'')+'>内置（进程内 Rust）</option><option value="external"'+(f.host_kind==='external'?' selected':'')+'>外部（bridge 接入）</option></select></div>';
     h+='<div class="if-field"><label>自动启动</label><label class="rt-opt"><input type="checkbox" id="if-auto"'+(f.auto_start?' checked':'')+'> 进程启动时自动拉起</label></div>';
     h+='</div>';
     if(t.json){
-      h+='<div class="sec-title">运行参数 <span class="cell-sub">JSON（该插件暂无表单 schema）</span></div>'+
+      h+='<div class="sec-title">运行参数 <span class="cell-sub">JSON（后端 schemas 与本地镜像均无该插件）</span></div>'+
          '<div class="if-field"><textarea class="payload" id="if-json" spellcheck="false">'+JSON.stringify(f.app_config,null,2)+'</textarea>'+
-         '<div class="help">与 v1 一致：未内置 schema 的插件只能整包编辑 JSON，保存前会做整体反序列化校验</div></div>';
+         '<div class="help">GET /api/v1/plugins 已下发 schema_version=1 与 7 个 app_code 字段表（默认值引用后端常量）；其余插件整包编辑 JSON，保存前做整体反序列化校验</div></div>';
     }else{
       t.sections.forEach(function(s){
         h+='<div class="sec-title">'+s.t+'</div><div class="if-grid">'+s.f.map(function(x){
@@ -1857,8 +1892,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       '<div class="rt-panel-b"><div class="rt-write">'+
         '<div>'+
           '<div class="rt-wrow"><span class="k">写入值</span>'+input+'<span class="cell-sub">'+typeTxt+(r.unit?' · 单位 '+r.unit:'')+'</span></div>'+
-          '<div class="rt-wrow"><span class="k">当前值</span><span class="mono">'+cur+'</span><label class="rt-opt" style="margin-left:10px"><input type="checkbox" id="rt-w-readback" checked> 写后回读校验</label></div>'+
-          '<div class="rt-wrow" style="margin-bottom:0"><button class="btn primary sm" data-rt-do>下置</button><span class="cell-sub">与控制页同一下发通道 · 计入审计</span></div>'+
+          '<div class="rt-wrow"><span class="k">当前值</span><span class="mono">'+cur+'</span><label class="rt-opt" style="margin-left:10px"><input type="checkbox" id="rt-w-readback" checked> 等待写回执（ack，最长 12s）</label><span class="cell-sub">回读校验由插件 verify_write 决定</span></div>'+
+          '<div class="rt-wrow" style="margin-bottom:0"><button class="btn primary sm" data-rt-do>下置</button><span class="cell-sub">与控制页同一下发通道 command/send · 本次会话前端暂存（审计持久化待后端）</span></div>'+
         '</div>'+
         '<div class="rt-result '+st.state+'">'+st.msg+'</div>'+
       '</div></div></div>';
@@ -1963,7 +1998,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     renderRt();
     setTimeout(function(){
       RT_VALS[d.id]=RT_VALS[d.id]||{};RT_VALS[d.id][r.name]=val;
-      rtWrite[r.name]={state:'ok',msg:'已下发并回读一致<br>写入 '+shown+(r.unit?' '+r.unit:'')+' · 96 ms · acked=true',val:raw};
+      rtWrite[r.name]={state:'ok',msg:'已下发并收到写回执<br>写入 '+shown+(r.unit?' '+r.unit:'')+' · 96 ms · acked=true',val:raw};
       rtFlash=r.name;renderRt();
       setTimeout(function(){rtFlash=null;renderRt()},1500);
     },520);
@@ -2064,7 +2099,121 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   });
   document.getElementById('syslog-inst').addEventListener('change',function(){sysState.inst=this.value;renderSys()});
   document.getElementById('syslog-search').addEventListener('input',function(){sysState.q=this.value.trim().toLowerCase();renderSys()});
+  /* ===== 告警：ack/clear（POST /alarms/ack、DELETE /alarms?key=）与 level/ack/q 过滤 ===== */
+  var ALARM={level:'all',ack:'all',q:''};
+  function alarmTableRows(){return Array.prototype.slice.call(document.querySelectorAll('#alarm-body > tr[data-key]'))}
+  function alarmCounts(){
+    var rows=alarmTableRows(),c={all:rows.length,error:0,warn:0,info:0,no:0,yes:0};
+    rows.forEach(function(tr){
+      var l=tr.getAttribute('data-level'),a=tr.getAttribute('data-ack');
+      if(c[l]!=null)c[l]++;if(c[a]!=null)c[a]++;
+    });
+    return c;
+  }
+  function alarmVisibleRows(){
+    return alarmTableRows().filter(function(tr){
+      var l=tr.getAttribute('data-level'),a=tr.getAttribute('data-ack');
+      if(ALARM.level!=='all'&&l!==ALARM.level)return false;
+      if(ALARM.ack!=='all'&&a!==ALARM.ack)return false;
+      if(ALARM.q&&tr.textContent.toLowerCase().indexOf(ALARM.q)<0)return false;
+      return true;
+    });
+  }
+  function updateAlarmSelUI(){
+    var vis=alarmVisibleRows(),sel=0;
+    document.querySelectorAll('#alarm-body [data-alarm-sel]').forEach(function(cb){
+      if(cb.checked&&!cb.closest('tr').hidden)sel++;
+    });
+    var all=document.getElementById('alarm-all');
+    all.checked=vis.length>0&&sel===vis.length;
+    all.indeterminate=sel>0&&sel<vis.length;
+    document.getElementById('alarm-sel-count').textContent='已选 '+sel+' 条';
+    document.getElementById('alarm-batch-ack').disabled=sel===0;
+  }
+  function renderAlarmCounts(){
+    var c=alarmCounts();
+    var bar=document.getElementById('alarm-lvlbar');
+    bar.querySelectorAll('[data-level]').forEach(function(b){
+      var k=b.getAttribute('data-level');b.setAttribute('aria-pressed',String(k===ALARM.level));
+      var n=b.querySelector('.n');if(n)n.textContent=String(c[k]||0);
+    });
+    bar.querySelectorAll('[data-ack]').forEach(function(b){
+      var k=b.getAttribute('data-ack');b.setAttribute('aria-pressed',String(k===ALARM.ack));
+      var n=b.querySelector('.n');if(n)n.textContent=String(k==='all'?c.all:(k==='no'?c.no:c.yes));
+    });
+    var nav=document.getElementById('nav-alarm-count');if(nav)nav.textContent=String(c.all);
+  }
+  function applyAlarmFilter(){
+    var rows=alarmTableRows(),vis=alarmVisibleRows(),visSet={};
+    vis.forEach(function(tr){visSet[tr.getAttribute('data-key')]=true});
+    rows.forEach(function(tr){tr.hidden=!visSet[tr.getAttribute('data-key')]});
+    var empty=document.getElementById('alarm-empty');
+    if(empty)empty.hidden=vis.length>0;
+    renderAlarmCounts();
+    updateAlarmSelUI();
+  }
+  function alarmNow(){var d=new Date();return d.toTimeString().slice(0,8)}
+  function alarmMarkAcked(key,who,ts){
+    var tr=document.querySelector('#alarm-body tr[data-key="'+key+'"]');if(!tr)return false;
+    if(tr.getAttribute('data-ack')==='yes')return false;
+    tr.setAttribute('data-ack','yes');
+    var cb=tr.querySelector('[data-alarm-sel]');if(cb)cb.checked=false;
+    var ackCell=tr.querySelector('[data-role="ack"]');
+    if(ackCell)ackCell.innerHTML='<span class="badge ok">已确认</span><div class="cell-sub">'+who+' · '+ts+'</div>';
+    var ops=tr.querySelector('[data-role="ops"] .row-actions');
+    if(ops){var b=ops.querySelector('[data-alarm-ack]');if(b){b.disabled=true;b.textContent='已确认';b.removeAttribute('data-alarm-ack')}}
+    return true;
+  }
+  function ackAlarms(keys){
+    var ack=0,unchanged=0,ts=alarmNow();
+    keys.forEach(function(k){if(alarmMarkAcked(k,'admin',ts))ack++;else unchanged++});
+    applyAlarmFilter();
+    return {acknowledged:ack,unchanged:unchanged};
+  }
+  document.getElementById('alarm-lvlbar').addEventListener('click',function(e){
+    var b=e.target.closest('.chip');if(!b)return;
+    if(b.hasAttribute('data-level')){ALARM.level=b.getAttribute('data-level')}
+    else if(b.hasAttribute('data-ack')){ALARM.ack=b.getAttribute('data-ack')}
+    applyAlarmFilter();
+  });
+  document.getElementById('alarm-search').addEventListener('input',function(){ALARM.q=this.value.trim().toLowerCase();applyAlarmFilter()});
+  document.getElementById('alarm-table').addEventListener('change',function(e){
+    var cb=e.target.closest('[data-alarm-sel]');
+    if(cb){updateAlarmSelUI();return}
+    if(e.target.id==='alarm-all'){
+      var on=e.target.checked;
+      alarmVisibleRows().forEach(function(tr){var c=tr.querySelector('[data-alarm-sel]');if(c)c.checked=on});
+      updateAlarmSelUI();
+    }
+  });
+  document.getElementById('alarm-table').addEventListener('click',function(e){
+    var ackBtn=e.target.closest('[data-alarm-ack]');
+    if(ackBtn){
+      var key=ackBtn.getAttribute('data-alarm-ack');
+      var r=ackAlarms([key]);
+      toast('已确认 '+key+'（POST /api/v1/alarms/ack → acknowledged='+r.acknowledged+'）');
+      return;
+    }
+    var clr=e.target.closest('[data-alarm-clear]');
+    if(clr){
+      var k=clr.getAttribute('data-alarm-clear');
+      var tr=document.querySelector('#alarm-body tr[data-key="'+k+'"]');
+      if(tr)tr.remove();
+      applyAlarmFilter();
+      toast('已清除 '+k+'（DELETE /api/v1/alarms?key=…）');
+    }
+  });
+  document.getElementById('alarm-batch-ack').addEventListener('click',function(){
+    var keys=[];
+    document.querySelectorAll('#alarm-body [data-alarm-sel]').forEach(function(cb){
+      var tr=cb.closest('tr');if(cb.checked&&tr&&!tr.hidden)keys.push(tr.getAttribute('data-key'));
+    });
+    if(!keys.length)return;
+    var r=ackAlarms(keys);
+    toast('批量确认完成（POST /api/v1/alarms/ack → acknowledged='+r.acknowledged+'，unchanged='+r.unchanged+'，missing=0）');
+  });
   renderDevices();renderSys();
+  applyAlarmFilter();
   /* ===== 统一云端市场：脚本商店（Hub）+ 设备模型平台（DMP）· 卡片/列表双视图 ===== */
   var RMKT=[
     {key:'demo_power',name:'三相电表',cat:'electric-meter',vendor:'viccom-demo',rev:12,local:12,pts:20,refs:3,proto:'OPC UA · ns=2;s=Points/{dev}_{tag}',when:'2026-12-20',affected:3,
@@ -2129,7 +2278,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('mw-meta').innerHTML='<div class="stat-list">'+
       '<div><div class="k">品类</div><div class="v"><span class="tag">'+m.cat+'</span></div></div>'+
       '<div><div class="k">厂商</div><div class="v">'+m.vendor+'</div></div>'+
-      '<div><div class="k">通讯档案</div><div class="v" style="font-size:12px">'+m.proto+'</div></div>'+
+      '<div><div class="k">通讯档案（示意）</div><div class="v" style="font-size:12px">'+m.proto+'</div></div>'+
       '<div><div class="k">点数</div><div class="v">'+m.pts+'</div></div>'+
       '<div><div class="k">本地状态</div><div class="v">'+(st==='none'?'未安装':'已安装 @'+m.local)+'</div></div>'+
       '<div><div class="k">发布时间</div><div class="v">'+m.when+'</div></div></div>';
@@ -2137,13 +2286,13 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('mw-vers').innerHTML=m.vers.map(function(v){return '<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--iot-border)"><span class="mono" style="width:52px">@'+v[0]+'</span><span class="cell-sub" style="flex:1">'+v[1]+'</span><span class="cell-sub">'+v[2]+'</span></div>'}).join('');
     document.getElementById('mw-foot').innerHTML=st==='none'
       ?'<button class="btn" id="model-cancel">取消</button><button class="btn primary" id="model-install">安装到本网关</button>'
-      :st==='update'?'<button class="btn" id="model-cancel">关闭</button><button class="btn primary" id="model-install">升级 '+m.affected+' 台设备到 @'+m.rev+'</button>'
+      :st==='update'?'<button class="btn" id="model-cancel">关闭</button><button class="btn primary" id="model-install">拉取 @'+m.rev+' 到本网关</button>'
       :'<button class="btn" id="model-cancel">关闭</button>';
     app.classList.add('model-open');document.getElementById('model-drawer').setAttribute('aria-hidden','false');
   }
   document.getElementById('model-drawer').addEventListener('click',function(e){
     if(e.target.closest('#model-cancel,#model-close')){closeAll();return}
-    if(e.target.closest('#model-install')){closeAll();toast('已从平台拉取并安装（原型示意）')}
+    if(e.target.closest('#model-install')){closeAll();toast('已拉取到本机（POST /api/v1/devmodel/pull；不改已有设备，升级请到「设备注册」批量升级）')}
   });
   function mkMatch(it){
     if(!MK.q)return true;
@@ -2219,7 +2368,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
 
   /* ===== 历史数据：多序列趋势图 / 表格（后端 batch 多 series + 六聚合） ===== */
-  var HIST={dev:'dev_em1',tags:['active_power','cx_p_kw','power_factor'],selected:{},mode:'chart'};
+  var HIST={dev:'dev_em1',tags:['active_power','cx_p_kw','frequency'],selected:{},mode:'chart'};
   function histDev(){return DEVICES.filter(function(x){return x.id===HIST.dev})[0]||DEVICES[0]}
   function histSeries(){
     var map={};tagRows(histDev()).forEach(function(r){map[r.name]=r});
@@ -2229,7 +2378,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         ?function(tt){return (Math.sin(tt*18+i*1.3)>0)?1:0}
         :(r.d===0?function(tt){return base*(1+0.0018*tt)}
                  :function(tt){return base+Math.max(Math.abs(base)*0.03,Math.pow(10,-r.d)*2)*(0.7*Math.sin(tt*12.56+i*1.7)+0.3*Math.sin(tt*47.1+i*0.9))});
-      return {key:t,label:r.desc,unit:r.unit,color:'var(--iot-chart-'+((i%5)+1)+')',d:r.d,bool:isBool,fn:fn};
+      return {key:t,label:r.desc,unit:r.unit,color:'var(--iot-chart-'+((i%5)+1)+')',d:r.d,bool:isBool,fn:fn,q:r.q,qReason:r.qReason};
     });
   }
   function renderHistLegend(){
@@ -2237,6 +2386,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('hist-vars').innerHTML=ss.map(function(x){return '<button class="chip" data-hvar="'+x.key+'" aria-pressed="'+(HIST.selected[x.key]!==false)+'">'+x.label+' <span class="cell-sub">'+(x.unit||'—')+'</span></button>'}).join('');
     document.getElementById('hist-legend').innerHTML=ss.map(function(x){return '<button class="legend-chip" data-hvar="'+x.key+'" aria-pressed="'+(HIST.selected[x.key]!==false)+'"><span class="dot" style="background:'+x.color+'"></span>'+x.label+(x.unit?' · '+x.unit:'')+'</button>'}).join('');
   }
+  function histQ(s,t){return (s.q&&s.q!=='good'&&t>0.82)?{q:s.q,reason:s.qReason||''}:null}
   function renderHistChart(){
     var vis=histSeries().filter(function(s){return HIST.selected[s.key]!==false});
     var host=document.getElementById('hist-chart');
@@ -2272,6 +2422,12 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         d+=(i?'L':'M')+px.toFixed(1)+','+py.toFixed(1);
       }
       svg+='<path d="'+d+'" fill="none" stroke="'+x.color+'" stroke-width="1.6" stroke-linejoin="round"/>';
+      for(var j=0;j<=n;j+=6){
+        var tq=j/n,qq=histQ(x,tq);
+        if(!qq)continue;
+        var vq=x.fn(tq),qy=T+(H-T-B)*(1-(vq-lo)/(hi-lo||1));
+        svg+='<circle cx="'+(L+(W-L-R)*tq).toFixed(1)+'" cy="'+qy.toFixed(1)+'" r="2.8" fill="var(--iot-danger)" stroke="var(--iot-surface)" stroke-width="1"/>';
+      }
     });
     host.innerHTML=svg+'</svg>';
     document.querySelectorAll('#hist-legend [data-hvar]').forEach(function(el){
@@ -2282,6 +2438,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('hist-chart-note').innerHTML=(hasR?('左轴 '+(uL||'无量纲')+' · 右轴 '+(uR||'无量纲')):('单轴 '+(uL||'无量纲')))
       +(skipped.length?(' · <b>'+skipped.length+' 个变量单位超出 2 种，未绘出：'+skipped.map(function(s){return s.label}).join('、')+'</b>'):'')
       +' · 点击图例显隐序列 · 原始 2,880 点按 5 分钟 avg 降采样为 288 桶';
+    var badSeries=plotted.filter(function(s){return s.q&&s.q!=='good'});
+    if(badSeries.length){
+      document.getElementById('hist-chart-note').innerHTML+=' · 非 good 质量点红圈（示意）：'+badSeries.map(function(s){return s.label+'（'+(s.q+(s.qReason?' · '+s.qReason:''))+'）'}).join('、');
+    }
     document.getElementById('hist-result-sub').textContent=HIST.dev+' · 21:00 → 22:00 · avg / 5 分钟 · 288 桶 · '+vis.length+' 个序列';
   }
   function renderHistTable(){
@@ -2290,7 +2450,12 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var rows='';
     for(var i=0;i<10;i++){
       var t=i/9*0.035,hm=21*60+i*5,hh=('0'+Math.floor(hm/60)%24).slice(-2),mm=('0'+hm%60).slice(-2);
-      rows+='<tr><td class="mono cell-sub">'+hh+':'+mm+':00</td>'+vis.map(function(s){return '<td class="num">'+(s.bool?(s.fn(t)?'true':'false'):fmt(s.fn(t),s.d))+'</td>'}).join('')+'</tr>';
+      rows+='<tr><td class="mono cell-sub">'+hh+':'+mm+':00</td>'+vis.map(function(s){
+        var vv=s.bool?(s.fn(t)?'true':'false'):fmt(s.fn(t),s.d);
+        var qq=histQ(s,i/9);
+        var mark=qq?' <span class="'+(qq.q==='uncertain'?'q-uncertain':'q-bad')+'" title="质量 '+qq.q+(qq.reason?' · '+qq.reason:'')+'（示意）">⚠</span>':'';
+        return '<td class="num">'+vv+mark+'</td>';
+      }).join('')+'</tr>';
     }
     document.getElementById('hist-tbody').innerHTML=rows;
   }
@@ -2327,13 +2492,17 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   var TAG_ADDR={'valve_status':'holding:10:u16','setpoint':'holding:12:f32','energy_total':'（只读）'};
   function ctlPayload(){
     var inst=document.getElementById('ctl-inst').value;
+    var ackEl=document.getElementById('ctl-ack');
+    var ack=ackEl?ackEl.checked:true;
     if(ctl.mode==='write'){
       var tag=document.getElementById('ctl-tag').value.split(' · ')[0];
-      return {instance:inst,devid:'dev_wm1',cmd:'write',data:{address:TAG_ADDR[tag]||'holding:10:u16',value:document.getElementById('ctl-val').value},ack:true};
+      var rawVal=document.getElementById('ctl-val').value;
+      var val=(rawVal!==''&&!isNaN(Number(rawVal)))?Number(rawVal):rawVal;
+      var data=JSON.stringify({address:TAG_ADDR[tag]||'holding:10:u16',value:val});
+      return {instance:inst,devid:'dev_wm1',cmd:'write',data:data,ack:ack};
     }
-    var raw=document.getElementById('ctl-payload').value,data;
-    try{data=JSON.parse(raw)}catch(_e){data='<JSON 非法>'}
-    return {instance:inst,devid:'dev_wm1',cmd:document.getElementById('ctl-cmd-name').value,data:data,ack:true};
+    var raw=document.getElementById('ctl-payload').value;
+    return {instance:inst,devid:'dev_wm1',cmd:document.getElementById('ctl-cmd-name').value,data:raw,ack:ack};
   }
   function ctlRender(){
     var text=JSON.stringify(ctlPayload(),null,2);
@@ -2365,7 +2534,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('ctl-addr').textContent=TAG_ADDR[tag]||'holding:10:u16';
     ctlRender();
   });
-  ['ctl-inst','ctl-val','ctl-cmd-name','ctl-payload'].forEach(function(id){
+  ['ctl-inst','ctl-val','ctl-cmd-name','ctl-payload','ctl-ack'].forEach(function(id){
     document.getElementById(id).addEventListener('input',ctlRender);
     document.getElementById(id).addEventListener('change',ctlRender);
   });
