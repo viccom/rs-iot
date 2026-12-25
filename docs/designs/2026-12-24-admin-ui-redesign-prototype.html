@@ -191,7 +191,7 @@ td.num,th.num{text-align:right}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .mini-select{height:28px;font:inherit;font-size:12px;color:var(--iot-text);background:var(--iot-surface);border:1px solid var(--iot-border-strong);border-radius:var(--iot-radius-sm);padding:0 6px}
 .muted-box{padding:14px;text-align:center;font-size:12px;color:var(--iot-muted);border:1px dashed var(--iot-border-strong);border-radius:var(--iot-radius-sm)}
-.q-good{color:var(--iot-success);font-weight:600}.q-stale{color:var(--iot-warning);font-weight:600}.q-bad{color:var(--iot-danger);font-weight:600}
+.q-good{color:var(--iot-success);font-weight:600}.q-uncertain{color:var(--iot-warning);font-weight:600}.q-stale{color:var(--iot-warning);font-weight:600}.q-bad{color:var(--iot-danger);font-weight:600}
 
 /* 实时明细：行内操作（多选 + 下置 + 单点历史） */
 .rt-checkcell{width:26px;padding-right:2px}
@@ -279,7 +279,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
 /* 控制确认弹窗（写操作有物理副作用） */
 .modal{position:absolute;inset:0;display:grid;place-items:center;background:rgba(16,24,40,.4);opacity:0;pointer-events:none;transition:opacity .15s;z-index:5}
-.app.modal-open .modal{opacity:1;pointer-events:auto}
+.app.modal-open #ctl-modal,.app.modal-del-open .modal-del,.app.modal-tok-open .modal-tok{opacity:1;pointer-events:auto}
 .modal-box{width:min(480px,92%);padding:20px;background:var(--iot-surface);border-radius:var(--iot-radius);box-shadow:var(--iot-shadow-md)}
 .modal-box h3{margin:0 0 6px;font-size:16px}
 .modal-box .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
@@ -288,7 +288,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .scrim{position:absolute;inset:0;background:rgba(16,24,40,.32);opacity:0;pointer-events:none;transition:opacity .15s}
 .drawer{position:absolute;top:0;right:0;bottom:0;width:min(480px,100%);display:flex;flex-direction:column;background:var(--iot-surface);border-left:1px solid var(--iot-border);box-shadow:var(--iot-shadow-md);transform:translateX(100%);transition:transform .18s}
 .app.pkg-open .scrim,.app.inst-open .scrim,.app.dev-open .scrim,.app.model-open .scrim{opacity:1;pointer-events:auto}
-.app.pkg-open .drawer-pkg,.app.inst-open .drawer-inst,.app.dev-open .drawer-dev,.app.model-open .drawer-model{transform:none}
+.app.pkg-open .drawer-pkg,.app.inst-open .drawer-inst,.app.dev-open .drawer-dev,.app.model-open .drawer-model,.app.iform-open .drawer-form{transform:none}
 .drawer.wide{width:min(720px,100%)}
 .drawer.wider{width:min(860px,100%)}
 .drawer-h{display:flex;align-items:flex-start;gap:10px;padding:16px 20px;border-bottom:1px solid var(--iot-border)}
@@ -296,6 +296,24 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .drawer-h .sub{font-size:12px;color:var(--iot-muted);margin-top:2px}
 .drawer-b{flex:1;min-height:0;overflow:auto;padding:16px 20px}
 .drawer-f{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid var(--iot-border)}
+.drawer-form{width:min(880px,100%)}
+.if-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
+.if-field{display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:0}
+.if-field>label{color:var(--iot-muted);font-size:12px}
+.if-field .help{font-size:11px;color:var(--iot-muted);line-height:1.5}
+.if-field .input,.if-field .mini-select{width:100%;box-sizing:border-box}
+.if-field .payload{margin-top:2px}
+.sec-title{font-size:12px;font-weight:600;color:var(--iot-text-2);margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--iot-border)}
+.sec-title:first-child{margin-top:0}
+.if-devs{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.if-dev{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;padding:8px 10px;border:1px solid var(--iot-border);border-radius:var(--iot-radius-sm);background:var(--iot-surface-2)}
+.if-dev .mini-select{min-width:168px;flex:none}
+.if-dev .input{width:86px;flex:none}
+.if-bind{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--iot-muted);white-space:nowrap}
+.if-bind .input{width:80px}
+.if-dev .btn{margin-left:auto;flex:none}
+.cascade{margin:10px 0 0;padding-left:18px;font-size:12px;line-height:1.9;color:var(--iot-text-2)}
+.cascade li::marker{color:var(--iot-danger)}
 .sec-title{font-size:12px;font-weight:600;color:var(--iot-text-2);margin:18px 0 8px;letter-spacing:.02em}
 .sec-title:first-child{margin-top:0}
 .toast{position:absolute;right:16px;bottom:16px;max-width:min(420px,90%);padding:10px 14px;background:var(--iot-text);color:var(--iot-bg);border-radius:var(--iot-radius-sm);box-shadow:var(--iot-shadow-md);font-size:13px;opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}
@@ -354,8 +372,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         <button class="nav-item" data-view="alarms">告警<span class="nav-note" id="nav-alarm-count">3</span></button>
       </div>
       <div class="nav-group">
-        <div class="nav-group-title">连接</div>
-        <button class="nav-item" data-view="instances">采集实例</button>
+        <div class="nav-group-title">运行</div>
+        <button class="nav-item" data-view="instances">实例</button>
       </div>
       <div class="nav-group">
         <div class="nav-group-title">模型</div>
@@ -450,33 +468,56 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
       </section>
 
-      <!-- ================= 采集实例 ================= -->
+      <!-- ================= 实例：按角色分 Tab，覆盖全部实例类型与增删改 ================= -->
       <section class="view" id="view-instances" hidden>
         <div class="page-head">
-          <div><h1>采集实例</h1><p>南向采集、加工与北向发布的运行单元 · 点击行查看该实例的运行日志与通讯报文</p></div>
-          <div class="actions"><button class="btn primary" data-toast="打开「新建实例」（原型未展开）">新建实例</button></div>
+          <div><h1>实例</h1><p>运行单元 = 采集（南向）+ 加工（订阅型 Source）+ 北向发布 + 外部插件 + 系统自监控 · 一套配置、一套启停</p></div>
+          <div class="actions"><button class="btn" data-toast="已导出实例配置 JSON（原型示意）">导出</button><button class="btn primary" id="inst-new">新建实例</button></div>
         </div>
-        <div class="toolbar" id="inst-filter">
-          <button class="chip" aria-pressed="true" data-filter="all">全部 <span class="n">8</span></button>
-          <button class="chip" aria-pressed="false" data-filter="running">运行中 <span class="n">6</span></button>
-          <button class="chip" aria-pressed="false" data-filter="stopped">已停止 <span class="n">2</span></button>
-          <button class="chip" aria-pressed="false" data-filter="degraded">降级 <span class="n">0</span></button>
+        <div class="tabs" data-tabgroup="inst-role" id="inst-role-tabs">
+          <button class="tab" data-tab="i-collect" aria-selected="true">采集 <span class="cell-sub" id="nc-collect">—</span></button>
+          <button class="tab" data-tab="i-transform" aria-selected="false">加工 <span class="cell-sub" id="nc-transform">—</span></button>
+          <button class="tab" data-tab="i-north" aria-selected="false">北向 <span class="cell-sub" id="nc-north">—</span></button>
+          <button class="tab" data-tab="i-external" aria-selected="false">外部插件 <span class="cell-sub" id="nc-external">—</span></button>
+          <button class="tab" data-tab="i-system" aria-selected="false">系统 <span class="cell-sub" id="nc-system">—</span></button>
+        </div>
+        <div class="tabpanel" data-tabpanel="i-collect">
+          <div class="toolbar" id="inst-family" style="margin-bottom:10px">
+            <span class="cell-sub">协议族</span>
+            <button class="chip" aria-pressed="true" data-family="all">全部</button>
+            <button class="chip" aria-pressed="false" data-family="modbus">Modbus</button>
+            <button class="chip" aria-pressed="false" data-family="opcua">OPC UA</button>
+            <button class="chip" aria-pressed="false" data-family="siemens">西门子</button>
+            <button class="chip" aria-pressed="false" data-family="iec">IEC 60870</button>
+            <button class="chip" aria-pressed="false" data-family="meter">电表规约</button>
+            <button class="chip" aria-pressed="false" data-family="script">脚本 / 仿真</button>
+          </div>
+        </div>
+        <div class="tabpanel" data-tabpanel="i-transform" hidden>
+          <div class="note" style="margin-bottom:10px">加工实例是<b>订阅型 Source</b>：按 <span class="mono">subscribe</span> 模式消费实时数据，不绑定设备；脚本在「自动化 / 脚本」编辑，这里只配实例与参数。</div>
+        </div>
+        <div class="tabpanel" data-tabpanel="i-north" hidden>
+          <div class="note" style="margin-bottom:10px">北向实例把实时数据发布到 MQTT 等外部系统；连接层在宿主，实例只配 broker、批量节奏与脚本。</div>
+        </div>
+        <div class="tabpanel" data-tabpanel="i-external" hidden>
+          <div class="note warn" style="margin-bottom:10px">外部插件经 bridge（sidecarClient）接入，任意语言。保存时签发一次性 token——<b>只显示一次</b>，重新保存即轮换，旧 token 立即失效。</div>
+        </div>
+        <div class="tabpanel" data-tabpanel="i-system" hidden>
+          <div class="note" style="margin-bottom:10px">系统实例由进程内置（selfMonitor），不参与设备绑定，也不建议删除。</div>
+        </div>
+        <div class="toolbar" id="inst-bar">
+          <button class="chip" aria-pressed="true" data-state="all">全部</button>
+          <button class="chip" aria-pressed="false" data-state="running">运行中</button>
+          <button class="chip" aria-pressed="false" data-state="stopped">已停止</button>
           <span class="spacer"></span>
-          <input class="search" placeholder="搜索实例 / 插件" aria-label="搜索实例">
+          <input class="search" id="inst-search" placeholder="搜索实例 / 插件 / 目标" aria-label="搜索实例">
+          <span class="cell-sub" id="inst-count"></span>
         </div>
         <div class="card"><div class="table-wrap"><table id="inst-table">
-          <thead><tr><th>实例</th><th>插件</th><th>脚本来源</th><th class="num">绑定设备</th><th class="num">周期</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
-          <tbody>
-            <tr data-state="running" data-inst="mb_gateway"><td><div class="cell-main">mb_gateway</div><div class="cell-sub mono">modbusClient</div></td><td><span class="tag">内置</span></td><td class="cell-sub">—</td><td class="num">5</td><td class="num">1 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="mb_gateway">详情</button><button class="btn sm" data-toast="停止 mb_gateway（原型示意）">停止</button><button class="btn sm" data-toast="重载 mb_gateway（原型示意）">重载</button></div></td></tr>
-            <tr data-state="running" data-inst="ua_meters"><td><div class="cell-main">ua_meters</div><div class="cell-sub mono">opcuaClient</div></td><td><span class="tag">内置</span></td><td class="cell-sub">—</td><td class="num">5</td><td class="num">3 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="ua_meters">详情</button><button class="btn sm" data-toast="停止 ua_meters（原型示意）">停止</button><button class="btn sm" data-toast="重载 ua_meters（原型示意）">重载</button></div></td></tr>
-            <tr data-state="running" data-inst="limit_alarm"><td><div class="cell-main">limit_alarm</div><div class="cell-sub mono">luaTransform</div></td><td><span class="tag">内置</span></td><td><span class="tag">本地脚本</span></td><td class="num">0</td><td class="num">1 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="limit_alarm">详情</button><button class="btn sm" data-toast="停止 limit_alarm（原型示意）">停止</button><button class="btn sm" data-toast="重载 limit_alarm（原型示意）">重载</button></div></td></tr>
-            <tr data-state="running" data-inst="cx_power"><td><div class="cell-main">cx_power</div><div class="cell-sub">电表因果校验</div></td><td><span class="tag">内置</span></td><td><span class="tag managed">Hub 托管 · 1.1.0</span></td><td class="num">3</td><td class="num">5 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="cx_power">详情</button><button class="btn sm" data-drawer="power">参数</button><button class="btn sm" data-toast="重载 cx_power（原型示意）">重载</button></div></td></tr>
-            <tr data-state="running" data-inst="cx_water"><td><div class="cell-main">cx_water</div><div class="cell-sub">水表因果校验</div></td><td><span class="tag">内置</span></td><td><span class="tag managed">Hub 托管 · 1.1.0</span></td><td class="num">3</td><td class="num">5 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="cx_water">详情</button><button class="btn sm" data-drawer="water">参数</button><button class="btn sm" data-toast="重载 cx_water（原型示意）">重载</button></div></td></tr>
-            <tr data-state="running" data-inst="cx_gas"><td><div class="cell-main">cx_gas</div><div class="cell-sub">燃气表因果校验</div></td><td><span class="tag">内置</span></td><td><span class="tag managed">Hub 托管 · 1.1.0</span></td><td class="num">2</td><td class="num">5 s</td><td><span class="badge ok">运行中</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="cx_gas">详情</button><button class="btn sm" data-drawer="gas">参数</button><button class="btn sm" data-toast="重载 cx_gas（原型示意）">重载</button></div></td></tr>
-            <tr data-state="stopped" data-inst="mqtt-pub-default"><td><div class="cell-main">mqtt-pub-default</div><div class="cell-sub mono">luaNorth</div></td><td><span class="tag">内置</span></td><td><span class="tag">本地脚本</span></td><td class="num">0</td><td class="num">5 s</td><td><span class="badge off">已停止</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="mqtt-pub-default">详情</button><button class="btn sm" data-toast="启动 mqtt-pub-default（原型示意）">启动</button></div></td></tr>
-            <tr data-state="stopped" data-inst="s7_line_a"><td><div class="cell-main">s7_line_a</div><div class="cell-sub mono">s7Client</div></td><td><span class="tag">内置</span></td><td class="cell-sub">—</td><td class="num">2</td><td class="num">2 s</td><td><span class="badge off">已停止</span></td><td><div class="row-actions"><button class="btn sm" data-inst-btn="s7_line_a">详情</button><button class="btn sm" data-toast="启动 s7_line_a（原型示意）">启动</button></div></td></tr>
-          </tbody>
+          <thead><tr><th>实例</th><th>插件</th><th>目标</th><th class="num">周期</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody id="inst-body"></tbody>
         </table></div></div>
+        <div class="note" style="margin-top:12px">「编辑」打开整包表单（读-改-写 <span class="mono">POST /inst/set</span>，后端无单点端点）；「删除」级联清理（停任务 → 清 rtdata → 清 stat/trace → 删配置 → 清 token/luakv）。改 <span class="mono">period</span> / 采集组属启动期配置，保存后需重载实例生效。</div>
       </section>
 
       <!-- ================= 设备模型 ================= -->
@@ -679,7 +720,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <input class="search" id="dev-search" placeholder="搜索设备 / 模型" aria-label="搜索设备">
           </div>
           <div class="dev-grid" id="dev-grid"></div>
-          <div class="note" style="margin-top:12px">点击卡片打开设备明细：行内「下置」只对可写点开放（走控制页通道、计入审计），「历史」在行下方展开该变量 60–600 秒趋势；勾选多个变量后用底部「查看历史（N）」把选择带到历史页。质量列按时间戳新鲜度推导（good / stale），后端实时 cell 目前没有质量位，是否补充见标准待裁决。</div>
+          <div class="note" style="margin-top:12px">点击卡片打开设备明细：行内「下置」只对可写点开放（走控制页通道、计入审计），「历史」在行下方展开该变量 60–600 秒趋势；勾选多个变量后用底部「查看历史（N）」把选择带到历史页。质量列取实时 cell 第 4 位 <code>[quality, reason?]</code>（good / uncertain / bad，缺失 = good；后端 QLY 已落地）。</div>
         </div>
         <div class="tabpanel" data-tabpanel="d-hist" hidden>
           <div class="card"><div class="card-b">
@@ -948,7 +989,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </tr></thead>
         <tbody id="rt-body"></tbody>
       </table></div>
-      <div class="note" style="margin-top:10px">「下置」只对模型声明为<b>可写</b>且非派生的点位开放，走控制页同一下发通道并计入审计；「历史」在当前行下方展开该变量最近 60–600 秒的趋势。质量按时间戳新鲜度推导：3 个采集周期内为 good，超时为 stale。</div>
+      <div class="note" style="margin-top:10px">「下置」只对模型声明为<b>可写</b>且非派生的点位开放，走控制页同一下发通道并计入审计；「历史」在当前行下方展开该变量最近 60–600 秒的趋势。质量取实时 cell 第 4 位 <code>[quality, reason?]</code>（与采集时刻同源）：good / uncertain / bad（可带原因，如 BadTimeout）。</div>
     </div>
     <div class="drawer-f"><button class="btn" id="dev-cancel">关闭</button><button class="btn" id="rt-hist-btn" disabled>查看历史</button></div>
   </aside>
@@ -964,7 +1005,32 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     <div class="drawer-f" id="mw-foot"></div>
   </aside>
 
-  <div class="modal" id="ctl-modal" aria-hidden="true">
+  <aside class="drawer wider drawer-form" id="inst-form" aria-hidden="true">
+    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="if-title">新建实例</h2><div class="sub mono" id="if-sub">—</div></div><button class="btn icon" id="if-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-b" id="if-body"></div>
+    <div class="drawer-f" id="if-foot"></div>
+  </aside>
+
+  <div class="modal modal-del" id="inst-del" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="id-title">
+      <h3 id="id-title">删除实例 <span class="mono" id="id-name">—</span></h3>
+      <div class="cell-sub" style="font-size:13px">删除会级联执行以下清理（与后端 <span class="mono">cascade_delete</span> 一致，不可撤销）：</div>
+      <ul class="cascade" id="id-steps"></ul>
+      <label class="rt-opt" style="margin-top:10px"><input type="checkbox" id="id-ack"> 我已知悉上述影响，确认删除</label>
+      <div class="actions"><button class="btn" id="id-cancel">取消</button><button class="btn danger" id="id-ok" disabled>删除</button></div>
+    </div>
+  </div>
+
+  <div class="modal modal-tok" id="inst-token" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="tok-title">
+      <h3 id="tok-title">外部插件令牌 <span class="badge warn">仅显示一次</span></h3>
+      <div class="cell-sub" style="font-size:13px">请立即复制并交付给外部进程。关闭后不再显示；<b>重新保存该实例会轮换令牌，旧令牌立即失效</b>。</div>
+      <pre class="preview" id="tok-val" style="margin-top:10px">—</pre>
+      <div class="actions"><button class="btn" id="tok-close">关闭</button><button class="btn primary" id="tok-copy">复制</button></div>
+    </div>
+  </div>
+
+  <div class="modal modal-ctl" id="ctl-modal" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ctl-modal-title">
       <h3 id="ctl-modal-title">确认下发写命令</h3>
       <div class="cell-sub" style="font-size:13px">该操作会改变现场设备状态。请核对目标与写入值：</div>
@@ -1018,7 +1084,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       [true,'安装位置','scripts/'+p.id+' · '+p.size]
     ];
   });
-  var CRUMB={overview:['监视','总览'],data:['监视','数据'],instances:['连接','采集实例'],alarms:['监视','告警'],models:['模型','设备模型'],scripts:['自动化','脚本'],market:['市场','云端市场'],control:['操作','控制'],syslogs:['系统','系统日志'],config:['系统','系统配置'],design:['','设计规范']};
+  var CRUMB={overview:['监视','总览'],data:['监视','数据'],instances:['运行','实例'],alarms:['监视','告警'],models:['模型','设备模型'],scripts:['自动化','脚本'],market:['市场','云端市场'],control:['操作','控制'],syslogs:['系统','系统日志'],config:['系统','系统配置'],design:['','设计规范']};
 
   function go(view){
     document.querySelectorAll('.view').forEach(function(v){v.hidden=(v.id!=='view-'+view)});
@@ -1120,8 +1186,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }
   });
   function closeAll(){
-    app.classList.remove('pkg-open','inst-open','dev-open','model-open');
-    ['drawer','inst-drawer','dev-drawer','model-drawer'].forEach(function(id){var el=document.getElementById(id);if(el)el.setAttribute('aria-hidden','true')});
+    app.classList.remove('pkg-open','inst-open','dev-open','model-open','iform-open','modal-del-open','modal-tok-open');
+    ['drawer','inst-drawer','dev-drawer','model-drawer','inst-form','inst-del','inst-token'].forEach(function(id){var el=document.getElementById(id);if(el)el.setAttribute('aria-hidden','true')});
   }
   var closeDrawer=closeAll;
   document.getElementById('drawer-close').addEventListener('click',closeAll);
@@ -1139,40 +1205,272 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     clearTimeout(tt);tt=setTimeout(function(){el.classList.remove('show')},2600);
   }
 
-  /* ===== 采集实例：概览 + 运行日志 + 通讯报文（沿用 v1 列语义） ===== */
+  /* ===== 实例：角色分 Tab + 增删改（对齐 /api/v1/inst/set|delete 与 v1 InstanceForm） ===== */
   var TS=['22:54:03.412','22:54:03.402','22:54:02.402','22:54:01.388','22:54:01.101','22:54:00.395','22:53:59.402','22:53:58.391','22:53:57.409','22:53:56.401'];
-  var INSTS={
-    mb_gateway:{plugin:'modbusClient',kind:'collector',devices:['dev_wm1','dev_wm2','dev_wm3','dev_gm1','dev_gm2'],endpoint:'127.0.0.1:20010',state:'运行中',
-      stats:[['插件','modbusClient'],['链路','127.0.0.1:20010'],['周期','1 s'],['运行 tick','184,223'],['连续失败','0'],['丢样 / 闸拒绝','0 / 0']]},
-    ua_meters:{plugin:'opcuaClient',kind:'collector',devices:['dev_em1','dev_em2','dev_em3','dev_env1','dev_pt1'],endpoint:'opc.tcp://127.0.0.1:20011',state:'运行中',
-      stats:[['插件','opcuaClient'],['链路','opc.tcp://…:20011'],['周期','3 s'],['运行 tick','61,408'],['连续失败','0'],['丢样 / 闸拒绝','0 / 0']]},
-    limit_alarm:{plugin:'luaTransform',kind:'transform',devices:[],state:'运行中',script:'limit-alarm · 本地',
-      stats:[['插件','luaTransform'],['脚本','limit-alarm · 本地'],['周期','1 s'],['运行 tick','184,223'],['连续失败','0'],['输出','alarms 表']]},
-    cx_power:{plugin:'luaTransform',kind:'transform',devices:['dev_em1','dev_em2','dev_em3'],state:'运行中',script:'viccom__power-meter-causal 1.1.0',
-      stats:[['插件','luaTransform'],['脚本','viccom__power-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,845'],['连续失败','0'],['输出','5 个派生点 / 台']]},
-    cx_water:{plugin:'luaTransform',kind:'transform',devices:['dev_wm1','dev_wm2','dev_wm3'],state:'运行中',script:'viccom__water-meter-causal 1.1.0',
-      stats:[['插件','luaTransform'],['脚本','viccom__water-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,846'],['连续失败','0'],['输出','3 个派生点 / 台']]},
-    cx_gas:{plugin:'luaTransform',kind:'transform',devices:['dev_gm1','dev_gm2'],state:'运行中',script:'viccom__gas-meter-causal 1.1.0',
-      stats:[['插件','luaTransform'],['脚本','viccom__gas-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,844'],['连续失败','0'],['输出','3 个派生点 / 台']]},
-    'mqtt-pub-default':{plugin:'luaNorth',kind:'north',devices:[],state:'已停止',script:'mqtt-pub-default · 本地',
-      stats:[['插件','luaNorth'],['状态','已停止'],['broker','未配置'],['周期','5 s'],['运行 tick','0'],['连续失败','0']]},
-    s7_line_a:{plugin:'s7Client',kind:'collector',devices:['dev_plc1','dev_plc2'],endpoint:'10.83.40.21:102',state:'已停止',
-      stats:[['插件','s7Client'],['链路','10.83.40.21:102'],['状态','已停止'],['周期','2 s'],['运行 tick','0'],['连续失败','0']]}
+  /* 实例类型：role = Tab；family = 采集 Tab 内的协议族；devices = 是否绑定设备；
+     sections = app_config 表单（字段数组 [key,label,type,default,options,hint]）；json = 无表单 schema，回退 JSON。 */
+  var INST_TYPES={
+    modbusClient:{role:'collect',family:'modbus',label:'Modbus 主站',devices:true,bind:['slave_id','collect_group','interval_ms'],sections:[
+      {t:'连接',f:[
+        ['kind','传输类型','select','tcp',['tcp','rtu_serial','rtu_tcp','rtu_udp'],''],
+        ['endpoint','TCP 端点','string','','host:port（tcp / rtu_tcp / rtu_udp）'],
+        ['serial_port','串口','string','','rtu_serial 用，如 /dev/ttyUSB0'],
+        ['baud_rate','波特率','number',9600,''],
+        ['data_bits','数据位','number',8,''],
+        ['parity','校验','select','none',['none','even','odd','mark','space'],''],
+        ['stop_bits','停止位','number',1,''],
+        ['flow_control','流控','select','none',['none','software','hardware'],''],
+        ['slave_id','从站 ID','number',1,'']
+      ]},
+      {t:'采集',f:[
+        ['period','采集周期（秒）','number',3,'全插件统一秒，非毫秒；修改后需重载实例'],
+        ['poll_strategy','轮询策略','select','round_robin',['round_robin','sequential'],''],
+        ['gap_threshold','最大单空洞','number',16,'相邻点最大寄存器空隙，用于合并批量读'],
+        ['max_regs','单区间最大寄存器数','number',100,''],
+        ['request_timeout_secs','请求超时（秒）','number',2,''],
+        ['reconnect_secs','重连间隔（秒）','number',2,''],
+        ['verify_write','写后读回校验','bool',false,'写成功后再读回比对，多一次 RTT']
+      ]}
+    ]},
+    opcuaClient:{role:'collect',family:'opcua',label:'OPC UA 客户端',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'连接与采集',f:[
+        ['endpoint','OPC UA 端点','string','','opc.tcp://host:port'],
+        ['security_policy','安全策略','select','none',['none','Basic256Sha256'],''],
+        ['period','采集周期（秒）','number',3,'修改后需重载实例'],
+        ['verify_server','校验服务器证书','bool',false,'生产环境建议开启'],
+        ['verify_write','写后读回校验','bool',false,'部分服务端写后异步落值，缺省关闭']
+      ]}
+    ]},
+    s7Client:{role:'collect',family:'siemens',label:'S7 客户端',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'连接与采集',f:[
+        ['endpoint','PLC 端点','string','','host:port（端口固定 102）'],
+        ['plc_type','PLC 类型','select','s1200',['s200','s200smart','s300','s400','s1200','s1500','sinumerik828d'],''],
+        ['rack','机架号','number',0,''],
+        ['slot','插槽号','number',1,''],
+        ['period','采集周期（秒）','number',2,'修改后需重载实例'],
+        ['timeout_ms','超时（ms）','number',5000,''],
+        ['auto_reconnect','自动重连','bool',true,''],
+        ['verify_write','写后读回校验','bool',true,'缺省开启，现场可按需关闭省一次读回']
+      ]}
+    ]},
+    s7ppiClient:{role:'collect',family:'siemens',label:'S7-200 PPI',devices:true,bind:['collect_group','interval_ms'],json:true},
+    eipClient:{role:'collect',family:'fieldbus',label:'EtherNet/IP',devices:true,bind:['collect_group','interval_ms'],json:true},
+    dlt645Client:{role:'collect',family:'meter',label:'DL/T 645 电表',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'连接与采集',f:[
+        ['transport','传输类型','select','serial',['serial','tcp'],''],
+        ['endpoint','TCP 端点','string','','tcp 用，缺省端口 2404'],
+        ['serial','串口','string','','serial 用'],
+        ['baud','波特率','number',2400,''],
+        ['parity','校验','select','even',['none','even','odd'],''],
+        ['station','表地址','string','','1–12 位十进制，左补 0 为 12 位 BCD'],
+        ['period','采集周期（秒）','number',2,'修改后需重载实例'],
+        ['timeout_ms','超时（ms）','number',1000,''],
+        ['preamble','发送 FE 前导','bool',true,'国标 5.3.1：主站帧前发 4 个 FE 唤醒从站']
+      ]}
+    ]},
+    dlmsClient:{role:'collect',family:'meter',label:'DLMS 表计',devices:true,bind:['collect_group','interval_ms'],json:true},
+    iec104Client:{role:'collect',family:'iec',label:'IEC 60870-5-104',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'连接与采集',f:[
+        ['endpoint','端点','string','','host:2404'],
+        ['ca','公共地址 CA','number',1,''],
+        ['originator_address','源地址 OA','number',0,''],
+        ['k','发送窗口 K','number',12,''],
+        ['w','确认窗口 W','number',8,''],
+        ['gi_interval_secs','总召唤周期（秒）','number',900,'0 = 不做周期总召唤'],
+        ['gi_on_start','启动即总召唤','bool',true,''],
+        ['period','采集周期（秒）','number',5,'修改后需重载实例'],
+        ['select_before_operate','先选择后执行','bool',true,'SBO 遥控模式']
+      ]}
+    ]},
+    iec101Client:{role:'collect',family:'iec',label:'IEC 60870-5-101',devices:true,bind:['collect_group','interval_ms'],json:true},
+    finsClient:{role:'collect',family:'fieldbus',label:'FINS',devices:true,bind:['collect_group','interval_ms'],json:true},
+    melsecClient:{role:'collect',family:'fieldbus',label:'MELSEC',devices:true,bind:['collect_group','interval_ms'],json:true},
+    pmuClient:{role:'collect',family:'fieldbus',label:'PMU 同步相量',devices:true,bind:[],json:true},
+    ethercatClient:{role:'collect',family:'fieldbus',label:'EtherCAT',devices:true,bind:[],json:true},
+    luaClient:{role:'collect',family:'script',label:'Lua 采集',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'脚本与链路',f:[
+        ['script','脚本目录名','string','','scripts/<name>，对应 main.lua'],
+        ['kind','链路类型','select','tcp',['tcp','serial','udp'],''],
+        ['endpoint','TCP/UDP 端点','string','','纯仿真无链路时填 loopback 即可'],
+        ['serial_port','串口','string','','serial 类型用'],
+        ['baud_rate','波特率','number',9600,''],
+        ['parity','校验','select','none',['none','even','odd'],'']
+      ]},
+      {t:'采集与沙箱',f:[
+        ['period','采集周期（秒）','number',3,'修改后需重载实例'],
+        ['timeout_ms','请求超时（ms）','number',200,''],
+        ['recv_idle_ms','接收空闲（ms）','number',50,''],
+        ['reconnect_secs','重连间隔（秒）','number',5,''],
+        ['mem_limit_mb','内存上限（MB）','number',32,''],
+        ['hook_instr_limit','指令数上限','number',1000000,''],
+        ['fail_threshold','连续失败降级阈值','number',10,'']
+      ]}
+    ]},
+    dataSim:{role:'collect',family:'script',label:'模拟采集',devices:true,bind:['collect_group','interval_ms'],sections:[
+      {t:'采集',f:[['period','采集周期（秒）','number',3,'dataSim 无绑定设备会直接退出']]}
+    ]},
+    luaTransform:{role:'transform',family:'',label:'Lua 数据加工',devices:false,bind:[],sections:[
+      {t:'脚本与订阅',f:[
+        ['script','脚本目录名','string','','scripts/<name>，@role transform'],
+        ['subscribe','订阅模式','string[]','','逗号分隔：dev1 / dev2.temp* / *；空=纯定时'],
+        ['period','on_timer 周期（秒）','number',3,'0 = 纯订阅，不调 on_timer']
+      ]},
+      {t:'执行与沙箱',f:[
+        ['callback_timeout_ms','单回调预算（ms）','number',10000,'on_init / on_timer / on_rtdata 每次调用时长'],
+        ['fail_threshold','连续失败降级阈值','number',10,''],
+        ['mem_limit_mb','内存上限（MB）','number',32,''],
+        ['hook_instr_limit','指令数上限','number',1000000,'']
+      ]}
+    ]},
+    luaNorth:{role:'north',family:'',label:'Lua 北向（MQTT）',devices:false,bind:[],sections:[
+      {t:'脚本',f:[['script','脚本目录名','string','','scripts/<name>，@role mqtt-north']]},
+      {t:'Broker',f:[
+        ['host','主机','string','','必填'],
+        ['port','端口','number',1883,''],
+        ['username','用户名','string','','可选'],
+        ['password','密码','string','','支持 secret:<ref> 引用，不落明文'],
+        ['client_id','Client ID','string','','缺省 hwid-<inst_id>'],
+        ['tls','启用 TLS','bool',false,'缺省明文 TCP'],
+        ['ca_path','CA 证书','string','','tls=true 时可选'],
+        ['insecure_tls','跳过证书校验','bool',false,'仅自签/内网显式开启']
+      ]},
+      {t:'批量与沙箱',f:[
+        ['batch_max_count','批量上限（条）','number',50,'满 N 条触发 flush'],
+        ['batch_max_secs','批量上限（秒）','number',5,'T 秒先到先触发，缺省取 period'],
+        ['period','收拢周期（秒）','number',5,''],
+        ['subscribe','下行订阅 topic','string[]','','逗号分隔，ConnAck 后订阅']
+      ]}
+    ]},
+    selfMonitor:{role:'system',family:'',label:'自监控',devices:false,bind:[],sections:[
+      {t:'采集',f:[['period','采样周期（秒）','number',10,'进程内部指标：CPU / 内存 / 队列']]}
+    ]},
+    __external:{role:'external',family:'',label:'外部插件',devices:false,bind:[],sections:[
+      {t:'接入',f:[
+        ['endpoint','bridge 端点','string','','外部进程监听地址，如 127.0.0.1:20002'],
+        ['heartbeat_secs','心跳（秒）','number',10,''],
+        ['timeout_ms','请求超时（ms）','number',5000,'']
+      ]}
+    ]}
   };
+  var ROLE_TABS=[['collect','采集'],['transform','加工'],['north','北向'],['external','外部插件'],['system','系统']];
+  var ROSTER=[
+    {id:'mb_gateway',role:'collect',app:'modbusClient',name:'Modbus 网关',state:'running',target:'5 台设备',period:'1 s',endpoint:'127.0.0.1:20010',
+     app_config:{kind:'tcp',endpoint:'127.0.0.1:20010',baud_rate:9600,data_bits:8,parity:'none',stop_bits:1,flow_control:'none',slave_id:1,period:1,poll_strategy:'round_robin',gap_threshold:16,max_regs:100,request_timeout_secs:2,reconnect_secs:2,verify_write:false},
+     devices:[{devid:'dev_wm1',bind:{slave_id:'1',collect_group:'water',interval_ms:'1000'}},{devid:'dev_wm2',bind:{slave_id:'1',collect_group:'water',interval_ms:'1000'}},{devid:'dev_wm3',bind:{slave_id:'1',collect_group:'water',interval_ms:'1000'}},{devid:'dev_gm1',bind:{slave_id:'1',collect_group:'gas',interval_ms:'1000'}},{devid:'dev_gm2',bind:{slave_id:'1',collect_group:'gas',interval_ms:'1000'}}],
+     stats:[['插件','modbusClient'],['链路','127.0.0.1:20010'],['周期','1 s'],['运行 tick','184,223'],['连续失败','0'],['丢样 / 闸拒绝','0 / 0']]},
+    {id:'ua_meters',role:'collect',app:'opcuaClient',name:'OPC UA 表计',state:'running',target:'5 台设备',period:'3 s',endpoint:'opc.tcp://127.0.0.1:20011',
+     app_config:{endpoint:'opc.tcp://127.0.0.1:20011',security_policy:'none',period:3,verify_server:false,verify_write:false},
+     devices:[{devid:'dev_em1',bind:{}},{devid:'dev_em2',bind:{}},{devid:'dev_em3',bind:{}},{devid:'dev_env1',bind:{}},{devid:'dev_pt1',bind:{}}],
+     stats:[['插件','opcuaClient'],['链路','opc.tcp://…:20011'],['周期','3 s'],['运行 tick','61,408'],['连续失败','0'],['丢样 / 闸拒绝','0 / 0']]},
+    {id:'s7_line_a',role:'collect',app:'s7Client',name:'S7 产线 A',state:'stopped',target:'2 台设备',period:'2 s',endpoint:'10.83.40.21:102',
+     app_config:{endpoint:'10.83.40.21:102',plc_type:'s1200',rack:0,slot:1,period:2,timeout_ms:5000,auto_reconnect:true,verify_write:true},
+     devices:[{devid:'dev_plc1',bind:{}},{devid:'dev_plc2',bind:{}}],
+     stats:[['插件','s7Client'],['链路','10.83.40.21:102'],['状态','已停止'],['周期','2 s'],['运行 tick','0'],['连续失败','0']]},
+    {id:'iec104_link',role:'collect',app:'iec104Client',name:'104 主站',state:'stopped',target:'3 台设备',period:'5 s',endpoint:'10.83.40.30:2404',
+     app_config:{endpoint:'10.83.40.30:2404',ca:1,originator_address:0,k:12,w:8,gi_interval_secs:900,gi_on_start:true,period:5,select_before_operate:true},
+     devices:[{devid:'dev_rt1',bind:{}},{devid:'dev_rt2',bind:{}},{devid:'dev_rt3',bind:{}}],
+     stats:[['插件','iec104Client'],['链路','10.83.40.30:2404'],['状态','已停止'],['CA','1'],['周期','5 s'],['运行 tick','0']]},
+    {id:'dlt645_feeder',role:'collect',app:'dlt645Client',name:'645 馈线表',state:'running',target:'2 台设备',period:'2 s',endpoint:'/dev/ttyUSB0',
+     app_config:{transport:'serial',serial:'/dev/ttyUSB0',baud:2400,parity:'even',station:'000000001234',period:2,timeout_ms:1000,preamble:true},
+     devices:[{devid:'dev_fm1',bind:{}},{devid:'dev_fm2',bind:{}}],
+     stats:[['插件','dlt645Client'],['链路','/dev/ttyUSB0 · 2400 8E1'],['周期','2 s'],['运行 tick','92,114'],['连续失败','0'],['丢样','0']]},
+    {id:'lua_dev_sim',role:'collect',app:'luaClient',name:'Lua 设备采集',state:'running',target:'10 台设备',period:'1 s',endpoint:'loopback',
+     app_config:{script:'iot-demo',kind:'tcp',endpoint:'rs-iot loopback',baud_rate:9600,parity:'none',period:1,timeout_ms:200,recv_idle_ms:50,reconnect_secs:5,mem_limit_mb:32,hook_instr_limit:1000000,fail_threshold:10},
+     devices:[{devid:'dev_wm1',bind:{}},{devid:'dev_wm2',bind:{}},{devid:'dev_wm3',bind:{}},{devid:'dev_gm1',bind:{}},{devid:'dev_gm2',bind:{}},{devid:'dev_em1',bind:{}},{devid:'dev_em2',bind:{}},{devid:'dev_em3',bind:{}},{devid:'dev_env1',bind:{}},{devid:'dev_pt1',bind:{}}],
+     stats:[['插件','luaClient'],['脚本','iot-demo'],['链路','loopback（无真实链路）'],['周期','1 s'],['运行 tick','184,223'],['连续失败','0']]},
+    {id:'data_sim',role:'collect',app:'dataSim',name:'模拟采集',state:'running',target:'2 台设备',period:'3 s',endpoint:'内置',
+     app_config:{period:3},
+     devices:[{devid:'dev_sim1',bind:{}},{devid:'dev_sim2',bind:{}}],
+     stats:[['插件','dataSim'],['链路','内置（无链路）'],['周期','3 s'],['运行 tick','61,400'],['连续失败','0'],['丢样','0']]},
+    {id:'cx_power',role:'transform',app:'luaTransform',name:'电表因果校验',state:'running',target:'订阅 dev_em*',period:'5 s',script:'viccom__power-meter-causal · 1.1.0',
+     app_config:{script:'viccom__power-meter-causal',subscribe:'dev_em1,dev_em2,dev_em3',period:5,callback_timeout_ms:10000,fail_threshold:10,mem_limit_mb:32,hook_instr_limit:1000000},
+     devices:[{devid:'dev_em1',bind:{}},{devid:'dev_em2',bind:{}},{devid:'dev_em3',bind:{}}],
+     stats:[['插件','luaTransform'],['脚本','viccom__power-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,845'],['连续失败','0'],['输出','5 个派生点 / 台']]},
+    {id:'cx_water',role:'transform',app:'luaTransform',name:'水表因果校验',state:'running',target:'订阅 dev_wm*',period:'5 s',script:'viccom__water-meter-causal · 1.1.0',
+     app_config:{script:'viccom__water-meter-causal',subscribe:'dev_wm1,dev_wm2,dev_wm3',period:5,callback_timeout_ms:10000,fail_threshold:10,mem_limit_mb:32,hook_instr_limit:1000000},
+     devices:[{devid:'dev_wm1',bind:{}},{devid:'dev_wm2',bind:{}},{devid:'dev_wm3',bind:{}}],
+     stats:[['插件','luaTransform'],['脚本','viccom__water-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,846'],['连续失败','0'],['输出','3 个派生点 / 台']]},
+    {id:'cx_gas',role:'transform',app:'luaTransform',name:'燃气表因果校验',state:'running',target:'订阅 dev_gm*',period:'5 s',script:'viccom__gas-meter-causal · 1.1.0',
+     app_config:{script:'viccom__gas-meter-causal',subscribe:'dev_gm1,dev_gm2',period:5,callback_timeout_ms:10000,fail_threshold:10,mem_limit_mb:32,hook_instr_limit:1000000},
+     devices:[{devid:'dev_gm1',bind:{}},{devid:'dev_gm2',bind:{}}],
+     stats:[['插件','luaTransform'],['脚本','viccom__gas-meter-causal · 1.1.0'],['周期','5 s'],['运行 tick','36,844'],['连续失败','0'],['输出','3 个派生点 / 台']]},
+    {id:'limit_alarm',role:'transform',app:'luaTransform',name:'限值报警',state:'running',target:'订阅 *',period:'1 s',script:'limit-alarm · 本地',
+     app_config:{script:'limit-alarm',subscribe:'*',period:1,callback_timeout_ms:10000,fail_threshold:10,mem_limit_mb:32,hook_instr_limit:1000000},
+     devices:[],
+     stats:[['插件','luaTransform'],['脚本','limit-alarm · 本地'],['周期','1 s'],['运行 tick','184,223'],['连续失败','0'],['输出','alarms 表']]},
+    {id:'agg_filter',role:'transform',app:'luaTransform',name:'滑动均值滤波',state:'stopped',target:'订阅 dev_pt1.*',period:'0（纯订阅）',script:'agg-filter · 本地',
+     app_config:{script:'agg-filter',subscribe:'dev_pt1.*',period:0,callback_timeout_ms:10000,fail_threshold:10,mem_limit_mb:32,hook_instr_limit:1000000},
+     devices:[],
+     stats:[['插件','luaTransform'],['脚本','agg-filter · 本地'],['状态','已停止'],['周期','0 s'],['运行 tick','0'],['连续失败','0']]},
+    {id:'mqtt-pub-default',role:'north',app:'luaNorth',name:'MQTT 发布',state:'stopped',target:'mqtt://（未配置）',period:'5 s',script:'mqtt-pub-default · 本地',
+     app_config:{script:'mqtt-pub-default',host:'',port:1883,client_id:'',tls:false,insecure_tls:false,batch_max_count:50,batch_max_secs:5,period:5},
+     devices:[],
+     stats:[['插件','luaNorth'],['状态','已停止'],['broker','未配置'],['周期','5 s'],['运行 tick','0'],['连续失败','0']]},
+    {id:'ext-python-bridge',role:'external',app:'pythonBridge',name:'Python 桥接',state:'stopped',target:'bridge 127.0.0.1:20002',period:'—',endpoint:'127.0.0.1:20002',host_kind:'external',
+     app_config:{endpoint:'127.0.0.1:20002',heartbeat_secs:10,timeout_ms:5000},
+     devices:[],
+     stats:[['插件','pythonBridge'],['形态','external（bridge）'],['状态','已停止'],['链路','127.0.0.1:20002'],['token','已签发（1 个）'],['周期','—']]},
+    {id:'self_monitor',role:'system',app:'selfMonitor',name:'自监控',state:'running',target:'本进程',period:'10 s',
+     app_config:{period:10},
+     devices:[],
+     stats:[['插件','selfMonitor'],['形态','内置'],['状态','运行中'],['采样','CPU / 内存 / 队列'],['周期','10 s'],['连续失败','0']]}
+  ];
+  function instById(id){for(var i=0;i<ROSTER.length;i++)if(ROSTER[i].id===id)return ROSTER[i];return null}
+  var instState={tab:'collect',family:'all',state:'all',q:'',form:null};
+  function instRows(){
+    return ROSTER.filter(function(r){
+      if(r.role!==instState.tab)return false;
+      if(instState.tab==='collect'&&instState.family!=='all'){
+        var fam=(INST_TYPES[r.app]||{}).family||'';
+        if(fam!==instState.family)return false;
+      }
+      if(instState.state!=='all'&&r.state!==instState.state)return false;
+      if(instState.q&&((r.id+' '+r.app+' '+r.name+' '+r.target).toLowerCase().indexOf(instState.q)<0))return false;
+      return true;
+    });
+  }
+  function renderInsts(){
+    var rows=instRows();
+    document.getElementById('inst-body').innerHTML=rows.length?rows.map(function(r){
+      var t=INST_TYPES[r.app],st=r.state==='running'?'<span class="badge ok">运行中</span>':'<span class="badge off">已停止</span>';
+      return '<tr data-inst="'+r.id+'"><td><div class="cell-main">'+r.id+'</div><div class="cell-sub">'+r.name+'</div></td>'+
+        '<td><span class="tag">'+r.app+'</span>'+(r.host_kind==='external'?' <span class="badge off">外部</span>':'')+'</td>'+
+        '<td class="cell-sub">'+r.target+'</td><td class="num">'+r.period+'</td><td>'+st+'</td>'+
+        '<td><div class="row-actions">'+
+          '<button class="btn sm" data-iact="detail" data-id="'+r.id+'">详情</button>'+
+          '<button class="btn sm" data-iact="toggle" data-id="'+r.id+'">'+(r.state==='running'?'停止':'启动')+'</button>'+
+          '<button class="btn sm" data-iact="edit" data-id="'+r.id+'">编辑</button>'+
+          '<button class="btn sm danger" data-iact="del" data-id="'+r.id+'">删除</button>'+
+        '</div></td></tr>';
+    }).join(''):'<tr><td colspan="6"><div class="muted-box">该类型下还没有实例</div></td></tr>';
+    document.getElementById('inst-count').textContent='显示 '+rows.length+' 个实例';
+    ROLE_TABS.forEach(function(x){
+      var el=document.getElementById('nc-'+x[0]);if(el)el.textContent=ROSTER.filter(function(r){return r.role===x[0]}).length;
+    });
+    var fams=['modbus','opcua','siemens','iec','meter','script'];
+    document.querySelectorAll('#inst-family .chip').forEach(function(c){
+      var f=c.getAttribute('data-family'),n;
+      if(f==='all')n=ROSTER.filter(function(r){return r.role==='collect'}).length;
+      else n=ROSTER.filter(function(r){return r.role==='collect'&&((INST_TYPES[r.app]||{}).family===f)}).length;
+      c.innerHTML=c.textContent.replace(/\s*\d*$/,'')+' <span class="n">'+n+'</span>';
+    });
+  }
   function instLogs(key){
-    var i=INSTS[key],ep=i.endpoint||'—';
+    var i=instById(key),ep=i.endpoint||'—',dl=i.devices.length;
     var tpl={
-      collector:[['INFO','采集完成：'+i.devices.length+' 台设备 · 70 点 · 12 ms'],['DEBUG','TX 8B → '+ep],['INFO','RX 28B ← '+ep],['WARN','dev_gm1 响应超时 180ms，重试 1 次成功'],['INFO','采集完成：'+i.devices.length+' 台设备 · 70 点 · 11 ms'],['DEBUG','TX 8B → '+ep],['INFO','连接保活成功'],['INFO','统计落盘：dropped=0 gate_rejected=0'],['INFO','采集完成：'+i.devices.length+' 台设备 · 70 点 · 12 ms'],['DEBUG','TX 8B → '+ep]],
-      transform:[['INFO','on_timer 完成：'+i.devices.length+' 台设备'],['INFO','派生点写入 rtdata（cx_*）'],['INFO','告警状态机：无变化'],['INFO','on_timer 完成：'+i.devices.length+' 台设备'],['DEBUG','kv 读写：energy_&lt;devid&gt;'],['INFO','on_timer 完成：'+i.devices.length+' 台设备'],['WARN','cx_pf_low 保持（0.946 &lt; 阈值）'],['INFO','on_timer 完成：'+i.devices.length+' 台设备'],['INFO','实例启动：'+i.script+' 加载完成'],['INFO','on_timer 完成：'+i.devices.length+' 台设备']],
-      north:[['WARN','实例未运行（已停止）'],['INFO','上次连接：broker 未配置'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—']]
-    }[i.kind]||[];
+      collect:[['INFO','采集完成：'+dl+' 台设备 · 70 点 · 12 ms'],['DEBUG','TX 8B → '+ep],['INFO','RX 28B ← '+ep],['WARN','dev_gm1 响应超时 180ms，重试 1 次成功'],['INFO','采集完成：'+dl+' 台设备 · 70 点 · 11 ms'],['DEBUG','TX 8B → '+ep],['INFO','连接保活成功'],['INFO','统计落盘：dropped=0 gate_rejected=0'],['INFO','采集完成：'+dl+' 台设备 · 70 点 · 12 ms'],['DEBUG','TX 8B → '+ep]],
+      transform:[['INFO','on_timer 完成：'+dl+' 台设备'],['INFO','派生点写入 rtdata（cx_*）'],['INFO','告警状态机：无变化'],['INFO','on_timer 完成：'+dl+' 台设备'],['DEBUG','kv 读写：energy_&lt;devid&gt;'],['INFO','on_timer 完成：'+dl+' 台设备'],['WARN','cx_pf_low 保持（0.946 &lt; 阈值）'],['INFO','on_timer 完成：'+dl+' 台设备'],['INFO','实例启动：'+(i.script||'脚本')+' 加载完成'],['INFO','on_timer 完成：'+dl+' 台设备']],
+      north:[['WARN','实例未运行（已停止）'],['INFO','上次连接：broker 未配置'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—']],
+      external:[['WARN','实例未运行（已停止）'],['INFO','等待外部进程经 bridge 报到'],['INFO','token 校验：未收到心跳'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—'],['INFO','—']],
+      system:[['INFO','采样：cpu 3.2% · rss 48 MB'],['INFO','队列：eventbus 0 · history 0'],['INFO','采样：cpu 3.1% · rss 48 MB'],['INFO','队列：eventbus 0 · history 0'],['INFO','采样：cpu 3.3% · rss 49 MB'],['INFO','队列：eventbus 0 · history 0'],['INFO','采样：cpu 3.0% · rss 48 MB'],['INFO','队列：eventbus 0 · history 0'],['INFO','采样：cpu 3.2% · rss 48 MB'],['INFO','队列：eventbus 0 · history 0']]
+    }[i.role]||[];
     return tpl.map(function(t,n){return [TS[n],t[0],key,t[1]]});
   }
   var PKT=[['tx',8,'01 03 00 00 00 0E 45 CF','·······'],['rx',28,'01 03 1C 00 7B 00 C8 00 64 00 7F 00 55 00 6A','··{··d··U··j'],
     ['tx',8,'01 03 00 64 00 0E C5 CA','··d·····'],['rx',28,'01 03 1C 00 42 00 39 00 51 00 60 00 48 00 4E','··B·9·Q·`·H·N'],
     ['tx',12,'01 06 00 00 00 01 48 0A','·······H·'],['rx',8,'01 06 00 00 00 01 48 0A','·······H·'],
     ['tx',8,'01 03 00 C8 00 0E B9 F2','·······'],['rx',28,'01 03 1C 00 7A 00 81 00 77 00 6C 00 58 00 63','··z···w·l·X·c']];
-  function instPkts(key){if(INSTS[key].kind!=='collector')return [];return PKT.map(function(p,n){return [TS[n],p[0],p[1],p[2],p[3]]})}
+  function instPkts(key){if(instById(key).role!=='collect')return [];return PKT.map(function(p,n){return [TS[n],p[0],p[1],p[2],p[3]]})}
   var ilogKey=null,ilogState={lvl:'all',q:''},ipktState={dir:'all',q:''};
   function renderIlog(){
     var rows=instLogs(ilogKey).filter(function(r){return (ilogState.lvl==='all'||r[1].toLowerCase()===ilogState.lvl)&&(!ilogState.q||(r[3]+' '+r[2]).toLowerCase().indexOf(ilogState.q)>=0)});
@@ -1184,7 +1482,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var head='<div class="pkt-row" style="color:var(--iot-text-2);font-weight:600;background:var(--iot-surface-3)"><span>向</span><span>长</span><span>报文（hex）</span><span>ASCII</span><span>时间</span></div>';
     document.getElementById('ipkt-list').innerHTML=all.length
       ?head+(rows.length?rows.map(function(r){return '<div class="pkt-row '+r[1]+'"><span class="dir">'+r[1].toUpperCase()+'</span><span>'+r[2]+' B</span><span class="pkt-hex" title="'+r[3]+'">'+r[3]+'</span><span class="pkt-ascii">'+r[4]+'</span><span class="ts">'+r[0]+'</span></div>'}).join(''):'<div class="muted-box">无匹配报文</div>')
-      :'<div class="muted-box">该实例无通讯链路（transform / north 不收发报文）</div>';
+      :'<div class="muted-box">该实例无通讯链路（加工 / 北向 / 系统不收发报文）</div>';
   }
   function setInstTab(which){
     document.querySelectorAll('#inst-tabs .tab').forEach(function(b){b.setAttribute('aria-selected',String(b.getAttribute('data-itab')===which))});
@@ -1192,35 +1490,266 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('ip-pkt').hidden=which!=='pkt';
   }
   function openInst(key){
-    var i=INSTS[key];if(!i)return;
+    var i=instById(key);if(!i)return;
     ilogKey=key;ilogState={lvl:'all',q:''};ipktState={dir:'all',q:''};
     document.getElementById('iw-name').textContent=key;
-    document.getElementById('iw-id').textContent=i.plugin+' · '+(i.state||'运行中');
+    document.getElementById('iw-id').textContent=i.app+' · '+(i.state==='running'?'运行中':'已停止');
     document.getElementById('iw-meta').innerHTML=i.stats.map(function(x){return '<div><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div></div>'}).join('');
-    document.getElementById('iw-devices').innerHTML=i.devices.length?i.devices.map(function(d){return '<span class="tag mono">'+d+'</span>'}).join(''):'<span class="cell-sub">未绑定设备（订阅型 / 北向实例）</span>';
+    document.getElementById('iw-devices').innerHTML=i.devices.length?i.devices.map(function(d){return '<span class="tag mono">'+d+'</span>'}).join(''):'<span class="cell-sub">未绑定设备（订阅型 / 北向 / 外部 / 系统实例）</span>';
     document.querySelector('#ip-log .stream-bar').querySelectorAll('.chip').forEach(function(c){c.setAttribute('aria-pressed',String(c.getAttribute('data-lvl')==='all'))});
     document.querySelector('#ip-pkt .stream-bar').querySelectorAll('.chip').forEach(function(c){c.setAttribute('aria-pressed',String(c.getAttribute('data-dir')==='all'))});
     document.getElementById('ilog-search').value='';document.getElementById('ipkt-search').value='';
     setInstTab('log');renderIlog();renderIpkt();
     app.classList.add('inst-open');document.getElementById('inst-drawer').setAttribute('aria-hidden','false');
   }
+  /* ---- 增删改：表单抽屉 ---- */
+  function defaultsFor(code){
+    var t=INST_TYPES[code]||INST_TYPES.__external,o={};
+    if(t.sections)t.sections.forEach(function(s){s.f.forEach(function(f){if(f[3]!==''&&f[3]!==undefined)o[f[0]]=f[3]})});
+    return o;
+  }
+  function openInstForm(inst){
+    var role=inst?inst.role:instState.tab;
+    instState.form=inst?JSON.parse(JSON.stringify(inst)):{id:'',name:'',role:role,app_code:(role==='external'?'':firstAppOf(role)),host_kind:(role==='external'?'external':'builtin'),auto_start:true,app_config:{},devices:[]};
+    instState.form._edit=!!inst;
+    if(inst){instState.form.app_code=inst.app||inst.app_code||'';delete instState.form.app}
+    if(!instState.form.app_config)instState.form.app_config=defaultsFor(instState.form.app_code||'__external');
+    if(instState.form.auto_start===undefined)instState.form.auto_start=true;
+    if(!instState.form.devices)instState.form.devices=[];
+    renderInstForm();
+    app.classList.add('iform-open');document.getElementById('inst-form').setAttribute('aria-hidden','false');
+  }
+  function firstAppOf(role){
+    var ks=Object.keys(INST_TYPES);
+    for(var i=0;i<ks.length;i++)if(INST_TYPES[ks[i]].role===role)return ks[i];
+    return '__external';
+  }
+  function fieldHtml(f){
+    var k=f[0],ty=f[2],def=f[3],opts=f[4]||[],hint=f[5]||'';
+    var v=instState.form.app_config[k];if(v===undefined||v===null)v=def;
+    var at=' data-ifk="'+k+'" data-ift="'+ty+'"';
+    if(ty==='select')return '<select class="mini-select if-ctl"'+at+'>'+opts.map(function(o){return '<option value="'+o+'"'+(String(v)===o?' selected':'')+'>'+o+'</option>'}).join('')+'</select>'+(hint?'<div class="help">'+hint+'</div>':'');
+    if(ty==='bool')return '<label class="rt-opt"><input type="checkbox" class="if-ctl"'+at+(v?' checked':'')+'> <span class="cell-sub">'+(hint||'')+'</span></label>';
+    if(ty==='number')return '<input class="input if-ctl" type="number"'+at+' value="'+(v===undefined||v===null?'':v)+'">'+(hint?'<div class="help">'+hint+'</div>':'');
+    if(ty==='string[]')return '<input class="input if-ctl"'+at+' value="'+(Array.isArray(v)?v.join(','):(v||''))+'" placeholder="逗号分隔">'+(hint?'<div class="help">'+hint+'</div>':'');
+    return '<input class="input if-ctl"'+at+' value="'+(v===undefined||v===null?'':v)+'" placeholder="'+(hint||'')+'">';
+  }
+  function renderInstForm(){
+    var f=instState.form,t=INST_TYPES[f.app_code]||INST_TYPES.__external;
+    var roleLabel=ROLE_TABS.filter(function(x){return x[0]===f.role})[0];
+    document.getElementById('if-title').textContent=(f._edit?'编辑实例':'新建实例');
+    document.getElementById('if-sub').textContent=(roleLabel?roleLabel[1]:f.role)+' · '+(f.app_code||'（未选插件）')+' · '+(f.host_kind==='external'?'外部进程':'内置');
+    var h='<div class="sec-title">基本信息</div><div class="if-grid">';
+    h+='<div class="if-field"><label>实例 ID</label><input class="input" id="if-id" value="'+f.id+'"'+(f._edit?' readonly':'')+' placeholder="小写字母 / 数字 / 下划线"><div class="help">唯一，作为状态与命令的路由 key；保存后不可改</div></div>';
+    h+='<div class="if-field"><label>显示名</label><input class="input" id="if-name" value="'+(f.name||'')+'" placeholder="可选"></div>';
+    if(f.role==='external'){
+      h+='<div class="if-field"><label>插件名（外部）</label><input class="input" id="if-appfree" value="'+f.app_code+'" placeholder="外部进程声明的 app_code"><div class="help">外部插件经 bridge 报到，任意语言</div></div>';
+    }else{
+      h+='<div class="if-field"><label>插件</label><select class="mini-select" id="if-app"'+(f._edit?' disabled':'')+'>'+Object.keys(INST_TYPES).filter(function(k){return k!=='__external'&&INST_TYPES[k].role===f.role}).map(function(k){return '<option value="'+k+'"'+(f.app_code===k?' selected':'')+'>'+k+' · '+INST_TYPES[k].label+'</option>'}).join('')+'</select><div class="help">决定 app_config 表单；未覆盖 schema 的插件回退 JSON</div></div>';
+    }
+    h+='<div class="if-field"><label>宿主形态</label><select class="mini-select" id="if-host"'+(f._edit?' disabled':'')+'><option value="builtin"'+(f.host_kind==='builtin'?' selected':'')+'>内置（进程内 Rust）</option><option value="external"'+(f.host_kind==='external'?' selected':'')+'>外部（bridge 接入）</option></select></div>';
+    h+='<div class="if-field"><label>自动启动</label><label class="rt-opt"><input type="checkbox" id="if-auto"'+(f.auto_start?' checked':'')+'> 进程启动时自动拉起</label></div>';
+    h+='</div>';
+    if(t.json){
+      h+='<div class="sec-title">运行参数 <span class="cell-sub">JSON（该插件暂无表单 schema）</span></div>'+
+         '<div class="if-field"><textarea class="payload" id="if-json" spellcheck="false">'+JSON.stringify(f.app_config,null,2)+'</textarea>'+
+         '<div class="help">与 v1 一致：未内置 schema 的插件只能整包编辑 JSON，保存前会做整体反序列化校验</div></div>';
+    }else{
+      t.sections.forEach(function(s){
+        h+='<div class="sec-title">'+s.t+'</div><div class="if-grid">'+s.f.map(function(x){
+          return '<div class="if-field"><label>'+x[1]+'</label>'+fieldHtml(x)+'</div>';
+        }).join('')+'</div>';
+      });
+    }
+    if(t.devices){
+      var bf=t.bind||[];
+      h+='<div class="sec-title">设备绑定 <span class="cell-sub">点表来自设备模型，实例只绑定</span></div><div class="if-devs">'+
+        (f.devices.length?f.devices.map(function(d,i){
+          return '<div class="if-dev" data-di="'+i+'"><select class="mini-select" data-devsel>'+devOptions(d.devid)+'</select>'+
+            bf.map(function(k){return '<label class="if-bind"><span>'+k+'</span><input class="input" data-bind="'+k+'" value="'+((d.bind||{})[k]||'')+'"'+(k==='interval_ms'?' type="number"':'')+'></label>'}).join('')+
+            '<button class="btn sm danger" data-unbind>解绑</button></div>';
+        }).join(''):'<div class="muted-box">暂无绑定。设备与点表在「模型 / 设备注册」管理，此处只选设备与绑定参数</div>')+
+        '</div><button class="btn sm" id="if-adddev">+ 绑定设备</button>'+
+        '<div class="help" style="margin-top:6px">采集组 <span class="mono">collect_group</span> / <span class="mono">interval_ms</span> 属启动期配置：同组设备共享到期计划，同组多设备声明必须一致，改后需重载实例。</div>';
+    }
+    document.getElementById('if-body').innerHTML=h;
+    document.getElementById('if-foot').innerHTML='<button class="btn" id="if-cancel">取消</button>'+
+      (f._edit?'<button class="btn" id="if-reload">保存并重载</button>':'')+
+      '<button class="btn primary" id="if-save">'+(f._edit?'保存':'创建实例')+'</button>';
+  }
+  function devOptions(sel){
+    var list=(typeof DEVICES!=='undefined'&&DEVICES.length)?DEVICES.map(function(d){return d.id}):['dev_wm1','dev_em1'];
+    return '<option value="">选择设备…</option>'+list.map(function(id){return '<option value="'+id+'"'+(id===sel?' selected':'')+'>'+id+'</option>'}).join('');
+  }
+  function saveInstForm(reloadAfter){
+    var f=instState.form;
+    f.id=document.getElementById('if-id').value.trim();
+    f.name=document.getElementById('if-name').value.trim();
+    if(!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(f.id)){toast('实例 ID 非法：仅小写字母、数字、下划线、连字符，2–64 位');return}
+    if(!f._edit&&instById(f.id)){toast('实例 ID 已存在：'+f.id);return}
+    f.auto_start=document.getElementById('if-auto').checked;
+    f.host_kind=document.getElementById('if-host').value;
+    if(f.role==='external'){
+      f.app_code=document.getElementById('if-appfree').value.trim();
+      if(!f.app_code){toast('外部插件名不能为空');return}
+    }else if(!f._edit){
+      f.app_code=document.getElementById('if-app').value;
+    }
+    if(document.getElementById('if-json')){
+      try{f.app_config=JSON.parse(document.getElementById('if-json').value)}
+      catch(_e){toast('app_config JSON 非法，未保存');return}
+    }
+    var seen={};
+    for(var i=0;i<f.devices.length;i++){
+      var d=f.devices[i].devid;
+      if(!d){toast('存在未选择设备的绑定条目');return}
+      if(seen[d]){toast('重复绑定设备：'+d);return}
+      seen[d]=1;
+    }
+    f.app=f.app_code;
+    if(f._edit){
+      var old=instById(f.id);f.state=old.state;Object.keys(old).forEach(function(k){delete old[k]});Object.keys(f).forEach(function(k){old[k]=f[k]});
+      syncDisplay(old);
+    }else{
+      f.state=f.auto_start?'running':'stopped';
+      f.endpoint=f.app_config.endpoint||'';
+      f.stats=[['插件',f.app_code],['形态',f.host_kind==='external'?'external（bridge）':'内置'],['状态',f.state==='running'?'运行中':'已停止'],['周期','—'],['运行 tick',f.state==='running'?'1,024':'0'],['连续失败','0']];
+      syncDisplay(f);
+      ROSTER.push(f);
+    }
+    var wasNew=!f._edit,isExt=f.host_kind==='external';
+    closeInstForm();renderInsts();
+    toast((wasNew?'已创建 ':'已保存 ')+f.id+(reloadAfter?'，并重载实例':''));
+    if(wasNew&&isExt)showToken(f.id);
+  }
+  /* 由 app_config / 设备绑定推导列表与详情里的展示字段（保存后调用，避免表里仍是旧周期）。 */
+  function syncDisplay(f){
+    var c=f.app_config||{};
+    f.period=(c.period!==undefined&&c.period!=='')?String(c.period)+' s':(f.period||'—');
+    if(c.endpoint)f.endpoint=c.endpoint;
+    if(f.role==='transform'){f.target='订阅 '+(c.subscribe||'*');if(c.script)f.script=c.script+' · 本地'}
+    else if(f.role==='north'){f.target='mqtt://'+(c.host||'—')}
+    else if(f.role==='external'){f.target='bridge '+(c.endpoint||'—')}
+    else if(f.role==='system'){f.target='本进程'}
+    else{f.target=(f.devices?f.devices.length:0)+' 台设备'}
+    if(f.stats)f.stats=f.stats.map(function(x){
+      if(x[0]==='周期')return ['周期',f.period];
+      if(x[0]==='状态')return ['状态',f.state==='running'?'运行中':'已停止'];
+      return x;
+    });
+  }
+  function closeInstForm(){
+    app.classList.remove('iform-open');document.getElementById('inst-form').setAttribute('aria-hidden','true');
+  }
+  function showToken(id){
+    document.getElementById('tok-val').textContent='rsiot_ext_'+id.replace(/[^a-z0-9]/g,'')+'_'+Math.random().toString(36).slice(2,14);
+    app.classList.add('modal-tok-open');document.getElementById('inst-token').setAttribute('aria-hidden','false');
+  }
+  function askDelete(id){
+    var r=instById(id);if(!r)return;
+    document.getElementById('id-name').textContent=id;
+    var steps=['停止运行中的 task 并移除运行态记录'];
+    if(r.devices.length)steps.push('清理 '+r.devices.length+' 台设备的实时数据（若本实例为最后宿主；多宿主共写则保留）');
+    steps.push('清除实例统计快照与报文 trace 注册');
+    steps.push('删除 lux <span class="mono">instances</span> 配置');
+    if(r.host_kind==='external')steps.push('吊销外部插件 token（实例没了 token 必失效）');
+    steps.push('清除该实例的 Lua kv 持久状态');
+    document.getElementById('id-steps').innerHTML=steps.map(function(s){return '<li>'+s+'</li>'}).join('');
+    document.getElementById('id-ack').checked=false;
+    document.getElementById('id-ok').disabled=true;
+    instState.delTarget=id;
+    app.classList.add('modal-del-open');document.getElementById('inst-del').setAttribute('aria-hidden','false');
+  }
+  document.getElementById('inst-body').addEventListener('click',function(e){
+    var b=e.target.closest('[data-iact]');if(!b)return;
+    var id=b.getAttribute('data-id'),act=b.getAttribute('data-iact');
+    if(act==='detail')openInst(id);
+    else if(act==='edit')openInstForm(instById(id));
+    else if(act==='del')askDelete(id);
+    else if(act==='toggle'){var r=instById(id);r.state=r.state==='running'?'stopped':'running';r.stats=r.stats.map(function(x){return x[0]==='状态'?['状态',r.state==='running'?'运行中':'已停止']:x});renderInsts();toast((r.state==='running'?'已启动 ':'已停止 ')+id)}
+  });
   document.getElementById('inst-table').addEventListener('click',function(e){
     if(e.target.closest('button'))return;
     var tr=e.target.closest('tr[data-inst]');if(tr)openInst(tr.getAttribute('data-inst'));
   });
-  document.getElementById('inst-tabs').addEventListener('click',function(e){var b=e.target.closest('.tab');if(b)setInstTab(b.getAttribute('data-itab'))});
-  document.querySelector('#ip-log .stream-bar').addEventListener('click',function(e){
+  document.getElementById('inst-new').addEventListener('click',function(){openInstForm(null)});
+  document.getElementById('inst-role-tabs').addEventListener('click',function(e){
+    var b=e.target.closest('.tab');if(!b)return;
+    var m={ 'i-collect':'collect','i-transform':'transform','i-north':'north','i-external':'external','i-system':'system' };
+    instState.tab=m[b.getAttribute('data-tab')];instState.family='all';
+    document.querySelectorAll('#inst-family .chip').forEach(function(c){c.setAttribute('aria-pressed',String(c.getAttribute('data-family')==='all'))});
+    renderInsts();
+  });
+  document.getElementById('inst-family').addEventListener('click',function(e){
     var c=e.target.closest('.chip');if(!c)return;
     this.querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',String(x===c))});
-    ilogState.lvl=c.getAttribute('data-lvl');renderIlog();
+    instState.family=c.getAttribute('data-family');renderInsts();
   });
-  document.querySelector('#ip-pkt .stream-bar').addEventListener('click',function(e){
+  document.getElementById('inst-bar').addEventListener('click',function(e){
     var c=e.target.closest('.chip');if(!c)return;
     this.querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',String(x===c))});
-    ipktState.dir=c.getAttribute('data-dir');renderIpkt();
+    instState.state=c.getAttribute('data-state');renderInsts();
   });
-  document.getElementById('ilog-search').addEventListener('input',function(){ilogState.q=this.value.trim().toLowerCase();renderIlog()});
-  document.getElementById('ipkt-search').addEventListener('input',function(){ipktState.q=this.value.trim().toLowerCase();renderIpkt()});
+  document.getElementById('inst-search').addEventListener('input',function(){instState.q=this.value.trim().toLowerCase();renderInsts()});
+  /* 表单内事件 */
+  function syncIfMeta(el){
+    if(el.id==='if-id'){instState.form.id=el.value.trim();return true}
+    if(el.id==='if-name'){instState.form.name=el.value;return true}
+    if(el.id==='if-auto'){instState.form.auto_start=el.checked;return true}
+    if(el.id==='if-appfree'){instState.form.app_code=el.value.trim();return true}
+    return false;
+  }
+  document.getElementById('if-body').addEventListener('change',function(e){
+    var el=e.target;
+    if(syncIfMeta(el))return;
+    if(el.id==='if-app'){instState.form.app_code=el.value;instState.form.app_config=defaultsFor(el.value);renderInstForm();return}
+    if(el.id==='if-host'){instState.form.host_kind=el.value;return}
+    if(el.hasAttribute('data-devsel')){instState.form.devices[+el.closest('.if-dev').getAttribute('data-di')].devid=el.value;return}
+    if(el.hasAttribute('data-bind')){
+      var d=instState.form.devices[+el.closest('.if-dev').getAttribute('data-di')];d.bind=d.bind||{};
+      if(el.value==='')delete d.bind[el.getAttribute('data-bind')];else d.bind[el.getAttribute('data-bind')]=el.value;
+      return;
+    }
+    if(el.hasAttribute('data-ifk'))setIfField(el);
+  });
+  document.getElementById('if-body').addEventListener('input',function(e){
+    var el=e.target;
+    if(syncIfMeta(el))return;
+    if(el.hasAttribute('data-ifk')&&el.getAttribute('data-ift')!=='bool'&&el.getAttribute('data-ift')!=='select')setIfField(el);
+  });
+  function setIfField(el){
+    var k=el.getAttribute('data-ifk'),ty=el.getAttribute('data-ift'),v;
+    if(ty==='bool')v=el.checked;
+    else if(ty==='number'){v=el.value===''?undefined:Number(el.value)}
+    else if(ty==='string[]'){var a=el.value.split(',').map(function(s){return s.trim()}).filter(Boolean);v=a.length?a:undefined}
+    else v=el.value;
+    if(v===undefined)delete instState.form.app_config[k];else instState.form.app_config[k]=v;
+  }
+  document.getElementById('if-body').addEventListener('click',function(e){
+    if(e.target.closest('#if-adddev')){instState.form.devices.push({devid:'',bind:{}});renderInstForm();return}
+    var un=e.target.closest('[data-unbind]');
+    if(un){instState.form.devices.splice(+un.closest('.if-dev').getAttribute('data-di'),1);renderInstForm()}
+  });
+  document.getElementById('if-foot').addEventListener('click',function(e){
+    if(e.target.closest('#if-cancel'))closeInstForm();
+    else if(e.target.closest('#if-save'))saveInstForm(false);
+    else if(e.target.closest('#if-reload'))saveInstForm(true);
+  });
+  document.getElementById('if-close').addEventListener('click',closeInstForm);
+  /* 删除确认 */
+  document.getElementById('id-ack').addEventListener('change',function(){document.getElementById('id-ok').disabled=!this.checked});
+  document.getElementById('id-cancel').addEventListener('click',function(){app.classList.remove('modal-del-open');document.getElementById('inst-del').setAttribute('aria-hidden','true')});
+  document.getElementById('id-ok').addEventListener('click',function(){
+    var id=instState.delTarget,idx=-1;
+    for(var i=0;i<ROSTER.length;i++)if(ROSTER[i].id===id)idx=i;
+    if(idx>=0)ROSTER.splice(idx,1);
+    app.classList.remove('modal-del-open');document.getElementById('inst-del').setAttribute('aria-hidden','true');
+    renderInsts();toast('已删除 '+id+'（级联清理完成）');
+  });
+  /* 外部 token */
+  document.getElementById('tok-close').addEventListener('click',function(){app.classList.remove('modal-tok-open');document.getElementById('inst-token').setAttribute('aria-hidden','true')});
+  document.getElementById('tok-copy').addEventListener('click',function(){toast('令牌已复制（原型示意）')});
+  renderInsts();
 
   /* ===== 数据：设备宫格 + 实时点位明细 ===== */
   var MODELS={
@@ -1228,14 +1757,14 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       ['ua','A 相电压','V',222.4,0.6,1],['ub','B 相电压','V',221.8,0.6,1],['uc','C 相电压','V',222.1,0.6,1],
       ['ia','A 相电流','A',83.6,1.2,1],['ib','B 相电流','A',82.9,1.2,1],['ic','C 相电流','A',83.1,1.2,1],
       ['active_power','有功功率','kW',47.6,1.4,1],['reactive_power','无功功率','kvar',15.2,0.6,1],['apparent_power','视在功率','kVA',50.0,1.3,1],
-      ['power_factor','功率因数','',0.947,0.004,3],['frequency','频率','Hz',50.01,0.02,2],
+      ['power_factor','功率因数','',0.947,0.004,3],['frequency','频率','Hz',50.01,0.02,2,0,'uncertain'],
       ['energy_total','正向有功电能','kWh',108800,0,0],['energy_peak','峰段电能','kWh',41200,0,0],['energy_valley','谷段电能','kWh',31800,0,0],
       ['voltage_l1_l2','线电压 Uab','V',385.2,0.8,1],['current_neutral','中性线电流','A',1.2,0.3,1],['thd_voltage','电压畸变率','%',1.8,0.3,2],
       ['breaker_status','断路器合闸','',true,0,0],['load_status','负荷投入','',true,0,0],['overload_alarm','过载报警','',false,0,0],
       ['cx_p_kw','因果推算功率','kW',39.5,0.8,2,1],['cx_energy_kwh','因果累计电能','kWh',49.0,0.4,2,1],['cx_p_dev_pct','功率偏差','%',0.3,0.2,2,1],['cx_v_unbal_pct','三相不平衡度','%',0.46,0.05,2,1]],
       rw:['breaker_status']},
     demo_water:{name:'水表',managed:true,proto:'Modbus TCP',kv:['flow_rate','total_volume'],tags:[
-      ['flow_rate','瞬时流量','m³/h',30.66,2.2,2],['total_volume','累计水量','m³',45000,0,0],['pressure','压力','MPa',0.423,0.02,3],
+      ['flow_rate','瞬时流量','m³/h',30.66,2.2,2],['total_volume','累计水量','m³',45000,0,0],['pressure','压力','MPa',0.423,0.02,3,0,'bad','BadTimeout'],
       ['inlet_press','进口压力','MPa',0.46,0.02,3],['outlet_press','出口压力','MPa',0.379,0.02,3],['temp','温度','°C',18.6,0.4,1],
       ['daily_volume','日累计水量','m³',12.4,0.5,1],['flow_velocity','流速','m/s',1.21,0.1,2],
       ['valve_status','阀门状态','',true,0,0],['valve_open_pct','阀门开度','%',100,0,0],['leak_alarm','泄漏报警','',false,0,0],['reverse_flow','逆向流','',false,0,0],['cover_tamper','表盖篡改','',false,0,0],
@@ -1280,7 +1809,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       var addr=(dev.model==='demo_water'||dev.model==='demo_gas')
         ?('holding:'+(10+i*2)+':'+(isBool?'u16':(t[5]>0?'f32':'u32')))
         :('ns=2;s=Points/'+dev.id+'_'+t[0]);
-      return {idx:i,name:t[0],desc:t[1],unit:t[2],v:has?live[t[0]]:base,d:t[5],derived:t[6]===1,stale:(i===len-1)&&t[6]!==1,writable:t[6]!==1&&rw.indexOf(t[0])>=0,addr:addr};
+      var q=t[7]||'good',qReason=t[8]||'';
+      return {idx:i,name:t[0],desc:t[1],unit:t[2],v:has?live[t[0]]:base,d:t[5],derived:t[6]===1,q:q,qReason:qReason,writable:t[6]!==1&&rw.indexOf(t[0])>=0,addr:addr};
     });
   }
   function tsFor(i){var d=new Date(Date.UTC(2026,11,25,22,54,3,412)-i*215);return d.toISOString().slice(11,23)}
@@ -1400,7 +1930,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         +'<td>'+r.desc+(r.derived?' <span class="tag managed">派生</span>':'')+'</td>'
         +'<td class="num'+(rtFlash===r.name?' rt-flash':'')+'">'+rtValText(r,r.v)+' <span class="cell-sub">'+r.unit+'</span></td>'
         +'<td class="mono cell-sub">'+tsFor(i)+'</td>'
-        +'<td><span class="'+(r.stale?'q-stale">stale':'q-good">good')+'</span></td>'
+        +'<td><span class="q-'+r.q+'"'+(r.qReason?' title="'+r.qReason+'"':'')+'>'+r.q+(r.qReason?' · '+r.qReason:'')+'</span></td>'
         +'<td><div class="rt-act">'
           +'<button class="btn sm" data-rt-act="write" data-rt-tag="'+r.name+'"'+(r.writable?'':' disabled title="只读点：模型未声明可写，或为脚本派生点"')+'>下置</button>'
           +'<button class="btn sm" data-rt-act="hist" data-rt-tag="'+r.name+'">历史</button>'
