@@ -93,6 +93,8 @@ export interface AlarmEvent {
   key: string
   level: string
   source: string
+  /** 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警 → null）。 */
+  devid?: string | null
   message: string
   /** 首次触发（ALM-T3；旧后端缺失时回退 ts）。 */
   first_ts?: string
@@ -108,6 +110,8 @@ export interface AlarmItem {
   key: string
   level: string
   source: string
+  /** 关联设备 ID（V2G-G8；未关联 → null）。 */
+  devid?: string | null
   message: string
   /** 首次触发（ALM-T1）。 */
   first_ts: string

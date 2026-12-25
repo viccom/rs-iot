@@ -181,6 +181,7 @@ async fn alarms_list_shape_and_ts_desc() {
         "inst-a",
         "旧告警",
         "2026-08-21T01:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -191,6 +192,7 @@ async fn alarms_list_shape_and_ts_desc() {
         "inst-a",
         "旧告警升级",
         "2026-08-21T01:05:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -201,6 +203,7 @@ async fn alarms_list_shape_and_ts_desc() {
         "inst-b",
         "新告警",
         "2026-08-21T02:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -215,13 +218,13 @@ async fn alarms_list_shape_and_ts_desc() {
                 "key": "new.key", "level": "error", "source": "inst-b",
                 "message": "新告警", "ts": "2026-08-21T02:00:00+00:00",
                 "first_ts": "2026-08-21T02:00:00+00:00", "count": 1,
-                "ack_by": null, "ack_ts": null
+                "devid": null, "ack_by": null, "ack_ts": null
             },
             {
                 "key": "old.key", "level": "warn", "source": "inst-a",
                 "message": "旧告警升级", "ts": "2026-08-21T01:05:00+00:00",
                 "first_ts": "2026-08-21T01:00:00+00:00", "count": 2,
-                "ack_by": null, "ack_ts": null
+                "devid": null, "ack_by": null, "ack_ts": null
             },
         ]),
         "ts 倒序 + 覆盖写取最新 level/message/ts + count 累计 + first_ts 保持首次"
@@ -244,6 +247,7 @@ async fn alarm_delete_clears_list_and_publishes_sse_clear() {
         "inst-a",
         "温度过高",
         "2026-08-21T03:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -400,6 +404,7 @@ async fn seed_three(lux: &lux::EmbeddedClient) {
         "cx_gas",
         "流量异常",
         "2026-08-21T01:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -410,6 +415,7 @@ async fn seed_three(lux: &lux::EmbeddedClient) {
         "cx_gas",
         "压力偏低",
         "2026-08-21T02:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -420,6 +426,7 @@ async fn seed_three(lux: &lux::EmbeddedClient) {
         "cx_water",
         "温度提示",
         "2026-08-21T03:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -527,6 +534,7 @@ async fn alarm_ack_publishes_sse_once() {
         "inst-a",
         "待确认",
         "2026-08-21T01:00:00+00:00",
+        None,
     )
     .await
     .unwrap();
@@ -578,6 +586,77 @@ async fn alarm_ack_publishes_sse_once() {
         "重复 ack 不应再发帧: {}",
         &buf[mark..]
     );
+
+    common::stop_lux(handle).await;
+}
+
+/// V2G-G8：`GET /alarms` 输出 `devid` 并支持按 `devid` 过滤（`none` = 只列无设备维度）。
+#[tokio::test]
+async fn alarms_expose_and_filter_by_devid() {
+    let (app, lux, handle) = test_app().await;
+    let tok = jwt(&app).await;
+    // 两条带 devid（不同设备）+ 一条内建（无 devid）。
+    alarms::fire(
+        &lux,
+        "devA.temp_high",
+        "warn",
+        "inst-a",
+        "A 温度过高",
+        "2026-08-21T01:00:00+00:00",
+        Some("devA"),
+    )
+    .await
+    .unwrap();
+    alarms::fire(
+        &lux,
+        "devB.flow_low",
+        "error",
+        "inst-b",
+        "B 流量低",
+        "2026-08-21T02:00:00+00:00",
+        Some("devB"),
+    )
+    .await
+    .unwrap();
+    alarms::fire(
+        &lux,
+        "rsiot.history_drop",
+        "warn",
+        "rsiot",
+        "历史丢弃超阈",
+        "2026-08-21T03:00:00+00:00",
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 全量：三条，devid 字段各正确。
+    let (code, body) = get_list(&app, &tok).await;
+    assert_eq!(code, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 3);
+    let a = arr.iter().find(|x| x["key"] == "devA.temp_high").unwrap();
+    let b = arr.iter().find(|x| x["key"] == "devB.flow_low").unwrap();
+    let sys = arr
+        .iter()
+        .find(|x| x["key"] == "rsiot.history_drop")
+        .unwrap();
+    assert_eq!(a["devid"], serde_json::json!("devA"));
+    assert_eq!(b["devid"], serde_json::json!("devB"));
+    assert_eq!(sys["devid"], serde_json::json!(null), "内建告警 devid=null");
+
+    // devid=devA → 只回 devA 一条。
+    let (code, body) = get_list_q(&app, &tok, "devid=devA").await;
+    assert_eq!(code, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["key"], "devA.temp_high");
+
+    // devid=none → 只回内建（无 devid）。
+    let (_, body) = get_list_q(&app, &tok, "devid=none").await;
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["key"], "rsiot.history_drop");
 
     common::stop_lux(handle).await;
 }

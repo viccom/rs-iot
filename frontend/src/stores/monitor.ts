@@ -288,6 +288,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         key: e.key,
         level: e.level,
         source: e.source,
+        devid: e.devid ?? cur?.devid ?? null,
         message: e.message,
         first_ts: e.first_ts ?? cur?.first_ts ?? e.ts,
         ts: e.ts,

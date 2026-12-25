@@ -31,6 +31,9 @@ pub struct ListQuery {
     pub source: Option<String>,
     /// 确认态过滤（"true"/"false"；缺省 = 全部）。
     pub ack: Option<String>,
+    /// 关联设备过滤（精确匹配 `devid`；`none` = 只列无设备维度的告警）。
+    #[serde(default)]
+    pub devid: Option<String>,
     /// 对 key 与 message 做大小写不敏感子串匹配。
     pub q: Option<String>,
     /// 返回条数（默认 200，夹到 [1, 1000]；非数字 → 400）。
@@ -68,6 +71,13 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Res
                 .into_iter()
                 .filter(|it| levels.as_ref().is_none_or(|ls| ls.contains(&it.level)))
                 .filter(|it| q.source.as_deref().is_none_or(|s| it.source == s))
+                .filter(|it| {
+                    q.devid.as_deref().is_none_or(|want| match want {
+                        // `devid=none` = 只列无设备维度的告警（内建系统告警）。
+                        "none" => it.devid.is_none(),
+                        other => it.devid.as_deref() == Some(other),
+                    })
+                })
                 .filter(|it| ack_filter.is_none_or(|want| want == it.ack_by.is_some()))
                 .filter(|it| {
                     needle.as_ref().is_none_or(|n| {
@@ -184,6 +194,7 @@ pub async fn ack(
                     key: key.clone(),
                     level: item.level,
                     source: item.source,
+                    devid: item.devid,
                     message: item.message,
                     first_ts: item.first_ts,
                     ack_by: Some(by.clone()),

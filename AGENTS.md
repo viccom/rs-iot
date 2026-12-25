@@ -79,7 +79,7 @@ path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详
 按优先级排列的**指针**，不是权威源——每条的状态与细节以目标文档头部块为准；完整清单见 `docs/README.md` 状态列。
 任务登记/跟踪/执行规范：[docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)。
 
-1. **前端 v2 后端适配**——`G1`–`G7` 已落地（告警确认/过滤、日志按实例过滤、`/tags` 暴露 `rw`、实时质量位 QLY、`/plugins` schema、`/lua/packages/catalog`、`/devmodel/{catalog,pull}` 主动拉取）；`G8`（告警设备维度，需动 Lua API 与告警数据模型）待实施 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
+1. **前端 v2 后端适配**——`G1`–`G8` **全部落地**（告警 ack/filter/`devid`、日志实例过滤、`/tags` 暴露 `rw`、实时质量位 QLY、`/plugins` schema、`/lua/packages/catalog`、`/devmodel/{catalog,pull}`）；v2 前端页面对接随 v2 排期 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
 2. **告警 P0：确认态 / 首次触发 / 查询过滤**（`ALM-T1`–`ALM-T4` 已落地 2026-12-25；`T5` v2 前端对接随排期） → [alarm-p0-ack-and-query-todo.md](docs/designs/2026-12-25-alarm-p0-ack-and-query-todo.md)
 3. **前端设计标准 v1**——`in-review`，待裁决：主色 `#1f4e8c`、深色是否必选交付、是否引入统一组件库 → [frontend-design-system.md](docs/designs/2026-12-24-frontend-design-system.md)
 4. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)

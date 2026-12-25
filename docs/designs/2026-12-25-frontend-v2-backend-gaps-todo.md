@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：partially-implemented（G1–G7 已落地；G8 未实施）
+> **状态**：implemented（G1–G8 全部落地）
 > **日期**：2026-12-25
 > **实施**：V2G-G1（告警确认/过滤，`ALM-T1`–`T4`）、G2（`/logs/recent?inst_id=`）、G3（`/tags` 暴露 `rw`）、G4（实时质量位，`QLY-T-Q1`–`T-Q7`）、G5（`/plugins` 下发 app_config schema）、G6（`/lua/packages/catalog` 目录浏览）、G7（`/devmodel/{catalog,pull}` 主动拉取，方案 A；DMP 侧 `GET /sync/catalog`）——均 2026-12-25/26 落地
 > **代码**：G2——`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）；G4——`src/types.rs`（`Quality`/`TagQuality`）、`src/db/rtdata.rs`（cell 第 4 位 + RMW）、`src/api/routes_rtdata_subscribe.rs`、`src/pipeline.rs`、`src/event_bus.rs`、`src/history/{rows,chronix,mod}.rs`、`frontend/src/{types.ts,stores/monitor.ts}`
 > **测试**：G2——`src/log_ringbuffer.rs` 内 4 例 + `tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`；G4——QLY 各档（`cargo test --features history --lib`）+ `history_bi_e2e` + 前端 vitest
-> **遗留**：G8（告警设备维度）未实施
+> **遗留**：无（G1–G8 全部落地）
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -33,7 +33,7 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 | **G5** | 实例 | 新建表单按 `app_code` 渲染分段字段 | ✅ 已落地（`/plugins` 下发 `schemas` + `schema_version`；前端后端优先、回落本地镜像） | — | P1 |
 | **G6** | 市场 | 脚本市场浏览目录 | ✅ 已落地（`GET /lua/packages/catalog` 只读投影 + 前端 lua store `loadCatalog`/`syncPackage`） | — | P1 |
 | **G7** | 市场 | 设备模型市场浏览并安装 | ✅ 已落地（方案 A：rs-iot `/devmodel/catalog` + `/devmodel/pull`；DMP `GET /sync/catalog` 目录端点） | — | P1 |
-| **G8** | 数据 | 设备卡片显示该设备告警数 | 告警只有 `source`（实例 ID），无设备维度 | 告警缺设备维度 | P2 |
+| **G8** | 数据 | 设备卡片显示该设备告警数 | ✅ 已落地（方案 B：`ctx:fire_event` 可选 `devid` + 宿主归属校验 + `/alarms?devid=` 过滤） | — | P2 |
 
 ## 3. 已具备（不用改）
 
@@ -141,13 +141,21 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 代价：B 改 Lua API（Hub 包需同步），且要与 `AlarmRecord` 的字段演进一起做（可并入告警 P1）。
 - 验收：设备卡片告警数与 `GET /alarms?source=<inst>` 的条数对得上。
 
+**实施状态**：已完成（2026-12-25，`V2G-G8`，**方案 B**）。
+
+- **数据层**：`AlarmRecord`/`AlarmItem` 增 `devid: Option<String>`（`serde(default)`，旧记录零迁移）；`db::alarms::fire` 增 `devid` 参数；`EventPayload::Alarm` 增 `devid`（fire/clear/ack 三动作回填）。
+- **Lua API**：`ctx:fire_event(key, level, message, devid?)` 第 4 参可选——**宿主校验** `devid ∈ 实例绑定设备 ∪ 运行时上报设备`，否则 `nil, err`（防伪造归属，与 `source` 不可伪造同哲学）。内建系统告警（`history/alarm.rs`）传 `None`。
+- **REST**：`GET /alarms` 输出 `devid`（未关联 → `null`）；增 `?devid=` 过滤（精确；`devid=none` = 只列无设备维度的内建告警）。
+- **前端**：`AlarmItem`/`AlarmEvent` 增 `devid`；`onAlarm` fire 帧回填（设备卡片可按 `devid` 聚合告警数）。
+- 验收：`lua_core::api::tests::fire_event_devid_validated_and_carried`（绑定成功/非绑定拒绝/不传 → None）；`tests/alarm_e2e.rs::alarms_expose_and_filter_by_devid`；前端 `monitor.test.ts` 补 devid 断言。
+
 ## 5. 分期建议
 
 | 批次 | 内容 | 理由 |
 |---|---|---|
 | **P0** | G1 + G2（**均已完成**） | 都是小改动，但直接卡住 v2 告警页与实例抽屉；先做能让 v2 前端开工 |
 | **P1** | （G3–G7 已完成） | 能力补齐 |
-| **P2** | G8 | 涉及 Lua API 与告警数据模型，建议并入告警 P1 一起设计 |
+| **P2** | G8（**已完成**） | 方案 B 已落地 |
 
 顺序建议：G2（半天）→ G1（1 天）→ G3（半天）→ G5（1–2 天）→ G6（1–2 天）→ G7（取决于方案）→ G4（需先定形状）→ G8。
 

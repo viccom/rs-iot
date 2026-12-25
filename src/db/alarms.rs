@@ -55,6 +55,8 @@ pub struct AlarmItem {
     pub level: String,
     /// 来源实例 ID（宿主填，脚本不可伪造）。
     pub source: String,
+    /// 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警/未传 → `None`）。
+    pub devid: Option<String>,
     /// 人类可读描述。
     pub message: String,
     /// 最后一次 fire 的 ISO8601 时间戳。
@@ -74,6 +76,9 @@ pub struct AlarmItem {
 struct AlarmRecord {
     level: String,
     source: String,
+    /// V2G-G8：关联设备（`serde(default)` 向后兼容旧记录）。
+    #[serde(default)]
+    devid: Option<String>,
     message: String,
     ts: String,
     count: u64,
@@ -104,6 +109,7 @@ pub async fn fire(
     source: &str,
     message: &str,
     ts: &str,
+    devid: Option<&str>,
 ) -> Result<FireOutcome, RsIotError> {
     // 单次 HGET 取现值（ALM-T1：count 与 first_ts 共用同一次读取，避免二次 HGET
     // 引入更大的 RMW 窗口；两者均非正确性数据，竞态语义可接受）。
@@ -132,6 +138,7 @@ pub async fn fire(
     let rec = AlarmRecord {
         level: level.to_string(),
         source: source.to_string(),
+        devid: devid.map(str::to_string),
         message: message.to_string(),
         ts: ts.to_string(),
         count,
@@ -158,6 +165,7 @@ pub async fn get(c: &EmbeddedClient, key: &str) -> Result<Option<AlarmItem>, RsI
         key: key.to_string(),
         level: rec.level,
         source: rec.source,
+        devid: rec.devid,
         message: rec.message,
         first_ts: rec.first_ts.unwrap_or_else(|| rec.ts.clone()),
         ts: rec.ts,
@@ -190,13 +198,14 @@ pub async fn clear_with_event(
     let existing = get(c, key).await?;
     // ALM-T3：Clear 帧回填 first_ts 与 ack_*（存在条目时用条目值；无条目用当下/None）。
     // ack 在 clear 前读取——clear 会级联删 ack，帧保留"清除前是否已确认"。
-    let (existed, level, message, source, first_ts) = match &existing {
+    let (existed, level, message, source, first_ts, devid) = match &existing {
         Some(it) => (
             true,
             it.level.clone(),
             it.message.clone(),
             it.source.clone(),
             it.first_ts.clone(),
+            it.devid.clone(),
         ),
         None => (
             false,
@@ -204,6 +213,7 @@ pub async fn clear_with_event(
             String::new(),
             absent_source.to_string(),
             crate::event_bus::now_iso8601(),
+            None,
         ),
     };
     let ack = if existed {
@@ -218,6 +228,7 @@ pub async fn clear_with_event(
             key: key.to_string(),
             level,
             source,
+            devid,
             message,
             first_ts,
             ack_by: ack.as_ref().map(|(by, _)| by.clone()),
@@ -318,6 +329,7 @@ pub async fn list(c: &EmbeddedClient) -> Result<Vec<AlarmItem>, RsIotError> {
                         key: k,
                         level: rec.level,
                         source: rec.source,
+                        devid: rec.devid,
                         message: rec.message,
                         // 旧记录无 first_ts → 回退 ts（D3，不要求迁移）。
                         first_ts: rec.first_ts.unwrap_or_else(|| rec.ts.clone()),
@@ -374,6 +386,7 @@ mod tests {
             "inst-a",
             "温度过高",
             "2026-08-21T01:00:00+00:00",
+            None,
         )
         .await
         .unwrap();
@@ -398,12 +411,28 @@ mod tests {
     #[tokio::test]
     async fn fire_same_key_increments_and_overwrites() {
         let c = test_client("fire-inc").await;
-        fire(&c, "k", "info", "s1", "m1", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
-        let n = fire(&c, "k", "error", "s1", "m2", "2026-08-21T02:00:00+00:00")
-            .await
-            .unwrap();
+        fire(
+            &c,
+            "k",
+            "info",
+            "s1",
+            "m1",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        let n = fire(
+            &c,
+            "k",
+            "error",
+            "s1",
+            "m2",
+            "2026-08-21T02:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             n,
             FireOutcome::Stored {
@@ -427,7 +456,7 @@ mod tests {
     async fn fire_new_key_capped_at_limit() {
         let c = test_client("alarms-cap").await;
         for i in 0..ALARM_MAX_KEYS {
-            let r = fire(&c, &format!("k{i}"), "warn", "s", "m", "t")
+            let r = fire(&c, &format!("k{i}"), "warn", "s", "m", "t", None)
                 .await
                 .unwrap();
             assert!(
@@ -436,17 +465,21 @@ mod tests {
             );
         }
         // 第 1001 个新键：Capped。
-        let r = fire(&c, "k_new", "warn", "s", "m", "t").await.unwrap();
+        let r = fire(&c, "k_new", "warn", "s", "m", "t", None)
+            .await
+            .unwrap();
         assert_eq!(r, FireOutcome::Capped, "达上限后新键应 Capped");
         // 既有键更新不受限（count 递增）。
-        let r = fire(&c, "k0", "warn", "s", "m2", "t2").await.unwrap();
+        let r = fire(&c, "k0", "warn", "s", "m2", "t2", None).await.unwrap();
         assert!(
             matches!(r, FireOutcome::Stored { count: 2, .. }),
             "既有键更新恒放行（count=2）"
         );
         // 清除一个键释放容量后新键恢复。
         clear(&c, "k0").await.unwrap();
-        let r = fire(&c, "k_new", "warn", "s", "m", "t").await.unwrap();
+        let r = fire(&c, "k_new", "warn", "s", "m", "t", None)
+            .await
+            .unwrap();
         assert!(
             matches!(r, FireOutcome::Stored { count: 1, .. }),
             "容量释放后新键恢复 Stored"
@@ -458,7 +491,7 @@ mod tests {
         let c = test_client("clear").await;
         clear(&c, "missing").await.unwrap();
 
-        fire(&c, "k", "warn", "s", "m", "2026-08-21T01:00:00+00:00")
+        fire(&c, "k", "warn", "s", "m", "2026-08-21T01:00:00+00:00", None)
             .await
             .unwrap();
         clear(&c, "k").await.unwrap();
@@ -470,12 +503,28 @@ mod tests {
     #[tokio::test]
     async fn fire_first_ts_stable_across_updates() {
         let c = test_client("first-ts").await;
-        fire(&c, "k", "warn", "s", "m1", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
-        fire(&c, "k", "error", "s", "m2", "2026-08-21T05:00:00+00:00")
-            .await
-            .unwrap();
+        fire(
+            &c,
+            "k",
+            "warn",
+            "s",
+            "m1",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "k",
+            "error",
+            "s",
+            "m2",
+            "2026-08-21T05:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
         let item = get(&c, "k").await.unwrap().unwrap();
         assert_eq!(item.ts, "2026-08-21T05:00:00+00:00", "ts 取最新");
         assert_eq!(
@@ -512,9 +561,17 @@ mod tests {
     #[tokio::test]
     async fn ack_first_wins_and_clear_cascades() {
         let c = test_client("ack").await;
-        fire(&c, "k", "error", "s", "m", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
+        fire(
+            &c,
+            "k",
+            "error",
+            "s",
+            "m",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
         // 首次 ack → true。
         assert!(ack(&c, "k", "admin", "2026-08-21T02:00:00+00:00")
             .await
@@ -545,15 +602,39 @@ mod tests {
     #[tokio::test]
     async fn list_orders_by_ts_desc() {
         let c = test_client("list-desc").await;
-        fire(&c, "old", "info", "s", "m", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
-        fire(&c, "mid", "warn", "s", "m", "2026-08-21T02:00:00+00:00")
-            .await
-            .unwrap();
-        fire(&c, "new", "error", "s", "m", "2026-08-21T03:00:00+00:00")
-            .await
-            .unwrap();
+        fire(
+            &c,
+            "old",
+            "info",
+            "s",
+            "m",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "mid",
+            "warn",
+            "s",
+            "m",
+            "2026-08-21T02:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "new",
+            "error",
+            "s",
+            "m",
+            "2026-08-21T03:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
 
         let items = list(&c).await.unwrap();
         let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
@@ -583,6 +664,7 @@ mod tests {
             "inst-a",
             "m",
             "2026-08-21T01:00:00+00:00",
+            None,
         )
         .await
         .unwrap();
@@ -593,6 +675,7 @@ mod tests {
             "inst-a",
             "m",
             "2026-08-21T01:01:00+00:00",
+            None,
         )
         .await
         .unwrap();

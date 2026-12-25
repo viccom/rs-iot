@@ -167,8 +167,16 @@ impl DropAlarmWatch {
              归档channel满即丢(fail-soft)持续——请检查历史写入吞吐/白名单规模"
         );
         let ts = crate::event_bus::now_iso8601();
-        match crate::db::alarms::fire(lux, ALARM_KEY, ALARM_LEVEL, ALARM_SOURCE, &message, &ts)
-            .await
+        match crate::db::alarms::fire(
+            lux,
+            ALARM_KEY,
+            ALARM_LEVEL,
+            ALARM_SOURCE,
+            &message,
+            &ts,
+            None,
+        )
+        .await
         {
             Ok(crate::db::alarms::FireOutcome::Stored { first_ts, .. }) => {
                 // warn 级（error 留给 T3 closed_latched 引擎僵尸）；key 级审计
@@ -182,6 +190,7 @@ impl DropAlarmWatch {
                     key: ALARM_KEY.to_string(),
                     level: ALARM_LEVEL.to_string(),
                     source: ALARM_SOURCE.to_string(),
+                    devid: None,
                     message,
                     first_ts,
                     ack_by: None,
@@ -242,6 +251,7 @@ impl ClosedAlarmWatch {
             ALARM_SOURCE,
             message,
             &ts,
+            None,
         )
         .await
         {
@@ -257,6 +267,7 @@ impl ClosedAlarmWatch {
                     key: CLOSED_ALARM_KEY.to_string(),
                     level: CLOSED_ALARM_LEVEL.to_string(),
                     source: ALARM_SOURCE.to_string(),
+                    devid: None,
                     message: message.to_string(),
                     first_ts,
                     ack_by: None,
@@ -475,6 +486,7 @@ mod tests {
                 level,
                 source,
                 message,
+                devid: _,
                 first_ts: _,
                 ack_by: _,
                 ack_ts: _,
@@ -598,6 +610,7 @@ mod tests {
                 level,
                 source,
                 message,
+                devid: _,
                 first_ts: _,
                 ack_by: _,
                 ack_ts: _,

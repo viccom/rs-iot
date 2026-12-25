@@ -607,7 +607,7 @@ transform 专属 extra：`rtdata_points`（on_rtdata 成功回调累计）、`rt
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
-| `ctx:fire_event(key, level, message)` | `true`\|`false`\|`nil, err` | 触发/更新告警。`true`=已上报；`false`=被频控（见下）；`nil, err`=参数违例（不落库） |
+| `ctx:fire_event(key, level, message, devid?)` | `true`\|`false`\|`nil, err` | 触发/更新告警。`true`=已上报；`false`=被频控（见下）；`nil, err`=参数违例（不落库）。**`devid` 可选**（V2G-G8）：须为本实例绑定/运行时设备，宿主校验后随告警落库——设备卡片按 `devid` 聚合告警数；传非本实例设备 → `nil, err`（防伪造归属） |
 | `ctx:clear_event(key)` | `true` | 清除告警（幂等——不存在也成功并恒发 Clear 事件，多客户端视图收敛） |
 
 - **校验**：`key` 非空且 ≤128 字符；`level ∈ {info, warn, error}`（三档字符串，

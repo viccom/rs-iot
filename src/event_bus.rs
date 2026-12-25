@@ -123,6 +123,8 @@ pub enum EventPayload {
         level: String,
         /// 来源实例 ID（宿主填，脚本不可伪造）。
         source: String,
+        /// 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警 → `None`）。
+        devid: Option<String>,
         /// 人类可读描述（fire 时）。
         message: String,
         /// 首次 fire 的 ISO8601 时间戳（ALM-T3；旧记录回退 ts）。

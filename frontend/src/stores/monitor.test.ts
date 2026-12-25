@@ -708,6 +708,12 @@ describe('monitor store', () => {
     // ack 未知 key 无害（不新增条目）。
     s.onAlarm(alarmEvt('ack', 'ghost', { ack_by: 'admin' }))
     expect(s.alarms.find(a => a.key === 'ghost')).toBeUndefined()
+    // V2G-G8：fire 帧带 devid → 条目携带设备维度（设备卡片按 devid 聚合告警数）。
+    s.onAlarm(alarmEvt('fire', 'd1.temp', { devid: 'd1' }))
+    expect(s.alarms.find(a => a.key === 'd1.temp')!.devid).toBe('d1')
+    // 不带 devid 的 fire → null（内建系统告警）。
+    s.onAlarm(alarmEvt('fire', 'sys.x'))
+    expect(s.alarms.find(a => a.key === 'sys.x')!.devid).toBeNull()
   })
 
   it('loadAlarms GET /alarms 全量替换（旧条目不残留）', async () => {
