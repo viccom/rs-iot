@@ -30,6 +30,10 @@ pub struct RtdataSample {
     /// 该 dev 本批最新值（tag 形如 "tag" 或 "devId.tag"，与 `Sample.values` 同源；
     /// `SampleValue` serde untagged——值直接序列化为 JSON 数字/布尔/字符串）。
     pub values: BTreeMap<String, SampleValue>,
+    /// 该 dev 本批最新质量（QLY-T-Q4；key 与 `values` 同口径）。**空表 = 全 good**，
+    /// `serde(default, skip_serializing_if)` 保证旧消费者与"无质量"载荷零变化。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quality: BTreeMap<String, crate::types::TagQuality>,
     /// 该 dev 本批最后一笔的 Unix 秒时间戳。
     pub ts: i64,
 }

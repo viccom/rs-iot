@@ -85,6 +85,7 @@ fn chronix_mixed_100k_write_200k_read_rows() {
                     ts_ms: ts,
                     value: SampleValue::Float((chunk + offset) as f64),
                     deadband: None,
+                    quality: None,
                 });
             }
         }
@@ -125,6 +126,7 @@ fn chronix_mixed_100k_write_200k_read_rows() {
                 ts_ms: (start_sec - 2) * 1_000,
                 value: SampleValue::Float(0.0),
                 deadband: None,
+                quality: None,
             });
         }
         let outcome = insert_history_rows(engine.db(), &rows).expect("pre-seed write series");

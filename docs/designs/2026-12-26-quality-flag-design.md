@@ -1,11 +1,11 @@
 # 数据质量戳（Quality）设计与接口草案
 
-> **状态**：partially-implemented（T-Q1、T-Q2、T-Q3 已落地；T-Q4–T-Q6 未实施）
+> **状态**：partially-implemented（T-Q1–T-Q4 已落地；T-Q5–T-Q6 未实施）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）
-> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）
+> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）+ `QLY-T-Q4`（pipeline 聚合带质量、SSE `RtdataSample.quality`、history `HistoryRow.quality`）
+> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）；`src/pipeline.rs`（`RtdataSample` 聚合质量，后写覆盖含清除）、`src/event_bus.rs`（`RtdataSample.quality`）、`src/history/rows.rs`（`HistoryRow.quality`）
 > **测试**：`cargo test --lib` 895 passed / 0 failed（T-Q3 新增 5 例：RMW 保留旧值+质量、无旧值不写孤质量、有效值+uncertain 四元组、无质量仍三元组、diff 键含质量）；`rtdata_isolation_e2e`(4)、`rtdata_subscribe_e2e`(11) 全过；`cargo clippy --all-targets -D warnings` 零错误
-> **遗留**：T-Q4–T-Q6 未实施（pipeline+SSE 带质量 / Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
+> **遗留**：T-Q5–T-Q6 未实施（Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
 > **任务前缀**：QLY
 > **关联**：[前端 v2 后端缺口](2026-12-25-frontend-v2-backend-gaps-todo.md) G4；[前端设计标准](2026-12-24-frontend-design-system.md) §10.5
 
@@ -252,6 +252,8 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 - 验收：单测断言 cell 长度 3（无质量）与 4（有质量）；旧断言 `cell[2] == "42.5"`（`rtdata_isolation_e2e.rs:291`）不变；新增「值不变、质量 good→bad ⇒ 推一帧」的订阅 e2e。
 
 ### T-Q4 pipeline/SSE 带质量（P0，~2h）
+
+**实施状态**：已完成（2026-12-26，`QLY-T-Q4`）。`RtdataSample.quality`（可选键，空 = 全 good）+ pipeline 聚合按 dev 同 tag 后写覆盖（**含清除**：后一拍无质量条目则移除前拍 bad）+ `HistoryRow.quality` 由 fan_out 从 `sample.quality` 取值填入。
 - `src/pipeline.rs:325` `RtdataSample` 聚合：`quality` 与 `values` 同步按 dev 聚合（同 tag 后写覆盖）。
 - `src/event_bus.rs:26` `RtdataSample` 加 `quality: BTreeMap<String, TagQuality>`（`serde(default)`）。
 - `src/history/rows.rs`：`HistoryRow` 加 `quality: Option<TagQuality>`；`fan_out`（`rows.rs:335`）从 `sample.quality.get(tag)` 取值填入。

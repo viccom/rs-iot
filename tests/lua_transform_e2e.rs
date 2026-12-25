@@ -354,6 +354,7 @@ fn rtdata_sample(devid: &str, vals: &[(&str, SampleValue)]) -> RtdataSample {
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect::<BTreeMap<_, _>>(),
+        quality: BTreeMap::new(),
         ts: 1_700_000_000,
     }
 }

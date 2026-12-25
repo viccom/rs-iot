@@ -63,6 +63,7 @@ fn chronix_reader_50_concurrent_200k_rows_per_second() {
                     ts_ms: ts,
                     value: SampleValue::Float((chunk * 8 + offset) as f64),
                     deadband: None,
+                    quality: None,
                 });
             }
         }

@@ -379,6 +379,7 @@ fn history_row(metric: &str, devid: &str, ts_ms: i64, value: SampleValue) -> His
         ts_ms,
         value,
         deadband: None,
+        quality: None,
     }
 }
 

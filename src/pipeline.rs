@@ -322,11 +322,18 @@ impl NotifyChunkBuilder {
         }
     }
 
-    fn push_sample(&mut self, devid: &str, ts: i64, values: BTreeMap<String, SampleValue>) {
+    fn push_sample(
+        &mut self,
+        devid: &str,
+        ts: i64,
+        values: BTreeMap<String, SampleValue>,
+        quality: BTreeMap<String, crate::types::TagQuality>,
+    ) {
         self.push_dev(devid);
         self.samples.push(RtdataSample {
             devid: devid.to_string(),
             values,
+            quality,
             ts,
         });
     }
@@ -386,29 +393,47 @@ fn aggregate_rtdata_chunks(buf: &[Sample]) -> Vec<RtdataNotifyChunk> {
 
     // 单趟聚合（O(buf)，与旧实现同阶）：只对截断线内的 dev 保存**引用**，
     // 不克隆整批点值；按 buf 顺序后写覆盖。
-    let mut latest_by_dev: std::collections::HashMap<&str, (BTreeMap<&str, &SampleValue>, i64)> =
+    // (值引用表, 质量引用表, ts)：质量表只存**本批该 dev 最新**的 tag 质量项，
+    // 与 values 同口径（tag 后写覆盖）。
+    type LatestDev<'a> = (
+        BTreeMap<&'a str, &'a SampleValue>,
+        BTreeMap<&'a str, &'a crate::types::TagQuality>,
+        i64,
+    );
+    let mut latest_by_dev: std::collections::HashMap<&str, LatestDev<'_>> =
         std::collections::HashMap::new();
     for s in buf {
         if !seen.contains(s.devid.as_str()) {
             continue;
         }
         let entry = latest_by_dev.entry(s.devid.as_str()).or_default();
-        entry.1 = s.timestamp; // 每笔更新，循环结束即该 dev 本批最后一笔
+        entry.2 = s.timestamp; // 每笔更新，循环结束即该 dev 本批最后一笔
         for (tag, value) in &s.values {
             entry.0.insert(tag.as_str(), value);
+            // 质量与值**同步后写覆盖**：本拍该 tag 有质量 → 记；无 → 清除前拍条目
+            // （无条目 = good，"后一拍变好"必须能覆盖前拍 bad）。
+            match s.quality.get(tag) {
+                Some(q) => {
+                    entry.1.insert(tag.as_str(), q);
+                }
+                None => {
+                    entry.1.remove(tag.as_str());
+                }
+            }
         }
     }
 
     let mut chunks = Vec::new();
     let mut cur = NotifyChunkBuilder::default();
     for devid in selected {
-        let (latest, ts) = latest_by_dev.remove(devid).unwrap_or_default();
+        let (latest, latest_q, ts) = latest_by_dev.remove(devid).unwrap_or_default();
         if latest.is_empty() {
-            cur.push_sample(devid, ts, BTreeMap::new());
+            cur.push_sample(devid, ts, BTreeMap::new(), BTreeMap::new());
             continue;
         }
 
         let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
+        let mut quality: BTreeMap<String, crate::types::TagQuality> = BTreeMap::new();
         let mut dev_in_chunk = false;
         for (tag, value) in latest {
             let point_bytes = estimate_notify_point_bytes(devid, tag, value);
@@ -417,7 +442,12 @@ fn aggregate_rtdata_chunks(buf: &[Sample]) -> Vec<RtdataNotifyChunk> {
                     || cur.bytes.saturating_add(point_bytes) > RTDATA_NOTIFY_MAX_BYTES)
             {
                 if !values.is_empty() {
-                    cur.push_sample(devid, ts, std::mem::take(&mut values));
+                    cur.push_sample(
+                        devid,
+                        ts,
+                        std::mem::take(&mut values),
+                        std::mem::take(&mut quality),
+                    );
                 }
                 chunks.push(cur.finish(count));
                 cur = NotifyChunkBuilder::default();
@@ -428,17 +458,26 @@ fn aggregate_rtdata_chunks(buf: &[Sample]) -> Vec<RtdataNotifyChunk> {
                 dev_in_chunk = true;
             }
             values.insert(tag.to_string(), value.clone());
+            // 质量与值同步：仅该 tag 本批有质量条目时带上（缺省 good 不写）。
+            if let Some(q) = latest_q.get(tag) {
+                quality.insert(tag.to_string(), (*q).clone());
+            }
             cur.points += 1;
             cur.bytes = cur.bytes.saturating_add(point_bytes);
             if cur.points >= RTDATA_NOTIFY_MAX_POINTS || cur.bytes >= RTDATA_NOTIFY_MAX_BYTES {
-                cur.push_sample(devid, ts, std::mem::take(&mut values));
+                cur.push_sample(
+                    devid,
+                    ts,
+                    std::mem::take(&mut values),
+                    std::mem::take(&mut quality),
+                );
                 chunks.push(cur.finish(count));
                 cur = NotifyChunkBuilder::default();
                 dev_in_chunk = false;
             }
         }
         if !values.is_empty() {
-            cur.push_sample(devid, ts, values);
+            cur.push_sample(devid, ts, values, quality);
         }
     }
     if !cur.is_empty() {
@@ -678,6 +717,46 @@ mod tests {
         );
     }
 
+    /// QLY-T-Q4：`RtdataSample.quality` 与 values 同步按 dev 聚合（同 tag 后写覆盖），
+    /// 且无质量的点不进质量表（缺省 good）。
+    #[test]
+    fn aggregate_rtdata_chunks_carries_quality() {
+        use crate::types::{Quality, TagQuality};
+        let mut s1 = smp("d1", 100, &[("t1", SampleValue::Float(1.0))]);
+        s1.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        // 同 dev 后一拍：t1 质量变好（无条目 = good）→ 覆盖上一拍的 bad。
+        let s2 = smp("d1", 300, &[("t1", SampleValue::Float(9.0))]);
+        let buf = [s1, s2];
+        let chunks = aggregate_rtdata_chunks(&buf);
+        let samples = &chunks[0].samples;
+        let d1 = samples.iter().find(|x| x.devid == "d1").expect("d1");
+        assert!(
+            d1.quality.is_empty(),
+            "后一拍 t1 无质量条目 → 覆盖前拍 bad，质量表为空"
+        );
+        // 反向：后一拍带质量 → 质量表有该 tag。
+        let s3 = smp("d1", 100, &[("t1", SampleValue::Float(1.0))]);
+        let mut s4 = smp("d1", 300, &[("t1", SampleValue::Float(9.0))]);
+        s4.quality
+            .insert("t1".to_string(), TagQuality::new(Quality::Uncertain));
+        let buf2 = [s3.clone(), s4];
+        let chunks2 = aggregate_rtdata_chunks(&buf2);
+        let d1b = chunks2[0]
+            .samples
+            .iter()
+            .find(|x| x.devid == "d1")
+            .expect("d1");
+        assert_eq!(
+            d1b.quality.get("t1").map(|q| q.q),
+            Some(Quality::Uncertain),
+            "后一拍质量生效"
+        );
+        let _ = s3;
+    }
+
     /// 同批同 dev 合并为一个 RtdataSample：同 tag 后写覆盖、不同 tag 保留、
     /// ts 取该 dev 本批最后一笔 Sample.timestamp；count 仍是 buf 真实 Sample 条数
     /// （Sample 条数，与旧 dev_ids 实现的 buf.len() 语义一致，未截断）。
@@ -840,6 +919,7 @@ mod tests {
             samples: std::sync::Arc::new(vec![RtdataSample {
                 devid: "d1".to_string(),
                 values,
+                quality: BTreeMap::new(),
                 ts: 123,
             }]),
             ts: "t".to_string(),

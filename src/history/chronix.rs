@@ -1270,6 +1270,7 @@ mod tests {
             ts_ms,
             value,
             deadband: None,
+            quality: None,
         }
     }
 
@@ -1921,6 +1922,7 @@ mod tests {
             ts_ms: now_ms - 1_000 + offset,
             value,
             deadband: None,
+            quality: None,
         };
         let rows = vec![
             row(0, SampleValue::Float(1.5)),
@@ -1986,6 +1988,7 @@ mod tests {
                     ts_ms: now_ms - 1_000 + i,
                     value: SampleValue::Float(i as f64),
                     deadband: None,
+                    quality: None,
                 })
                 .expect("channel accepts row");
         }

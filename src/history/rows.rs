@@ -44,6 +44,8 @@ pub struct HistoryRow {
     pub value: SampleValue,
     /// 绝对死区（`TagProps.deadband` 快照；None = 无死区）。
     pub deadband: Option<f64>,
+    /// 点级质量（QLY-T-Q4；`None` = good/未标记，writer 侧映射 Chronix `v_quality`）。
+    pub quality: Option<crate::types::TagQuality>,
 }
 
 /// 历史旁路计数：e2e 确定性与 Phase 3 metrics 的数据源。
@@ -339,6 +341,8 @@ pub fn fan_out(samples: &[Sample], effective: &HashMap<String, TagProps>, h: &Hi
                 ts_ms,
                 value: value.clone(),
                 deadband: props.deadband,
+                // 质量与值同源（key 与 values 同口径）；无条目 = good。
+                quality: sample.quality.get(tag).cloned(),
             };
             match h.send(row) {
                 Ok(()) => sent += 1,
@@ -546,6 +550,7 @@ mod tests {
             ts_ms: 1,
             value: SampleValue::Float(0.0),
             deadband: None,
+            quality: None,
         })
         .expect("空 channel 预填 1 行必须成功");
 
@@ -627,6 +632,7 @@ mod tests {
             ts_ms: 1,
             value: SampleValue::Float(0.0),
             deadband: None,
+            quality: None,
         })
         .expect("空 channel 预填 1 行必须成功");
 
@@ -1006,6 +1012,7 @@ mod tests {
             ts_ms: 1,
             value: SampleValue::Float(0.0),
             deadband: None,
+            quality: None,
         })
         .expect("空 channel 预填必须成功");
         assert!(
@@ -1019,6 +1026,7 @@ mod tests {
             ts_ms: 1,
             value: SampleValue::Float(0.0),
             deadband: None,
+            quality: None,
         })
         .expect("空 channel 预填必须成功");
         assert!(handle.is_full(), "两片皆满才算满");
