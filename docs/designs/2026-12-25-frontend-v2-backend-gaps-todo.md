@@ -1,11 +1,11 @@
 # 前端 v2 后端适配缺口 TODO
 
-> **状态**：accepted（待实施——本文只登记缺口与落地要点，当前不动代码）
+> **状态**：partially-implemented（G2 已落地；G1、G3–G8 未实施）
 > **日期**：2026-12-25
-> **实施**：未实施
-> **代码**：现状 `src/api/mod.rs`（路由表）、`src/api/routes_logs.rs`、`src/api/routes_alarm.rs`、`src/api/routes_lua_packages.rs`、`src/api/routes_sync.rs`、`src/types.rs`（`TagProps`）
-> **测试**：待补（见 §6）
-> **遗留**：G1–G8 全部未实施；G1 的详细设计见 [2026-12-25-alarm-p0-ack-and-query-todo.md](2026-12-25-alarm-p0-ack-and-query-todo.md)
+> **实施**：V2G-G2 本提交（2026-12-25）——`GET /logs/recent?inst_id=` 按实例过滤
+> **代码**：`src/log_ringbuffer.rs`（`LogQuery` + `query()`，`recent()` 转调）、`src/api/routes_logs.rs`（`inst_id` 参数）
+> **测试**：`src/log_ringbuffer.rs` 内 4 例（按实例过滤 / 过滤先于 limit / 无 inst_id 不匹配 / level+inst 组合）；`tests/log_e2e.rs` 的 `logs_recent_filters_by_inst_id`（含未知实例返回空数组、无参全量）
+> **遗留**：G1（告警确认与过滤）、G3（`TagProps.rw`）、G4（实时质量位）、G5（插件 schema 下发）、G6（脚本目录浏览）、G7（设备模型目录浏览）、G8（告警设备维度）均未实施
 > **任务前缀**：V2G
 
 ## 0. 结论（TL;DR）
@@ -51,6 +51,8 @@ v2 原型（`2026-12-24-admin-ui-redesign-prototype.html`）的页面，后端**
 ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-todo.md](2026-12-25-alarm-p0-ack-and-query-todo.md)，本篇不重复。
 
 ### G2 日志按实例过滤
+
+**实施状态**：已完成（2026-12-25，`V2G-G2`）。
 
 - `GET /api/v1/logs/recent` 增 `?inst_id=`：匹配 `LogEntry.fields.inst_id`（**日志已带该字段**，`src/log_ringbuffer.rs` 的测试即按此断言）；缺省不过滤，保持兼容。
 - 注意语义：ring buffer 是**进程级**的，实例停止后其历史日志仍在缓冲区内，可继续查；重启进程后清空（与现状一致）。

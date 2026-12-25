@@ -272,7 +272,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/inst/trace` | JWT | `{"inst_id":"...","duration_secs":60}` | `{"status":"ok","deadline_ms":...}`；实例未运行 404 |
 | GET | `/api/v1/inst/trace` | JWT | — | `{"active":["<inst_id>",...]}`（已惰性过滤超时项） |
 | DELETE | `/api/v1/inst/trace` | JWT | `?inst_id=` | `{"status":"ok"}` |
-| GET | `/api/v1/logs/recent` | JWT | `?level=&target=&limit=`（均可选） | `[LogEntry]`（最近 N 条结构化日志） |
+| GET | `/api/v1/logs/recent` | JWT | `?level=&target=&inst_id=&limit=`（均可选） | `[LogEntry]`（最近 N 条结构化日志） |
 
 **`/metrics`**（机器出口）：进程级 family 含 `rs_iot_info`/uptime/进程 CPU/内存/ctl/pipeline/hub/主链路守恒账/元数据版本管理/per-instance 9 family —— 实例级 5 = `rs_iot_instance_info` + `tick_total`/`fail_total`/`last_activity_duration_ms`/`last_activity_ts`；per-group 4 = `rs_iot_instance_group_{tick_total,fail_total,last_duration_ms,interval_ms}`（带 `group` 标签，数据源 stat `extra.collect_groups`，仅内置轮询插件按组调度时输出组行；实例级 tick 为各组汇总）。**history 28 family（仅引擎 ok 时输出；disabled/init_failed 省略）**：应用层 17 = 12 counter `rs_iot_history_{sent,written,dropped,deadbanded,skipped,lane_mismatch,nonfinite_skipped,dup_ts_skipped,stale_ts_dropped,ts_rejected,len_rejected,errors}_total` + `deadband_evaluated_total` + `write_errors_total{kind="memory_budget|cardinality|wal_disk|closed|other"}` + gauges `archived_tags`/`deadband_reduction_ratio` + `series`；Chronix 11 = `engine_segment_count`/`engine_measurement_count`/`engine_disk_usage_bytes`/`engine_wal_sequence`/`engine_tombstone_count`/`engine_leased_segments`/`engine_memtable_bytes`/`engine_interner_bytes`/`engine_wal_buffer_bytes`/`engine_catalog_bytes`/`engine_compaction_backpressure_active`。旧 tsink 的 memory/seal/catalog/admission family 已删除。
 
@@ -280,7 +280,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 **`/api/v1/inst/trace`**（P1 #2，报文 trace 开关）：per-instance 运行时激活收发字节 hex dump（裸报文调试）。激活后该实例收发字节进 tracing target `io_trace`（抓包风格 `[inst_id] TX/RX <hex>`，惰性超时关闭）。**覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ modbus 4 传输（`TraceIo<T>` 包底层 IO——TCP/RTU serial/RTU tcp/RTU udp）**；opcua/s7（非裸报文协议）/sidecar（bridge IPC 帧）后置。
 
-**`/api/v1/logs/recent`**（P1 #3，日志 ring buffer 快照）：内存 ring buffer 截获最近 N 条日志（`[log].ring_buffer_capacity` 默认 2000），结构化 `LogEntry{ts, level, target, message, fields}`。`level=`（>= 给定，如 `warn` → error+warn）/`target=`（精确，如 `io_trace`）/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。
+**`/api/v1/logs/recent`**（P1 #3，日志 ring buffer 快照）：内存 ring buffer 截获最近 N 条日志（`[log].ring_buffer_capacity` 默认 2000），结构化 `LogEntry{ts, level, target, message, fields}`。`level=`（>= 给定，如 `warn` → error+warn）/`target=`（精确，如 `io_trace`）/`inst_id=`（按实例过滤，匹配 `fields.inst_id`——实例任务由 `instance.rs` 的 `plugin_instance` span 注入；同插件多实例共用 target，只能靠它精分；空串视为不过滤，未知实例返回 `[]` 而非 404；**过滤先于 `limit`**，避免别的实例占满窗口导致漏条目）/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。
 
 > **报文 trace 按设计不落盘**：trace 报文（trace level）只进内存 ring buffer（2000 条/实例，按需激活、用完关闭），不写入日志文件——避免 hex 数据撑爆磁盘；常规运行日志（info/warn/error）才 daily 落盘。
 
