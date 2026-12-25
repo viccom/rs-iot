@@ -69,13 +69,26 @@ pub fn parse_dev_ids(raw: Option<&str>) -> Option<HashSet<String>> {
     }
 }
 
-/// cell（`[ts, localTime, value]`）→ 值串（diff 比较键）。非数组/越界/非串 → 整体
-/// JSON 串兜底（防畸形 cell 误判恒等）。
+/// cell（`[ts, localTime, value]` 或四元组 `[ts, localTime, value, [q, reason?]]`）
+/// → diff 比较键。
+///
+/// **Q1 裁决（2026-12-26）**：diff 键**纳入质量**——「值没变但质量变坏」也要触发一帧
+/// datachange。实现为 `值\u{1}质量` 复合键（质量缺省 = good，取固定串，保证三元组与
+/// "四元组但 good" 不误判为变化）。非数组/越界/非串 → 整体 JSON 串兜底（防畸形 cell
+/// 误判恒等）。
 pub fn value_str(cell: &serde_json::Value) -> String {
-    cell.get(2)
+    let value = cell
+        .get(2)
         .and_then(serde_json::Value::as_str)
         .map(String::from)
-        .unwrap_or_else(|| cell.to_string())
+        .unwrap_or_else(|| cell.to_string());
+    // 质量维度：`cell[3]` 是 `[q, reason?]`；缺省或非法 → "good"。
+    let quality = cell
+        .get(3)
+        .and_then(|q| q.get(0))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("good");
+    format!("{value}\u{1}{quality}")
 }
 
 /// 全订阅范围 diff：`current` = 本 tick 过滤后的 field → (值串, cell)；
@@ -406,31 +419,51 @@ mod tests {
 
     #[test]
     fn value_str_takes_third_element() {
-        assert_eq!(value_str(&json!([1, "t", "1.5"])), "1.5");
-        assert_eq!(value_str(&json!([1, "t", "true"])), "true");
+        // 三元组（无质量）→ 值 + good（缺省质量）。
+        assert_eq!(value_str(&json!([1, "t", "1.5"])), "1.5\u{1}good");
+        assert_eq!(value_str(&json!([1, "t", "true"])), "true\u{1}good");
+    }
+
+    #[test]
+    fn value_str_includes_quality_for_diff() {
+        // 四元组但 good 质量 → 与三元组同键（不误判为变化）。
+        assert_eq!(value_str(&json!([1, "t", "1.5", ["good"]])), "1.5\u{1}good");
+        // Q1：值相同、质量 good→bad → 键不同（应触发 datachange）。
+        let good = value_str(&json!([1, "t", "1.5"]));
+        let bad = value_str(&json!([1, "t", "1.5", ["bad", "BadTimeout"]]));
+        assert_ne!(good, bad, "值不变但质量变坏必须产生不同的 diff 键");
+        assert!(bad.starts_with("1.5\u{1}bad"), "质量进入键：{bad:?}");
     }
 
     #[test]
     fn value_str_malformed_falls_back_to_json() {
-        // 越界（无第三元素）→ 整体 JSON 串兜底，而非空串误判恒等。
-        assert_eq!(value_str(&json!([1, "t"])), json!([1, "t"]).to_string());
+        // 越界（无第三元素）→ 整体 JSON 串兜底 + good 质量后缀，而非空串误判恒等。
+        let sep = '\u{1}';
+        assert_eq!(
+            value_str(&json!([1, "t"])),
+            format!("{}{sep}good", json!([1, "t"]))
+        );
         // 非数组 → 同上。
-        assert_eq!(value_str(&json!("x")), "\"x\"");
+        assert_eq!(value_str(&json!("x")), format!("\"x\"{sep}good"));
     }
 
     /// 构造 diff 输入：field → (值串, cell)。
     fn scope(pairs: &[(&str, &str)]) -> HashMap<String, (String, serde_json::Value)> {
         pairs
             .iter()
-            .map(|(f, v)| ((*f).to_string(), ((*v).to_string(), json!([1, "lt", v]))))
+            .map(|(f, v)| {
+                let cell = json!([1, "lt", v]);
+                // 与生产口径一致：diff 键 = value_str（含质量维度）。
+                ((*f).to_string(), (value_str(&cell), cell))
+            })
             .collect()
     }
 
-    /// 构造已推基线：field → 值串。
+    /// 构造已推基线：field → 值串。键与 [`scope`] 同口径（复合 diff 键）。
     fn baseline(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
             .iter()
-            .map(|(f, v)| ((*f).to_string(), (*v).to_string()))
+            .map(|(f, v)| ((*f).to_string(), value_str(&json!([1, "lt", v]))))
             .collect()
     }
 
@@ -448,12 +481,11 @@ mod tests {
     fn diff_same_value_new_ts_not_a_change() {
         // OPC UA 语义核心：值同 ts 变（周期写回同值）不产生通知。
         let last = baseline(&[("d.t1", "1")]);
-        let cur: HashMap<String, (String, serde_json::Value)> = [(
-            "d.t1".to_string(),
-            ("1".to_string(), json!([999, "lt", "1"])),
-        )]
-        .into_iter()
-        .collect();
+        let cell = json!([999, "lt", "1"]);
+        let cur: HashMap<String, (String, serde_json::Value)> =
+            [("d.t1".to_string(), (value_str(&cell), cell))]
+                .into_iter()
+                .collect();
         let (changes, removed) = diff_scope(cur, &last);
         assert!(
             changes.is_empty() && removed.is_empty(),

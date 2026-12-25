@@ -1,11 +1,11 @@
 # 数据质量戳（Quality）设计与接口草案
 
-> **状态**：partially-implemented（T-Q1、T-Q2 已落地；T-Q3–T-Q6 未实施）
+> **状态**：partially-implemented（T-Q1、T-Q2、T-Q3 已落地；T-Q4–T-Q6 未实施）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传：`data_value_to_quality` + 轮询/订阅两路径填 `Sample.quality`）
-> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`）；`src/plugin/builtin/opcua_client/convert.rs`（`data_value_to_quality`）；`opcua_client/mod.rs`（轮询批量读 + 订阅通知两路径）；`opcua_client/subscription.rs`（`aggregate_notifications` 返回质量表 + `DevValueMap`/`DevQualityMap` 别名）
-> **测试**：`cargo test --lib` 890 passed / 0 failed（T-Q2 新增 `data_value_to_quality_maps_three_states` 三态单测，并扩订阅聚合断言质量表）；`cargo build --all-targets`、`cargo clippy --all-targets -D warnings` 零错误
-> **遗留**：T-Q3–T-Q6 未实施（rtdata cell 第 4 位 / pipeline+SSE 带质量 / Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
+> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传）+ `QLY-T-Q3`（rtdata cell 第 4 位：方案 A RMW 保留旧值 + 质量；SSE 订阅 diff 键纳入质量）
+> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`/`Quality::as_str`）；`src/plugin/builtin/opcua_client/{convert,mod,subscription}.rs`；`src/db/rtdata.rs`（cell 四元组 + 坏质量 RMW `flush_rmw`）；`src/api/routes_rtdata_subscribe.rs`（diff 键纳入质量）
+> **测试**：`cargo test --lib` 895 passed / 0 failed（T-Q3 新增 5 例：RMW 保留旧值+质量、无旧值不写孤质量、有效值+uncertain 四元组、无质量仍三元组、diff 键含质量）；`rtdata_isolation_e2e`(4)、`rtdata_subscribe_e2e`(11) 全过；`cargo clippy --all-targets -D warnings` 零错误
+> **遗留**：T-Q4–T-Q6 未实施（pipeline+SSE 带质量 / Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
 > **任务前缀**：QLY
 > **关联**：[前端 v2 后端缺口](2026-12-25-frontend-v2-backend-gaps-todo.md) G4；[前端设计标准](2026-12-24-frontend-design-system.md) §10.5
 
@@ -244,6 +244,8 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 - **注意**：`data_value_to_sample` 保持原签名不动（避免 5 处调用点连锁），新增独立函数。
 
 ### T-Q3 rtdata cell 追加第 4 位（P0，~3h）
+
+**实施状态**：已完成（2026-12-26，`QLY-T-Q3`，方案 A）。rddata 写路径：有效值走原 HSET（无质量三元组、有质量四元组）；坏质量点（`Null` + 有质量条目）走 `flush_rmw`——按 devid 一次 `HMGET` 取旧 cell、拼 `[旧 ts, 旧 localTime, 旧值, [q, reason?]]`、一次 HSET（D1：坏质量不删值）。无旧 cell 时跳过（不写孤质量）。SSE 订阅 diff 键纳入质量（Q1）。
 - `src/db/rtdata.rs:142`：`let cell = to_string(&(ts, local_time, val_str, quality_opt))`——`quality_opt = sample.quality.get(tag).map(|q| [q.q_str(), q_ts, reason])`。
 - **R3 已决：质量位 `ts` 用采集时刻**（与 cell 第 1 位 `ts` 同源，即 `sample.timestamp`），不做"仅质量变化时更新"的进程内 last-quality 表。理由：实现简单、可测、无额外状态；前端"质量何时变坏"的精度损失记入已知简化（§8/§9）。将来要精确到变化时刻时，只需在写路径加一张 `per-(devid,tag)` 上次质量表，cell 形状不变。
 - **Q1 已决：质量变化要推**。`routes_rtdata_subscribe.rs` 的 diff 键从 `cell[2]`（值串）改为 `(cell[2], quality_str)` 元组——`value_str` 改为返回 `"{value}\u{1}{quality}"` 之类的复合键，或在 `value_str` 旁新增 `diff_key(cell)`；「值没变但质量变坏」也触发一帧 datachange。

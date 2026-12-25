@@ -141,6 +141,18 @@ pub struct TagQuality {
     pub reason: Option<String>,
 }
 
+impl Quality {
+    /// 小写名（与 `serde(rename_all = "lowercase")` 一致；rtdata cell / SSE 用）。
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Uncertain => "uncertain",
+            Self::Bad => "bad",
+        }
+    }
+}
+
 impl TagQuality {
     /// 便捷构造（无原因）。
     #[must_use]

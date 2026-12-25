@@ -81,7 +81,7 @@ path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详
 
 1. **前端 v2 后端适配 P0**（`V2G-G1`：告警确认与过滤）——`V2G-G2` 日志按实例过滤已落地（2026-12-25）；G1 待实施，卡 v2 告警页 → [frontend-v2-backend-gaps-todo.md](docs/designs/2026-12-25-frontend-v2-backend-gaps-todo.md)
 2. **告警 P0：确认态 / 首次触发 / 查询过滤**（`ALM-T1`–`ALM-T5`）——ADR 与接口草案已定，未动代码 → [alarm-p0-ack-and-query-todo.md](docs/designs/2026-12-25-alarm-p0-ack-and-query-todo.md)
-3. **数据质量戳（`QLY-T-Q3`–`T-Q6`）**——`T-Q1`（`Sample.quality` 字段 + 类型）与 `T-Q2`（OPC UA StatusCode 透传）已落地（2026-12-26）；余下：rtdata cell 第 4 位、pipeline+SSE 带质量、Chronix `v_quality`（历史 raw 读路径的 `v_` 前缀枚举是唯一实质风险点）、前端收尾 → [quality-flag-design.md](docs/designs/2026-12-26-quality-flag-design.md)
+3. **数据质量戳（`QLY-T-Q4`–`T-Q6`）**——`T-Q1`/`T-Q2`/`T-Q3` 已落地（2026-12-26：`Sample.quality` 字段、OPC UA 透传、rtdata cell 四元组 + 坏质量 RMW + SSE diff 纳入质量）；余下：pipeline+SSE 帧带质量、Chronix `v_quality`（历史 raw 读路径的 `v_` 前缀枚举是唯一实质风险点）、前端收尾 → [quality-flag-design.md](docs/designs/2026-12-26-quality-flag-design.md)
 4. **前端设计标准 v1**——`in-review`，待裁决：主色 `#1f4e8c`、深色是否必选交付、是否引入统一组件库 → [frontend-design-system.md](docs/designs/2026-12-24-frontend-design-system.md)
 5. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
 6. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
