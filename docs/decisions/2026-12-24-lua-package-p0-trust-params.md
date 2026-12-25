@@ -4,7 +4,7 @@
 > **日期**：2026-12-24
 > **实施**：2026-12-24 P0.1 信任域绑定、P0.2 参数运行期注入、P0.3 冒烟 dry-run 落地；Hub 上传期能力校验在 iot-script-hub 落地
 > **代码**：`src/config.rs`、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/packages/{manifest,params,sync,install}.rs`、`src/plugin/lua_core/api/mod.rs`、三壳配置/装配、`tools/lua-pkg-smoke.sh`
-> **测试**：`cargo test --lib --features lua-http`（885）+ `tests/lua_packages_e2e.rs`；Hub `capability` 单测 + `tests/security_e2e.rs`
+> **测试**：`cargo test --lib --features lua-http`（885 passed）+ `tests/lua_packages_e2e.rs`；iot-script-hub 的 capability 单测与上传安全集成测试
 > **遗留**：热加载不重算实例参数（新 manifest 参数需重启实例）；脚本告警内存态重启后不自动 clear（P1）
 > **关联**：[P2 消费端设计](../designs/2026-12-24-lua-package-consumer-p2.md)、[P0 分期计划](../designs/2026-12-24-lua-package-p0-plan.md)、iot-script-hub `docs/decisions/2026-12-24-upload-capability-check.md`、`docs/designs/2026-12-24-luapkg-manifest-v1.md`
 
