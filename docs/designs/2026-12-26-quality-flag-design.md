@@ -1,11 +1,11 @@
 # 数据质量戳（Quality）设计与接口草案
 
-> **状态**：partially-implemented（T-Q1 已落地：`Sample.quality` 字段与类型；T-Q2–T-Q6 未实施）
+> **状态**：partially-implemented（T-Q1、T-Q2 已落地；T-Q3–T-Q6 未实施）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `QLY-T-Q1`——`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量（+ `examples/` 2 处）；零行为变化
-> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`）；字面量补 `quality: BTreeMap::new()` 覆盖 `src/` 45、`tests/` 12、`examples/` 2
-> **测试**：`cargo test --lib` 889 passed / 0 failed（纯加法，无断言变化）；`cargo build --all-targets`、`cargo clippy --all-targets -D warnings` 零错误
-> **遗留**：T-Q2–T-Q6 未实施（OPC UA 透传 / rtdata cell 第 4 位 / pipeline+SSE / Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
+> **实施**：2026-12-26 `QLY-T-Q1`（`Sample.quality` 字段 + `Quality`/`TagQuality` 类型 + 57 处字面量，零行为变化）+ `QLY-T-Q2`（OPC UA StatusCode 透传：`data_value_to_quality` + 轮询/订阅两路径填 `Sample.quality`）
+> **代码**：`src/types.rs`（`Quality`/`TagQuality`/`Sample.quality`）；`src/plugin/builtin/opcua_client/convert.rs`（`data_value_to_quality`）；`opcua_client/mod.rs`（轮询批量读 + 订阅通知两路径）；`opcua_client/subscription.rs`（`aggregate_notifications` 返回质量表 + `DevValueMap`/`DevQualityMap` 别名）
+> **测试**：`cargo test --lib` 890 passed / 0 failed（T-Q2 新增 `data_value_to_quality_maps_three_states` 三态单测，并扩订阅聚合断言质量表）；`cargo build --all-targets`、`cargo clippy --all-targets -D warnings` 零错误
+> **遗留**：T-Q3–T-Q6 未实施（rtdata cell 第 4 位 / pipeline+SSE 带质量 / Chronix `v_quality` 读路径修复 / 前端收尾）；Lua `ctx:set_quality` 与非质量协议映射为 P2（见 §8）
 > **任务前缀**：QLY
 > **关联**：[前端 v2 后端缺口](2026-12-25-frontend-v2-backend-gaps-todo.md) G4；[前端设计标准](2026-12-24-frontend-design-system.md) §10.5
 
@@ -235,6 +235,8 @@ cell 变长：`[ts, localTime, value]` 或 `[ts, localTime, value, [q, q_ts, rea
 - 验收：`cargo build` + `cargo test --lib` 绿；无行为变化。
 
 ### T-Q2 OPC UA StatusCode 透传（P0，~2h）
+
+**实施状态**：已完成（2026-12-26，`QLY-T-Q2`）。`data_value_to_quality` 三态映射（Good→None、Bad→`Some(Bad, 状态名)`、Uncertain→`Some(Uncertain)`、无 value→`Some(Bad, "NoValue")`），轮询批量读与订阅聚合两路径同步落 `Sample.quality`，Good 不写条目（缺省语义）。
 - `src/plugin/builtin/opcua_client/convert.rs`：新增 `data_value_to_quality(dv) -> Option<TagQuality>`（Good/无 status → None；Bad → `Some(Bad + reason=StatusCode名)`；Uncertain → `Some(Uncertain)`）。
 - `opcua_client/mod.rs:1196-1217`：坏质量点**同时**插 `values[field]=Null`（沿用）**和** `quality[field]=...`。
 - `mod.rs:428` 订阅路径同样处理。

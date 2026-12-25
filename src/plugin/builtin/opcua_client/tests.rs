@@ -7,8 +7,8 @@
 //! 这里只锁可判定的纯函数与状态机判定；边界见各测试注释与报告。
 
 use super::convert::{
-    data_value_bad_status, data_value_to_sample, json_to_sample_value, sample_value_to_variant,
-    variant_to_sample, variant_with_type, OpcType,
+    data_value_bad_status, data_value_to_quality, data_value_to_sample, json_to_sample_value,
+    sample_value_to_variant, variant_to_sample, variant_with_type, OpcType,
 };
 use super::node::{parse_node_spec, resolve_write_target, RawDevice, RawPoint};
 use super::*;
@@ -1050,7 +1050,7 @@ fn aggregate_notifications_groups_by_devid_with_bad_quality_null() {
         // 未知 handle（上一连接残留）→ 丢弃不出现在结果
         (99, dv(Some(Variant::Int32(1)), None)),
     ];
-    let (by_dev, bad_keys) = aggregate_notifications(batch, &handles);
+    let (by_dev, qual, bad_keys) = aggregate_notifications(batch, &handles);
     let d1 = by_dev.get("d1").expect("d1 聚合");
     assert_eq!(d1.get("temp"), Some(&SampleValue::Float(9.9)), "后到值覆盖");
     assert_eq!(
@@ -1062,13 +1062,57 @@ fn aggregate_notifications_groups_by_devid_with_bad_quality_null() {
     assert_eq!(d2.get("msg"), Some(&SampleValue::Str("hi".into())));
     assert_eq!(by_dev.len(), 2, "未知 handle 不产生分组");
     assert_eq!(bad_keys, vec!["d1.big".to_string()], "坏点键 = devid.field");
+    // QLY-T-Q2：质量表仅含非 Good 点位（Good 不写条目），与值表同 devid/field 口径。
+    let d1q = qual.get("d1").expect("d1 有坏质量条目");
+    let big_q = d1q.get("big").expect("big 点位有质量");
+    assert_eq!(big_q.q, Quality::Bad, "BadTimeout → Bad");
+    assert_eq!(
+        big_q.reason.as_deref(),
+        Some("BadTimeout"),
+        "reason 取可读状态名"
+    );
+    assert!(
+        d1q.get("temp").is_none(),
+        "Good 点位不写质量条目（缺省语义）"
+    );
+    assert!(!qual.contains_key("d2"), "全 Good 的 devid 无质量表");
 
     // UInt64 → UInt（F-5：不 as i64 符号翻转）
     let batch = vec![(2, dv(Some(Variant::UInt64(u64::MAX)), None))];
-    let (by_dev, bad) = aggregate_notifications(batch, &handles);
+    let (by_dev, _qual, bad) = aggregate_notifications(batch, &handles);
     assert_eq!(
         by_dev.get("d1").and_then(|m| m.get("big")),
         Some(&SampleValue::UInt(u64::MAX))
     );
     assert!(bad.is_empty(), "Good 状态的 UInt64 不是坏点");
+}
+
+// ---------- QLY-T-Q2：质量透传三态 ----------
+
+#[test]
+fn data_value_to_quality_maps_three_states() {
+    use crate::types::Quality;
+    // Good（显式）→ None（缺省语义，不产生质量条目）
+    assert_eq!(
+        data_value_to_quality(&dv(Some(Variant::Int32(1)), Some(StatusCode::Good))),
+        None
+    );
+    // 无 status 按规范视为 Good → None
+    assert_eq!(
+        data_value_to_quality(&dv(Some(Variant::Int32(1)), None)),
+        None
+    );
+    // Bad → Some(Bad, reason=可读状态名)
+    let bad = data_value_to_quality(&dv(Some(Variant::Int32(1)), Some(StatusCode::BadTimeout)))
+        .expect("Bad 必有质量");
+    assert_eq!(bad.q, Quality::Bad);
+    assert_eq!(bad.reason.as_deref(), Some("BadTimeout"));
+    // Uncertain → Some(Uncertain)
+    let unc = data_value_to_quality(&dv(Some(Variant::Int32(1)), Some(StatusCode::Uncertain)))
+        .expect("Uncertain 必有质量");
+    assert_eq!(unc.q, Quality::Uncertain);
+    // 无 value（服务端未返回）→ Some(Bad, NoValue)
+    let novalue = data_value_to_quality(&dv(None, None)).expect("无值应有质量标记");
+    assert_eq!(novalue.q, Quality::Bad);
+    assert_eq!(novalue.reason.as_deref(), Some("NoValue"));
 }

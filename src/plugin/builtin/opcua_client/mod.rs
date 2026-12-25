@@ -48,11 +48,11 @@ mod tests;
 use crate::host::HostContext;
 use crate::plugin::sample_sender::SampleSender;
 use crate::plugin::traits::Source;
-use crate::types::{CtlMessage, InstConfig, Sample, SampleValue};
+use crate::types::{CtlMessage, InstConfig, Quality, Sample, SampleValue, TagQuality};
 use async_trait::async_trait;
 use convert::{
-    data_value_bad_status, data_value_to_sample, json_to_sample_value, variant_to_sample,
-    variant_with_type,
+    data_value_bad_status, data_value_to_quality, data_value_to_sample, json_to_sample_value,
+    variant_to_sample, variant_with_type,
 };
 use node::{parse_node_spec, resolve_write_target, NodeSpec, RawDevice, RawPoint};
 use opcua::client::{Client, ClientBuilder, IdentityToken, Password, Session};
@@ -872,7 +872,7 @@ impl Source for OpcuaClient {
                     saw_activity = true;
                     last_activity = Instant::now();
                     if !batch.is_empty() {
-                        let (by_dev, bad_keys) = {
+                        let (by_dev, qual_by_dev, bad_keys) = {
                             let Some(rt) = sub.as_ref() else { continue };
                             aggregate_notifications(batch, &rt.handles)
                         };
@@ -887,13 +887,16 @@ impl Source for OpcuaClient {
                         // OPC-3 同口径：接收时刻；每 devid 一个 Sample（F-9：values 至少 1 项）
                         let now_ts = chrono::Local::now().timestamp();
                         let mut send_failed = false;
+                        let mut qual_by_dev = qual_by_dev;
                         for (devid, values) in by_dev {
+                            // 该 devid 的质量表（可能为空 = 全 good）。
+                            let quality = qual_by_dev.remove(&devid).unwrap_or_default();
                             let sample = Sample {
                                 hwid: ctx.hwid.clone(),
                                 devid,
                                 values,
                                 timestamp: now_ts,
-                                    quality: BTreeMap::new(),
+                                quality,
                             };
                             if tx.send(sample).await.is_err() {
                                 send_failed = true;
@@ -1171,6 +1174,7 @@ impl Source for OpcuaClient {
                     }
                     total_points += dev.points.len();
                     let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
+                    let mut quality: BTreeMap<String, TagQuality> = BTreeMap::new();
                     let mut dev_good = 0usize;
                     for chunk in chunk_nodes(dev.points.len(), prep.max_nodes_per_read) {
                         let batch = &dev.points[chunk.clone()];
@@ -1217,6 +1221,10 @@ impl Source for OpcuaClient {
                                         good_points += 1;
                                         values.insert(field.clone(), data_value_to_sample(dv));
                                     }
+                                    // 质量与值同步落表：Good → None（缺省语义，不写条目）。
+                                    if let Some(q) = data_value_to_quality(dv) {
+                                        quality.insert(field.clone(), q);
+                                    }
                                 }
                             }
                             Ok(Err(e)) => {
@@ -1236,6 +1244,10 @@ impl Source for OpcuaClient {
                                 round_err = Some(format!("read batch failed: {e:?}"));
                                 for (field, _) in batch {
                                     values.insert(field.clone(), SampleValue::Null);
+                                    quality.insert(
+                                        field.clone(),
+                                        TagQuality::with_reason(Quality::Bad, "ReadFailed"),
+                                    );
                                 }
                             }
                             Err(_) => {
@@ -1262,7 +1274,7 @@ impl Source for OpcuaClient {
                         values,
                         // OPC-3：接收时刻（服务端时间戳未请求，客户端时钟即口径）
                         timestamp: chrono::Local::now().timestamp(),
-                        quality: BTreeMap::new(),
+                        quality,
                     };
                     if tx.send(sample).await.is_err() {
                         send_failed = true;

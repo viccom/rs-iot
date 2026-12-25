@@ -7,7 +7,7 @@
 //! 约定：`Null` 是**坏质量标记**而非数值——任何写路径都拒写（不发 `Variant::Empty`
 //! 给服务端冒充有效值）。
 
-use crate::types::SampleValue;
+use crate::types::{Quality, SampleValue, TagQuality};
 use opcua::types::{DataValue, StatusCode, Variant};
 
 /// 读方向：`DataValue` → `SampleValue`。坏质量/缺值统一 `Null`（OPC-1）。
@@ -28,6 +28,34 @@ pub(super) fn data_value_to_sample(dv: &DataValue) -> SampleValue {
 /// 坏质量状态（`None` = Good 或未提供 status，按 OPC UA 规范视为 Good）。
 pub(super) fn data_value_bad_status(dv: &DataValue) -> Option<StatusCode> {
     dv.status.filter(|st| !st.is_good())
+}
+
+/// 读方向：`DataValue` → 可选质量。**仅非 Good 时返回 `Some`**——
+/// `None` 表示 Good（缺省语义，调用方不必往 `Sample.quality` 里塞 good 条目）。
+///
+/// - `Good` / 无 status → `None`（按 OPC UA 规范无 status 视为 Good）；
+/// - `Uncertain` → `Some(TagQuality::new(Quality::Uncertain))`；
+/// - `Bad` → `Some(TagQuality::with_reason(Quality::Bad, "<StatusCode 名>"))`；
+/// - **无 value（`dv.value.is_none()`）→ `Some(Bad, "NoValue")`**：服务端本拍未返回值，
+///   与坏状态同属"无有效值"（与 [`data_value_to_sample`] 的 `Null` 分支同口径）。
+///
+/// `reason` 用 `StatusCode` 的 `Display`（如 `BadTimeout`），与 simulator-v2 的
+/// `quality_reason` 可读口径一致。设计见 `docs/designs/2026-12-26-quality-flag-design.md`
+/// §6 T-Q2。
+pub(super) fn data_value_to_quality(dv: &DataValue) -> Option<TagQuality> {
+    match data_value_bad_status(dv) {
+        Some(st) => {
+            // Bad vs Uncertain 分档；reason 取可读状态名。
+            let q = if st.is_bad() {
+                Quality::Bad
+            } else {
+                Quality::Uncertain
+            };
+            Some(TagQuality::with_reason(q, st.to_string()))
+        }
+        None if dv.value.is_none() => Some(TagQuality::with_reason(Quality::Bad, "NoValue")),
+        None => None,
+    }
 }
 
 /// `Variant` → `SampleValue`（数值类归一 Float/Int/UInt，Bool→Bool，字符串类→Str）。
