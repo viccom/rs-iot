@@ -1434,3 +1434,79 @@ th .sort-btn {
 .ver-row .spacer {
   flex: 1;
 }
+
+/* ── 云端市场卡片（AUV2-T11，原型） ── */
+.mkt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.mkt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--iot-surface);
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius);
+  cursor: pointer;
+}
+.mkt-card:hover {
+  border-color: var(--iot-primary);
+  box-shadow: var(--iot-shadow-sm);
+}
+.mkt-card.blocked {
+  cursor: not-allowed;
+}
+.mkt-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.mkt-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-primary-soft);
+  color: var(--iot-primary);
+  font-weight: 700;
+  font-size: 12px;
+}
+.mkt-name {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 20px;
+}
+.mkt-id {
+  font-family: var(--iot-mono);
+  font-size: 11px;
+  color: var(--iot-muted);
+}
+.mkt-top .badge {
+  margin-left: auto;
+}
+.mkt-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--iot-muted);
+}
+.mkt-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--iot-border);
+}
+.mkt-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
