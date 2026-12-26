@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：implemented（2026-12-26 T0–T14 全部完成 + 审计缺陷 A1–A6 修复；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
+> **状态**：implemented（2026-12-26 T0–T14 全部完成 + 审计缺陷 A1–A6 修复（FIX1）+ 原型功能跑通 FIX2–FIX4；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；实现后审计修复 `df96e01`（§11.1 FIX1 A1–A6）
+> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；审计修复 `df96e01`（FIX1 A1–A6）；原型跑通 `c02b6ec`（FIX2 契约/实时/能力位/实例详情）、`babbee8`（FIX3 实例表单/数据/控制/日志/规范）、`aca26e4`（FIX4 模型/脚本/市场/集成）
 > **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
-> **测试**：Vitest 136 用例 + Playwright 45 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-26）；视觉以像素/DOM 程序化核验（D-03）
-> **遗留**：§11.1 B 级细节差异（各视图原型行为补全）待排期；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
+> **测试**：Vitest 178 用例 + Playwright 70 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-26）；视觉以像素/DOM 程序化核验（D-03）
+> **遗留**：原型内功能已全部跑通（FIX2–FIX4，见 §11.1）；「后端已就绪、未在原型内」的能力（发现队列/secret 管理/Lua stdlib 管理/包 import·remove/sync adopt·retire/devreg batch/history stats/trace 管理）待排期（§11.1 末）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -464,7 +464,13 @@ cd ../rs-iot-auv2-T<n>
 | A5 | 壳层 | 顶栏网关 ID 永远显示「—」（`AppShell` 收不到 `gatewayId`） | `gatewayIdOf` 取 `GET /config` 的 `api.hwid`；取不到仍显示「—」 |
 | A6 | 实例 | 编辑「保存并重载」对非 Lua 实例 `/lua/reload` 400 被 `.catch` 吞掉 | 保存与重载分开汇报，toast 明示「重载未执行：<服务端原因>」 |
 
-**B 级（未修，待排期）**：横切两项——SSE 仅消费 `log` 帧（计划 §3.3 要求 `log/packet/state/rtdata/alarm/integration`；告警页无推送也无刷新按钮）、能力位 `capabilities` 零使用（历史标签硬编码）；视图级——实例详情无 `/inst/stats`、表单插件未按角色过滤/缺宿主形态与外部自由 `app_code`、数据卡片缺模型/归属/单位、告警确认态计数、模型详情抽屉与解除托管/删除二次确认、脚本编辑器反馈页签与包结构化详情、市场安装预检(`sync dry_run`)/复刻-解除托管/我的发布抽屉、集成规范抽屉/测试连接/vnt2 面板表格、设计规范查看文档按钮。逐条证据（原型行号 + `file:line`）见 2026-12-26 审计报告。
+**原型功能跑通（FIX2–FIX4，已修）**
+
+- **FIX2 `c02b6ec`**：`GET /sync/status` 按 `{models:[ManagedModelStatus]}` 派生同步状态条；`manifest.panels` 按 `PanelSpec[]` 拉全部面板并声明式渲染（table/kv/未知 JSON，含 mole 隧道表+子域名复制+重启/撤销、vnt2 对端/路由/生效配置）；新增共享事件总线（有订阅才建连/末订阅断开）接入 alarm（fire/ack/clear 增量 + 确认态计数）、state（概览/实例列表）、rtdata（设备抽屉/控制页实时值）、packet（实例报文流）、integration（刷新+toast）、log（系统日志复用）；能力位门禁（历史页按 history 位×sysstatus.history 状态禁用、市场按 lua_package_market/devmodel_market、集成动作按 integrations_actions）；实例详情接 `/inst/stats` 健康指标、日志级别/搜索/订阅、报文方向/搜索/长度/ASCII 列与抓样、底部重载实例。
+- **FIX3 `babbee8`**：实例列表协议族计数/副行/插件 Tag/外部徽标/文案 toast；表单插件按角色过滤、宿主形态、外部自由 app_code、已有绑定 interval_ms、按模型新建「批量生成/单台→可编辑行」+ 默认绑定、重复/已存在校验、内联新建本地模型、去云端市场；数据页归属实例筛选/卡片元信息/抽屉描述·单位·派生标记·写后闪烁/历史自定义起止时间与结果副标题；控制页只读点禁用标注、JSON 实时校验、管理员徽标、原型模板；系统日志计数与 target 前置；总览按钮图标；设计规范查看文档/间距条/表单样例。
+- **FIX4 `aca26e4`**：模型详情抽屉/复刻弹窗（新 ID + retarget）/解除托管与删除二次确认/设备注册归属实例与最近采到/表单参数说明默认值与品类协议下拉；脚本本地搜索、角色徽标与必需函数拦截、保存并重载、新建测试实例（预填实例页）、运行反馈四页签、托管包源状态条/同步/角色筛选/结构化详情抽屉/解除托管确认；市场安装前预检（dry_run）、复刻为本地、解除托管确认、我的发布抽屉（模型导出 / 脚本打包真实下载）；集成插件规范抽屉、机制三步卡、测试连接；`http.apiFetchBlob/saveBlob`。
+
+**仍待排期（后端已就绪但不在原型 UI 内）**：见 2026-12-26 二次审计（后端能力差集）：发现队列 `GET /discoveries` + `discovery/adopt|clear`（v1 有）、secret 管理 `GET /secret/list` + `POST /secret/set` + `DELETE /secret`（v1 有）、Lua stdlib `GET /lua/stdlib` + `POST /lua/stdlib/sync`（v1 有）、包 `POST /lua/packages/import` 与 `POST /lua/packages/{name}/remove`、`POST /sync/adopt|retire`、`POST /devreg/batch`、`GET /history/stats`（`fetchHistoryStats` 已封装未接 UI）、`GET/DELETE /inst/trace`（active 列表/提前关闭）、`GET /sysinfo`（版本展示）、`GET /user/checktoken`（启动校验）。以及审计 B 级里未做的小项：`/alarms` 与 `/logs/recent` 仍用客户端过滤（>200 条窗口不完整）、市场排序「引用最多」无数据源、市场「已转本地」状态无可靠判据。
 
 ---
 
