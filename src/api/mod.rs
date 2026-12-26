@@ -287,6 +287,10 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/devmodel/set", post(routes_model::set))
         .route("/api/v1/devmodel/update", post(routes_model::update))
         .route("/api/v1/devmodel/clone", post(routes_model::clone))
+        .route(
+            "/api/v1/devmodel/{model_id}/export",
+            get(routes_model::export),
+        )
         .route("/api/v1/devmodel/delete", post(routes_model::delete))
         // 设备模型平台同步（P1；只增不改 + 只读闸；契约见 docs/decisions/2026-12-22-device-model-platform-sync.md）
         .route("/api/v1/sync/apply", post(routes_sync::apply))
@@ -466,6 +470,7 @@ pub fn build_router(state: AppState) -> axum::Router {
             post(routes_lua_packages::import)
                 .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
         )
+        .route("/api/v1/lua/packages/pack", post(routes_lua_packages::pack))
         .route(
             "/api/v1/lua/packages/{install_name}",
             get(routes_lua_packages::detail),

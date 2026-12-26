@@ -9,7 +9,7 @@
 use crate::api::{error_json, internal_error_json, rsiot_error_json, AppState};
 use crate::model::store::{self, CloneOutcome, CreateOutcome, DeleteOutcome};
 use crate::model::types::DeviceModel;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -180,6 +180,54 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DeleteReq>) -> R
                 json!({"model_id": req.model_id, "referenced_by": refs}),
             )
         }
+        Err(e) => rsiot_error_json(e),
+    }
+}
+
+// ---------- V2B-15：模型导出（本地部分；Hub/DMP 发布流另行排期） ----------
+
+/// `GET /api/v1/devmodel/{model_id}/export`（V2B-15）：模型 JSON 导出下载。
+///
+/// 返回 `application/json` 附件（`Content-Disposition: attachment`，文件名
+/// `<model_id>.model.json`）——模型内容原样（含平台元数据与 `x_` 扩展键，可
+/// 直接回投 `POST /devmodel/set` 或 `sync/apply`）。不存在 404；平台托管模型
+/// 同样可导出（只读闸只限制写）。
+pub async fn export(State(st): State<AppState>, Path(model_id): Path<String>) -> Response {
+    match store::get_model(&st.lux, &model_id).await {
+        Ok(Some(model)) => {
+            let bytes = match serde_json::to_vec_pretty(&model) {
+                Ok(b) => b,
+                Err(e) => return internal_error_json(e.to_string()),
+            };
+            // Content-Disposition 文件名仅 ASCII id 字符（model_id 校验限制
+            // `[a-z0-9_]` 等安全集，无引号/换行注入面；防御性双保险仍过滤）。
+            let safe: String = model_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            let safe = if safe.is_empty() {
+                "model".to_string()
+            } else {
+                safe
+            };
+            let disposition = format!("attachment; filename=\"{safe}.model.json\"");
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            if let Ok(value) = axum::http::HeaderValue::from_str(&disposition) {
+                resp.headers_mut()
+                    .insert(axum::http::header::CONTENT_DISPOSITION, value);
+            }
+            resp
+        }
+        Ok(None) => error_json(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("model {model_id} not found"),
+            json!({"model_id": model_id}),
+        ),
         Err(e) => rsiot_error_json(e),
     }
 }

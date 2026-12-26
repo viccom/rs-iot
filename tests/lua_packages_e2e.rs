@@ -621,3 +621,102 @@ async fn start_catalog(
     });
     format!("http://{addr}/catalog")
 }
+
+// ---------- V2B-15：本地 .luapkg 打包（pack 回环校验） ----------
+
+/// `POST /api/v1/lua/packages/pack`：本地脚本目录 → .luapkg 字节流（ZIP 含
+/// manifest.json + main.lua + lib/ 递归），产物过 manifest v1 全量校验；
+/// 非法请求（保留目录/缺脚本/坏 id/坏 manifest 值）拒绝且零产物。
+#[tokio::test]
+async fn pack_local_script_produces_validated_luapkg() {
+    let TestApp {
+        app,
+        handle,
+        scripts,
+        token,
+        ..
+    } = test_app(Vec::new()).await;
+
+    // 造本地脚本：main.lua + lib/util.lua。
+    let dir = scripts.join("mypkg");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("main.lua"),
+        "-- @role collector\nfunction collect() end\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib").join("util.lua"), "return {}\n").unwrap();
+
+    let body = |id: &str, version: &str| {
+        serde_json::json!({
+            "name": "mypkg", "id": id, "version": version,
+            "name_label": "My Package", "description": "本地打包验证",
+            "license": "MIT", "roles": ["collector"]
+        })
+        .to_string()
+        .into_bytes()
+    };
+    async fn call_pack(app: &Router, token: &str, body: Vec<u8>) -> axum::response::Response {
+        call(
+            app,
+            "POST",
+            "/api/v1/lua/packages/pack",
+            token,
+            Some("application/json"),
+            body,
+        )
+        .await
+    }
+
+    // 合法打包：200 + luapkg 内容类型；产物可被 import dry-run 解析。
+    let resp = call_pack(&app, &token, body("local/mypkg", "1.0.0")).await;
+    assert_eq!(resp.status(), StatusCode::OK, "pack 应成功");
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/vnd.iot.luapkg")
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+        .await
+        .unwrap();
+    // 回环：产物过 import dry-run。
+    let resp2 = call(
+        &app,
+        "POST",
+        "/api/v1/lua/packages/import?dry_run=true",
+        &token,
+        Some("application/vnd.iot.luapkg"),
+        bytes.to_vec(),
+    )
+    .await;
+    assert_eq!(resp2.status(), StatusCode::OK, "产物须过 dry-run 校验");
+    let v = body_json(resp2).await;
+    assert_eq!(v["would_install"]["id"], "local/mypkg", "{v}");
+
+    // 非法：引用不存在脚本 → 404。
+    let mut bad = body("local/x", "1.0.0");
+    let mut req_body = serde_json::from_slice::<serde_json::Value>(&bad).unwrap();
+    req_body["name"] = serde_json::json!("no_such");
+    bad = req_body.to_string().into_bytes();
+    let resp = call_pack(&app, &token, bad).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 非法：保留目录名 → 400。
+    let mut req_body =
+        serde_json::from_slice::<serde_json::Value>(&body("local/x", "1.0.0")).unwrap();
+    req_body["name"] = serde_json::json!("_lib");
+    let resp = call_pack(&app, &token, req_body.to_string().into_bytes()).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 非法：id 无 publisher 段 → 400。
+    let resp = call_pack(&app, &token, body("nopath", "1.0.0")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 非法：version 非 SemVer → 400（回环校验拦截）。
+    let resp = call_pack(&app, &token, body("local/mypkg", "not-semver")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&scripts);
+    common::stop_lux(handle).await;
+}

@@ -8,6 +8,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::api::{error_json, AppState};
 use crate::plugin::lua_core::manage;
@@ -450,4 +451,215 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
         Ok(listing) => Json(listing).into_response(),
         Err(error) => map_error(error),
     }
+}
+
+// ---------- V2B-15：本地 .luapkg 打包（Hub/DMP 云端发布流另行排期） ----------
+
+/// `POST /api/v1/lua/packages/pack` body。
+#[derive(Deserialize)]
+pub struct PackReq {
+    /// 本地脚本目录名（`scripts/<name>/main.lua`；保留目录与越界拒绝）。
+    pub name: String,
+    /// manifest v1 身份：`<publisher>/<name2>`（Hub §4.1；发布者段为本地打包占位
+    /// `local`（保留发布者不可用）——**本地打包不落 Hub**，id 由调用方给定并进
+    /// manifest，Hub 端发布时按其规则重校验）。
+    pub id: String,
+    /// 严格 SemVer（manifest v1 §4.2）。
+    pub version: String,
+    /// 展示名（1–80 字符）。
+    pub name_label: String,
+    /// 一句话说明（1–500 字符）。
+    pub description: String,
+    /// SPDX 许可证（必填，manifest v1 §4.3）。
+    pub license: String,
+    /// 脚本可扮演角色（≥1 项，宿主 roles 子集；缺省 `["collector"]`）。
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// `POST /api/v1/lua/packages/pack`（V2B-15 本机部分）：把本地脚本目录打成
+/// `.luapkg`（ZIP：`manifest.json` + `main.lua` + `lib/` 递归 + 顶层允许扩展名），
+/// **产物先过消费端 manifest v1 全量校验**（`validate_bytes` dry-run 语义）——
+/// 校验失败的包就地拒绝（返回错误而非坏包）。
+///
+/// 云端发布流（Hub/DMP 账户、签名）缺凭据/接口，保留占位不实现（blocked 记录
+/// 在 V2B 设计文档）。响应 `application/vnd.iot.luapkg` 字节流（可存盘/上传）。
+#[cfg(feature = "lua")]
+pub async fn pack(State(st): State<AppState>, Json(req): Json<PackReq>) -> Response {
+    let scripts_root = root(&st);
+    // 名单校验：与 save_script 同规则（保留目录拒绝防混入 _lib/_stdlib）。
+    if req.name.is_empty()
+        || !req
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || matches!(
+            req.name.as_str(),
+            "_lib" | "_stdlib" | "_packages" | "_packages.tmp"
+        )
+    {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "name 非法（仅 [A-Za-z0-9_-]，保留目录拒绝）",
+            json!({"field": "name"}),
+        );
+    }
+    let script_dir = scripts_root.join(&req.name);
+    let main = script_dir.join("main.lua");
+    let main_source = match std::fs::read(&main) {
+        Ok(b) => b,
+        Err(e) => {
+            return error_json(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("脚本 {} 不存在或不可读：{e}", main.display()),
+                json!({"name": req.name}),
+            )
+        }
+    };
+
+    // 组 manifest v1（权威字段集见 iot-script-hub luapkg-manifest-v1.md §3）。
+    // entrypoint 固定 main.lua；runtime 由消费端按宿主能力回填校验（api_ver 取
+    // 当前宿主 CUR_API_VER）。
+    let (publisher, pkg_name) = match req.id.split_once('/') {
+        Some(pair) if !pair.0.is_empty() && !pair.1.is_empty() => pair,
+        _ => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "id 须为 publisher/name（恰好一个 /）",
+                json!({"field": "id"}),
+            )
+        }
+    };
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "kind": "script",
+        "id": req.id,
+        "version": req.version,
+        "name": req.name_label,
+        "description": req.description,
+        "license": req.license,
+        "entrypoint": "main.lua",
+        "runtime": {
+            "kind": "rs-iot-lua",
+            "api_ver": manage::CUR_API_VER,
+            "roles": if req.roles.is_empty() { vec!["collector".to_string()] } else { req.roles },
+            "features": if cfg!(feature = "lua-http") { vec!["lua-http".to_string()] } else { vec![] },
+        },
+    });
+
+    // 打 ZIP：manifest.json + main.lua + lib/ 递归（仅白名单扩展名文件）。
+    let artifact = match build_luapkg(&manifest, &main_source, &script_dir) {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            return error_json(StatusCode::BAD_REQUEST, "pack_failed", message, json!({}))
+        }
+    };
+
+    // 回环校验：产物必须能过消费端 manifest v1 全量校验（dry-run 语义，不落盘）。
+    if let Err(error) = manage::validate_bytes(&scripts_root, &artifact) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            error.code,
+            format!("打包产物未通过 manifest v1 校验：{}", error.message),
+            error.extra,
+        );
+    }
+    let file_name = format!(
+        "{}__{}-{}.luapkg",
+        publisher,
+        pkg_name,
+        req.version.replace(['+', ':'], "-")
+    );
+    let mut resp = (StatusCode::OK, artifact).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/vnd.iot.luapkg"),
+    );
+    if let Ok(value) =
+        header::HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
+    {
+        resp.headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    resp
+}
+
+/// 组 `.luapkg` ZIP（manifest.json + main.lua + lib/ 递归白名单文件）。
+///
+/// 目录不存在/无 lib 时只打单文件；子文件超 2 MiB / 文件数超 256 直接拒绝
+/// （对齐 manifest v1 §2.1；消费端校验兜底，这里提前给可行动错误）。
+#[cfg(feature = "lua")]
+fn build_luapkg(
+    manifest: &serde_json::Value,
+    main_source: &[u8],
+    script_dir: &std::path::Path,
+) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+    const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_FILES: usize = 256;
+    const ALLOWED_EXT: [&str; 6] = ["lua", "md", "txt", "json", "yaml", "yml"];
+    let manifest_bytes =
+        serde_json::to_vec_pretty(manifest).map_err(|e| format!("manifest 序列化失败：{e}"))?;
+    let cursor = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(cursor);
+    let options = zip::write::SimpleFileOptions::default();
+    let mut count = 0usize;
+    let mut put = |writer: &mut zip::ZipWriter<std::io::Cursor<Vec<u8>>>,
+                   name: &str,
+                   bytes: &[u8]|
+     -> Result<(), String> {
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("文件 {name} 超 2 MiB 上限"));
+        }
+        writer
+            .start_file(name, options)
+            .map_err(|e| format!("写入 {name} 失败：{e}"))?;
+        writer
+            .write_all(bytes)
+            .map_err(|e| format!("写入 {name} 失败：{e}"))?;
+        count += 1;
+        if count > MAX_FILES {
+            return Err("文件数超 256 上限".into());
+        }
+        Ok(())
+    };
+    put(&mut writer, "manifest.json", &manifest_bytes)?;
+    put(&mut writer, "main.lua", main_source)?;
+    // lib/ 递归（私有库：require 单段名或 lib. 前缀 → scripts/<name>/lib/）。
+    let lib_dir = script_dir.join("lib");
+    if lib_dir.is_dir() {
+        let mut stack = vec![(lib_dir.clone(), String::from("lib"))];
+        while let Some((dir, rel)) = stack.pop() {
+            let entries =
+                std::fs::read_dir(&dir).map_err(|e| format!("读 {} 失败：{e}", dir.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("读 {} 失败：{e}", dir.display()))?;
+                let path = entry.path();
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                let child_rel = format!("{rel}/{file_name}");
+                if path.is_dir() {
+                    stack.push((path, child_rel));
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !ALLOWED_EXT.contains(&ext.as_str()) {
+                    return Err(format!(
+                        "文件 {child_rel} 扩展名不在白名单（{ALLOWED_EXT:?}）"
+                    ));
+                }
+                let bytes =
+                    std::fs::read(&path).map_err(|e| format!("读 {} 失败：{e}", path.display()))?;
+                put(&mut writer, &child_rel, &bytes)?;
+            }
+        }
+    }
+    let cursor = writer.finish().map_err(|e| format!("收尾 ZIP 失败：{e}"))?;
+    Ok(cursor.into_inner())
 }

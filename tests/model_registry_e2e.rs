@@ -955,3 +955,65 @@ async fn devreg_batch_atomic_all_or_nothing() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     common::stop_lux(handle).await;
 }
+
+// ---------- V2B-15：模型导出 ----------
+
+/// `GET /api/v1/devmodel/{id}/export`：模型 JSON 原样下载（附件头）；404；
+/// 可回投 devmodel/set（导出→重建闭环）。
+#[tokio::test]
+async fn devmodel_export_roundtrip() {
+    let (app, handle) = test_app("model-export").await;
+    let token = jwt(&app).await;
+    post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_exp")).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/devmodel/m_exp/export")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+        "attachment; filename=\"m_exp.model.json\""
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let model: serde_json::Value = serde_json::from_slice(&bytes).expect("导出须为合法 JSON");
+    assert_eq!(model["model_id"], "m_exp");
+    assert_eq!(model["tags"][0]["name"], "ua");
+
+    // 回投闭环：改 id 后可经 devmodel/set 重建（导出物是合法 DeviceModel）。
+    let mut clone = model.clone();
+    clone["model_id"] = serde_json::json!("m_exp2");
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", clone).await;
+    assert_eq!(st, StatusCode::OK, "{v:?}");
+
+    // 404。
+    let (st, _) = get_json(&app, &token, "/api/v1/devmodel/m_nope/export").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 未鉴权 401。
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/devmodel/m_exp/export")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}

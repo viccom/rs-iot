@@ -227,6 +227,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/packages/{install_name}/detach` | — | 删除 `.package.json`，文件保留为本地脚本；`{status,install_name,kind:"local"}` |
 | POST | `/api/v1/lua/packages/{install_name}/clone` | `{"new_name"}`（本地脚本名 `[A-Za-z0-9_-]`） | 复制整包为新本地脚本并去掉 `.package.json`；原托管包保留。`{status:"ok",source_install_name,install_name,kind:"local"}`；目标冲突 409 `local_collision`；源非托管 409 `not_package_managed` |
 | POST | `/api/v1/lua/packages/{install_name}/remove` | `{"purge_cache?":false}` | 被实例引用 409 `referenced`（附 `referenced_by`）；否则删除安装目录 |
+| POST | `/api/v1/lua/packages/pack` | `{"name","id","version","name_label","description","license","roles"?}` | **本地打包**（V2B-15，需 `lua`）：`scripts/<name>/` → `.luapkg` 字节流（`application/vnd.iot.luapkg`，ZIP 含 manifest.json+main.lua+lib/ 递归白名单），产物先过 manifest v1 全量校验（未过 400 `manifest_invalid` 系错误码）；id 须 `publisher/name`、version 严格 SemVer、roles ⊆ 宿主 roles（缺省 `["collector"]`）；脚本不存在 404、保留目录/坏 id 400。云端发布（Hub/DMP 账户、签名）缺凭据/接口未实现 |
 
 - `reload` 对 `luaClient`/`luaNorth`/`luaTransform` 生效（stop+start，IO 重连；与文件 notify 自动热加载等价）；批量 VM 级 reload（stdlib sync / `_lib` watcher）同样覆盖三类运行中 Lua 实例，非运行态不复活
 - `?detail=1` 供脚本列表页一次取齐摘要（避免前端逐脚本读 `GET /lua/script` 解析 `@role` 的 N+1）；`managed=true` 表示目录含 `.package.json`（托管包只读，编辑器需禁写）
@@ -446,6 +447,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | POST | `/api/v1/devmodel/set` | JWT | DeviceModel JSON（**create-only**：重名 409；不接受 `provenance` → 400） | `{"status":"ok","model_id"}` |
 | POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细；平台托管 → 409 `platform_managed`；请求体带 provenance → 400） | `{"status":"ok"}` |
 | POST | `/api/v1/devmodel/clone` | JWT | `{"source_model_id","new_model_id"}`（V2B-2） | 复制模型内容、去 `provenance`、生成新本地模型；`{status:"ok",source_model_id,model_id}`。源不存在 404 `not_found`；目标已存在 409 `local_collision`；新 id 非法 400 `validation_failed` |
+| GET | `/api/v1/devmodel/{model_id}/export` | JWT | — | 模型 JSON 原样下载（`Content-Disposition: attachment; filename="<model_id>.model.json"`；含平台元数据与 `x_` 扩展键，可回投 `devmodel/set`）；不存在 404（V2B-15 本地导出） |
 | POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
 | GET | `/api/v1/devreg` | JWT | `?devid=` `?model=` | `{devid: {…DeviceEntry, effective}}` |
 | POST | `/api/v1/devreg/set` | JWT | DeviceEntry JSON（upsert；写前三级校验：模型存在/params 齐/覆盖 tag ∈ 模型） | `{"status":"ok","devid"}` |

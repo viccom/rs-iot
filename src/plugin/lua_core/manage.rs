@@ -32,6 +32,9 @@ pub(crate) use crate::plugin::lua_core::packages::{
     RESERVED_SCRIPT_DIRS,
 };
 
+// V2B-15 本地打包：manifest runtime.api_ver 回填当前宿主值。
+pub(crate) use crate::plugin::lua_core::capability::CUR_API_VER;
+
 // ---- 本地脚本编辑器支持面（V2B-7 摘要 / V2B-8 保存前校验）----
 
 pub(crate) use crate::plugin::lua_core::validate::validate_source;
