@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：partially-implemented（2026-12-26 T1–T6 完成；T7–T14 待实施；用户已授权本任务全程无人确认实施）
+> **状态**：partially-implemented（2026-12-26 T1–T7 完成；T8–T14 待实施；用户已授权本任务全程无人确认实施）
 > **日期**：2026-12-26
 > **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）、`51ec8e4` T3（16 个 UI 基元 + 组件样式）、`efb40c2` T4（壳层/登录/主题/守卫）、`e9709a5` T5（总览视图）、`07e4e95` T6（实例页）
 > **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
-> **测试**：T1：Vitest 15（router 4 + http 11）；T6：Vitest 86（+instancesModel 8 +instances store 4）；Playwright 18（+instances 4）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
-> **遗留**：AUV2-T7–T14（T0 计划/基线、T1 脚手架、T2 令牌/图标、T3 基元、T4 壳层、T5 总览、T6 实例已完成；逐项状态见 §7 任务表）
+> **测试**：T1：Vitest 15（router 4 + http 11）；T7：Vitest 98（+dataModel 8 +data store 5）；Playwright 22（+data 4）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
+> **遗留**：AUV2-T8–T14（T0–T7 已完成；逐项状态见 §7 任务表）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -305,7 +305,7 @@ frontend/
 | **T4** | 壳层/路由/登录/主题/响应式：AppShell/Sidebar/Topbar/Breadcrumb、LoginView、NotFoundView、主题切换、auth guard、旧路由重定向、**全部业务路由占位视图** | T3 | `src/v2/components/layout/*`（拟新增）、`src/v2/views/{Login,NotFound}View.vue`（拟新增）、`src/v2/views/*View.vue` 占位（拟新增）、`src/v2/router.ts`、`src/v2/lib/theme.ts`（拟新增） | `shell.e2e.spec.ts`：12 路由可达/激活态/图标/无右侧补充字符/深色持久化/≤880px 横向导航；`auth.spec.ts`：未登录跳 login、401 回 login | done（2026-12-26，`frontend-v2/`） |
 | **T5** | 总览：KPI/sparkline/数据链路/活跃告警/实例状态/刷新/三态 | T4 | `src/v2/views/OverviewView.vue`、`src/v2/components/domain/overview/*`（拟新增）、`src/v2/api/overview.ts`（拟新增）、`src/v2/stores/overview.ts`（拟新增） | `overview.test.ts`：KPI 映射/告警计数/链路节点/空态/错误态；`overview.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T6** | 实例：角色 Tab/协议族/状态筛选/表格/详情抽屉（日志/报文）/新建/编辑/删除/外部 token | T4 | `src/v2/views/InstancesView.vue`、`src/v2/components/domain/instances/*`（拟新增）、`src/v2/api/instances.ts`（拟新增）、`src/v2/stores/instances.ts`（拟新增） | `instances.test.ts`：角色/协议族筛选、schema 回退、设备绑定双模式、批量生成 `{n}`/步长、删除级联、token 只显示一次；`instances.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
-| **T7** | 数据：设备宫格/实时抽屉/行内下置/单点历史/多选带入历史/历史查询+图表+表格+质量位 | T4 | `src/v2/views/DataView.vue`、`src/v2/components/domain/data/*`（拟新增）、`src/v2/api/data.ts`（拟新增）、`src/v2/stores/data.ts`（拟新增） | `data.test.ts`：cell 四元组/质量/只读点禁用/下置回执/历史参数钳制/多选带入；`data.e2e.spec.ts`（含 60/300/600s、聚合、双轴、图例显隐） | todo |
+| **T7** | 数据：设备宫格/实时抽屉/行内下置/单点历史/多选带入历史/历史查询+图表+表格+质量位 | T4 | `src/v2/views/DataView.vue`、`src/v2/components/domain/data/*`（拟新增）、`src/v2/api/data.ts`（拟新增）、`src/v2/stores/data.ts`（拟新增） | `data.test.ts`：cell 四元组/质量/只读点禁用/下置回执/历史参数钳制/多选带入；`data.e2e.spec.ts`（含 60/300/600s、聚合、双轴、图例显隐） | done（2026-12-26，`frontend-v2/`） |
 | **T8** | 告警 + 控制 + 系统日志：ack/clear/批量；写点位/指令/预览/确认/会话记录；订阅/级别/实例/关键字/跟随 | T4 | `src/v2/views/{Alarms,Control,Syslogs}View.vue`、`src/v2/components/domain/{alarms,control,syslogs}/*`（拟新增）、`src/v2/api/{alarms,control,logs}.ts`（拟新增）、`src/v2/stores/*`（拟新增） | `alarms.test.ts`（ack 幂等/批量/筛选）、`control.test.ts`（可写点/载荷校验/12s 回执映射/会话记录）、`syslogs.test.ts`（level_exact/inst_id/SSE fake）；三条 e2e | todo |
 | **T9** | 设备模型 + 设备注册：双 Tab/同步状态/模型表/新建编辑抽屉/clone/detach/发布占位/设备表/批量升级 | T4 | `src/v2/views/ModelsView.vue`、`src/v2/components/domain/models/*`（拟新增）、`src/v2/api/models.ts`（拟新增）、`src/v2/stores/models.ts`（拟新增） | `models.test.ts`：平台托管只读/参数与标签模板校验/clone 去 provenance/retarget 冲突明细；`models.e2e.spec.ts` | todo |
 | **T10** | 脚本 + 已安装包：双 Tab/脚本表/编辑器（CodeMirror）/版本回滚/validate/运行反馈/包表/包详情/clone/detach | T4 | `src/v2/views/ScriptsView.vue`、`src/v2/components/domain/scripts/*`（拟新增）、`src/v2/api/scripts.ts`（拟新增）、`src/v2/stores/scripts.ts`（拟新增） | `scripts.test.ts`：`-- @role` 解析/模板骨架/validate 错误行号/版本 ts 排序/包 clone/detach；`scripts.e2e.spec.ts` | todo |
