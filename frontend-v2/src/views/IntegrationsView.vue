@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 外部集成（AUV2-T12；FIX2）：卡片网格 + 统一详情抽屉（概览/配置/运行/日志/清单）；manifest 驱动。
+// 外部集成（AUV2-T12；FIX2；FIX4）：卡片网格 + 统一详情抽屉（概览/配置/运行/日志/清单）；manifest 驱动；
+// 集成插件规范抽屉 / 集成机制说明 / 测试连接（重拉探针与安全门禁）。
 // FIX2：manifest.panels 为 PanelSpec[]（id/label/type/endpoint）——拉取全部面板按声明式类型渲染
 //   （table/kv/未知降级 JSON）；SSE integration 帧刷新详情与列表；能力位 integrations_actions 控制动作可用。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -95,6 +96,50 @@ const actionConfirm = ref<string>('')
 const actionBusy = ref(false)
 const logLevel = ref('all')
 const logQ = ref('')
+const specOpen = ref(false)
+const testState = ref<{ state: 'idle' | 'ok' | 'bad'; lines: string[] }>({ state: 'idle', lines: [] })
+
+/** 集成插件规范抽屉示例 manifest（原型 intSpecHtml）。 */
+const SPEC_EXAMPLE = {
+  schema_version: 1,
+  id: 'mole-reverse-proxy',
+  name: 'mole 反代客户端',
+  runtime: { mode: 'managed | delegated | remote', binary: 'moleagent-client', detect: '/api/version' },
+  capabilities: ['reverse-proxy'],
+  config_schema: [{ section: '连接（mole server）', fields: [{ key: 'server_url', label: '服务器地址', type: 'string', required: true }, { key: 'server_token', label: '访问令牌', type: 'secret', required: true }] }],
+  secrets: ['server_token'],
+  probes: [{ id: 'client', state: 'ok' }, { id: 'server', state: 'ok' }],
+  actions: [{ id: 'enable', label: '启用并建隧道' }, { id: 'disable', label: '停用并撤销隧道', confirm: true, danger: true }],
+  panels: [{ id: 'tunnels', label: '隧道', type: 'table', endpoint: '/api/v1/integrations/{id}/view/tunnels' }],
+  logs: { filter: { target: 'integration:mole-reverse-proxy' } },
+}
+const specJson = JSON.stringify(SPEC_EXAMPLE, null, 2)
+function openSpec() {
+  specOpen.value = true
+}
+function copySpec() {
+  copyText(specJson, '集成清单示例')
+}
+
+/** 测试连接（FIX4）：重拉 GET /integrations/{id}，把探针与安全门禁结果落到测试盒（真实后端口径，不伪造）。 */
+async function testConnection() {
+  if (!detail.value) return
+  try {
+    const nd = await fetchIntegration(detail.value.manifest.id)
+    detail.value = nd
+    const lines = (nd.status.probes ?? []).map(
+      (p) => `${p.state === 'ok' ? '✓' : '✗'} ${p.id}：${p.summary || p.detail || p.state}`,
+    )
+    const passed = nd.status.security?.all_passed
+    lines.push(`${passed ? '✓' : '✗'} 安全门禁：${passed ? '通过' : '未通过'}`)
+    testState.value = {
+      state: (nd.status.probes ?? []).every((p) => p.state === 'ok') && passed !== false ? 'ok' : 'bad',
+      lines,
+    }
+  } catch (e) {
+    testState.value = { state: 'bad', lines: [e instanceof Error ? `测试连接失败：${e.message}` : '测试连接失败'] }
+  }
+}
 
 const fields = computed(() => flattenFields(detail.value?.manifest.config_schema))
 const actions = computed(() => (detail.value?.manifest.actions ?? detail.value?.status.actions ?? []).map(actionView))
@@ -168,6 +213,7 @@ async function openDetail(id: string) {
   panelMap.value = {}
   logLevel.value = 'all'
   logQ.value = ''
+  testState.value = { state: 'idle', lines: [] }
   try {
     detail.value = await fetchIntegration(id)
     configValues.value = { ...(detail.value.config ?? {}) }
@@ -327,8 +373,11 @@ onBeforeUnmount(() => unsubRt?.())
 </script>
 
 <template>
-  <PageHead title="外部集成" sub="受管外部程序（mole 反代 / vnt2 VPN / 未来其他程序）· 声明式清单驱动的统一配置面；默认关，无配置零行为变化">
-    <template #actions><Button icon="refresh" @click="load()">刷新</Button></template>
+  <PageHead title="外部集成" sub="受管外部程序（反代 / VPN / 未来集成）· 同一套集成清单驱动卡片、配置、启停、状态与日志">
+    <template #actions>
+      <Button icon="book" @click="openSpec()">集成插件规范</Button>
+      <Button icon="refresh" @click="load()">刷新状态</Button>
+    </template>
   </PageHead>
 
   <p class="note" style="margin-bottom: 12px">
@@ -370,11 +419,22 @@ onBeforeUnmount(() => unsubRt?.())
         <Button size="sm">配置</Button>
       </div>
     </article>
-    <article class="int-card future" @click="showToast('新增集成：新增 provider + manifest 后自动出现在这里（后端能力，前端占位）')">
+    <article class="int-card future" @click="openSpec()">
       <span class="int-plus">+</span>
-      <span>新增集成</span>
-      <span class="cell-sub">新增 provider + manifest 即可</span>
+      <span>新增集成插件</span>
+      <span class="cell-sub">按集成清单注册配置 schema、探针、动作与面板；新增程序不改导航与页面壳</span>
     </article>
+  </div>
+
+  <div class="card" style="margin-top: 16px">
+    <div class="card-h">集成插件机制 <span class="sub">一套壳层 + 声明式清单，后续程序零改导航</span></div>
+    <div class="card-b">
+      <div class="int-flow">
+        <div class="int-step"><b><span class="n">1</span>集成清单（manifest）</b>声明 <span class="mono">config_schema</span> / secrets / 探针 / 动作 / 面板 / 日志过滤；与数据面插件 schema 同字段词汇。mole 与 vnt2 各是一份清单。</div>
+        <div class="int-step"><b><span class="n">2</span>统一壳层渲染</b>卡片网格 + 详情抽屉（概览 / 配置 / 运行 / 日志 / 清单）；配置表单由 schema 自动生成，secret 只写不回显，危险动作二次确认。</div>
+        <div class="int-step"><b><span class="n">3</span>可选自定义面板</b>声明式 <span class="mono">table / kv / checklist / subdomain / form</span> 或构建期内置组件；不加载远端 JS。新增程序只加 provider + 清单。</div>
+      </div>
+    </div>
   </div>
 
   <Drawer :open="detailOpen" :title="detail ? `${detail.status.name} · ${detail.status.id}` : '集成详情'" icon="plug" width="int" @close="detailOpen = false">
@@ -446,6 +506,13 @@ onBeforeUnmount(() => unsubRt?.())
         </template>
         <div class="toolbar" style="margin-top: 12px">
           <Button variant="primary" icon="check" :disabled="saving" @click="saveConfig()">保存配置</Button>
+          <Button icon="radio" @click="testConnection()">测试连接</Button>
+        </div>
+        <div class="int-test" :class="{ ok: testState.state === 'ok', bad: testState.state === 'bad' }" data-testid="int-test-box">
+          <template v-if="testState.lines.length">
+            <div v-for="(l, i) in testState.lines" :key="i">{{ l }}</div>
+          </template>
+          <template v-else>尚未测试连接（点「测试连接」重新拉取探针与安全门禁）</template>
         </div>
         <p class="note">secret 明文只写不回显（响应把 server_token/node_token 替换成 *_configured 布尔）。</p>
       </section>
@@ -558,6 +625,65 @@ onBeforeUnmount(() => unsubRt?.())
 
     <template #footer>
       <Button @click="detailOpen = false">关闭</Button>
+    </template>
+  </Drawer>
+
+  <!-- 集成插件规范（原型 int-spec-drawer） -->
+  <Drawer :open="specOpen" title="集成插件规范" sub="Integration manifest · 前端统一渲染 + 后端 provider 契约（方案）" icon="book" width="intspec" @close="specOpen = false">
+    <div class="note">外部集成是<b>控制面编排</b>，不是数据面采集 Source / bridge 插件。目标：新增外部程序（mole、vnt2、未来其他）只提供<b>集成清单 manifest + 后端 provider</b>，前端壳层（卡片 / 配置 / 状态 / 动作 / 日志）自动复用，不改导航与布局。</div>
+    <div class="sec-title">1. 页面与状态</div>
+    <p class="cell-sub" style="font-size: 13px; line-height: 1.8">
+      导航固定在「系统 / 外部集成」。页面 = 状态筛选 + 集成卡片网格 + 未来集成占位卡片；点卡片开统一宽抽屉，Tab 为 <b>概览 / 配置 / 运行 / 日志 / 清单</b>。状态枚举：<span class="mono">disabled · not_configured · starting · running · degraded · offline · auth_failed · update · error</span>；badge 映射：running→运行中、stopped→已停止、not_configured→未配置、update→可更新、error→异常。
+    </p>
+    <div class="sec-title">2. 集成清单（manifest）字段</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>字段</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">id / name / mark / category / description</td><td>稳定 id（kebab-case）、展示名、短标记、分类、2 行描述</td></tr>
+        <tr><td class="mono">runtime.mode</td><td><span class="mono">managed</span>（rs-iot 拉起并监督）/ <span class="mono">delegated</span>（warden/systemd/独立服务已管，只配置+探测）/ <span class="mono">remote</span>（只调远端 API）</td></tr>
+        <tr><td class="mono">capabilities</td><td>能力标签（公网反代 / 子域名 / L3 组网 / P2P …）</td></tr>
+        <tr><td class="mono">config_schema</td><td>分段字段表：key / label / type（string / secret / number / bool / select / textarea）/ default / options / required / help；<b>与数据面插件 schema 同字段词汇</b></td></tr>
+        <tr><td class="mono">secrets</td><td>需存 <span class="mono">db/secrets</span> 的 key 列表；API 只返回「已配置 / 未配置」，不回显明文；清空用显式 clear，不靠空串猜意图</td></tr>
+        <tr><td class="mono">probes</td><td>健康探测（HTTP / 进程 / 文件 / 端口）；失败映射 <span class="mono">offline / auth_failed / degraded</span>，不抛 500</td></tr>
+        <tr><td class="mono">actions</td><td>动作 id / label / confirm / danger；统一启用 / 停用 / 重启 / 检查更新 / 自更新；危险动作二次确认</td></tr>
+        <tr><td class="mono">panels</td><td>可选自定义面板：<span class="mono">table / kv / checklist / subdomain / form</span> 声明式类型，或前端构建期内置组件注册 id；<b>不加载远端 JS</b></td></tr>
+        <tr><td class="mono">logs</td><td>日志过滤（如 <span class="mono">target=integration:&lt;id&gt;</span>），复用既有日志环 / SSE，不另造存储</td></tr>
+      </tbody>
+    </table></div>
+    <div class="sec-title">3. 后端接口建议（方案，落地以实现为准）</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>方法 / 路径</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">GET /api/v1/integrations</td><td>集成注册表 + 每项状态摘要（state / version / latest / probes / 安全门禁）</td></tr>
+        <tr><td class="mono">GET /api/v1/integrations/{id}</td><td>单项 manifest、非敏感配置、状态与可选面板摘要</td></tr>
+        <tr><td class="mono">PUT /api/v1/integrations/{id}/config</td><td>写配置 + secrets（write-only；空 secret 保持不变，显式 clear）；返回校验结果</td></tr>
+        <tr><td class="mono">POST /api/v1/integrations/{id}/actions/{action}</td><td>启用 / 停用 / 重启 / 检查更新 / 自更新 / 插件动作；统一 <span class="mono">{code, message, details}</span> 错误</td></tr>
+        <tr><td class="mono">GET /api/v1/integrations/{id}/logs</td><td>按 level / q 查集成日志（并入 log ring）</td></tr>
+        <tr><td class="mono">GET /api/v1/integrations/{id}/view/{panel}</td><td>插件自定义面板数据（mole 隧道、vnt2 对端 / 路由 / 生效配置）</td></tr>
+        <tr><td class="mono">SSE integration 帧（可选）</td><td>状态 / 版本 / 面板数据变更推送；无 SSE 时轮询降级</td></tr>
+      </tbody>
+    </table></div>
+    <div class="sec-title">4. 前端渲染与安全规则</div>
+    <ul class="cascade" style="color: var(--iot-text-2)">
+      <li>配置表单由 <span class="mono">config_schema</span> 自动生成；未知字段 / 未知面板类型降级显示，不崩页面（前向兼容）。</li>
+      <li>secret 输入 <span class="mono">autocomplete="new-password"</span>、只写不回显；状态、日志、错误信息脱敏。</li>
+      <li>停用、撤销隧道、自更新、删除实例等动作二次确认；按钮在安全门禁不通过或状态不允许时禁用并给原因。</li>
+      <li>不加载远端 JS / 远端页面；自定义面板只能是白名单声明式类型或随前端构建的组件。原生管理台地址仅展示，不由 rs-iot 代理流量。</li>
+      <li>需要管理员权限（JWT）；动作审计与现有系统日志共用一条链。</li>
+    </ul>
+    <div class="sec-title">5. 新增一个集成（未来程序）</div>
+    <p class="cell-sub" style="font-size: 13px; line-height: 1.8">
+      ① 后端实现 provider（manifest + 状态探测 + 动作 + 可选面板数据）；② 注册进统一 registry（<span class="mono">/api/v1/integrations</span>）；③ 如无自定义面板，直接复用通用 table/kv；如需专用面板，在声明式类型或前端内置组件中注册；④ 加 provider 单测与至少一条状态/动作 e2e。导航、卡片、配置表单、secret 处理、日志与确认弹窗无需改动。
+    </p>
+    <div class="sec-title">6. 与现有架构关系</div>
+    <p class="cell-sub" style="font-size: 13px; line-height: 1.8">
+      mole 反代由 <span class="mono">src/netop/</span> 独立域实现，前端作为 <span class="mono">mole-reverse-proxy</span> 集成卡片；vnt2 组网消费本机 <span class="mono">vnt2_web</span> API，不碰 vnts2 网络级 API。两者互不依赖。统一 <span class="mono">/api/v1/integrations</span> 聚合层为薄适配器。
+    </p>
+    <div class="sec-title">示例 manifest（mole，节选）</div>
+    <pre class="preview" style="max-height: 320px; overflow: auto">{{ specJson }}</pre>
+    <template #footer>
+      <Button @click="specOpen = false">关闭</Button>
+      <Button icon="copy" @click="copySpec()">复制示例清单</Button>
     </template>
   </Drawer>
 

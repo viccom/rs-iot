@@ -14,9 +14,11 @@ import {
   updateModel,
   type RetargetRequest,
 } from '../api/models'
+import { fetchRoster } from '../api/instances'
+import { fetchSummary } from '../api/data'
 import { ApiError } from '../api/http'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
-import { buildModelRows, deriveSyncInfo, type ManagedModelStatus } from '../lib/modelsModel'
+import { buildDevregRows, buildModelRows, deriveSyncInfo, type ManagedModelStatus } from '../lib/modelsModel'
 
 export const useModelsStore = defineStore('models', () => {
   const loading = ref(false)
@@ -25,22 +27,30 @@ export const useModelsStore = defineStore('models', () => {
   const devreg = ref<Record<string, DeviceEntry>>({})
   const syncModels = ref<ManagedModelStatus[]>([])
   const syncOk = ref(true)
+  const roster = ref<{ inst_id: string; devices?: { devid: string }[] }[]>([])
+  const summary = ref<{ devid: string; last_ts?: number }[]>([])
 
   async function load(): Promise<void> {
     loading.value = true
     error.value = ''
     try {
-      const [m, d, s] = await Promise.all([
+      const [m, d, s, r, sum] = await Promise.all([
         fetchDevmodels(),
         fetchDevreg(),
         fetchSyncStatus()
-          .then((r): { ok: boolean; models: ManagedModelStatus[] } => ({ ok: true, models: r?.models ?? [] }))
+          .then((x): { ok: boolean; models: ManagedModelStatus[] } => ({ ok: true, models: x?.models ?? [] }))
           .catch((): { ok: boolean; models: ManagedModelStatus[] } => ({ ok: false, models: [] })),
+        fetchRoster().catch(() => []),
+        fetchSummary()
+          .then((x) => x?.devices ?? [])
+          .catch(() => []),
       ])
       models.value = m ?? {}
       devreg.value = d ?? {}
       syncOk.value = s.ok
       syncModels.value = s.models
+      roster.value = r ?? []
+      summary.value = sum ?? []
     } catch (e) {
       error.value = e instanceof ApiError || e instanceof Error ? e.message : '加载模型失败'
     } finally {
@@ -58,11 +68,24 @@ export const useModelsStore = defineStore('models', () => {
     await load()
   }
 
-  async function clone(m: DeviceModel, newId?: string): Promise<string> {
-    const payload = newId ? { ...m, model_id: newId, provenance: null } : { ...m, model_id: `${m.model_id}-local`, provenance: null }
+  /** 复刻为本地：可指定新 id；retarget=true 时把原模型引用设备切到副本（devreg/retarget）。 */
+  async function clone(
+    m: DeviceModel,
+    newId?: string,
+    retargetRefs = false,
+  ): Promise<{ model_id: string; retargeted: number; restartRequired: boolean }> {
+    const payload = { ...m, model_id: newId || `${m.model_id}-local`, provenance: null }
     const r = await cloneModel(payload)
+    const modelId = r?.model_id ?? payload.model_id
+    let retargeted = 0
+    let restartRequired = false
+    if (retargetRefs) {
+      const res = await retarget({ from_model: m.model_id, to_model: modelId })
+      retargeted = res?.retargeted ?? 0
+      restartRequired = !!res?.restart_required
+    }
     await load()
-    return r?.model_id ?? payload.model_id
+    return { model_id: modelId, retargeted, restartRequired }
   }
 
   async function detach(modelId: string): Promise<void> {
@@ -81,5 +104,7 @@ export const useModelsStore = defineStore('models', () => {
     return r
   }
 
-  return { loading, error, models, devreg, syncModels, syncInfo, rows, load, save, clone, detach, remove, upgrade }
+  const devRows = computed(() => buildDevregRows(devreg.value, roster.value, summary.value))
+
+  return { loading, error, models, devreg, roster, summary, syncModels, syncInfo, rows, devRows, load, save, clone, detach, remove, upgrade }
 })

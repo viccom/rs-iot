@@ -200,3 +200,77 @@ export async function apiFetch<T = unknown>(
   if (res.status === 204) return undefined as T
   return parsed as T
 }
+
+/** 二进制下载（模型导出 / 脚本打包）：鉴权/超时/错误归一化同 apiFetch；成功返回 Blob + 文件名。 */
+export async function apiFetchBlob(
+  path: string,
+  opts: Omit<ApiRequestOptions, 'skipUnauthorized'> = {},
+): Promise<{ blob: Blob; filename: string }> {
+  const { body, headers: rawHeaders, query, timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...rest } = opts
+  const headers: Record<string, string> = {}
+  if (rawHeaders) Object.assign(headers, rawHeaders)
+  const token = tokenProvider()
+  if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`
+  const payload = toBodyInit(body, headers)
+  const url = `${apiBase()}${path}${buildQuery(query)}`
+
+  const controller = new AbortController()
+  let timedOut = false
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', () => controller.abort(), { once: true })
+  }
+
+  let res: Response
+  try {
+    res = await fetch(url, { ...rest, headers, body: payload, signal: controller.signal })
+  } catch (err) {
+    if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ApiError(0, 'timeout', `请求超时（${timeoutMs}ms）：${path}`)
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new ApiError(0, 'network', `网络错误：${msg}`)
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+
+  if (!res.ok) {
+    const text = await res.text()
+    let parsed: unknown = text
+    if (text) {
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = text
+      }
+    }
+    const err = normalizeError(res.status, parsed)
+    if (res.status === 401) {
+      unauthorizedHandler?.(path)
+      throw new ApiError(401, 'unauthorized', err.message, err.details)
+    }
+    throw err
+  }
+  const blob = await res.blob()
+  const cd = res.headers?.get?.('content-disposition') ?? ''
+  const m = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(cd)
+  const filename = m ? decodeURIComponent(m[1].replace(/"/g, '').trim()) : ''
+  return { blob, filename }
+}
+
+/** 浏览器端保存 Blob 为文件。 */
+export function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}

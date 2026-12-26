@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
   apiFetch,
+  apiFetchBlob,
   normalizeError,
   setTokenProvider,
   setUnauthorizedHandler,
@@ -132,5 +133,42 @@ describe('apiFetch', () => {
   it('204 空响应返回 undefined', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
     await expect(apiFetch('/alarms?key=k', { method: 'DELETE' })).resolves.toBeUndefined()
+  })
+})
+
+describe('FIX4 apiFetchBlob：下载带鉴权与文件名；错误按统一信封归一化', () => {
+  it('成功返回 blob + content-disposition 文件名', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      calls.push(`${(init.headers as Record<string, string> | undefined)?.Authorization}|${url}`)
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-disposition': 'attachment; filename="wm@1.model.json"' }),
+        blob: async () => new Blob(['{"model_id":"wm@1"}']),
+      } as unknown as Response
+    })
+    try {
+      const r = await apiFetchBlob('/devmodel/wm%401/export', { query: { strip_provenance: true } })
+      expect(r.filename).toBe('wm@1.model.json')
+      expect(await r.blob.text()).toContain('wm@1')
+      expect(calls[0]).toContain('/devmodel/wm%401/export?strip_provenance=true')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('失败：JSON 错误信封 → ApiError（code/message）', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      ok: false,
+      status: 404,
+      headers: new Headers(),
+      text: async () => JSON.stringify({ error: { code: 'not_found', message: '模型不存在' } }),
+    }) as unknown as Response)
+    try {
+      await expect(apiFetchBlob('/devmodel/nope/export')).rejects.toMatchObject({ status: 404, code: 'not_found', message: '模型不存在' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

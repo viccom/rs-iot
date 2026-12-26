@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/scriptsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { TEMPLATE_BODIES, parseRole, sortVersions, validateMessage } from './scriptsModel'
+import { TEMPLATE_BODIES, parseRole, roleHint, roleOk, sortVersions, validateMessage } from './scriptsModel'
 
 describe('parseRole：-- @role 头部声明', () => {
   it('识别 collector/transform/mqtt-north；无声明返回空', () => {
@@ -30,5 +30,25 @@ describe('sortVersions / validateMessage', () => {
     expect(vs.map((v) => v.ts)).toEqual([3, 2, 1])
     expect(validateMessage([{ line: 4, message: "unexpected symbol near ','" }])).toBe("第 4 行：unexpected symbol near ','")
     expect(validateMessage([])).toBe('')
+  })
+})
+
+describe('FIX4 roleOk / roleHint：角色必需函数启发式（原型 luaRoleOk）', () => {
+  it('collector 需 collect()；transform 需 on_timer() 或 on_rtdata()；mqtt-north 需 auth()+up()', () => {
+    expect(roleOk('function collect(ctx) end', 'collector')).toBe(true)
+    expect(roleOk('local x=1', 'collector')).toBe(false)
+    expect(roleOk('function on_rtdata(ctx, batch) end', 'transform')).toBe(true)
+    expect(roleOk('function on_timer(ctx) end', 'transform')).toBe(true)
+    expect(roleOk('function auth(ctx) end', 'mqtt-north')).toBe(false)
+    expect(roleOk('function auth(ctx) end\nfunction up(ctx) end', 'mqtt-north')).toBe(true)
+  })
+
+  it('roleHint：未声明 / 缺函数 / 齐全 三种文案', () => {
+    expect(roleHint('-- none')).toEqual({ role: '', ok: false, text: '头部需写 -- @role collector | transform | mqtt-north' })
+    const miss = roleHint('-- @role collector\nlocal x = 1')
+    expect(miss.ok).toBe(false)
+    expect(miss.text).toContain('collect()')
+    const ok = roleHint('-- @role transform\nfunction on_rtdata(ctx) end')
+    expect(ok).toEqual({ role: 'transform', ok: true, text: '角色必需函数齐全' })
   })
 })

@@ -2,7 +2,7 @@
 // 实例新建/编辑抽屉（AUV2-T6；FIX1 A1/A2；FIX3）：基本信息（角色过滤插件/宿主形态/外部自由 app_code）→
 // 分段参数（后端 schema 优先；string[] 逗号输入拆数组）→ 设备绑定双模式（已有绑定含 interval_ms；
 // 按模型新建：批量生成/单台 + 可编辑待新建行 + 绑定默认值对齐原型）。
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
 import Segmented from '../../ui/Segmented.vue'
@@ -34,6 +34,8 @@ const props = defineProps<{
   devreg: Record<string, DeviceEntry>
   /** 实例表单内「新建本地模型」成功后回传的新模型 id（自动选中）。 */
   pickModelId?: string
+  /** 预填（脚本页「新建测试实例」带入 app_code/role/script）。 */
+  preset?: { appCode: string; role: Role; config?: Record<string, unknown> } | null
 }>()
 const emit = defineEmits<{
   close: []
@@ -76,6 +78,8 @@ const bind = reactive({
 })
 
 const invalid = ref('')
+/** reset() 期间置位：抑制 role/app_code watcher 覆盖预填/编辑配置。 */
+let resetting = false
 
 /** string[] 字段的原始输入文本（逗号分隔）；避免 :value 回写打断输入中的逗号。 */
 const arrInputs = reactive<Record<string, string>>({})
@@ -119,7 +123,10 @@ const isExternal = computed(() => form.role === 'external' || form.host_kind ===
 /** 插件下拉按角色过滤（FIX3）：北向取 sinks、其余取 sources 中同角色插件；外部为自由填写。 */
 const pluginOptions = computed(() => {
   const list = appsForRole(form.role, props.sources ?? [], props.sinks ?? [])
-  return list.length ? list : allApps.value
+  const base = list.length ? list : allApps.value
+  // 预填/编辑态的 app_code 可能不在当前 sources 清单（如 /plugins 未载入）——补进选项，避免下拉空白
+  if (form.role !== 'external' && form.app_code && !base.includes(form.app_code)) return [...base, form.app_code].sort()
+  return base
 })
 
 const fields = computed(() => resolveFields(form.app_code, props.remoteSchemas))
@@ -144,14 +151,17 @@ function defaultsFor(appCode: string): Record<string, unknown> {
 }
 
 function reset() {
+  resetting = true
   const e = props.entry
+  const p = props.mode === 'create' ? props.preset : null
   form.inst_id = e?.inst_id ?? ''
   form.inst_name = e?.inst_name ?? ''
-  form.role = e ? roleOf(e) : 'collect'
+  form.role = e ? roleOf(e) : (p?.role ?? 'collect')
   form.host_kind = e?.host_kind === 'external' ? 'external' : 'builtin'
-  form.app_code = e?.app_code ?? (form.role === 'external' ? '' : defaultAppFor(form.role))
+  form.app_code = e?.app_code ?? (form.role === 'external' ? '' : (p?.appCode ?? defaultAppFor(form.role)))
   form.auto_start = e?.auto_start ?? true
-  form.config = (e?.app_config as Record<string, unknown>) ?? defaultsFor(form.app_code)
+  const baseConfig = (e?.app_config as Record<string, unknown>) ?? defaultsFor(form.app_code)
+  form.config = p?.config ? { ...baseConfig, ...p.config } : baseConfig
   form.advancedMode = fields.value === null
   form.advanced = JSON.stringify(form.config, null, 2)
   bind.mode = 'existing'
@@ -173,6 +183,9 @@ function reset() {
   bind.step = 100
   invalid.value = ''
   syncArrInputs()
+  void nextTick(() => {
+    resetting = false
+  })
 }
 
 watch(
@@ -186,7 +199,7 @@ watch(
 watch(
   () => form.app_code,
   (code, old) => {
-    if (!props.open || props.mode === 'edit' || code === old) return
+    if (resetting || !props.open || props.mode === 'edit' || code === old) return
     form.config = defaultsFor(code)
     form.advancedMode = fields.value === null
     form.advanced = JSON.stringify(form.config, null, 2)
@@ -197,7 +210,7 @@ watch(
 watch(
   () => form.role,
   (role, old) => {
-    if (!props.open || props.mode === 'edit' || role === old) return
+    if (resetting || !props.open || props.mode === 'edit' || role === old) return
     form.app_code = role === 'external' ? '' : defaultAppFor(role)
   },
 )

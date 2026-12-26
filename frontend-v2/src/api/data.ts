@@ -10,6 +10,10 @@ export const fetchSummary = () => apiFetch<RtSummary>('/rtdata/summary')
 export const fetchDevices = (devid: string) =>
   apiFetch<Record<string, Record<string, unknown[]>>>(`/rtdatas`, { query: { dev_id: devid } })
 
+/** 按实例过滤实时数据（GET /rtdatas?inst_id=；按 dev2inst 归属表）。 */
+export const fetchRtByInst = (instId: string) =>
+  apiFetch<Record<string, Record<string, unknown[]>>>(`/rtdatas`, { query: { inst_id: instId } })
+
 export const fetchTags = () => apiFetch<TagMap>('/tags')
 
 export const fetchRoster = () => apiFetch<RosterEntry[]>('/inst/roster')

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 云端市场（AUV2-T11）：脚本市场(Hub)/设备模型市场(DMP) 双 Tab，各自源状态条/子类型/状态/排序/卡片列表/安装。
+// 云端市场（AUV2-T11；FIX4）：脚本市场(Hub)/设备模型市场(DMP) 双 Tab，各自源状态条/子类型/状态/排序/卡片列表/安装；
+// 安装前预检（sync dry_run）/复刻为本地（新 ID + 模型可选 retarget）/解除托管（二次确认）/我的发布（本地导出入口）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PageHead from '../components/ui/PageHead.vue'
@@ -11,15 +12,20 @@ import Badge from '../components/ui/Badge.vue'
 import Search from '../components/ui/Search.vue'
 import Segmented from '../components/ui/Segmented.vue'
 import Drawer from '../components/ui/Drawer.vue'
+import Modal from '../components/ui/Modal.vue'
 import Toast from '../components/ui/Toast.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
 import Icon from '../components/ui/Icon.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
+import PublishDrawer from '../components/domain/PublishDrawer.vue'
 import { useMarketStore } from '../stores/market'
 import { countBy, modelStatus, modelSubtypes, scriptStatus, scriptSubtypes, type ModelItem, type ScriptItem } from '../lib/marketModel'
 import { fmtInt } from '../lib/format'
 import { useCapsStore } from '../stores/caps'
 import { marketGate } from '../lib/capsModel'
+import { dryRunPackages, detachPackage } from '../api/scripts'
+import { cloneScriptPackage } from '../api/market'
+import { cloneModel, detachModel, fetchModel, retarget } from '../api/models'
 
 const store = useMarketStore()
 const caps = useCapsStore()
@@ -71,14 +77,14 @@ function scriptMatches(s: ScriptItem): boolean {
   const st = scriptStatus(s)
   if (status.value !== 'all' && st !== status.value) return false
   const needle = q.value.trim().toLowerCase()
-  return !needle || `${s.id} ${s.publisher}`.toLowerCase().includes(needle)
+  return !needle || `${s.id} ${s.publisher} ${(s.roles ?? []).join(' ')}`.toLowerCase().includes(needle)
 }
 function modelMatches(m: ModelItem): boolean {
   if (subtype.value !== 'all' && m.category !== subtype.value) return false
   const st = modelStatus(m)
   if (status.value !== 'all' && st !== status.value) return false
   const needle = q.value.trim().toLowerCase()
-  return !needle || `${m.model_code} ${m.vendor} ${m.name ?? ''}`.toLowerCase().includes(needle)
+  return !needle || `${m.model_code} ${m.vendor} ${m.name ?? ''} ${m.desc ?? ''} ${m.category}`.toLowerCase().includes(needle)
 }
 
 const filteredScripts = computed(() => {
@@ -103,13 +109,110 @@ const detailModel = ref<ModelItem | null>(null)
 function openScript(s: ScriptItem) {
   detailScript.value = s
   detailModel.value = null
+  preflight.value = null
   detailOpen.value = true
 }
 function openModel(m: ModelItem) {
   detailModel.value = m
   detailScript.value = null
+  preflight.value = null
   detailOpen.value = true
 }
+
+// ── 安装前预检（sync dry_run：不落盘） ──
+const preflight = ref<{ ok: boolean; lines: string[]; busy?: boolean } | null>(null)
+async function runPreflight(s: ScriptItem) {
+  preflight.value = { ok: false, lines: ['预检中…'], busy: true }
+  try {
+    const r = await dryRunPackages(`${s.id}@${s.version}`)
+    const apply = (r?.would_apply ?? r?.applied ?? []) as { id?: string; install_name?: string; version?: string }[]
+    const fail = (r?.would_fail ?? r?.failed ?? []) as { id?: string; install_name?: string; message?: string }[]
+    const lines: string[] = []
+    lines.push(`包 ${s.id} @${s.version}（publisher：${s.publisher}，白名单：${s.allowed ? '通过' : '拒绝'}）`)
+    lines.push(apply.length ? `将安装：${apply.map((x) => `${x.id ?? x.install_name ?? s.id} ${x.version ?? ''}`).join('、')}` : '将安装：无变更（已是最新或跳过）')
+    if (fail.length) lines.push(`将失败：${fail.map((x) => `${x.id ?? x.install_name ?? s.id}（${x.message ?? '拒绝'}）`).join('；')}`)
+    for (const w of r?.warnings ?? []) lines.push(`警告：${w}`)
+    preflight.value = { ok: s.allowed && fail.length === 0, lines }
+  } catch (e) {
+    preflight.value = { ok: false, lines: [`预检失败：${e instanceof Error ? e.message : '未知错误'}`] }
+  }
+}
+
+// ── 复刻为本地 / 解除托管 ──
+const installNameOf = (id: string) => id.replace('/', '__')
+const cloneAsk = ref<{ kind: 'script' | 'model'; item: ScriptItem | ModelItem } | null>(null)
+const cloneNew = ref('')
+const cloneRetarget = ref(false)
+function openClone(kind: 'script' | 'model', item: ScriptItem | ModelItem) {
+  cloneAsk.value = { kind, item }
+  cloneNew.value =
+    kind === 'script' ? `${(item as ScriptItem).id.split('/').pop()}-local` : `${(item as ModelItem).model_id}-local`
+  cloneRetarget.value = false
+}
+async function confirmClone() {
+  const ask = cloneAsk.value
+  if (!ask) return
+  const newId = cloneNew.value.trim()
+  if (!newId) {
+    showToast('新 ID 不能为空', 'bad')
+    return
+  }
+  try {
+    if (ask.kind === 'script') {
+      const s = ask.item as ScriptItem
+      await cloneScriptPackage(installNameOf(s.id), newId)
+      showToast(`已复刻为本地脚本 ${newId}（原托管包 ${s.id} 保留）`)
+      await store.loadScripts()
+    } else {
+      const m = ask.item as ModelItem
+      const resp = await fetchModel(m.model_id)
+      const model = Object.values(resp ?? {})[0]
+      if (!model) throw new Error('未找到已安装模型详情（请先安装到本网关）')
+      await cloneModel({ ...model, model_id: newId, provenance: null })
+      let moved = 0
+      let restart = false
+      if (cloneRetarget.value) {
+        const r = await retarget({ from_model: m.model_id, to_model: newId })
+        moved = r?.retargeted ?? 0
+        restart = !!r?.restart_required
+      }
+      showToast(
+        `已复刻为本地模型 ${newId}（原托管版本保留）` +
+          (moved ? `；${moved} 台设备已 retarget${restart ? '，运行中实例需重启' : ''}` : ''),
+      )
+      await store.loadModels(projection.value)
+    }
+    cloneAsk.value = null
+    detailOpen.value = false
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '复刻失败', 'bad')
+  }
+}
+
+const detachAsk = ref<{ kind: 'script' | 'model'; item: ScriptItem | ModelItem } | null>(null)
+async function confirmDetach() {
+  const ask = detachAsk.value
+  if (!ask) return
+  try {
+    if (ask.kind === 'script') {
+      const s = ask.item as ScriptItem
+      await detachPackage(installNameOf(s.id))
+      showToast('已解除托管：保留原安装名与引用关系，后续远程升级不再作用，已可在本地脚本中编辑')
+      await store.loadScripts()
+    } else {
+      const m = ask.item as ModelItem
+      await detachModel(m.model_id)
+      showToast(`已解除托管（原地）：保留 model_id ${m.model_id} 与引用关系；后续平台升级不再作用，模型转为本地可编辑`)
+      await store.loadModels(projection.value)
+    }
+    detachAsk.value = null
+    detailOpen.value = false
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '解除托管失败', 'bad')
+  }
+}
+
+const publishOpen = ref(false)
 
 async function doInstallScript(s: ScriptItem) {
   if (!s.allowed) {
@@ -118,7 +221,10 @@ async function doInstallScript(s: ScriptItem) {
   }
   try {
     const installed = await store.install(`${s.id}@${s.version}`)
-    showToast(`已安装 ${installed.join(', ') || s.id}`)
+    showToast(`已安装 ${installed.join(', ') || s.id}，可在采集实例中引用`)
+    preflight.value = null
+    detailOpen.value = false
+    await store.loadScripts()
   } catch (e) {
     showToast(e instanceof Error ? e.message : '安装失败', 'bad')
   }
@@ -137,7 +243,7 @@ async function doPullModel(m: ModelItem) {
 <template>
   <PageHead title="云端市场" sub="脚本商店（Hub）与设备模型平台（DMP）· 两个市场独立 Tab、独立信任与安装语义；安装后为托管只读">
     <template #actions>
-      <Button icon="upload" @click="showToast('我的发布：需在 Hub / DMP 注册发布者并获取发布凭据（云端账户待接入）')">我的发布</Button>
+      <Button icon="upload" @click="publishOpen = true">我的发布</Button>
     </template>
   </PageHead>
 
@@ -204,6 +310,7 @@ async function doPullModel(m: ModelItem) {
         <div class="mkt-foot">
           <span class="cell-sub">商店 · {{ s.publisher }}</span>
           <div class="mkt-actions">
+            <Button v-if="scriptStatus(s) === '已安装' || scriptStatus(s) === '可升级'" size="sm" icon="copy" @click.stop="openClone('script', s)">复刻本地</Button>
             <Button size="sm" variant="primary" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click.stop="doInstallScript(s)">{{ scriptStatus(s) === '可升级' ? '升级' : scriptStatus(s) === '已安装' ? '已安装' : '安装' }}</Button>
           </div>
         </div>
@@ -216,7 +323,10 @@ async function doPullModel(m: ModelItem) {
           <td class="mono cell-main">{{ s.id }}</td><td>{{ s.publisher }}</td><td class="mono">{{ s.version }}</td>
           <td class="cell-sub">{{ s.roles.join(' / ') }}</td>
           <td><Badge :tone="scriptStatus(s) === '已安装' ? 'ok' : scriptStatus(s) === '未授权' ? 'bad' : 'info'">{{ scriptStatus(s) }}</Badge></td>
-          <td><div class="row-actions"><Button size="sm" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click="doInstallScript(s)">安装</Button></div></td>
+          <td><div class="row-actions">
+            <Button v-if="scriptStatus(s) === '已安装' || scriptStatus(s) === '可升级'" size="sm" icon="copy" @click="openClone('script', s)">复刻本地</Button>
+            <Button size="sm" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click="doInstallScript(s)">安装</Button>
+          </div></td>
         </tr>
       </tbody>
     </table></div></div>
@@ -234,7 +344,10 @@ async function doPullModel(m: ModelItem) {
         <div class="mkt-meta"><Tag>{{ m.category }}</Tag><span>rev {{ m.revision }}</span><span>{{ m.vendor }}</span><span>{{ m.points }} 点</span></div>
         <div class="mkt-foot">
           <span class="cell-sub">设备模型平台</span>
-          <div class="mkt-actions"><Button size="sm" variant="primary" :disabled="!gate.ok || m.synced" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button></div>
+          <div class="mkt-actions">
+            <Button v-if="m.synced" size="sm" icon="copy" @click.stop="openClone('model', m)">复刻本地</Button>
+            <Button size="sm" variant="primary" :disabled="!gate.ok || m.synced" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button>
+          </div>
         </div>
       </article>
     </div>
@@ -245,7 +358,10 @@ async function doPullModel(m: ModelItem) {
           <td><span class="mono cell-main">{{ m.model_code }}</span><div class="cell-sub">{{ m.model_id }}</div></td>
           <td>{{ m.vendor }}</td><td class="cell-sub">{{ m.category }}</td><td class="num">{{ m.revision }}</td><td class="num">{{ m.points }}</td>
           <td><Badge :tone="m.synced ? 'ok' : 'info'">{{ modelStatus(m) }}</Badge></td>
-          <td><div class="row-actions"><Button size="sm" :disabled="!gate.ok || m.synced" @click="doPullModel(m)">拉取</Button></div></td>
+          <td><div class="row-actions">
+            <Button v-if="m.synced" size="sm" icon="copy" @click="openClone('model', m)">复刻本地</Button>
+            <Button size="sm" :disabled="!gate.ok || m.synced" @click="doPullModel(m)">拉取</Button>
+          </div></td>
         </tr>
       </tbody>
     </table></div></div>
@@ -258,8 +374,19 @@ async function doPullModel(m: ModelItem) {
       <div class="field"><label>角色</label><span>{{ detailScript.roles.join(' / ') }}</span></div>
       <div class="field"><label>大小</label><span>{{ fmtInt(detailScript.size) }} B</span></div>
       <div class="field"><label>已安装版本</label><span class="mono">{{ detailScript.installed_version || '—' }}</span></div>
-      <p class="note">安装复用 <span class="mono">POST /lua/packages/sync</span>；安装后包目录只读（Hub 托管），可在「脚本 / 已安装托管包」复刻或解除托管。</p>
-      <Button variant="primary" :disabled="!gate.ok || !detailScript.allowed || scriptStatus(detailScript) === '已安装'" @click="doInstallScript(detailScript!)">安装</Button>
+      <p class="note">安装复用 <span class="mono">POST /lua/packages/sync</span>；安装前预检走 <span class="mono">sync dry_run</span>（不落盘）；安装后包目录只读（Hub 托管），可复刻或解除托管。</p>
+      <div v-if="preflight" class="int-test" :class="{ ok: preflight.ok, bad: !preflight.ok }" data-testid="preflight-box">
+        <div v-for="(l, i) in preflight.lines" :key="i">{{ l }}</div>
+      </div>
+      <div class="toolbar" style="margin-top: 12px">
+        <Button v-if="scriptStatus(detailScript) !== '已安装' && scriptStatus(detailScript) !== '可升级'" :disabled="!gate.ok || !detailScript.allowed || !!preflight?.busy" @click="runPreflight(detailScript!)">安装前预检</Button>
+        <Button v-if="!preflight" variant="primary" :disabled="!gate.ok || !detailScript.allowed || scriptStatus(detailScript) === '已安装'" @click="doInstallScript(detailScript!)">{{ scriptStatus(detailScript) === '可升级' ? '升级' : '安装' }}</Button>
+        <Button v-else variant="primary" :disabled="!preflight.ok || !!preflight.busy" @click="doInstallScript(detailScript!)">确认安装</Button>
+        <template v-if="scriptStatus(detailScript) === '已安装' || scriptStatus(detailScript) === '可升级'">
+          <Button icon="copy" @click="openClone('script', detailScript!)">复刻为本地</Button>
+          <Button variant="danger" icon="unlink" @click="detachAsk = { kind: 'script', item: detailScript! }">解除托管</Button>
+        </template>
+      </div>
     </template>
     <template v-else-if="detailModel">
       <div class="field"><label>型号</label><span class="mono">{{ detailModel.model_code }}</span></div>
@@ -268,9 +395,61 @@ async function doPullModel(m: ModelItem) {
       <div class="field"><label>品类</label><span>{{ detailModel.category }}</span></div>
       <div class="field"><label>点数</label><span>{{ detailModel.points }}</span></div>
       <p class="note">安装走 <span class="mono">POST /devmodel/pull</span>（只新增平台托管只读版本，不改已有设备绑定）；已有设备换版本走「设备注册 / 批量升级」。</p>
-      <Button variant="primary" :disabled="!gate.ok || detailModel.synced" @click="doPullModel(detailModel!)">拉取到本网关</Button>
+      <div class="toolbar" style="margin-top: 12px">
+        <Button variant="primary" :disabled="!gate.ok || detailModel.synced" @click="doPullModel(detailModel!)">拉取到本网关</Button>
+        <template v-if="detailModel.synced">
+          <Button icon="copy" @click="openClone('model', detailModel!)">复刻为本地</Button>
+          <Button variant="danger" icon="unlink" @click="detachAsk = { kind: 'model', item: detailModel! }">解除托管</Button>
+        </template>
+      </div>
     </template>
   </Drawer>
+
+  <!-- 复刻为本地（保留原包） -->
+  <Modal
+    :open="!!cloneAsk"
+    :title="cloneAsk ? `复刻为本地${cloneAsk.kind === 'script' ? '脚本' : '模型'} · ${cloneAsk.kind === 'script' ? (cloneAsk.item as ScriptItem).id : (cloneAsk.item as ModelItem).name || (cloneAsk.item as ModelItem).model_code}` : '复刻为本地'"
+    icon="copy"
+    confirm-text="确认复刻"
+    @cancel="cloneAsk = null"
+    @confirm="confirmClone"
+  >
+    <template v-if="cloneAsk?.kind === 'script'">
+      <p class="cell-sub" style="font-size: 13px">
+        复制 <span class="mono">{{ (cloneAsk.item as ScriptItem).id }} @{{ (cloneAsk.item as ScriptItem).version }}</span> 为新本地脚本并去掉托管 sidecar（<span class="mono">.package.json</span>）；<b>原托管包保留</b>，仍可继续接收后续升级。新副本与远端解除关系，可自由编辑。
+      </p>
+      <div class="field"><label for="mk-clone-id">新脚本名（本地目录名）</label><input id="mk-clone-id" v-model="cloneNew" class="input" /></div>
+    </template>
+    <template v-else-if="cloneAsk?.kind === 'model'">
+      <p class="cell-sub" style="font-size: 13px">
+        复制本机已安装版本 <span class="mono">{{ (cloneAsk.item as ModelItem).model_id }}</span> 的点表 / 参数 / 通讯档案为新的本地 model_id，并去掉 provenance；<b>原平台托管版本保留</b>，仍可继续接收平台升级。
+      </p>
+      <div class="field"><label for="mk-clone-id">新模型 ID</label><input id="mk-clone-id" v-model="cloneNew" class="input" /></div>
+      <label class="rt-opt" style="margin-top: 8px">
+        <input v-model="cloneRetarget" type="checkbox" />
+        <span>同时把引用该模型的设备切到本地副本（POST /api/v1/devreg/retarget）</span>
+      </label>
+    </template>
+  </Modal>
+
+  <!-- 解除托管（原地）危险确认 -->
+  <Modal
+    :open="!!detachAsk"
+    :title="detachAsk ? `解除托管（原地） · ${detachAsk.kind === 'script' ? (detachAsk.item as ScriptItem).id : (detachAsk.item as ModelItem).model_id}` : '解除托管'"
+    icon="unlink"
+    danger
+    confirm-text="确认解除托管"
+    @cancel="detachAsk = null"
+    @confirm="confirmDetach"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      <template v-if="detachAsk?.kind === 'script'">保留原安装名与所有实例引用关系，删除 <span class="mono">.package.json</span> sidecar，脚本转为本地可编辑；原 Hub 包后续升级不再作用于它。</template>
+      <template v-else>保留原 model_id 与所有设备引用关系，仅清除 provenance（<span class="mono">POST /api/v1/sync/detach</span>）；原平台版本后续升级不再作用于它，模型变为本地可编辑。</template>
+    </p>
+    <p class="note warn" style="margin-top: 10px">这是高级动作：原托管版本后续升级不再作用于它；保留原 ID 与引用关系，不会生成副本。需要保留托管版本同时修改时，请改用「复刻为本地」。</p>
+  </Modal>
+
+  <PublishDrawer :open="publishOpen" :target="null" @close="publishOpen = false" />
 
   <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />
 </template>

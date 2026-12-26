@@ -86,13 +86,36 @@ export interface DevregRow {
   model: string
   params: string
   desc: string
+  /** 归属实例（从 roster 设备绑定反查；FIX4）。 */
+  inst: string
+  /** 最近采到（Unix 秒，来自 rtdata/summary；缺省 undefined）。 */
+  last_ts?: number
 }
 
-export function buildDevregRows(devreg: Record<string, DeviceEntry>): DevregRow[] {
+export function buildDevregRows(
+  devreg: Record<string, DeviceEntry>,
+  roster: { inst_id: string; devices?: { devid: string }[] }[] = [],
+  summary: { devid: string; last_ts?: number }[] = [],
+): DevregRow[] {
+  const instOf: Record<string, string> = {}
+  for (const r of roster) for (const d of r.devices ?? []) if (!instOf[d.devid]) instOf[d.devid] = r.inst_id
+  const tsOf: Record<string, number | undefined> = {}
+  for (const s of summary) tsOf[s.devid] = s.last_ts
   return Object.values(devreg)
-    .map((d) => ({ devid: d.devid, model: d.model, params: JSON.stringify(d.params ?? {}), desc: d.desc ?? '' }))
+    .map((d) => ({
+      devid: d.devid,
+      model: d.model,
+      params: JSON.stringify(d.params ?? {}),
+      desc: d.desc ?? '',
+      inst: instOf[d.devid] ?? '—',
+      last_ts: tsOf[d.devid],
+    }))
     .sort((a, b) => a.devid.localeCompare(b.devid))
 }
+
+/** 模型表单下拉选项（原型 MFCATS / MFPROTOS；已有自定义值由表单自行并入）。 */
+export const MODEL_CATEGORIES = ['electric-meter', 'water-meter', 'gas-meter', 'plc', 'sensor', 'power-quality', 'other']
+export const MODEL_PROTOCOLS = ['Modbus TCP', 'Modbus RTU', 'OPC UA', 'S7', 'DL/T645', 'Lua 自定义']
 
 /** 可批量升级的候选：同 model_code 不同 revision（platform 约定 model_id = code@rev）。 */
 export function upgradeCandidates(devreg: Record<string, DeviceEntry>, models: Record<string, DeviceModel>): number {

@@ -213,3 +213,25 @@ test('@FIX2 能力位 integrations_actions=false：动作禁用并给原因', as
   await expect(drawer.locator('.note.warn')).toContainText('integrations_actions=false')
   await expect(drawer.getByRole('button', { name: '启动' })).toBeDisabled()
 })
+
+test('@FIX4 集成：插件规范抽屉 + 机制说明卡 + 测试连接', async ({ page }) => {
+  await page.goto('/integrations')
+  await expect(page.locator('.int-flow')).toContainText('集成清单（manifest）')
+  await expect(page.locator('.int-flow')).toContainText('统一壳层渲染')
+  await page.getByRole('button', { name: '集成插件规范' }).click()
+  const spec = page.getByRole('dialog', { name: /集成插件规范/ })
+  await expect(spec).toBeVisible()
+  await expect(spec).toContainText('2. 集成清单（manifest）字段')
+  await expect(spec).toContainText('config_schema')
+  await expect(spec.locator('pre.preview')).toContainText('server_token')
+  await spec.locator('.drawer-f').getByRole('button', { name: '关闭' }).click()
+
+  // 测试连接：打开详情 → 配置页 → 测试连接 → 重拉详情并把探针/门禁落到测试盒
+  await page.locator('.int-card', { hasText: 'mole 反代' }).click()
+  const drawer = page.getByRole('dialog', { name: /mole 反代/ })
+  await drawer.getByRole('tab', { name: '配置' }).click()
+  await drawer.getByRole('button', { name: '测试连接' }).click()
+  const box = drawer.getByTestId('int-test-box')
+  await expect(box).toContainText('server')
+  await expect(box).toContainText('安全门禁')
+})

@@ -1753,3 +1753,76 @@ th .sort-btn {
     background: transparent;
   }
 }
+
+/* FIX4：发布抽屉步骤、集成测试连接、集成机制三步（取自原型） */
+.pub-steps {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--iot-text-2);
+  font-size: 13px;
+  line-height: 1.8;
+}
+.int-test {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+  font-size: 12px;
+  color: var(--iot-text-2);
+  white-space: pre-line;
+}
+.int-test.ok {
+  border-color: var(--iot-success);
+  color: var(--iot-success);
+}
+.int-test.bad {
+  border-color: var(--iot-danger);
+  color: var(--iot-danger);
+}
+.int-subdomain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+}
+.int-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.int-step {
+  padding: 10px;
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+  font-size: 12px;
+  color: var(--iot-text-2);
+  line-height: 1.6;
+}
+.int-step b {
+  color: var(--iot-text);
+}
+.int-step .n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--iot-primary-soft);
+  color: var(--iot-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+@media (max-width: 880px) {
+  .int-flow {
+    grid-template-columns: 1fr;
+  }
+}

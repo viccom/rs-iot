@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 实例（AUV2-T6）：角色 Tab + 协议族 + 状态 + 搜索 + 表格 + 详情/新建编辑/删除级联/token。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Tabs from '../components/ui/Tabs.vue'
@@ -20,12 +20,15 @@ import { useInstancesStore } from '../stores/instances'
 import { useRealtimeStore } from '../stores/realtime'
 import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
 import { createModel } from '../api/models'
-import { FAMILIES, ROLE_NOTES, ROLE_TABS, familyCounts, filterRows, type Family, type InstRow, type Role } from '../lib/instancesModel'
+import { FAMILIES, ROLE_NOTES, ROLE_TABS, familyCounts, filterRows, roleOfApp, type Family, type InstRow, type Role } from '../lib/instancesModel'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
 const store = useInstancesStore()
 const rt = useRealtimeStore()
 const router = useRouter()
+const route = useRoute()
+/** 脚本页「新建测试实例」预填（?new=<app>&role=<role>&script=<name>）。 */
+const formPreset = ref<{ appCode: string; role: Role; config?: Record<string, unknown> } | null>(null)
 let unsubState: (() => void) | null = null
 
 const role = ref<Role>('collect')
@@ -69,12 +72,25 @@ onMounted(() => {
     const f = raw as { inst_id?: string; state?: string }
     if (f?.inst_id && f.state) store.applyState({ inst_id: f.inst_id, state: f.state })
   })
+  // 脚本页「新建测试实例」：预填插件/角色/脚本并直接打开新建表单
+  const newApp = typeof route.query.new === 'string' ? route.query.new : ''
+  if (newApp) {
+    const roleQ = String(route.query.role ?? '')
+    const presetRole: Role = ['collect', 'transform', 'north', 'external', 'system'].includes(roleQ)
+      ? (roleQ as Role)
+      : roleOfApp(newApp)
+    const script = typeof route.query.script === 'string' ? route.query.script : ''
+    openCreate()
+    formPreset.value = { appCode: newApp, role: presetRole, config: script ? { script } : undefined }
+    role.value = presetRole
+  }
 })
 onBeforeUnmount(() => unsubState?.())
 
 function openCreate() {
   formMode.value = 'create'
   editing.value = null
+  formPreset.value = null
   formOpen.value = true
 }
 
@@ -230,6 +246,7 @@ async function createModelFromForm(m: DeviceModel) {
     :models="store.models"
     :devreg="store.devreg"
     :pick-model-id="pickModelId"
+    :preset="formPreset"
     @close="formOpen = false"
     @submit="onFormSubmit"
     @request-new-model="modelFormOpen = true"

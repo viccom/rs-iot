@@ -104,3 +104,69 @@ test('@FIX2 市场门禁：能力位 lua_package_market=false → 不可用原�
   await expect(page.locator('.note.warn')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '刷新' })).toBeEnabled()
 })
+
+test('@FIX4 市场：安装前预检（sync dry_run）→ 确认安装；复刻为本地；解除托管确认', async ({ page }) => {
+  const calls: { url: string; body: unknown }[] = []
+  await page.route('**/api/v1/lua/packages/sync', async (r) => {
+    const body = r.request().postDataJSON()
+    calls.push({ url: r.request().url(), body })
+    if (body?.dry_run) {
+      await r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ dry_run: true, would_apply: [{ id: 'viccom/power', version: '2.0.0' }], would_fail: [], skipped: [], warnings: ['示例警告'] }),
+      })
+    } else {
+      await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ applied: [{ id: 'viccom/power' }], skipped: [], failed: [], warnings: [] }) })
+    }
+  })
+  await page.goto('/market')
+  await page.locator('.mkt-card', { hasText: 'viccom/power' }).click()
+  const drawer = page.getByRole('dialog', { name: /viccom\/power/ })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: '安装前预检' }).click()
+  const box = drawer.getByTestId('preflight-box')
+  await expect(box).toContainText('将安装：viccom/power 2.0.0')
+  await expect(box).toContainText('示例警告')
+  await drawer.getByRole('button', { name: '确认安装' }).click()
+  await expect.poll(() => calls.filter((c) => !(c.body as { dry_run?: boolean })?.dry_run).length).toBe(1)
+  expect((calls[0].body as { dry_run?: boolean }).dry_run).toBe(true)
+
+  // 复刻为本地（脚本）：卡片按钮 → 弹窗新脚本名 → POST /lua/packages/viccom__meter/clone
+  let cloneUrl = ''
+  let cloneBody: Record<string, unknown> = {}
+  await page.route('**/api/v1/lua/packages/*/clone', async (r) => {
+    cloneUrl = r.request().url()
+    cloneBody = r.request().postDataJSON()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.locator('.mkt-card', { hasText: 'viccom/meter' }).getByRole('button', { name: '复刻本地' }).click()
+  const cloneModal = page.getByRole('dialog', { name: /复刻为本地脚本/ })
+  await expect(cloneModal.getByLabel('新脚本名（本地目录名）')).toHaveValue('meter-local')
+  await cloneModal.getByRole('button', { name: '确认复刻' }).click()
+  await expect.poll(() => cloneUrl).toContain('/lua/packages/viccom__meter/clone')
+  expect(cloneBody.new_name).toBe('meter-local')
+
+  // 解除托管（脚本）：卡片/抽屉 → 危险确认 → POST detach
+  let detachUrl = ''
+  await page.route('**/api/v1/lua/packages/*/detach', async (r) => {
+    detachUrl = r.request().url()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.locator('.mkt-card', { hasText: 'viccom/meter' }).click()
+  await page.getByRole('dialog', { name: /viccom\/meter/ }).getByRole('button', { name: '解除托管' }).click()
+  const detachModal = page.getByRole('dialog', { name: /解除托管（原地）/ })
+  await expect(detachModal.locator('.note.warn')).toContainText('这是高级动作')
+  await detachModal.getByRole('button', { name: '确认解除托管' }).click()
+  await expect.poll(() => detachUrl).toContain('/lua/packages/viccom__meter/detach')
+})
+
+test('@FIX4 我的发布抽屉：云端占位 + 无目标提示', async ({ page }) => {
+  await page.goto('/market')
+  await page.getByRole('button', { name: '我的发布' }).click()
+  const drawer = page.getByRole('dialog', { name: '我的发布' })
+  await expect(drawer).toContainText('未接入云端账户')
+  await expect(drawer).toContainText('本地导出与规范校验')
+  await drawer.getByRole('button', { name: '导出本地副本' }).click()
+  await expect(page.locator('.toast.show')).toContainText('尚未选择本地模型或脚本')
+})

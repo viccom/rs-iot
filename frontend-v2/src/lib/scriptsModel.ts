@@ -49,6 +49,28 @@ export function parseRole(content: string): string {
   return m ? m[1] : ''
 }
 
+/**
+ * 角色必需函数启发式（与原型 luaRoleOk 同口径；权威拒载仍由实例启动期 dry-run 承担）：
+ * collector → collect()；transform → on_timer() 或 on_rtdata()；mqtt-north → auth() + up()。
+ */
+export function roleOk(code: string, role: string): boolean {
+  if (role === 'collector') return /\bfunction\s+collect\s*\(/.test(code)
+  if (role === 'transform') return /\bfunction\s+on_timer\s*\(/.test(code) || /\bfunction\s+on_rtdata\s*\(/.test(code)
+  if (role === 'mqtt-north') return /\bfunction\s+auth\s*\(/.test(code) && /\bfunction\s+up\s*\(/.test(code)
+  return false
+}
+
+/** 角色徽标 + 提示（原型 se-role-badge / se-role-hint）：{ ok, text }；未声明角色时 ok=false。 */
+export function roleHint(code: string): { role: string; ok: boolean; text: string } {
+  const role = parseRole(code)
+  if (!role) {
+    return { role: '', ok: false, text: '头部需写 -- @role collector | transform | mqtt-north' }
+  }
+  if (roleOk(code, role)) return { role, ok: true, text: '角色必需函数齐全' }
+  const need = role === 'collector' ? 'collect()' : role === 'transform' ? 'on_timer() 或 on_rtdata()' : role === 'mqtt-north' ? 'auth() + up()' : '受支持的角色函数'
+  return { role, ok: false, text: `缺少 ${role} 必需函数：${need}` }
+}
+
 export interface Version {
   ts: number
   size: number

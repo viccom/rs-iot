@@ -304,3 +304,12 @@ test('@FIX3 新建实例表单：插件按角色过滤 + 宿主形态 + 外部�
   await expect(plugin.locator('option')).toHaveText(['luaNorth · north'])
   await expect(dlg.getByLabel('宿主形态')).toHaveValue('builtin')
 })
+
+test('@FIX4 脚本页「新建测试实例」预填：?new=luaTransform&role=transform&script=cx_power', async ({ page }) => {
+  await page.goto('/instances?new=luaTransform&role=transform&script=cx_power')
+  const dlg = page.getByRole('dialog', { name: '新建实例' })
+  await expect(dlg).toBeVisible()
+  await expect(dlg.getByLabel('角色', { exact: true })).toHaveValue('transform')
+  await expect(dlg.getByLabel('插件', { exact: true })).toHaveValue('luaTransform')
+  await expect(dlg.getByLabel('脚本目录名')).toHaveValue('cx_power')
+})

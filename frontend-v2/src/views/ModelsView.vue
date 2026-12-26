@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 设备模型（AUV2-T9）：设备模型/设备注册双 Tab；同步状态；建/改/复刻/解除托管/删除；批量升级。
+// 设备模型（AUV2-T9；FIX4）：设备模型/设备注册双 Tab；同步状态；详情抽屉；建/改/复刻（新 ID+retarget）/
+// 解除托管（二次确认）/删除（二次确认）/申请发布（本地导出）；设备注册表含归属实例/最近采到；批量升级。
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageHead from '../components/ui/PageHead.vue'
@@ -13,9 +14,11 @@ import Toast from '../components/ui/Toast.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
 import Icon from '../components/ui/Icon.vue'
 import ModelFormDrawer from '../components/domain/models/ModelFormDrawer.vue'
+import ModelDetailDrawer from '../components/domain/models/ModelDetailDrawer.vue'
+import PublishDrawer, { type PublishTarget } from '../components/domain/PublishDrawer.vue'
 import { useModelsStore } from '../stores/models'
-import { buildDevregRows, upgradeCandidates } from '../lib/modelsModel'
-import { fmtTime } from '../lib/format'
+import type { ModelRow } from '../lib/modelsModel'
+import { fmtAgo, fmtTime } from '../lib/format'
 import type { DeviceModel } from '../lib/devmeta'
 import { ApiError } from '../api/http'
 
@@ -25,14 +28,13 @@ const q = ref('')
 const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editing = ref<DeviceModel | null>(null)
-const pubOpen = ref(false)
 const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
 
 const rows = computed(() => {
   const needle = q.value.trim().toLowerCase()
   return needle ? store.rows.filter((r) => `${r.model_id} ${r.name} ${r.protocol}`.toLowerCase().includes(needle)) : store.rows
 })
-const devRows = computed(() => buildDevregRows(store.devreg))
+const devRows = computed(() => store.devRows)
 const managedCount = computed(() => store.rows.filter((r) => r.managed).length)
 
 const tabs = computed(() => [
@@ -68,31 +70,87 @@ async function submit(m: DeviceModel) {
   }
 }
 
-async function clone(id: string) {
+// ── 详情抽屉 ──
+const detailId = ref('')
+const detailRow = computed<ModelRow | null>(() => store.rows.find((r) => r.model_id === detailId.value) ?? null)
+const detailModel = computed<DeviceModel | null>(() => {
+  const id = detailId.value
+  if (!id) return null
+  return store.models[id] ?? Object.values(store.models).find((m) => m.model_id === id) ?? null
+})
+
+// ── 复刻（新 ID + 可选 retarget） ──
+const cloneSrc = ref<ModelRow | null>(null)
+const cloneNew = ref('')
+const cloneRetarget = ref(false)
+function openClone(id: string) {
+  const r = store.rows.find((x) => x.model_id === id)
+  if (!r) return
+  cloneSrc.value = r
+  cloneNew.value = `${r.model_id}-local`
+  cloneRetarget.value = false
+}
+async function confirmClone() {
+  const src = cloneSrc.value
+  if (!src) return
+  const newId = cloneNew.value.trim()
+  if (!newId) {
+    showToast('新模型 ID 不能为空', 'bad')
+    return
+  }
+  if (store.rows.some((r) => r.model_id === newId)) {
+    showToast(`模型 ID 已存在：${newId}`, 'bad')
+    return
+  }
+  const m = store.models[src.model_id] ?? Object.values(store.models).find((x) => x.model_id === src.model_id)
+  if (!m) {
+    showToast('模型对象缺失，无法复刻', 'bad')
+    return
+  }
   try {
-    const newId = await store.clone(store.models[id])
-    showToast(`已复刻为 ${newId}`)
+    const r = await store.clone(m, newId, cloneRetarget.value && src.refs > 0)
+    cloneSrc.value = null
+    showToast(
+      `已复刻为 ${r.model_id}` +
+        (r.retargeted ? `；${r.retargeted} 台设备已 retarget${r.restartRequired ? '，运行中实例需重启' : ''}` : ''),
+    )
   } catch (e) {
     showToast(e instanceof Error ? e.message : '复刻失败', 'bad')
   }
 }
 
-async function detach(id: string) {
+// ── 解除托管 / 删除 二次确认 ──
+const detachAsk = ref('')
+async function confirmDetach() {
+  const id = detachAsk.value
+  if (!id) return
   try {
     await store.detach(id)
+    detachAsk.value = ''
     showToast('已解除托管，转为本地可编辑')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '解除托管失败', 'bad')
   }
 }
-
-async function remove(id: string) {
+const delAsk = ref('')
+async function confirmDelete() {
+  const id = delAsk.value
+  if (!id) return
   try {
     await store.remove(id)
+    delAsk.value = ''
     showToast(`已删除 ${id}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '删除失败', 'bad')
   }
+}
+
+// ── 申请发布（本地导出入口） ──
+const publishOpen = ref(false)
+const publishTarget = ref<PublishTarget | null>(null)
+function openPublish(id: string) {
+  publishTarget.value = { kind: 'model', id }
+  publishOpen.value = true
 }
 
 // 批量升级
@@ -107,6 +165,12 @@ const toModelOptions = computed(() => {
   return Object.keys(store.models).filter((id) => id.split('@')[0] === code && id !== upFrom.value).sort()
 })
 const candidates = computed(() => Object.values(store.devreg).filter((d) => d.model === upFrom.value))
+/** 可升级设备：模型编码在本机存在多个 revision 的已注册设备（原型「可升级设备」计数）。 */
+const upgradableCount = computed(() => {
+  const revs: Record<string, number> = {}
+  for (const id of Object.keys(store.models)) revs[id.split('@')[0]] = (revs[id.split('@')[0]] ?? 0) + 1
+  return Object.values(store.devreg).filter((d) => (revs[d.model.split('@')[0]] ?? 0) > 1).length
+})
 
 async function doUpgrade() {
   upError.value = ''
@@ -164,7 +228,7 @@ async function doUpgrade() {
           <thead><tr><th>模型</th><th>来源</th><th>版本 / 修订</th><th class="num">点数</th><th class="num">引用设备</th><th>同步状态</th><th>编辑</th><th style="text-align: right">操作</th></tr></thead>
           <tbody>
             <tr v-for="r in rows" :key="r.model_id">
-              <td><span class="cell-main">{{ r.model_id }}</span><div class="cell-sub">{{ r.name }}</div></td>
+              <td><span class="cell-main">{{ r.name }}</span><div class="cell-sub mono">{{ r.model_id }}</div></td>
               <td><Tag :variant="r.managed ? 'managed' : 'default'">{{ r.source }}</Tag></td>
               <td class="mono cell-sub">{{ r.revision ?? '—' }}</td>
               <td class="num">{{ r.points }}</td>
@@ -175,10 +239,15 @@ async function doUpgrade() {
               </td>
               <td>
                 <div class="row-actions">
-                  <Button v-if="r.managed" size="sm" icon="copy" @click="clone(r.model_id)">复刻</Button>
-                  <Button v-if="r.managed" size="sm" icon="unlink" @click="detach(r.model_id)">解除托管</Button>
-                  <Button v-if="!r.managed" size="sm" icon="upload" @click="pubOpen = true">申请发布</Button>
-                  <Button v-if="!r.managed" size="sm" variant="danger" icon="trash" @click="remove(r.model_id)">删除</Button>
+                  <Button size="sm" icon="eye" @click="detailId = r.model_id">查看</Button>
+                  <template v-if="r.managed">
+                    <Button size="sm" icon="copy" @click="openClone(r.model_id)">复刻</Button>
+                    <Button size="sm" icon="unlink" @click="detachAsk = r.model_id">解除托管</Button>
+                  </template>
+                  <template v-else>
+                    <Button size="sm" icon="upload" @click="openPublish(r.model_id)">申请发布</Button>
+                    <Button size="sm" variant="danger" icon="trash" @click="delAsk = r.model_id">删除</Button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -189,7 +258,7 @@ async function doUpgrade() {
     </div>
     <p class="note" style="margin-top: 12px">
       新建走 <span class="mono">devmodel/set</span>（create-only，重名 409）；编辑走 <span class="mono">devmodel/update</span>（整包替换 + 引用预检，引用设备需重启实例生效）。
-      平台托管只读：可「复刻为本地（保留原包）」或「解除托管（原地）」；「申请发布」为占位（云端账户待接入）。
+      平台托管只读：可「复刻为本地（保留原包）」或「解除托管（原地）」；本地模型可「申请发布到市场」（云端账户待接入；本地导出入口已可用）。
     </p>
   </template>
 
@@ -197,37 +266,101 @@ async function doUpgrade() {
     <div class="source-bar">
       <div class="grow">
         <div class="src-title"><Icon name="trend-up" size="sm" />批量升级设备模型 <Badge tone="off">不自动改动已有设备</Badge></div>
-        <div class="url mono cell-sub">POST /api/v1/devreg/retarget · 整批原子，校验 params / overrides</div>
+        <div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div>
       </div>
-      <div><div class="cell-sub">可升级族</div><div>{{ upgradeCandidates(store.devreg, store.models) }}</div></div>
+      <div><div class="cell-sub">可升级设备</div><div>{{ upgradableCount }}</div></div>
       <Button variant="primary" icon="trend-up" @click="upOpen = true">批量升级向导</Button>
     </div>
 
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>设备</th><th>模型</th><th>实例化参数</th><th>描述</th></tr></thead>
+          <thead><tr><th>设备</th><th>模型</th><th>实例化参数</th><th>归属实例</th><th>最近采到</th></tr></thead>
           <tbody>
             <tr v-for="d in devRows" :key="d.devid">
               <td class="mono cell-main">{{ d.devid }}</td>
               <td class="mono">{{ d.model }}</td>
               <td class="mono cell-sub">{{ d.params }}</td>
-              <td class="cell-sub">{{ d.desc || '—' }}</td>
+              <td class="mono cell-sub">{{ d.inst }}</td>
+              <td class="cell-sub">{{ fmtAgo(d.last_ts) }}</td>
             </tr>
-            <tr v-if="devRows.length === 0"><td colspan="4"><div class="muted-box">还没有注册设备：在实例表单「按模型新建并绑定」后会出现在这里</div></td></tr>
+            <tr v-if="devRows.length === 0"><td colspan="5"><div class="muted-box">还没有注册设备：在实例表单「按模型新建并绑定」后会出现在这里</div></td></tr>
           </tbody>
         </table>
       </div>
     </div>
+    <p class="note" style="margin-top: 12px">
+      设备注册表为全局所有设备：从实例表单「按模型新建并绑定」创建的设备也会出现在这里，可被其他实例复用。点表在实例启动时展开：<span class="mono">retarget</span> 成功后运行中的采集实例需重启才按新模型采集（响应 <span class="mono">restart_required=true</span>）；任一设备校验失败整批 409 并带冲突明细。
+    </p>
   </template>
 
+  <ModelDetailDrawer
+    :open="!!detailId"
+    :model="detailModel"
+    :row="detailRow"
+    @close="detailId = ''"
+    @edit="(id) => { detailId = ''; openEdit(id) }"
+    @clone="(id) => { detailId = ''; openClone(id) }"
+    @detach="(id) => { detailId = ''; detachAsk = id }"
+    @publish="(id) => { detailId = ''; openPublish(id) }"
+  />
   <ModelFormDrawer :open="formOpen" :mode="formMode" :model="editing" @close="formOpen = false" @submit="submit" />
+  <PublishDrawer :open="publishOpen" :target="publishTarget" @close="publishOpen = false" />
 
-  <Modal :open="pubOpen" title="申请发布到市场" icon="upload" confirm-text="知道了" @cancel="pubOpen = false" @confirm="pubOpen = false">
-    <p class="cell-sub">发布需要先在模型平台（DMP）注册发布者并获取发布凭据；云端账户与本地导出/打包能力待后端接入，本页不保存云端密码或发布令牌。</p>
-    <ul class="cascade"><li>本地导出与规范校验（待实现）</li><li>云端发布者账户（DMP 待补）</li><li>提交、审核、上架</li></ul>
+  <!-- 复刻为本地：新 ID + 可选 retarget 引用设备 -->
+  <Modal
+    :open="!!cloneSrc"
+    :title="`复刻为本地模型 · ${cloneSrc?.model_id ?? ''}`"
+    icon="copy"
+    confirm-text="确认复刻"
+    @cancel="cloneSrc = null"
+    @confirm="confirmClone"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      复制本机已安装版本 <span class="mono">{{ cloneSrc?.model_id }}</span> 的点表 / 参数 / 通讯档案为新的本地 model_id，并去掉 provenance；<b>原平台托管版本保留</b>，仍可继续接收平台升级。
+    </p>
+    <div class="field"><label for="clone-id">新模型 ID</label><input id="clone-id" v-model="cloneNew" class="input" /></div>
+    <template v-if="(cloneSrc?.refs ?? 0) > 0">
+      <label class="rt-opt" style="margin-top: 8px">
+        <input v-model="cloneRetarget" type="checkbox" />
+        <span>同时把引用该模型的 {{ cloneSrc?.refs }} 台设备切到本地副本（POST /api/v1/devreg/retarget）</span>
+      </label>
+      <div class="cell-sub" style="margin-top: 4px; padding-left: 20px">成功后运行中的采集实例需重启（<span class="mono">restart_required=true</span>）。</div>
+    </template>
   </Modal>
 
+  <!-- 解除托管（原地）危险确认 -->
+  <Modal
+    :open="!!detachAsk"
+    :title="`解除托管（原地） · ${detachAsk}`"
+    icon="unlink"
+    danger
+    confirm-text="确认解除托管"
+    @cancel="detachAsk = ''"
+    @confirm="confirmDetach"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      保留原 model_id <span class="mono">{{ detachAsk }}</span> 与所有设备引用关系，仅清除 provenance（<span class="mono">POST /api/v1/sync/detach</span>）；原平台版本后续升级不再作用于它，模型变为本地可编辑。
+    </p>
+    <p class="note warn" style="margin-top: 10px">这是高级动作：原托管版本后续升级不再作用于它；保留原 ID 与引用关系，不会生成副本。需要保留托管版本同时修改时，请改用「复刻为本地」。</p>
+  </Modal>
+
+  <!-- 删除本地模型确认 -->
+  <Modal
+    :open="!!delAsk"
+    :title="`删除模型 · ${delAsk}`"
+    icon="trash"
+    danger
+    confirm-text="删除"
+    @cancel="delAsk = ''"
+    @confirm="confirmDelete"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      删除本地模型 <span class="mono">{{ delAsk }}</span>（<span class="mono">POST /api/v1/devmodel/delete</span>）。若仍有设备引用该模型，后端会拒绝（引用完整性预检）。此操作不可撤销。
+    </p>
+  </Modal>
+
+  <!-- 批量升级向导 -->
   <Modal :open="upOpen" title="批量升级向导" icon="trend-up" confirm-text="执行升级" @cancel="upOpen = false" @confirm="doUpgrade">
     <div class="field">
       <label for="up-from">源模型</label>
