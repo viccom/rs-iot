@@ -31,7 +31,7 @@ const envTag = (import.meta.env.VITE_ENV_TAG as string | undefined) || '开发�
     <Breadcrumb />
     <div class="topbar-right">
       <Tag variant="env">{{ envTag }}</Tag>
-      <span v-if="gatewayId" class="mono gw-id">{{ gatewayId }}</span>
+      <span class="mono gw-id" :title="gatewayId ? '网关 ID' : '网关 ID（待接入）'">{{ gatewayId || '—' }}</span>
       <button
         type="button"
         class="btn icon"

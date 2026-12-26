@@ -634,6 +634,9 @@ th .sort-btn {
   .kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .two {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .page-head {
     flex-wrap: wrap;
   }

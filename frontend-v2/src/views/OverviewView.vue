@@ -1,7 +1,53 @@
 <script setup lang="ts">
-import PlaceholderView from './PlaceholderView.vue'
+// 总览（AUV2-T5）：KPI / 数据链路 / 活跃告警 / 实例状态 + 刷新 + 加载/空/错误三态。
+import { onMounted } from 'vue'
+import PageHead from '../components/ui/PageHead.vue'
+import Button from '../components/ui/Button.vue'
+import Skeleton from '../components/ui/Skeleton.vue'
+import Icon from '../components/ui/Icon.vue'
+import KpiRow from '../components/domain/overview/KpiRow.vue'
+import DataChain from '../components/domain/overview/DataChain.vue'
+import AlarmList from '../components/domain/overview/AlarmList.vue'
+import InstanceStatusTable from '../components/domain/overview/InstanceStatusTable.vue'
+import { useOverviewStore } from '../stores/overview'
+
+const store = useOverviewStore()
+onMounted(() => {
+  void store.load()
+})
 </script>
 
 <template>
-  <PlaceholderView title="总览" />
+  <PageHead title="总览" sub="网关健康、数据链路与活跃告警">
+    <template #actions>
+      <Button icon="refresh" :disabled="store.loading" @click="store.load()">刷新</Button>
+    </template>
+  </PageHead>
+
+  <div v-if="store.error" class="note warn" role="alert">
+    <Icon name="alert" size="sm" />
+    总览加载失败：{{ store.error }}
+    <Button size="sm" @click="store.load()">重试</Button>
+  </div>
+
+  <template v-else-if="store.loading && !store.data">
+    <div class="grid kpis">
+      <div v-for="i in 4" :key="i" class="card kpi"><Skeleton :rows="2" /></div>
+    </div>
+    <div class="grid two">
+      <div class="card card-b"><Skeleton :rows="4" /></div>
+      <div class="card card-b"><Skeleton :rows="4" /></div>
+    </div>
+  </template>
+
+  <template v-else>
+    <KpiRow :kpis="store.metrics.kpis" />
+    <div class="grid two">
+      <DataChain :nodes="store.metrics.chain" />
+      <AlarmList :rows="store.metrics.alarmRows" />
+    </div>
+    <div style="margin-top: 16px">
+      <InstanceStatusTable :rows="store.metrics.instanceRows" />
+    </div>
+  </template>
 </template>

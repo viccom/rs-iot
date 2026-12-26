@@ -34,7 +34,7 @@ const sparkPath = computed(() => {
   <div class="card kpi" :class="{ alert }">
     <div class="label"><Icon :name="icon" size="sm" />{{ label }}</div>
     <div class="value">{{ value }}<span v-if="unit" class="unit">{{ unit }}</span></div>
-    <div v-if="trend" class="trend">{{ trend }}</div>
+    <div v-if="trend" class="trend" :class="{ danger: alert }">{{ trend }}</div>
     <svg v-if="sparkPath" class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
       <path :d="sparkPath" fill="none" stroke="currentColor" stroke-width="1.5" />
     </svg>

@@ -1,0 +1,63 @@
+// frontend-v2/src/stores/overview.ts
+// 总览 store（AUV2-T5）：只缓存总览需要的数据；失败给可行动错误，不把旧数据当成功。
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { fetchOverview, type OverviewData } from '../api/overview'
+import { ApiError } from '../api/http'
+import {
+  buildAlarmRows,
+  buildChain,
+  buildInstanceRows,
+  buildKpis,
+  type AlarmRow,
+  type ChainNode,
+  type InstanceRow,
+  type KpiView,
+} from '../lib/overviewModel'
+
+const SPARK_MAX = 12
+
+export const useOverviewStore = defineStore('overview', () => {
+  const loading = ref(false)
+  const error = ref('')
+  const data = ref<OverviewData | null>(null)
+  const spark = ref<number[]>([])
+  const lastLoadedAt = ref<number | null>(null)
+
+  async function load(): Promise<void> {
+    loading.value = true
+    error.value = ''
+    try {
+      const d = await fetchOverview()
+      data.value = d
+      const points = d.summary.devices.reduce((n, x) => n + x.points, 0)
+      spark.value = [...spark.value, points].slice(-SPARK_MAX)
+      lastLoadedAt.value = Date.now()
+    } catch (e) {
+      data.value = null
+      error.value = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '加载总览失败'
+    } finally {
+      loading.value = false
+    }
+  }
+
+  const metrics = computed(() => {
+    const d = data.value
+    if (!d) {
+      return {
+        kpis: [] as KpiView[],
+        chain: [] as ChainNode[],
+        alarmRows: [] as AlarmRow[],
+        instanceRows: [] as InstanceRow[],
+      }
+    }
+    return {
+      kpis: buildKpis(d, spark.value),
+      chain: buildChain(d),
+      alarmRows: buildAlarmRows(d.alarms),
+      instanceRows: buildInstanceRows(d.roster, d.packages),
+    }
+  })
+
+  return { loading, error, data, spark, lastLoadedAt, load, metrics }
+})

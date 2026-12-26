@@ -1,0 +1,31 @@
+<script setup lang="ts">
+// 活跃告警（AUV2-T5）：P1/P3/P4 徽标 + 键名 + 描述 + 来源实例；空态给下一步。
+import { RouterLink } from 'vue-router'
+import Card from '../../ui/Card.vue'
+import Badge from '../../ui/Badge.vue'
+import EmptyState from '../../ui/EmptyState.vue'
+import type { AlarmRow } from '../../../lib/overviewModel'
+
+defineProps<{ rows: AlarmRow[] }>()
+</script>
+
+<template>
+  <Card title="活跃告警" sub="按等级" icon="bell">
+    <template #actions>
+      <RouterLink class="btn sm" :to="{ name: 'alarms' }">查看全部</RouterLink>
+    </template>
+    <div v-if="rows.length === 0">
+      <EmptyState title="暂无活跃告警" message="采集与加工实例触发告警后会出现在这里" />
+    </div>
+    <template v-else>
+      <div v-for="row in rows" :key="row.key" class="alarm-row">
+        <Badge :tone="row.tone">{{ row.level }}</Badge>
+        <div class="msg">
+          <div class="k">{{ row.key }}</div>
+          <div class="m" :title="row.message">{{ row.message }}</div>
+        </div>
+        <span class="cell-sub">{{ row.source }}</span>
+      </div>
+    </template>
+  </Card>
+</template>
