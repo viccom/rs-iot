@@ -10,7 +10,7 @@ import { useDataStore } from '../../../stores/data'
 import { isWritable, qualityView, numericValue, type HistoryPoint } from '../../../lib/dataModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import type { RtdataFrame } from '../../../lib/realtimeModel'
-import { fmtAgo, fmtInt } from '../../../lib/format'
+import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
 
 interface DrawerMeta {
   inst: string
@@ -78,11 +78,11 @@ const rows = computed(() => {
       field,
       desc: typeof t?.desc === 'string' ? t.desc : '',
       unit: typeof t?.unit === 'string' ? t.unit : '',
-      value: String(c.value),
+      value: fmtValue(c.value),
       ts: c.localTime,
       quality: qualityView(c.quality, c.reason),
       writable: isWritable(store.tags, props.devid, field),
-      bool: typeof c.value === 'boolean',
+      bool: typeof c.value === 'boolean' || c.value === 'true' || c.value === 'false',
       derived,
     })
   }
@@ -118,7 +118,7 @@ function openWrite(field: string) {
   panel.value = { kind: 'write', field }
   flash.value = null
   const cur = store.cells[field]?.value
-  writeValue.value = typeof cur === 'boolean' ? String(cur) : cur === null || cur === undefined ? '' : String(cur)
+  writeValue.value = typeof cur === 'boolean' || cur === 'true' || cur === 'false' ? String(cur) : cur === null || cur === undefined ? '' : String(cur)
   writeResult.value = null
 }
 
@@ -127,7 +127,7 @@ async function doWrite(field: string) {
   writeResult.value = null
   try {
     const cur = store.cells[field]?.value
-    const value: unknown = typeof cur === 'boolean' ? writeValue.value === 'true' : Number(writeValue.value)
+    const value: unknown = typeof cur === 'boolean' || cur === 'true' || cur === 'false' ? writeValue.value === 'true' : Number(writeValue.value)
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('写入值必须是数字')
     const r = await store.write(props.devid, field, value, ack.value)
     writeResult.value = { ok: true, text: `已投递${r?.acked ? '并收到回执' : ''}${r?.request_id ? ` · request_id=${r.request_id}` : ''}` }

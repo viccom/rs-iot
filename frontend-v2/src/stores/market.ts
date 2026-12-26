@@ -19,6 +19,8 @@ export const useMarketStore = defineStore('market', () => {
   const modelCatalog = ref<ModelCatalog>({ items: [] })
   const scriptError = ref('')
   const modelError = ref('')
+  const modelErrorCode = ref('')
+  const modelsLoaded = ref(false)
 
   async function loadScripts(): Promise<void> {
     loading.value = true
@@ -36,10 +38,13 @@ export const useMarketStore = defineStore('market', () => {
   async function loadModels(projection?: string): Promise<void> {
     loading.value = true
     modelError.value = ''
+    modelErrorCode.value = ''
     try {
       modelCatalog.value = await fetchModelCatalog(projection)
+      modelsLoaded.value = true
     } catch (e) {
       modelCatalog.value = { items: [] }
+      modelErrorCode.value = e instanceof ApiError ? e.code : ''
       modelError.value = e instanceof ApiError || e instanceof Error ? e.message : '平台不可达'
     } finally {
       loading.value = false
@@ -68,6 +73,8 @@ export const useMarketStore = defineStore('market', () => {
     modelCatalog,
     scriptError,
     modelError,
+    modelErrorCode,
+    modelsLoaded,
     scriptCount,
     modelCount,
     loadScripts,

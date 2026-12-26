@@ -2,7 +2,7 @@
 // 设备宫格（AUV2-T7；FIX3）：ID/模型来源/在线/关键值（描述+单位）/点数/最近更新/归属实例/告警数；点击开抽屉。
 import Tag from '../../ui/Tag.vue'
 import Badge from '../../ui/Badge.vue'
-import { fmtAgo, fmtInt } from '../../../lib/format'
+import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
 import type { SummaryDevice } from '../../../api/overview'
 import type { TagMap } from '../../../lib/dataModel'
 
@@ -22,6 +22,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ open: [devid: string] }>()
 
+/** 模型行（FIX6）：modelName/modelId/protocol 去重并跳过占位 —（本地模型常无 name/protocol）。 */
+function metaLine(d: SummaryDevice): string {
+  const m = props.meta?.[d.devid]
+  if (!m) return '—'
+  const parts = [m.modelName, m.modelId, m.protocol].filter((x, i, arr) => !!x && x !== '—' && arr.indexOf(x) === i)
+  return parts.join(' · ') || '—'
+}
+
 function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
   return Object.entries(d.values)
     .slice(0, 2)
@@ -29,7 +37,7 @@ function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
       const t = props.tags?.[`${d.devid}.${k}`]
       const desc = typeof t?.desc === 'string' && t.desc ? t.desc : k
       const unit = typeof t?.unit === 'string' ? t.unit : ''
-      return { k: desc, v: typeof v === 'number' ? v.toFixed(2) : String(v), unit }
+      return { k: desc, v: fmtValue(v), unit }
     })
 }
 </script>
@@ -50,7 +58,7 @@ function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
         <Tag v-else>本地</Tag>
         <span style="margin-left: auto"><Badge :tone="d.online ? 'ok' : 'off'">{{ d.online ? '在线' : '无数据' }}</Badge></span>
       </div>
-      <div class="dev-name">{{ meta?.[d.devid]?.modelName || '—' }} · {{ meta?.[d.devid]?.modelId || '—' }} · {{ meta?.[d.devid]?.protocol || '—' }}</div>
+      <div class="dev-name">{{ metaLine(d) }}</div>
       <div class="dev-kv">
         <template v-for="kv in keyValues(d)" :key="kv.k">
           <div><div class="k">{{ kv.k }}</div><div class="v">{{ kv.v }} <span style="font-weight: 400; color: var(--iot-muted); font-size: 11px">{{ kv.unit }}</span></div></div>

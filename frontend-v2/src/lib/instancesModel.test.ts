@@ -242,3 +242,14 @@ describe('FIX5 真实 roster 的内置 self 实例（无 app_code/app_type/host_
     expect(filterRows(rows, { role: 'collect', family: 'modbus', state: 'all', q: '' }).map((x) => x.inst_id)).toEqual(['mb1'])
   })
 })
+
+describe('FIX6 targetOf：仅内置自监控使用「本进程 · Ns」', () => {
+  it('dataSim 单 period 不误标为本进程；selfMonitor 仍为本进程', () => {
+    const rows = buildRows([
+      { inst_id: 'sim1', app_code: 'dataSim', app_config: { period: 3 }, state: 'running' },
+      { inst_id: 'self', app_config: { period: 1 }, state: 'running' },
+    ] as never)
+    expect(rows[0].target).toBe('—')
+    expect(rows[1].target).toBe('本进程 · 1s')
+  })
+})

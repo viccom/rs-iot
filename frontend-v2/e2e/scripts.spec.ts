@@ -36,14 +36,17 @@ test.beforeEach(async ({ page }) => {
   await mockAll(page)
 })
 
-test('@T10 本地脚本表 + 托管脚本只读', async ({ page }) => {
+test('@T10 本地脚本表只列本地脚本；托管包在「已安装托管包」Tab 管理', async ({ page }) => {
   await page.goto('/scripts')
+  // FIX6：/lua/scripts 混有托管包目录，本地 Tab 只列真本地脚本（计数 1），托管包不混入
+  await expect(page.locator('.tabs .tab', { hasText: '本地脚本' })).toContainText('1')
+  await expect(page.locator('tbody tr', { hasText: 'cx_power' })).toBeVisible()
+  await expect(page.locator('tbody tr', { hasText: 'hub_meter' })).toHaveCount(0)
+  await page.locator('.tabs .tab', { hasText: '已安装托管包' }).click()
   const hubRow = page.locator('tbody tr', { hasText: 'hub_meter' })
-  await expect(hubRow).toContainText('Hub 托管')
-  await hubRow.getByRole('button', { name: '查看' }).click()
-  const drawer = page.getByRole('dialog', { name: /脚本 · hub_meter/ })
-  await expect(drawer.locator('.note.warn')).toContainText('只读')
-  await expect(drawer.getByRole('button', { name: '保存' })).toBeDisabled()
+  await expect(hubRow).toBeVisible()
+  await expect(hubRow.getByRole('button', { name: '详情' })).toBeVisible()
+  await expect(hubRow.getByRole('button', { name: '解除托管' })).toBeVisible()
 })
 
 test('@T10 新建脚本：模板 @role、校验行号、保存走 save', async ({ page }) => {
@@ -96,9 +99,13 @@ test('@FIX4 本地脚本：搜索 + 角色提示（缺必需函数拦截保存�
     r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'cx_power', content: '-- @role collector\nlocal x = 1\n' }) }),
   )
   await page.goto('/scripts')
-  await page.getByLabel('搜索脚本').fill('hub')
+  await page.getByLabel('搜索脚本').fill('cx')
   await expect(page.locator('tbody tr')).toHaveCount(1)
-  await expect(page.locator('tbody')).toContainText('hub_meter')
+  await expect(page.locator('tbody')).toContainText('cx_power')
+  // FIX6：托管脚本 hub_meter 不在本地 Tab 的搜索面内
+  await page.getByLabel('搜索脚本').fill('hub')
+  await expect(page.locator('tbody')).not.toContainText('hub_meter')
+  await expect(page.locator('.muted-box')).toBeVisible()
   await page.getByLabel('搜索脚本').fill('')
   await page.locator('tbody tr', { hasText: 'cx_power' }).getByRole('button', { name: '编辑' }).click()
   const drawer = page.getByRole('dialog', { name: /脚本 · cx_power/ })

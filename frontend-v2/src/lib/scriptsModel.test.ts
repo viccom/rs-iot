@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/scriptsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { TEMPLATE_BODIES, parseRole, roleHint, roleOk, sortVersions, validateMessage } from './scriptsModel'
+import { TEMPLATE_BODIES, luaInstanceIds, parseRole, roleHint, roleOk, sortVersions, validateMessage } from './scriptsModel'
 
 describe('parseRole：-- @role 头部声明', () => {
   it('识别 collector/transform/mqtt-north；无声明返回空', () => {
@@ -50,5 +50,18 @@ describe('FIX4 roleOk / roleHint：角色必需函数启发式（原型 luaRoleO
     expect(miss.text).toContain('collect()')
     const ok = roleHint('-- @role transform\nfunction on_rtdata(ctx) end')
     expect(ok).toEqual({ role: 'transform', ok: true, text: '角色必需函数齐全' })
+  })
+})
+
+describe('FIX6 luaInstanceIds：roster 含无 app_code 的内置 self 不崩溃', () => {
+  it('只取 lua* 实例；null/undefined app_code 跳过', () => {
+    const roster = [
+      { inst_id: 'self' },
+      { inst_id: 'mb', app_code: 'modbusClient' },
+      { inst_id: 'cx', app_code: 'luaTransform' },
+      { inst_id: 'nullcode', app_code: null },
+      { inst_id: 'north', app_code: 'luaNorth' },
+    ]
+    expect(luaInstanceIds(roster)).toEqual(['cx', 'north'])
   })
 })

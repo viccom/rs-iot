@@ -228,7 +228,7 @@ async function doUpgrade() {
           <thead><tr><th>模型</th><th>来源</th><th>版本 / 修订</th><th class="num">点数</th><th class="num">引用设备</th><th>同步状态</th><th>编辑</th><th style="text-align: right">操作</th></tr></thead>
           <tbody>
             <tr v-for="r in rows" :key="r.model_id">
-              <td><span class="cell-main">{{ r.name }}</span><div class="cell-sub mono">{{ r.model_id }}</div></td>
+              <td><span class="cell-main">{{ r.name }}</span><div v-if="r.name !== r.model_id" class="cell-sub mono">{{ r.model_id }}</div></td>
               <td><Tag :variant="r.managed ? 'managed' : 'default'">{{ r.source }}</Tag></td>
               <td class="mono cell-sub">{{ r.revision ?? '—' }}</td>
               <td class="num">{{ r.points }}</td>

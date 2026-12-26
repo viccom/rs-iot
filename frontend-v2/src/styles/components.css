@@ -208,6 +208,10 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-bottom: 16px;
 }
+/* 双列布局（原型 .two）：此前只在 ≤880 media query 里出现，桌面端退化成单列（每行一张卡片） */
+.two {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+}
 .kpi {
   padding: 14px 16px;
 }

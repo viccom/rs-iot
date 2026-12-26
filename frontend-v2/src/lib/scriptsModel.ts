@@ -137,3 +137,8 @@ export function latestTsText(ts: number): string {
   const d = new Date(ts > 1e12 ? ts : ts * 1000)
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
+
+/** 脚本编辑器「关联实例」候选：app_code 以 lua 开头的运行实例（FIX6：roster 含无 app_code 的内置 self，不能直接 .startsWith）。 */
+export function luaInstanceIds(roster: { inst_id: string; app_code?: string | null }[]): string[] {
+  return roster.filter((r) => (r.app_code ?? '').toLowerCase().startsWith('lua')).map((r) => r.inst_id)
+}

@@ -76,3 +76,40 @@ describe('FIX1/A5 gatewayIdOf：顶栏网关 ID 取 /config 的 api.hwid（缺�
     expect(gatewayIdOf(null)).toBe('')
   })
 })
+
+describe('FIX6 真实 /config 扁平字段（lux bind+port、memory_limit_mb、lua_* 顶层键）', () => {
+  it('兼容真实后端形状：脚本根目录/包目录源/publisher 白名单/内存上限/lux RESP 正确落位', () => {
+    const groups = groupConfig({
+      api_port: 20000,
+      api_bind_host: '0.0.0.0',
+      hwid: '',
+      jwt_secret: '***',
+      lux: { bind_host: '127.0.0.1', port: 20001, data_dir: './data/lux' },
+      history: { enabled: true, retention_days: 30, memory_limit_mb: 256 },
+      lua_scripts_root: 'scripts',
+      lua_package_catalog_url: 'https://luascr.example/catalog',
+      lua_package_catalog_token: null,
+      lua_package_catalog_trust: [{ url: 'https://luascr.example/catalog', publishers: ['viccom'], keys: ['k'] }],
+      mqtt: { host: '' },
+      log: { level: 'info', dir: './logs' },
+      bridge: { enable: false },
+    })
+    const store = groups.find((g) => g.title === '存储')!
+    expect(store.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'lux RESP', value: '127.0.0.1:20001' }),
+        expect.objectContaining({ key: '历史内存上限', value: '256 MB' }),
+      ]),
+    )
+    const lua = groups.find((g) => g.title === '脚本与包')!
+    expect(lua.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: '脚本根目录', value: 'scripts' }),
+        expect.objectContaining({ key: '包目录源', value: 'https://luascr.example/catalog' }),
+        expect.objectContaining({ key: 'publisher 白名单', value: 'viccom' }),
+      ]),
+    )
+    const nb = groups.find((g) => g.title === '北向与日志')!
+    expect(nb.items).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'bridge', value: '未启用' })]))
+  })
+})

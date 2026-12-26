@@ -42,6 +42,16 @@ const recent = ref<RecentOp[]>([])
 const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
 
 const running = computed(() => roster.value.filter((r) => r.state === 'running'))
+/** 目标实例展示名：内置 self 无 app_code → 标「内置」。 */
+function instLabel(r: { inst_id: string; app_code?: string }): string {
+  return `${r.inst_id}（${r.app_code || '内置'}）`
+}
+/** 默认选中首个运行中的采集类实例（luaTransform/self 不实现写路径，避免一进页面就「无写点」）。 */
+function defaultInstance(): string {
+  const list = running.value
+  const collect = list.find((r) => r.app_code && r.app_code !== 'luaTransform' && r.app_code !== 'selfMonitor')
+  return collect?.inst_id ?? list[0]?.inst_id ?? ''
+}
 const current = computed(() => running.value.find((r) => r.inst_id === instanceId.value) ?? null)
 const devices = computed(() => current.value?.devices?.map((d) => d.devid) ?? [])
 const writable = computed(() => (devid.value ? writableTags(tags.value, devid.value) : []))
@@ -94,7 +104,7 @@ onMounted(async () => {
     tags.value = t ?? {}
     models.value = m ?? {}
     devreg.value = d ?? {}
-    if (running.value.length) instanceId.value = running.value[0].inst_id
+    instanceId.value = defaultInstance()
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : '加载目标失败'
   }
@@ -219,7 +229,7 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
         <div class="field">
           <label for="ctl-inst">目标实例</label>
           <select id="ctl-inst" v-model="instanceId" class="input">
-            <option v-for="r in running" :key="r.inst_id" :value="r.inst_id">{{ r.inst_id }}（{{ r.app_code }}）</option>
+            <option v-for="r in running" :key="r.inst_id" :value="r.inst_id">{{ instLabel(r) }}</option>
           </select>
           <span class="help">只列运行中的实例（未运行实例后端返回 404）</span>
         </div>

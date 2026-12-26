@@ -23,6 +23,29 @@ export function fmtCompact(n: number): string {
   return `${(n / 10000).toFixed(1)}万`
 }
 
+/** 数值可读精度（FIX6）：实时/历史值常为全精度浮点或字符串数字（如 "46.149131774902344"）。 */
+export function fmtNum(n: number): string {
+  if (!Number.isFinite(n)) return '—'
+  const abs = Math.abs(n)
+  if (abs === 0) return '0'
+  if (abs >= 1000) return n.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
+  if (abs >= 1) return n.toFixed(2).replace(/\.?0+$/, '')
+  return n.toPrecision(3).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+}
+
+/** 通用值显示（FIX6）：数字/数字字符串按 fmtNum 收敛；true/false 显示 是/否；空值 —。 */
+export function fmtValue(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—'
+  if (typeof v === 'boolean') return v ? '是' : '否'
+  if (typeof v === 'number') return fmtNum(v)
+  const s = String(v).trim()
+  if (s === '') return '—'
+  if (s === 'true') return '是'
+  if (s === 'false') return '否'
+  if (/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(s)) return fmtNum(Number(s))
+  return s
+}
+
 /** ISO/毫秒/秒 → 本地 HH:mm:ss；无效给 —。 */
 export function fmtTime(ts: string | number | undefined | null): string {
   if (ts === undefined || ts === null || ts === '') return '—'

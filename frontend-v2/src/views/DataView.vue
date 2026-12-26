@@ -56,7 +56,7 @@ const metaMap = computed<Record<string, DevMeta>>(() => {
       inst: ownerInstOf(store.roster, d.devid) ?? '—',
       modelId: modelId || '—',
       modelName: model?.name || modelId || '—',
-      protocol: model?.protocol || '—',
+      protocol: model?.protocol || model?.category || '—',
       managed: !!model && isPlatformManaged(model),
     }
   }

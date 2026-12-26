@@ -95,9 +95,10 @@ const STATE_VIEW: Record<string, { label: string; tone: Tone }> = {
   stopping: { label: '停止中', tone: 'info' },
 }
 
-function targetOf(cfg: Record<string, unknown> | undefined): string {
+function targetOf(cfg: Record<string, unknown> | undefined, appCode = ''): string {
   if (!cfg) return '—'
-  if (cfg.period !== undefined && Object.keys(cfg).length === 1) return `本进程 · ${cfg.period}s`
+  // 「本进程 · Ns」只适用于内置自监控（app_config 只有 period）；dataSim 等也有单 period 但走进程内模拟，不套用
+  if ((appCode === 'selfMonitor' || appCode === '') && cfg.period !== undefined && Object.keys(cfg).length === 1) return `本进程 · ${cfg.period}s`
   for (const key of ['endpoint', 'serial', 'serial_port', 'broker', 'url', 'script', 'catalog_url']) {
     const v = cfg[key]
     if (typeof v === 'string' && v) return v
@@ -116,7 +117,7 @@ export function buildRows(roster: RosterEntry[]): InstRow[] {
       app_code: r.app_code || 'selfMonitor',
       host_kind: r.host_kind,
       role: roleOf(r),
-      target: targetOf(r.app_config as Record<string, unknown> | undefined),
+      target: targetOf(r.app_config as Record<string, unknown> | undefined, r.app_code || 'selfMonitor'),
       period: Number.isFinite(period) && period > 0 ? `${period}s` : '—',
       state: r.state,
       stateLabel: sv.label,

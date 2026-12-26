@@ -20,6 +20,7 @@ import {
   TEMPLATE_BODIES,
   buildPackageRows,
   latestTsText,
+  luaInstanceIds,
   parseRole,
   roleHint,
   validateMessage,
@@ -63,8 +64,10 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 
 onMounted(() => void store.load())
 
+/** `/lua/scripts` 含托管包目录（.package.json）；本地 Tab 只列真本地脚本，托管包在「已安装托管包」Tab 管理（FIX6）。 */
+const localScripts = computed(() => store.scripts.filter((s) => !s.managed))
 const tabs = computed(() => [
-  { value: 'local', label: '本地脚本', count: store.scripts.length },
+  { value: 'local', label: '本地脚本', count: localScripts.value.length },
   { value: 'packages', label: '已安装托管包', count: store.packages.length },
 ])
 
@@ -72,8 +75,8 @@ const tabs = computed(() => [
 const q = ref('')
 const filteredScripts = computed(() => {
   const needle = q.value.trim().toLowerCase()
-  if (!needle) return store.scripts
-  return store.scripts.filter((s) => `${s.name} ${s.role} ${(s.referenced_by ?? []).join(' ')}`.toLowerCase().includes(needle))
+  if (!needle) return localScripts.value
+  return localScripts.value.filter((s) => `${s.name} ${s.role} ${(s.referenced_by ?? []).join(' ')}`.toLowerCase().includes(needle))
 })
 
 // ── 编辑器 ──
@@ -108,7 +111,7 @@ async function createScript() {
   fbAlarms.value = []
   fbPkts.value = []
   logInst.value = ''
-  instances.value = (await fetchRoster().catch(() => [])).filter((r) => r.app_code.startsWith('lua')).map((r) => r.inst_id)
+  instances.value = luaInstanceIds(await fetchRoster().catch(() => []))
 }
 
 async function editScript(name: string) {
@@ -123,7 +126,7 @@ async function editScript(name: string) {
   fbAlarms.value = []
   fbPkts.value = []
   logInst.value = store.scripts.find((s) => s.name === name)?.referenced_by?.[0] ?? ''
-  instances.value = (await fetchRoster().catch(() => [])).filter((r) => r.app_code.startsWith('lua')).map((r) => r.inst_id)
+  instances.value = luaInstanceIds(await fetchRoster().catch(() => []))
 }
 
 function applyTemplate() {
@@ -386,7 +389,7 @@ function openPublish(name: string) {
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>脚本</th><th>角色</th><th class="num">版本</th><th>最新版本</th><th>引用实例</th><th>托管</th><th style="text-align: right">操作</th></tr></thead>
+          <thead><tr><th>脚本</th><th>角色</th><th class="num">快照数</th><th>最近快照</th><th>引用实例</th><th>来源</th><th style="text-align: right">操作</th></tr></thead>
           <tbody>
             <tr v-for="s in filteredScripts" :key="s.name">
               <td class="mono cell-main">{{ s.name }}</td>
@@ -397,8 +400,8 @@ function openPublish(name: string) {
               <td><Badge :tone="s.managed ? 'info' : 'off'">{{ s.managed ? 'Hub 托管' : '本地' }}</Badge></td>
               <td>
                 <div class="row-actions">
-                  <Button size="sm" icon="edit" @click="editScript(s.name)">{{ s.managed ? '查看' : '编辑' }}</Button>
-                  <Button size="sm" icon="upload" :disabled="s.managed" :title="s.managed ? '托管包请在「已安装托管包」解除托管后再发布' : ''" @click="openPublish(s.name)">申请发布</Button>
+                  <Button size="sm" icon="edit" @click="editScript(s.name)">编辑</Button>
+                  <Button size="sm" icon="upload" @click="openPublish(s.name)">申请发布</Button>
                 </div>
               </td>
             </tr>

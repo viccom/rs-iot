@@ -47,11 +47,34 @@ export function gatewayIdOf(cfg: unknown): string {
   return v === undefined || v === null || v === '' ? '' : String(v)
 }
 
+/** `GET /config` 的 lux 为扁平 bind_host/port（无 resp 字段）：拼成 host:port 展示。 */
+function luxEndpoint(lux: Record<string, unknown>): string {
+  if (typeof lux.port !== 'number' && typeof lux.port !== 'string') return ''
+  return `${lux.bind_host ?? '127.0.0.1'}:${lux.port}`
+}
+
+/** 包目录信任配置 lua_package_catalog_trust: [{url, publishers:[...], keys:[...]}] → 去重 publisher 列表。 */
+function trustPublishers(trust: unknown): string[] {
+  if (!Array.isArray(trust)) return []
+  const out: string[] = []
+  for (const t of trust) {
+    const pubs = (t as Record<string, unknown>)?.publishers
+    if (Array.isArray(pubs)) for (const p of pubs) if (typeof p === 'string' && p && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
 export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
   const api = (cfg.api ?? cfg) as Record<string, unknown>
   const lux = (cfg.lux ?? {}) as Record<string, unknown>
   const history = (cfg.history ?? {}) as Record<string, unknown>
-  const lua = (cfg.lua ?? {}) as Record<string, unknown>
+  const luaRaw = (cfg.lua ?? {}) as Record<string, unknown>
+  const lua: Record<string, unknown> = {
+    scripts_dir: luaRaw.scripts_dir ?? cfg.lua_scripts_root,
+    catalog_url: luaRaw.catalog_url ?? cfg.lua_package_catalog_url,
+    catalog_token: luaRaw.catalog_token ?? cfg.lua_package_catalog_token,
+    publishers: luaRaw.publishers ?? trustPublishers(cfg.lua_package_catalog_trust),
+  }
   const log = (cfg.log ?? {}) as Record<string, unknown>
   const mqtt = (cfg.mqtt ?? {}) as Record<string, unknown>
   const bridge = (cfg.bridge ?? {}) as Record<string, unknown>
@@ -75,10 +98,10 @@ export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
       title: '存储',
       icon: 'hard-drive',
       items: [
-        { key: 'lux RESP', value: s(lux.resp ?? lux.resp_addr), mono: true },
+        { key: 'lux RESP', value: s(lux.resp ?? lux.resp_addr ?? luxEndpoint(lux)), mono: true },
         { key: '数据目录', value: s(lux.data_dir), mono: true },
         { key: '历史存储', value: histText },
-        { key: '历史内存上限', value: history.max_memory_mb ? `${history.max_memory_mb} MB` : '—' },
+        { key: '历史内存上限', value: (history.max_memory_mb ?? history.memory_limit_mb) ? `${history.max_memory_mb ?? history.memory_limit_mb} MB` : '—' },
       ],
     },
     {

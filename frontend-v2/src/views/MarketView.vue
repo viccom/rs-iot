@@ -49,15 +49,17 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 onMounted(() => {
   void caps.load().then(() => {
     if (caps.allow('lua_package_market')) void store.loadScripts()
-    if (caps.allow('devmodel_market')) void store.loadModels(projection.value)
+    // DMP 目录按需加载（FIX6）：未配置平台时首页落在脚本 Tab，不发起必然 400 的请求
+    if (tab.value === 'models' && caps.allow('devmodel_market') && !store.modelsLoaded) void store.loadModels(projection.value)
   })
 })
 
 // 切市场：子类型/状态/搜索复位
-watch(tab, () => {
+watch(tab, (now) => {
   subtype.value = 'all'
   status.value = 'all'
   q.value = ''
+  if (now === 'models' && caps.allow('devmodel_market') && !store.modelsLoaded) void store.loadModels(projection.value)
 })
 
 const tabs = computed(() => [
@@ -274,6 +276,9 @@ async function doPullModel(m: ModelItem) {
   <div v-if="!gate.ok" class="note warn" role="alert">{{ gate.reason }}</div>
   <div v-else-if="tab === 'scripts' && store.scriptError" class="note warn" role="alert">
     Hub 不可达：检查 catalog_url / 网络（{{ store.scriptError }}）。<Button size="sm" @click="store.loadScripts()">重试</Button>
+  </div>
+  <div v-else-if="tab === 'models' && store.modelErrorCode === 'catalog_invalid'" class="note warn" role="alert">
+    未配置设备模型平台（服务端 <span class="mono">devmodel_catalog_url</span> 为空）：本地模型与设备注册请到「设备模型」页管理；配置 DMP 目录源并重启后此处可浏览云端型号。
   </div>
   <div v-else-if="tab === 'models' && store.modelError" class="note warn" role="alert">
     平台不可达：检查 DMP 地址与消费投影（{{ store.modelError }}）。<Button size="sm" @click="store.loadModels(projection)">重试</Button>
