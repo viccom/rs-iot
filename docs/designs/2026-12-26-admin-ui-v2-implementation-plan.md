@@ -2,9 +2,9 @@
 
 > **状态**：partially-implemented（2026-12-26 T1 完成；T2–T14 待实施；用户已授权本任务全程无人确认实施）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）
+> **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）、`51ec8e4` T3（16 个 UI 基元 + 组件样式）
 > **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
-> **测试**：T1：Vitest 15（router 4 + http 11）；T2：Vitest 27（+tokens 6 +icons 6）；Playwright 冒烟 1 例全绿（2026-12-26）
+> **测试**：T1：Vitest 15（router 4 + http 11）；T3：Vitest 51（+ui 24 +组件样式卫生 2）；Playwright 冒烟 1 例全绿（2026-12-26）
 > **遗留**：AUV2-T2–T14（T0 计划/基线、T1 脚手架已完成；逐项状态见 §7 任务表）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
@@ -301,7 +301,7 @@ frontend/
 | **T0** | 计划/标准基线：本文档、设计标准状态回写、索引、AGENTS 指针 | — | `docs/designs/2026-12-26-admin-ui-v2-implementation-plan.md`、`docs/designs/2026-12-24-frontend-design-system.md`、`docs/README.md`、`AGENTS.md` | `python3 scripts/check_docs.py` 通过；索引状态与头部一致 | done（2026-12-26） |
 | **T1** | 脚手架与测试基建：`v2.html`、`src/v2/{main.ts,router.ts,App.vue}`、Vitest/Playwright 配置、`api/http.ts`、`api/types.ts`、`test/{mount,apiMock}.ts`、依赖安装 | T0 | `v2.html`（拟新增）、`src/v2/main.ts`（拟新增）、`src/v2/router.ts`（拟新增）、`src/v2/App.vue`（拟新增）、`src/v2/api/http.ts`（拟新增）、`src/v2/api/types.ts`（拟新增）、`src/v2/test/*`（拟新增）、`vitest.v2.config.ts`（拟新增）、`playwright.config.ts`（拟新增）、`frontend/vite.config.ts`（接 `RSIOT_PROXY_TARGET`）、`package.json`、`package-lock.json` | `router.test.ts`：12 业务路由 + login + 404 + 5 条旧路由重定向；`http.test.ts`：错误信封/纯文本/401 归一化；空 Playwright 项目可启动 | done（2026-12-26，实作于 `frontend-v2/`，见 §11 D-01） |
 | **T2** | 令牌/基础样式/图标：`tokens.css`、`base.css`、`lib/icons.ts`、`components/ui/Icon.vue` | T1 | `src/v2/styles/tokens.css`（拟新增）、`src/v2/styles/base.css`（拟新增）、`src/v2/lib/icons.ts`（拟新增）、`src/v2/components/ui/Icon.vue`（拟新增） | `tokens.test.ts`：令牌键齐全/深色覆盖/无裸色值；`icons.test.ts`：原型图标名全部注册、`Icon` 缺名即失败 | done（2026-12-26，`frontend-v2/`） |
-| **T3** | UI 基元：Button/Badge/Card/Tag/Kpi/Chip/Search/EmptyState/Toast/Segmented/Tabs/Table/Drawer/Modal/PageHead/Skeleton | T2 | `src/v2/components/ui/*`（拟新增） | 每个基元 1 个行为测试 + 1 个 a11y 断言（角色/标签/键盘/禁用原因）；`Table` 空态/排序/横向滚动 | todo |
+| **T3** | UI 基元：Button/Badge/Card/Tag/Kpi/Chip/Search/EmptyState/Toast/Segmented/Tabs/Table/Drawer/Modal/PageHead/Skeleton | T2 | `src/v2/components/ui/*`（拟新增） | 每个基元 1 个行为测试 + 1 个 a11y 断言（角色/标签/键盘/禁用原因）；`Table` 空态/排序/横向滚动 | done（2026-12-26，`frontend-v2/`） |
 | **T4** | 壳层/路由/登录/主题/响应式：AppShell/Sidebar/Topbar/Breadcrumb、LoginView、NotFoundView、主题切换、auth guard、旧路由重定向、**全部业务路由占位视图** | T3 | `src/v2/components/layout/*`（拟新增）、`src/v2/views/{Login,NotFound}View.vue`（拟新增）、`src/v2/views/*View.vue` 占位（拟新增）、`src/v2/router.ts`、`src/v2/lib/theme.ts`（拟新增） | `shell.e2e.spec.ts`：12 路由可达/激活态/图标/无右侧补充字符/深色持久化/≤880px 横向导航；`auth.spec.ts`：未登录跳 login、401 回 login | todo |
 | **T5** | 总览：KPI/sparkline/数据链路/活跃告警/实例状态/刷新/三态 | T4 | `src/v2/views/OverviewView.vue`、`src/v2/components/domain/overview/*`（拟新增）、`src/v2/api/overview.ts`（拟新增）、`src/v2/stores/overview.ts`（拟新增） | `overview.test.ts`：KPI 映射/告警计数/链路节点/空态/错误态；`overview.e2e.spec.ts` | todo |
 | **T6** | 实例：角色 Tab/协议族/状态筛选/表格/详情抽屉（日志/报文）/新建/编辑/删除/外部 token | T4 | `src/v2/views/InstancesView.vue`、`src/v2/components/domain/instances/*`（拟新增）、`src/v2/api/instances.ts`（拟新增）、`src/v2/stores/instances.ts`（拟新增） | `instances.test.ts`：角色/协议族筛选、schema 回退、设备绑定双模式、批量生成 `{n}`/步长、删除级联、token 只显示一次；`instances.e2e.spec.ts` | todo |
