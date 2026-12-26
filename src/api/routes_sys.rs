@@ -299,6 +299,9 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
             mask_secret_if_set(networking, "server_token");
             mask_secret_if_set(networking, "node_token");
         }
+        if let Some(serde_json::Value::Object(vnt2)) = obj.get_mut("vnt2") {
+            mask_secret_if_set(vnt2, "web_token");
+        }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
                 lux.insert("password".into(), serde_json::json!("***"));
@@ -501,6 +504,27 @@ port = 1883
             "mqtt host preserved"
         );
         assert_eq!(v["lux"]["port"], 6390, "lux port preserved");
+    }
+
+    /// `[vnt2].web_token`（V2B-13/V2B-14）必须脱敏——ref 也不回显；未配置保持 null。
+    #[test]
+    fn redact_masks_vnt2_web_token() {
+        let cfg = AppConfig {
+            vnt2: crate::config::Vnt2Config {
+                web_token: Some("secret:vnt2_web_token".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let v = redact_config(&cfg);
+        assert_eq!(v["vnt2"]["web_token"], "***");
+        assert!(!v.to_string().contains("vnt2_web_token"));
+        assert_eq!(
+            v["vnt2"]["web_addr"], "127.0.0.1:19099",
+            "非 token 字段保留"
+        );
+        let v = redact_config(&AppConfig::default());
+        assert!(v["vnt2"]["web_token"].is_null(), "未配置不得伪装成 ***");
     }
 
     /// 无密码的 broker（匿名）也不应泄露 username 结构。

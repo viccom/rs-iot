@@ -112,6 +112,9 @@ pub struct AppConfig {
     /// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径；默认关，存量配置零变化）。
     #[serde(default)]
     pub networking: NetworkingConfig,
+    /// `[vnt2]` vnt2 组网编排配置（V2B-13；默认关，存量配置零变化）。
+    #[serde(default)]
+    pub vnt2: Vnt2Config,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -193,6 +196,7 @@ impl Default for AppConfig {
             devmodel_catalog_token: None,
             devmodel_projection: "rs-iot-edge@3".into(),
             networking: NetworkingConfig::default(),
+            vnt2: Vnt2Config::default(),
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }
@@ -278,6 +282,41 @@ impl Default for NetworkingConfig {
             runtime_mode: "delegated".into(),
             probe_secs: 30,
             auto_start: false,
+        }
+    }
+}
+
+/// `[vnt2]` vnt2 组网编排配置（V2B-13；ADR `2026-12-26-vnt2-integration.md` D2）。
+///
+/// rs-iot 只做编排壳层（薄委托 `vnt2_web` 本地管理 API），组网数据面全在
+/// `vnt2_web`/`vnt-core`。默认关（`enabled=false`）零出网；存量 toml 无此段
+/// 走 Default，序列化兼容。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vnt2Config {
+    /// 是否启用 vnt2 编排（默认 false）。
+    pub enabled: bool,
+    /// `vnt2_web` 管理面地址（默认 `127.0.0.1:19099`；**必须 loopback**——
+    /// Bearer 是本机管理面凭据，非 loopback 探针 unavailable、动作 409）。
+    pub web_addr: String,
+    /// `vnt2_web` Bearer token（`secret:<ref>` 或字面值；绝不回显；loopback
+    /// 无 token 部署可不配——对齐 vnt2_web 自身 `--auth-strict` 语义）。
+    pub web_token: Option<String>,
+    /// 编排目标实例（vnt2_web 配置文件名，如 `default.toml`；多实例 v0 只编排
+    /// 一个，其余实例在面板只读可见）。
+    pub instance: String,
+    /// 探针周期秒（前端轮询参考；服务端不后台定时探测）。
+    pub probe_secs: u64,
+}
+
+impl Default for Vnt2Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            web_addr: "127.0.0.1:19099".into(),
+            web_token: None,
+            instance: "default.toml".into(),
+            probe_secs: 30,
         }
     }
 }

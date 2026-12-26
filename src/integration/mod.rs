@@ -17,9 +17,10 @@ use crate::config::AppConfig;
 use crate::log_ringbuffer::{LogQuery, LogRingBuffer};
 
 pub(crate) mod mole;
+pub(crate) mod vnt2;
 use async_trait::async_trait;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 /// 集成日志 target 前缀（`integration:<id>`，与既有日志环 / SSE 共用）。
@@ -332,12 +333,224 @@ pub fn action_spec(id: &str, action: &str) -> Result<&'static ActionSpec, Integr
         .ok_or_else(|| IntegrationError::NotFound(format!("{id}/actions/{action}")))
 }
 
+// ---------- 通用覆盖层 helper（V2B-13 起 provider 共用；mole 专属逻辑仍在 netop::config） ----------
+
+/// 读指定集成的 lux `integration_config` 覆盖层（`Ok(None)` = 未配置/坏值，回退文件配置）。
+///
+/// netop::config::load_override 的泛化版（mole 专属逻辑留原处；vnt2 等 provider 走本函数）。
+async fn load_override(
+    lux: &lux::EmbeddedClient,
+    field: &str,
+) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let v = lux
+        .execute_value("HGET", &[crate::netop::config::HASH, field])
+        .await
+        .map_err(|e| format!("读取 integration_config[{field}] 失败：{e}"))?;
+    let Some(raw) = crate::db::embedded_to_string_allow_empty(v) else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Object(map)) => Ok(Some(map)),
+        other => {
+            tracing::warn!(target: AUDIT_TARGET, "integration_config[{field}] 非对象，忽略: {other:?}");
+            Ok(None)
+        }
+    }
+}
+
+/// 生效配置（文件 ⊕ 覆盖层，字段级替换；显式 `null` 清空 Option）。
+///
+/// `file` 为该 provider 的文件配置序列化基线（如 `ctx.config.vnt2`）。
+pub(crate) async fn read_override_effective<T: serde::de::DeserializeOwned + Serialize + Clone>(
+    ctx: &Ctx<'_>,
+    field: &str,
+    file: &T,
+) -> T {
+    let over = match load_override(ctx.lux, field).await {
+        Ok(Some(over)) => over,
+        Ok(None) => return file.clone(),
+        Err(e) => {
+            tracing::warn!(target: AUDIT_TARGET, "integration_config[{field}] 读取失败，回退文件配置: {e}");
+            return file.clone();
+        }
+    };
+    let Ok(Value::Object(base)) = serde_json::to_value(file) else {
+        return file.clone();
+    };
+    let mut merged = base;
+    for (key, value) in over {
+        merged.insert(key, value);
+    }
+    match serde_json::from_value(Value::Object(merged)) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!(target: AUDIT_TARGET, "integration_config[{field}] 合并失败，回退文件配置: {e}");
+            file.clone()
+        }
+    }
+}
+
+/// 写覆盖层（字段子集 + secret 落 `db/secrets`），返回合并后的生效配置 JSON。
+///
+/// - `allowed(key)` 判定该 key 是否为 provider 的配置字段（未知键拒绝，防拼写静默失效）；
+/// - secret 字段 `web_token`：字面明文只写不回显（固定 ref `secret:<field>_<key>`），
+///   留空保持，`clear_web_token:true` / `null` 清除；
+/// - 全部校验通过才落 secret 与覆盖层（400 请求零副作用）。
+pub(crate) async fn write_override(
+    ctx: &Ctx<'_>,
+    field: &str,
+    body: &Value,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<Value, IntegrationError> {
+    let Value::Object(patch) = body else {
+        return Err(IntegrationError::Rejected {
+            status: 400,
+            code: "validation_failed".into(),
+            message: "body 必须是 JSON 对象（配置字段子集）".into(),
+            details: json!({}),
+        });
+    };
+    // 未知键先拒（防拼写错误静默失效；clear_ 前缀同批判定）。
+    for key in patch.keys() {
+        let bare = key.strip_prefix("clear_").unwrap_or(key);
+        if !allowed(bare) {
+            return Err(IntegrationError::Rejected {
+                status: 400,
+                code: "validation_failed".into(),
+                message: format!("未知配置键 {key:?}"),
+                details: json!({}),
+            });
+        }
+    }
+    // 组装覆盖层（基于现值做字段级替换）。
+    let mut over = load_override(ctx.lux, field)
+        .await
+        .map_err(|e| IntegrationError::Rejected {
+            status: 500,
+            code: "internal_error".into(),
+            message: e,
+            details: json!({}),
+        })?
+        .unwrap_or_default();
+    // secret 暂存（全部校验通过才落库）。
+    let mut secret_set: Option<String> = None;
+    let mut secret_clear = false;
+    for (key, value) in patch {
+        match key.as_str() {
+            "web_token" => match value {
+                Value::String(s) if !s.trim().is_empty() => {
+                    if secret_clear {
+                        return Err(validation("web_token 与 clear_web_token=true 不能同时提供"));
+                    }
+                    secret_set = Some(s.trim().to_string());
+                    over.insert(
+                        "web_token".into(),
+                        Value::String("secret:vnt2_web_token".into()),
+                    );
+                }
+                Value::String(_) => {}
+                Value::Null => {
+                    if secret_set.is_some() {
+                        return Err(validation("web_token 不能同时提供明文与 null"));
+                    }
+                    secret_clear = true;
+                    over.insert("web_token".into(), Value::Null);
+                }
+                other => return Err(validation(format!("web_token 类型非法：{other}"))),
+            },
+            "clear_web_token" => match value {
+                Value::Bool(true) => {
+                    if secret_set.is_some() {
+                        return Err(validation("web_token 与 clear_web_token=true 不能同时提供"));
+                    }
+                    secret_clear = true;
+                    over.insert("web_token".into(), Value::Null);
+                }
+                Value::Bool(false) => {}
+                other => return Err(validation(format!("clear_web_token 类型非法：{other}"))),
+            },
+            _ => {
+                over.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    // 合并文件配置得生效值（供 provider 二次校验）。
+    let effective = {
+        let file = match field {
+            "vnt2" => serde_json::to_value(&ctx.config.vnt2)
+                .map_err(|e| internal(format!("文件配置序列化失败：{e}")))?,
+            other => return Err(internal(format!("write_override 未支持集成 {other}"))),
+        };
+        let mut merged = file;
+        for (key, value) in &over {
+            merged[key] = value.clone();
+        }
+        merged
+    };
+    // 落 secret（先）与覆盖层（后）。
+    const SECRET_REF: &str = "secret:vnt2_web_token";
+    if secret_clear {
+        crate::db::secrets::del(ctx.lux, SECRET_REF)
+            .await
+            .map_err(|e| internal(format!("清除 web_token 失败：{e}")))?;
+    }
+    if let Some(plain) = &secret_set {
+        crate::db::secrets::set(ctx.lux, SECRET_REF, plain)
+            .await
+            .map_err(|e| internal(format!("web_token 写入 secrets 失败：{e}")))?;
+    }
+    let field_count = over.len();
+    let raw = serde_json::to_string(&Value::Object(over))
+        .map_err(|e| internal(format!("覆盖层序列化失败：{e}")))?;
+    crate::db::execute_write(ctx.lux, "HSET", &[crate::netop::config::HASH, field, &raw])
+        .await
+        .map_err(|e| internal(format!("integration_config 写入失败：{e}")))?;
+    tracing::info!(
+        target: AUDIT_TARGET,
+        "[audit] integration={field} config 写入（覆盖层 {field_count} 字段；secret 不落日志）"
+    );
+    Ok(effective)
+}
+
+fn validation(message: impl Into<String>) -> IntegrationError {
+    IntegrationError::Rejected {
+        status: 400,
+        code: "validation_failed".into(),
+        message: message.into(),
+        details: json!({}),
+    }
+}
+
+fn internal(message: impl Into<String>) -> IntegrationError {
+    IntegrationError::Rejected {
+        status: 500,
+        code: "internal_error".into(),
+        message: message.into(),
+        details: json!({}),
+    }
+}
+
+/// `host:port` 是否 loopback（localhost / 127.x / ::1；vnt2 门禁用）。
+pub(crate) fn is_loopback_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let host = after_scheme.split(['/', '?']).next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host == "[::1]"
+        || host.starts_with("127.")
+}
+
 /// 内置 provider 注册表（当前仅 mole；vnt2 另立 ADR 后追加）。
 ///
 /// 进程级不可变单例（`OnceLock`，无复位需求）——登记见 `docs/architecture.md` §四。
 pub fn providers() -> &'static [&'static dyn Provider] {
-    static PROVIDERS: OnceLock<[&'static dyn Provider; 1]> = OnceLock::new();
-    PROVIDERS.get_or_init(|| [&mole::MOLE])
+    static PROVIDERS: OnceLock<[&'static dyn Provider; 2]> = OnceLock::new();
+    PROVIDERS.get_or_init(|| [&mole::MOLE, &vnt2::VNT2])
 }
 
 /// 按 id 取 provider。
@@ -420,8 +633,17 @@ mod tests {
 
     #[test]
     fn registry_lookup_via_provider_trait() {
-        assert_eq!(providers().len(), 1);
+        assert_eq!(providers().len(), 2);
         assert_eq!(providers()[0].id(), "mole-reverse-proxy");
+        // V2B-13：vnt2 provider 注册（第二个集成）。
+        assert_eq!(providers()[1].id(), "vnt2");
+        let m = manifest("vnt2").expect("vnt2");
+        assert_eq!(m.id, "vnt2");
+        assert!(action_spec("vnt2", "start").is_ok());
+        assert!(
+            !action_spec("vnt2", "check-update").is_ok(),
+            "D4：无更新动作"
+        );
         let m = manifest("mole-reverse-proxy").expect("mole");
         assert_eq!(m.id, providers()[0].manifest().id);
         assert!(provider("nope").is_none());

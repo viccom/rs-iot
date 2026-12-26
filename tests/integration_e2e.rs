@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Json;
 use rs_iot::api::{build_router, AppState};
 use rs_iot::config::AppConfig;
@@ -260,9 +260,11 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     let (status, v) = call(&app, "GET", "/api/v1/integrations", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     let items = v["integrations"].as_array().expect("integrations array");
-    assert_eq!(items.len(), 1);
-    let it = &items[0];
-    assert_eq!(it["id"], "mole-reverse-proxy");
+    assert_eq!(items.len(), 2);
+    let it = items
+        .iter()
+        .find(|i| i["id"] == "mole-reverse-proxy")
+        .unwrap();
     assert_eq!(it["state"], "running", "{it}");
     assert_eq!(it["version"], "1.4.2");
     assert_eq!(it["configured"], true);
@@ -383,7 +385,12 @@ async fn disabled_state_makes_zero_outbound_requests() {
 
     let (status, v) = call(&app, "GET", "/api/v1/integrations", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    let it = &v["integrations"][0];
+    let it = v["integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "mole-reverse-proxy")
+        .unwrap();
     assert_eq!(it["state"], "disabled");
     assert_eq!(it["probes"][0]["state"], "disabled");
     assert!(it["probes"][0]["summary"]
@@ -588,6 +595,253 @@ async fn write_endpoints_dispatch_unknown_404_and_auth_401() {
             .expect("call");
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
     }
+
+    common::stop_lux(handle).await;
+}
+
+// ---------- V2B-13：vnt2 provider（mock vnt2_web） ----------
+
+/// mock vnt2_web（envelope `{code:0,msg,data}`；Bearer 鉴权 `vnt-token` 放行，
+/// 其余 401；记录命中次数证明关闭态零出网）。
+async fn spawn_vnt2_web(hits: Arc<AtomicUsize>, status: &'static str) -> String {
+    async fn guard(hits: Arc<AtomicUsize>, auth: Option<String>) -> Result<Response, StatusCode> {
+        match auth {
+            // 无 token（loopback 免 token 部署）或正确 token 均放行。
+            None => Ok(().into_response()),
+            Some(a) if a == "Bearer vnt-token" => Ok(().into_response()),
+            _ => Err(StatusCode::UNAUTHORIZED),
+        }
+        .inspect(|_| {
+            hits.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    let auth = |headers: axum::http::HeaderMap| {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let app = axum::Router::new()
+        .route(
+            "/api/version",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                }
+                Json(json!({"code":0,"msg":"success","data":"2.0.9"})).into_response()
+            }),
+        )
+        .route(
+            "/api/instances",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                }
+                Json(json!({"code":0,"msg":"success","data":[
+                    {"file_name":"default.toml","config_name":"默认","status":status},
+                    {"file_name":"office.toml","config_name":"办公室","status":"stopped"}
+                ]})).into_response()
+            }),
+        )
+        .route(
+            "/api/start",
+            post(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                }
+                Json(json!({"code":0,"msg":"success","data":null})).into_response()
+            }),
+        )
+        .route(
+            "/api/instance/logs",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                }
+                Json(json!({"code":0,"msg":"success","data":[
+                    {"level":"info","message":"server connected","time":"10:00:01"},
+                    {"level":"error","message":"peer timeout","time":"10:00:05"}
+                ]})).into_response()
+            }),
+        );
+    let app = app.with_state(hits.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("127.0.0.1:{}", addr.port())
+}
+
+fn vnt2_config(web_addr: String, enabled: bool) -> AppConfig {
+    AppConfig {
+        vnt2: rs_iot::config::Vnt2Config {
+            enabled,
+            web_addr,
+            web_token: None,
+            instance: "default.toml".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// vnt2 全链路：running 状态 + manifest 形状 + 动作透传 + secret 脱敏。
+#[tokio::test]
+async fn vnt2_running_state_actions_and_redaction() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let web_addr = spawn_vnt2_web(hits.clone(), "running").await;
+    let (app, handle) = test_app("vnt2-running", vnt2_config(web_addr.clone(), true)).await;
+    let token = login(&app).await;
+
+    // 列表：两个 provider（mole disabled + vnt2 running）。
+    let (status, v) = call(&app, "GET", "/api/v1/integrations", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let items = v["integrations"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let it = items.iter().find(|i| i["id"] == "vnt2").unwrap();
+    assert_eq!(it["state"], "running", "{it}");
+    assert_eq!(it["version"], "2.0.9");
+    assert_eq!(it["runtime_mode"], "remote");
+    assert!(
+        it["security"]["items"][0]["passed"].as_bool().unwrap(),
+        "loopback 门禁过"
+    );
+
+    // 详情：无 check-update 动作（D4）；config 脱敏。
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let actions = v["manifest"]["actions"].as_array().unwrap();
+    assert!(actions
+        .iter()
+        .all(|a| !a["id"].as_str().unwrap().contains("update")));
+    assert_eq!(v["config"]["web_token_configured"], false);
+    assert_eq!(v["config"]["instance"], "default.toml");
+
+    // 动作透传（start → envelope 解包后成功）。
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/api/v1/integrations/vnt2/actions/start",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["action"], "start");
+    assert!(v["summary"].as_str().unwrap().contains("start 完成"));
+
+    // 未鉴权（401 → auth_failed）。
+    let mut cfg = vnt2_config(web_addr.clone(), true);
+    cfg.vnt2.web_token = Some("wrong-token".into());
+    drop(app);
+    common::stop_lux(handle).await;
+    let (app, handle) = test_app("vnt2-auth", cfg).await;
+    let token = login(&app).await;
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["status"]["state"], "auth_failed", "{v}");
+    common::stop_lux(handle).await;
+}
+
+/// vnt2 关闭态零出网 + 未鉴权 REST 401。
+#[tokio::test]
+async fn vnt2_disabled_zero_outbound() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let web_addr = spawn_vnt2_web(hits.clone(), "running").await;
+    let cfg = vnt2_config(web_addr.clone(), false);
+    let (app, handle) = test_app("vnt2-disabled", cfg).await;
+    let token = login(&app).await;
+
+    let (status, v) = call(&app, "GET", "/api/v1/integrations", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let it = v["integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "vnt2")
+        .unwrap();
+    assert_eq!(it["state"], "disabled", "{it}");
+    assert_eq!(it["configured"], false);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "关闭态零出网");
+
+    // 关闭态动作仍透传（vnt2 动作门禁只看 loopback/实例名，不看 enabled）：
+    // 用 mock 已注册的 start 路由验证出网发生。
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/v1/integrations/vnt2/actions/start",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "关闭态动作应照常透传");
+    assert!(hits.load(Ordering::SeqCst) >= 1, "动作应透传到 vnt2_web");
+
+    // 未鉴权 401（纯文本 body，直接断言状态码）。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/integrations/vnt2")
+                .header(header::AUTHORIZATION, "Bearer bad")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}
+
+/// vnt2 PUT config：写 secret ref + 覆盖层生效 + 未知键拒绝 + web_token 不回显。
+#[tokio::test]
+async fn vnt2_config_write_and_redaction() {
+    let (app, handle) = test_app("vnt2-config", vnt2_config("127.0.0.1:9".into(), false)).await;
+    let token = login(&app).await;
+
+    // 写配置（loopback web_addr + secret ref）。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"enabled": true, "web_addr": "127.0.0.1:19199", "web_token": "plain-vnt-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["config"]["enabled"], true);
+    assert_eq!(v["config"]["web_token_configured"], true);
+    assert!(v["config"].get("web_token").is_none(), "明文不回显");
+    assert!(!v.to_string().contains("plain-vnt-secret"), "凭据泄漏：{v}");
+
+    // 未知键 400。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"bogus_key": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+
+    // 非 loopback 400。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"web_addr": "10.1.2.3:19099"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+    // 读回：web_token_configured=true、明文/ref 不出现。
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["config"]["web_token_configured"], true);
+    assert!(!v.to_string().contains("plain-vnt-secret"));
 
     common::stop_lux(handle).await;
 }
