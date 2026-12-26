@@ -104,3 +104,33 @@ describe('base.css', () => {
     expect(baseCss).toMatch(/prefers-reduced-motion/)
   })
 })
+
+describe('components.css', () => {
+  const componentsCss = read('../styles/components.css')
+
+  it('无裸色值/图片资源（只消费 var(--iot-*) 与 currentColor）', () => {
+    expect(componentsCss).not.toMatch(/#[0-9a-f]{3,8}\b/i)
+    expect(componentsCss).not.toMatch(/\b(?:rgb|rgba|hsl|hsla)\(/)
+    expect(componentsCss).not.toMatch(/url\(/)
+  })
+
+  it('覆盖原型基础组件类（按钮/徽标/卡片/KPI/表格/抽屉/弹窗/Toast/分段）', () => {
+    for (const cls of [
+      '.btn',
+      '.btn.primary',
+      '.badge',
+      '.tag',
+      '.card',
+      '.kpi',
+      '.table-wrap',
+      '.drawer',
+      '.modal',
+      '.toast',
+      '.seg',
+      '.tabs',
+      '.muted-box',
+    ]) {
+      expect(componentsCss, `缺少 ${cls}`).toContain(`${cls} {`)
+    }
+  })
+})
