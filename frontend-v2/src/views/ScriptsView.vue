@@ -16,6 +16,7 @@ import ScriptEditor from '../components/domain/scripts/ScriptEditor.vue'
 import { useScriptsStore } from '../stores/scripts'
 import { TEMPLATE_BODIES, buildPackageRows, latestTsText, parseRole, validateMessage, type ScriptRole } from '../lib/scriptsModel'
 import { fetchRecentLogs, fetchRoster, type LogEntry } from '../api/instances'
+import { packageDetail } from '../api/scripts'
 import { fmtTime } from '../lib/format'
 
 const store = useScriptsStore()
@@ -158,7 +159,7 @@ async function doRollbackPkg() {
 async function doDetail(name: string) {
   detailJson.value = '加载中…'
   detailOpen.value = true
-  const d = await import('../api/scripts').then((m) => m.packageDetail(name)).catch((e) => ({ error: String(e) }))
+  const d = await packageDetail(name).catch((e) => ({ error: String(e) }))
   detailJson.value = JSON.stringify(d, null, 2)
 }
 async function doDetach(name: string) {
