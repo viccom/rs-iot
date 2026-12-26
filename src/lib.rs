@@ -570,6 +570,10 @@ pub async fn run_app_with_shutdown(
     if let Some(handle) = netop_auto_start {
         handle.abort();
     }
+    // 反代暴露面先收敛：在等待 pipeline drain / history 关闭之前停止受管 mole client，
+    // 避免停机窗口内隧道仍指向本机 API。
+    #[cfg(feature = "lua-http")]
+    crate::netop::managed::shutdown_all().await;
 
     // 等 dispatcher 走完退出路径(token.cancel 级联 + drop worker_txs + join worker),
     // 让 worker 的 best-effort flush 在 shutdown_lux 前完成(防丢最后 ≤50ms 数据)。
@@ -588,8 +592,6 @@ pub async fn run_app_with_shutdown(
     for h in boot_tasks {
         h.abort();
     }
-    #[cfg(feature = "lua-http")]
-    crate::netop::managed::shutdown_all().await;
     mgr.stop_all().await;
     // rtdata runtime 纯内存、不 SAVE（lux SAVE 在 Ephemeral 下仍会写 lux.dat）；
     // 两次关闭都执行，确保 rtdata 关闭失败时配置库仍完成 SAVE 落盘。

@@ -109,7 +109,9 @@ pub struct NetopState {
     pub tunnels: Vec<TunnelSummary>,
     /// 非阻断提示（如 token 走字面值、client_id 回退 hwid）。
     pub warnings: Vec<String>,
-    /// 受管 mole client 进程状态（delegated 且无受管进程时为 None；无 `lua-http` 恒 None）。
+    /// 受管 mole client 进程状态：有监督任务在跑时总是给出；已停止时仅在
+    /// managed 且 enabled 下保留最近一次状态（供展示退出原因）——delegated /
+    /// disabled 且无受管进程时为 None，避免陈旧状态污染聚合；无 `lua-http` 恒 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<ManagedStatus>,
 }
@@ -161,7 +163,7 @@ impl ProbeError {
 pub async fn snapshot(cfg: &NetworkingConfig, hwid: &str, lux: &lux::EmbeddedClient) -> NetopState {
     let client_id = effective_client_id(cfg, hwid);
     #[cfg(feature = "lua-http")]
-    let managed = managed::status().await;
+    let managed = managed::status_for(cfg.enabled && cfg.runtime_mode == "managed").await;
     #[cfg(not(feature = "lua-http"))]
     let managed: Option<ManagedStatus> = None;
     if !cfg.enabled {
@@ -246,8 +248,8 @@ pub(crate) fn normalize_base(raw: &str) -> String {
     }
 }
 
-/// 聚合状态（纯函数便于单测）：disabled → not_configured → auth_failed → offline →
-/// degraded（任一侧非 ok）→ running（双侧 ok）。
+/// 聚合状态（纯函数便于单测）：disabled → not_configured → auth_failed →
+/// degraded（受管进程退避/停止，或仅单侧可达）→ offline（双侧不可达）→ running。
 pub fn aggregate_state(
     enabled: bool,
     configured: bool,
@@ -261,11 +263,11 @@ pub fn aggregate_state(
     if !configured {
         return "not_configured";
     }
-    if matches!(managed, Some(ProbeState::Offline | ProbeState::Unavailable)) {
-        return "degraded";
-    }
     if matches!(server, Some(ProbeState::AuthFailed)) {
         return "auth_failed";
+    }
+    if matches!(managed, Some(ProbeState::Offline | ProbeState::Unavailable)) {
+        return "degraded";
     }
     let offline = |s: Option<ProbeState>| {
         matches!(

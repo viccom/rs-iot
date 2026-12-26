@@ -16,13 +16,32 @@ use crate::config::{AppConfig, NetworkingConfig};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// 受管模式等待节点注册的上限。
 const REGISTER_WAIT: Duration = Duration::from_secs(10);
+
+/// auto_start 后台重试的取消信号（登记见 `docs/architecture.md` §四）：手动 `disable`
+/// 或配置关闭时取消，避免退避重试把刚撤销的隧道又建回来。
+static AUTO_START_CANCEL: OnceLock<StdMutex<Option<CancellationToken>>> = OnceLock::new();
+
+fn auto_start_cancel_slot() -> &'static StdMutex<Option<CancellationToken>> {
+    AUTO_START_CANCEL.get_or_init(|| StdMutex::new(None))
+}
+
+/// 取消尚未完成的 auto_start 退避重试（幂等）。
+pub(crate) fn cancel_auto_start() {
+    let token = auto_start_cancel_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(token) = token {
+        token.cancel();
+    }
+}
 
 /// enable 结果（读回的隧道投影 + 是否本次新建）。
 #[derive(Debug, Clone, Serialize)]
@@ -110,7 +129,7 @@ fn require_client_id(cfg: &NetworkingConfig, hwid: &str) -> Result<String, Lifec
 
 /// 启用前置门禁：功能开、runtime 合法、server_url、server_token、https（loopback 例外）；
 /// managed 额外要求 node_token、合法控制地址与 loopback 内置 REST。
-fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
+pub(crate) fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
     if !cfg.enabled {
         return Err(LifecycleError::Rejected(
             "功能未启用（[networking].enabled=false）；先保存配置启用".into(),
@@ -211,6 +230,8 @@ pub(crate) async fn enable(
         subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let host_prefix =
         subdomain::host_prefix(&cfg.mapping_name, &client_id).map_err(LifecycleError::Rejected)?;
+    // 先解析 server API 凭据（本机操作，不出网）：token 缺失时不要先拉起受管进程。
+    let api = ServerApi::connect(cfg, lux).await?;
     let mut managed_owned = false;
     if cfg.runtime_mode == "managed" {
         let supervising = managed::is_supervising().await;
@@ -225,7 +246,6 @@ pub(crate) async fn enable(
             managed_owned = true;
         }
     }
-    let api = ServerApi::connect(cfg, lux).await?;
     let node_id = if managed_owned {
         wait_for_node(&api, &client_id, REGISTER_WAIT).await?
     } else {
@@ -239,13 +259,31 @@ pub(crate) async fn enable(
     if let Some(existing) = api.find_tunnel(&tunnel_name, &node_id).await? {
         let ex_node = super::server_api::tunnel_node_id(&existing);
         let ex_target = existing.get("target").and_then(Value::as_str);
+        let ex_type = existing.get("type").and_then(Value::as_str);
         if ex_node.as_deref().is_some_and(|n| n != node_id)
             || ex_target.is_some_and(|t| t != cfg.target)
+            || ex_type.is_some_and(|t| t != "http")
         {
             return Err(LifecycleError::Rejected(format!(
-                "同名隧道 {tunnel_name} 已存在但 node/target 与本机配置不一致（node={ex_node:?} target={ex_target:?}）；请先在 server 侧处理"
+                "同名隧道 {tunnel_name} 已存在但 node/target/type 与本机配置不一致（node={ex_node:?} target={ex_target:?} type={ex_type:?}）；请先在 server 侧处理"
             )));
         }
+        // 已存在但被禁用（server 侧手动关过）→ 幂等重新启用，保留 domain/para 等既有字段。
+        let existing = if existing.get("enabled").and_then(Value::as_bool) == Some(false) {
+            let response = api
+                .enable_existing_tunnel(&tunnel_name, &node_id, &cfg.target, &existing)
+                .await?;
+            warn_if_client_not_synced(&tunnel_name, "重新启用", &response);
+            tracing::info!(
+                target: super::LOG_TARGET,
+                "[audit] mole enable：隧道 {tunnel_name}（节点 {node_id}）原为禁用，已重新启用"
+            );
+            api.find_tunnel(&tunnel_name, &node_id)
+                .await?
+                .unwrap_or(existing)
+        } else {
+            existing
+        };
         tracing::info!(
             target: super::LOG_TARGET,
             "[audit] mole enable：隧道 {tunnel_name}（节点 {node_id}）已存在，幂等复用"
@@ -259,8 +297,10 @@ pub(crate) async fn enable(
             managed_owned,
         ));
     }
-    api.create_tunnel(&tunnel_name, &node_id, &cfg.target)
+    let created = api
+        .create_tunnel(&tunnel_name, &node_id, &cfg.target)
         .await?;
+    warn_if_client_not_synced(&tunnel_name, "创建", &created);
     let readback = api.find_tunnel(&tunnel_name, &node_id).await?;
     tracing::info!(
         target: super::LOG_TARGET,
@@ -304,6 +344,8 @@ pub(crate) async fn disable(
     let client_id = require_client_id(cfg, hwid)?;
     let tunnel_name =
         subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
+    // 显式停用优先于启动期的自动启用重试。
+    cancel_auto_start();
     let api = ServerApi::connect(cfg, lux).await?;
     let deleted = if api.delete_tunnel(&tunnel_name, &client_id).await? {
         vec![tunnel_name.clone()]
@@ -369,6 +411,8 @@ pub(crate) async fn restart_client(
         ));
     }
     let client_id = require_client_id(cfg, hwid)?;
+    // 先解析 server API 凭据（本机操作，不出网）：token 缺失时不重启受管进程。
+    let api = ServerApi::connect(cfg, lux).await?;
     if !managed::is_supervising().await && client_rest_reachable(&cfg.client_rest).await {
         return Err(LifecycleError::Rejected(
             "检测到外部 mole client（非 rs-iot 拉起），拒绝重启；请改用 delegated 或在宿主侧重启"
@@ -376,7 +420,6 @@ pub(crate) async fn restart_client(
         ));
     }
     let process = managed::restart(cfg, lux, data_dir, hwid).await?;
-    let api = ServerApi::connect(cfg, lux).await?;
     let node_id = wait_for_node(&api, &client_id, REGISTER_WAIT).await?;
     tracing::info!(
         target: super::LOG_TARGET,
@@ -397,12 +440,16 @@ pub(crate) async fn spawn_auto_start(
     if !first.enabled || !first.auto_start {
         return None;
     }
+    let cancel = CancellationToken::new();
+    *auto_start_cancel_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
     let hwid = hwid.to_string();
     Some(tokio::spawn(async move {
         let data_dir = std::path::PathBuf::from(&app.lux.data_dir);
         let mut delay = Duration::from_secs(5);
         loop {
-            if shutdown.is_cancelled() {
+            if shutdown.is_cancelled() || cancel.is_cancelled() {
                 break;
             }
             let cfg = config::effective(&app.networking, &lux).await;
@@ -411,6 +458,16 @@ pub(crate) async fn spawn_auto_start(
             }
             match enable(&cfg, &lux, &hwid, &data_dir).await {
                 Ok(report) => {
+                    if cancel.is_cancelled() {
+                        // 自动启用进行中遇到手动停用：回滚本次结果，避免把刚撤销的隧道又建回来。
+                        if let Err(error) = disable(&cfg, &lux, &hwid).await {
+                            tracing::warn!(
+                                target: super::LOG_TARGET,
+                                "[auto_start] 手动停用竞态回滚失败：{error}"
+                            );
+                        }
+                        break;
+                    }
                     tracing::info!(
                         target: super::LOG_TARGET,
                         "[auto_start] mole 已启用：隧道 {}（host={}，managed={}）",
@@ -431,6 +488,7 @@ pub(crate) async fn spawn_auto_start(
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => break,
+                _ = cancel.cancelled() => break,
                 _ = tokio::time::sleep(delay) => {}
             }
             delay = (delay * 2).min(Duration::from_secs(60));
@@ -440,6 +498,23 @@ pub(crate) async fn spawn_auto_start(
 
 fn pick_node(ids: &std::collections::BTreeSet<String>) -> Option<String> {
     ids.iter().next().cloned()
+}
+
+/// server 返回 `client_synced=false`（隧道已落 server 但推送 client 失败）时记告警；
+/// 不使 enable 失败（隧道配置已持久化，client 重连后仍会同步）。
+fn warn_if_client_not_synced(tunnel_name: &str, action: &str, response: &Value) {
+    if response.get("client_synced").and_then(Value::as_bool) != Some(false) {
+        return;
+    }
+    let warning = response
+        .get("warning")
+        .and_then(Value::as_str)
+        .unwrap_or("未知原因");
+    tracing::warn!(
+        target: super::LOG_TARGET,
+        "[audit] mole enable：{action}隧道 {tunnel_name} 已写入 server，但下发 client 失败：{}",
+        warning.chars().take(200).collect::<String>()
+    );
 }
 
 fn report_from(

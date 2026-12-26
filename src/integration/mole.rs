@@ -94,7 +94,7 @@ impl Provider for MoleProvider {
             "status": "ok",
             "config": redacted_config(&cfg),
             // 安全门禁在保存后即时回告（前端不必再拉一次详情）。
-            "security": security_gates(&cfg),
+            "security": security_gates(&cfg, netop::effective_client_id(&cfg, ctx.hwid).as_deref()),
         }))
     }
 
@@ -300,7 +300,7 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
         configured,
         capabilities: m.capabilities.clone(),
         probes,
-        security: security_gates(&cfg),
+        security: security_gates(&cfg, client_id),
         actions: actions_for(
             m,
             &cfg,
@@ -479,17 +479,15 @@ fn summarize_mole(net: &netop::NetopState) -> String {
 }
 
 /// 安全门禁（TLS / API 令牌 / 节点令牌 / 合法 client_id / 运行方式）。
-fn security_gates(cfg: &NetworkingConfig) -> SecuritySummary {
+/// `client_id` 须为生效值（显式配置或 hwid 回退），与 enable 门禁同口径。
+fn security_gates(cfg: &NetworkingConfig, client_id: Option<&str>) -> SecuritySummary {
     let https = cfg
         .server_url
         .as_deref()
         .is_some_and(netop::config::is_https_or_loopback);
     let token = has_token(cfg);
     let node_token_ok = cfg.runtime_mode != "managed" || has_node_token(cfg);
-    let client_id_ok = cfg
-        .client_id
-        .as_deref()
-        .is_some_and(|c| netop::subdomain::node_id(c.trim()).is_ok());
+    let client_id_ok = client_id.is_some_and(|id| netop::subdomain::node_id(id).is_ok());
     let runtime_ok = matches!(cfg.runtime_mode.as_str(), "delegated" | "managed");
     let items = vec![
         SecurityGate {
@@ -813,7 +811,7 @@ mod tests {
     #[test]
     fn security_gates_reflect_config() {
         let cfg = crate::config::NetworkingConfig::default();
-        let s = security_gates(&cfg);
+        let s = security_gates(&cfg, None);
         assert!(!s.all_passed);
         assert!(s.blocking, "enable 动作强制 tls/token 门禁");
         assert_eq!(
@@ -825,10 +823,10 @@ mod tests {
         let cfg = crate::config::NetworkingConfig {
             server_url: Some("https://mole.example".into()),
             server_token: Some("secret:t".into()),
-            client_id: Some("node0001".into()),
             ..Default::default()
         };
-        assert!(security_gates(&cfg).all_passed);
+        // 生效 client_id（含 hwid 回退）与 enable 门禁同口径。
+        assert!(security_gates(&cfg, Some("node0001")).all_passed);
     }
 
     #[test]

@@ -155,6 +155,23 @@ pub(crate) async fn write(
         .await
         .map_err(|e| ConfigError::Internal(format!("integration_config 写入失败：{e}")))?;
     tracing::info!(target: crate::netop::LOG_TARGET, "[audit] mole config 写入（覆盖层 {field_count} 字段；secret 不落日志）");
+    // 运行态收敛：写入后生效配置若不再满足「受管启用」条件（关闭功能、切回
+    // delegated、清空必要令牌等），停止 rs-iot 自己监督的 client——避免遗留进程
+    // 继续持旧令牌运行、占用节点/内置 REST 端口，或与外部委托进程冲突。
+    #[cfg(feature = "lua-http")]
+    {
+        let managed_runnable =
+            cfg.runtime_mode == "managed" && crate::netop::lifecycle::gates(&cfg).is_ok();
+        if !managed_runnable && crate::netop::managed::stop_if_owned().await {
+            tracing::info!(
+                target: crate::netop::LOG_TARGET,
+                "[audit] mole config 写入：生效配置不再满足受管启用条件，已停止受管 client"
+            );
+        }
+        if !cfg.enabled || !cfg.auto_start {
+            crate::netop::lifecycle::cancel_auto_start();
+        }
+    }
     Ok(cfg)
 }
 
@@ -374,24 +391,10 @@ fn parse_client_server(raw: &str) -> Result<ClientEndpoint, String> {
         return Err("client_server 不能为空且不含空白".into());
     }
     if let Some(rest) = raw.strip_prefix("ws://") {
-        if rest.is_empty() {
-            return Err("client_server ws:// 缺少主机地址".into());
-        }
-        return Ok(ClientEndpoint {
-            addr: raw.to_string(),
-            transport: "ws",
-            tls: false,
-        });
+        return parse_ws_client_server(raw, rest, false);
     }
     if let Some(rest) = raw.strip_prefix("wss://") {
-        if rest.is_empty() {
-            return Err("client_server wss:// 缺少主机地址".into());
-        }
-        return Ok(ClientEndpoint {
-            addr: raw.to_string(),
-            transport: "ws",
-            tls: true,
-        });
+        return parse_ws_client_server(raw, rest, true);
     }
     if let Some(rest) = raw.strip_prefix("tcp://") {
         validate_host_port(rest, "client_server")?;
@@ -419,6 +422,35 @@ fn parse_client_server(raw: &str) -> Result<ClientEndpoint, String> {
         addr: raw.to_string(),
         transport: "tcp",
         tls: false,
+    })
+}
+
+/// ws / wss 控制地址：mole client 对**无 scheme** 地址自动追加升级路径 `/ws`，
+/// 对带 scheme 的地址则原样拨号。故仅 `ws://host[:port]`（或根路径）时去掉
+/// scheme 交给 client 按 transport/tls 拼 `/ws`；显式写了非根路径才保留完整 URL。
+fn parse_ws_client_server(raw: &str, rest: &str, tls: bool) -> Result<ClientEndpoint, String> {
+    if rest.is_empty() {
+        return Err(format!("client_server={raw:?} 缺少主机地址"));
+    }
+    let (hostport, path) = match rest.split_once('/') {
+        Some((hostport, path)) => (hostport, path),
+        None => (rest, ""),
+    };
+    if hostport.is_empty() {
+        return Err(format!("client_server={raw:?} 缺少主机地址"));
+    }
+    if hostport.contains(':') {
+        validate_host_port(hostport, "client_server")?;
+    }
+    let addr = if path.is_empty() {
+        hostport.to_string()
+    } else {
+        raw.to_string()
+    };
+    Ok(ClientEndpoint {
+        addr,
+        transport: "ws",
+        tls,
     })
 }
 
@@ -460,8 +492,11 @@ fn validate_host_port(value: &str, field: &str) -> Result<(), String> {
     let Some((host, port)) = value.rsplit_once(':') else {
         return Err(format!("{field}={value:?} 非法：须为 host:port"));
     };
-    if host.is_empty() || value.contains('/') {
-        return Err(format!("{field}={value:?} 非法：须为 host:port"));
+    let ipv6_bracketed = host.starts_with('[') && host.ends_with(']');
+    if host.is_empty() || value.contains('/') || (host.contains(':') && !ipv6_bracketed) {
+        return Err(format!(
+            "{field}={value:?} 非法：须为 host:port（IPv6 用 [addr]:port）"
+        ));
     }
     let port: u16 = port
         .parse()

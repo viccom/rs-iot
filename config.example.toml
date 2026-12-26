@@ -34,13 +34,13 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # server_token = "secret:mole_token"   # server API JWT / 全局 AccessKey
 # node_token = "secret:mole_node_token" # managed client -token（节点接入令牌）
 # mapping_name = "rsiot"               # 隧道名 / 子域名前缀 <mapping>-<nodeId>（小写字母数字）
-# client_server = "host:9981"          # 可选：host:port / tcp:// / tls:// / ws:// / wss://；默认 server_url 主机 + :9981
+# client_server = "host:9981"          # 可选：host:port / tcp:// / tls:// / ws:// / wss://（ws 可写 host:port，自动走 /ws）；默认 server_url 主机 + :9981
 # client_binary = "moleagent-client"   # 可选：受管 client 可执行文件路径
 # client_rest = "127.0.0.1:59870"      # mole client 内置 REST（managed 须 loopback，本机无鉴权）
 # target = "127.0.0.1:20000"           # 反代回源
 # runtime_mode = "delegated"           # delegated（warden/systemd 已管）| managed（rs-iot 受管监督）
 # probe_secs = 30
-# auto_start = false                   # 随 rs-iot 启动自动拉起（managed）并建隧道；失败退避重试
+# auto_start = false                   # 随 rs-iot 启动自动拉起（managed）并建隧道；失败退避重试，手动停用即取消
 
 [lux]
 port = 6390

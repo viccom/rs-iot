@@ -184,6 +184,32 @@ impl ServerApi {
         .await
     }
 
+    /// 重新启用已存在但被禁用的隧道：upsert body 保留既有 domain/listen_port/para/rate_limit，
+    /// 避免整包覆盖丢掉 server 侧人工补充的字段。
+    pub(crate) async fn enable_existing_tunnel(
+        &self,
+        name: &str,
+        node_id: &str,
+        target: &str,
+        existing: &Value,
+    ) -> Result<Value, ProbeError> {
+        let mut body = json!({
+            "name": name,
+            "type": "http",
+            "target": target,
+            "node_id": node_id,
+            "enabled": true,
+        });
+        if let (Some(obj), Some(src)) = (body.as_object_mut(), existing.as_object()) {
+            for key in ["domain", "listen_port", "para", "rate_limit"] {
+                if let Some(value) = src.get(key).filter(|v| !v.is_null()) {
+                    obj.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        self.post("/api/v1/tunnels", &body).await
+    }
+
     /// 撤销本节点隧道；返回是否存在并删除（404 → false，幂等）。`node_id` 精确限定节点，
     /// 避免同名 mapping 隧道在其他节点上被误删。
     pub(crate) async fn delete_tunnel(

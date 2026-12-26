@@ -13,6 +13,9 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+/// 子进程单行日志上限（字节，字符边界向下取整）。
+const MAX_LOG_LINE: usize = 4096;
+
 /// 受管进程状态（序列化给集成探测/面板；绝不含凭据）。
 #[derive(Debug, Clone, serde::Serialize, Default)]
 pub struct ManagedStatus {
@@ -61,6 +64,7 @@ struct ManagerState {
 
 struct ActiveSupervision {
     fingerprint: String,
+    config_path: PathBuf,
     cancel: CancellationToken,
     handle: JoinHandle<()>,
     snapshot: Arc<StdMutex<ManagedStatus>>,
@@ -84,16 +88,37 @@ struct PreparedClient {
 
 /// 当前受管进程状态（未启动过返回 None）。
 pub(crate) async fn status() -> Option<ManagedStatus> {
+    status_for(true).await
+}
+
+/// 受管进程状态快照：有监督任务在跑时总是返回实时状态；`include_last` 为真时，
+/// 任务已停止也返回最近一次状态（供 managed 模式展示退出原因 / 退避错误）；
+/// 否则返回 None（delegated / disabled 不展示陈旧状态）。
+pub(crate) async fn status_for(include_last: bool) -> Option<ManagedStatus> {
     let mgr = manager().lock().await;
     match &mgr.active {
-        Some(active) => Some(snapshot_clone(&active.snapshot)),
-        None => mgr.last.clone(),
+        Some(active) => {
+            let mut status = snapshot_clone(&active.snapshot);
+            if active.handle.is_finished() {
+                status.supervising = false;
+                status.running = false;
+                status.pid = None;
+            }
+            Some(status)
+        }
+        None if include_last => mgr.last.clone(),
+        None => None,
     }
 }
 
 /// 是否有 rs-iot 自己的监督任务在跑。
 pub(crate) async fn is_supervising() -> bool {
-    manager().lock().await.active.is_some()
+    manager()
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .is_some_and(|active| !active.handle.is_finished())
 }
 
 /// 确保受管 client 运行：配置未变且监督中则复用；配置变化则重启；未启动则拉起。
@@ -105,13 +130,28 @@ pub(crate) async fn ensure_running(
 ) -> Result<ManagedStatus, ManagedError> {
     let prepared = prepare(cfg, lux, data_dir, hwid).await?;
     let mut mgr = manager().lock().await;
-    if let Some(active) = &mgr.active {
-        if active.fingerprint == prepared.fingerprint {
+    match mgr.active.as_ref() {
+        Some(active)
+            if !active.handle.is_finished() && active.fingerprint == prepared.fingerprint =>
+        {
             return Ok(snapshot_clone(&active.snapshot));
         }
-        if let Some(active) = mgr.active.take() {
-            mgr.last = Some(stop_active(active).await);
+        Some(_) => {
+            if let Some(active) = mgr.active.take() {
+                if active.handle.is_finished() {
+                    // 监督任务已异常结束（如 panic）：不阻塞等待，按已停止收尾后重新拉起。
+                    let mut status = snapshot_clone(&active.snapshot);
+                    status.supervising = false;
+                    status.running = false;
+                    status.pid = None;
+                    mgr.last = Some(status);
+                    let _ = std::fs::remove_file(&active.config_path);
+                } else {
+                    mgr.last = Some(stop_active(active).await);
+                }
+            }
         }
+        None => {}
     }
     write_private_file(&prepared.config_path, &prepared.config_json)
         .map_err(ManagedError::Internal)?;
@@ -149,6 +189,7 @@ pub(crate) async fn ensure_running(
     ));
     mgr.active = Some(ActiveSupervision {
         fingerprint: prepared.fingerprint,
+        config_path: prepared.config_path.clone(),
         cancel,
         handle,
         snapshot: snapshot.clone(),
@@ -187,6 +228,7 @@ pub(crate) async fn shutdown_all() {
 async fn stop_active(active: ActiveSupervision) -> ManagedStatus {
     let ActiveSupervision {
         cancel,
+        config_path,
         mut handle,
         snapshot,
         ..
@@ -199,6 +241,9 @@ async fn stop_active(active: ActiveSupervision) -> ManagedStatus {
         handle.abort();
         let _ = handle.await;
     }
+    // 正常路径由 supervise 收尾时删除；超时 abort / 异常退出路径在这里兜底清除
+    // （配置文件含节点令牌，权限 0600，但不应在停止后继续留在磁盘上）。
+    let _ = std::fs::remove_file(&config_path);
     update_snapshot(&snapshot, |s| {
         s.supervising = false;
         s.running = false;
@@ -251,7 +296,12 @@ async fn prepare(
     });
     let config_json = serde_json::to_vec(&client_cfg)
         .map_err(|e| ManagedError::Internal(format!("序列化 mole client 配置失败：{e}")))?;
-    let fingerprint = hash_hex(&config_json);
+    // 指纹包含可执行文件路径：仅改 `client_binary` 也必须触发重启换进程。
+    let mut fingerprint_input = Vec::with_capacity(binary.len() + 1 + config_json.len());
+    fingerprint_input.extend_from_slice(binary.as_bytes());
+    fingerprint_input.push(0);
+    fingerprint_input.extend_from_slice(&config_json);
+    let fingerprint = hash_hex(&fingerprint_input);
     Ok(PreparedClient {
         config_path: data_dir.join("netop").join("moleagent-client.json"),
         config_json,
@@ -335,12 +385,18 @@ where
         loop {
             match lines.next_line().await {
                 Ok(Some(mut line)) => {
-                    if line.len() > 4096 {
-                        line.truncate(4096);
-                        line.push('…');
-                    }
+                    // 先脱敏再截断：反序会在截断边界残留半截 token。
                     if !token.is_empty() {
                         line = line.replace(&token, "***");
+                    }
+                    if line.len() > MAX_LOG_LINE {
+                        // String::truncate 要求 UTF-8 字符边界，否则 panic。
+                        let mut end = MAX_LOG_LINE;
+                        while !line.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        line.truncate(end);
+                        line.push('…');
                     }
                     tracing::info!(target: LOG_TARGET, "[managed:{stream}] {line}");
                 }
@@ -383,6 +439,9 @@ async fn supervise(
                 if cancel.is_cancelled() {
                     break;
                 }
+                // 每次重试后翻倍：子进程稳定运行 ≥30s 才在退出路径重置为 1s，
+                // 否则崩溃循环的退避会被「启动成功」反复清零而永远停在 2s。
+                backoff = (backoff * 2).min(Duration::from_secs(30));
                 match spawn_child(&binary, &config_path, &token) {
                     Ok((child, new_logs)) => {
                         logs = new_logs;
@@ -395,7 +454,6 @@ async fn supervise(
                             s.started_at_ms = now_ms();
                             s.last_error = None;
                         });
-                        backoff = Duration::from_secs(1);
                         child
                     }
                     Err(error) => {
@@ -405,7 +463,6 @@ async fn supervise(
                             s.pid = None;
                             s.last_error = Some(error.to_string());
                         });
-                        backoff = (backoff * 2).min(Duration::from_secs(30));
                         continue;
                     }
                 }
@@ -426,9 +483,7 @@ async fn supervise(
             }
             res = child.wait() => res,
         };
-        for handle in logs.drain(..) {
-            handle.abort();
-        }
+        finish_log_readers(std::mem::take(&mut logs)).await;
         let desc = describe_exit(wait);
         update_snapshot(&snapshot, |s| {
             s.running = false;
@@ -438,11 +493,9 @@ async fn supervise(
         if cancel.is_cancelled() {
             break;
         }
-        backoff = if started.elapsed() >= Duration::from_secs(30) {
-            Duration::from_secs(1)
-        } else {
-            (backoff * 2).min(Duration::from_secs(30))
-        };
+        if started.elapsed() >= Duration::from_secs(30) {
+            backoff = Duration::from_secs(1);
+        }
     }
     for handle in logs.drain(..) {
         handle.abort();
@@ -453,6 +506,19 @@ async fn supervise(
         s.running = false;
         s.pid = None;
     });
+}
+
+/// 子进程自然退出后给日志读取任务一个收尾窗口（尽量保留崩溃前的最后几行）；
+/// 超时则中止，防止孙进程继承管道导致读取任务泄漏。
+async fn finish_log_readers(handles: Vec<JoinHandle<()>>) {
+    for mut handle in handles {
+        if tokio::time::timeout(Duration::from_millis(500), &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+        }
+    }
 }
 
 fn describe_exit(result: Result<std::process::ExitStatus, std::io::Error>) -> String {
