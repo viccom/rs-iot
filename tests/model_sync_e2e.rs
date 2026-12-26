@@ -882,3 +882,69 @@ async fn devmodel_update_rejects_provenance_injection() {
     );
     assert_eq!(models["acme-dtz341@3"]["vendor"], "本地");
 }
+
+/// V2B-15 导出回投：平台模型默认导出含 provenance（走 sync/adopt）；
+/// `?strip_provenance=true` 去掉 provenance 后可经 devmodel/set 重建为本地模型。
+#[tokio::test]
+async fn export_platform_model_strip_provenance_roundtrip() {
+    let (app, handle) = test_app("export-strip").await;
+    let token = jwt(&app).await;
+    let (st, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/sync/apply",
+        json!({"models": [platform_model()]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // 默认导出保留 provenance → 直接回投 devmodel/set 会被拒（平台模型只走 sync）。
+    let raw = export_bytes(&app, &token, "/api/v1/devmodel/acme-dtz341@3/export").await;
+    let exported: Value = serde_json::from_slice(&raw).expect("导出 JSON");
+    assert!(
+        exported.get("provenance").is_some(),
+        "默认导出应保留平台元数据"
+    );
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", exported).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(error_code(&v), "validation_failed");
+
+    // strip_provenance=true → 改新 id 后可经 devmodel/set 重建为本地模型。
+    let raw = export_bytes(
+        &app,
+        &token,
+        "/api/v1/devmodel/acme-dtz341@3/export?strip_provenance=true",
+    )
+    .await;
+    let mut stripped: Value = serde_json::from_slice(&raw).expect("导出 JSON");
+    assert!(
+        stripped.get("provenance").is_none(),
+        "strip 后不得含 provenance"
+    );
+    stripped["model_id"] = json!("acme-dtz341-local");
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", stripped).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["model_id"], "acme-dtz341-local");
+
+    common::stop_lux(handle).await;
+}
+
+async fn export_bytes(app: &axum::Router, token: &str, uri: &str) -> Vec<u8> {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
+    axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap()
+        .to_vec()
+}

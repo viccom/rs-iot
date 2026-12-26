@@ -97,8 +97,9 @@ pub struct BatchReq {
 ///
 /// 复用 `store::set_devices_unlocked`：持注册表写锁 → 全部条目先校验（devid 字符集/
 /// 模型存在/params 齐/覆盖 tag ∈ 模型）→ 全过才逐条 HSET → 统一刷新一次 effective
-/// 缓存。任一条校验失败 → 400 统一信封 `validation_failed`，**整批不写**（lux 与
-/// 缓存保持旧态）。空 `devices` → 400（防前端误传空数组静默成功）。复合端点
+/// 缓存；写失败时回滚已写条目（旧值快照）。任一条校验失败 → 400 统一信封
+/// `validation_failed`，**整批不写**（lux 与缓存保持旧态）。空 `devices` → 400
+/// （防前端误传空数组静默成功）。复合端点
 /// （设备+实例一次提交）维持一期前端编排裁决，不新增——实例创建失败回滚设备
 /// 的语义前端已有（`devreg/delete` 本次新建设备）。
 pub async fn batch(State(st): State<AppState>, Json(req): Json<BatchReq>) -> Response {

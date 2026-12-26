@@ -379,6 +379,9 @@ pub async fn set_devices(c: &EmbeddedClient, devs: &[DeviceEntry]) -> Result<(),
 }
 
 /// 批量写设备（调用方须已持有 [`lock_registry_write`]）。
+///
+/// 语义：先全部校验（失败即未写）→ 快照旧值 → 逐条写；任一条写失败则回滚
+/// 已写入条目（best-effort），使「整批原子」在 lux 写错误时也成立。
 pub(crate) async fn set_devices_unlocked(
     c: &EmbeddedClient,
     devs: &[DeviceEntry],
@@ -398,9 +401,34 @@ pub(crate) async fn set_devices_unlocked(
         })?;
         validate::validate_device_entry(dev, model)?;
     }
+    // 快照旧值，供写失败回滚（同 devid 重复出现时按出现顺序恢复到最后一次旧值）。
+    let mut previous = Vec::with_capacity(devs.len());
     for dev in devs {
+        let old = crate::db::embedded_to_string_allow_empty(
+            c.execute_value("HGET", &[DEVICES, &dev.devid]).await?,
+        );
+        previous.push(old);
+    }
+    for (written, dev) in devs.iter().enumerate() {
         let raw = serde_json::to_string(dev)?;
-        crate::db::execute_write(c, "HSET", &[DEVICES, &dev.devid, &raw]).await?;
+        if let Err(error) = crate::db::execute_write(c, "HSET", &[DEVICES, &dev.devid, &raw]).await
+        {
+            for (index, done) in devs[..written].iter().enumerate() {
+                let rollback = match &previous[index] {
+                    Some(old) => {
+                        crate::db::execute_write(c, "HSET", &[DEVICES, &done.devid, old]).await
+                    }
+                    None => crate::db::execute_write(c, "HDEL", &[DEVICES, &done.devid]).await,
+                };
+                if let Err(rollback_error) = rollback {
+                    tracing::warn!(
+                        "[model] devreg 批量写失败回滚 {} 失败: {rollback_error}",
+                        done.devid
+                    );
+                }
+            }
+            return Err(error);
+        }
     }
     crate::model::cache::refresh_after_write(c).await;
     Ok(())

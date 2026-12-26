@@ -186,15 +186,32 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DeleteReq>) -> R
 
 // ---------- V2B-15：模型导出（本地部分；Hub/DMP 发布流另行排期） ----------
 
+/// `GET /api/v1/devmodel/{model_id}/export` query。
+#[derive(Deserialize, Default)]
+pub struct ExportQuery {
+    /// `true` → 去掉 `provenance`（导出物可直接回投 `POST /devmodel/set` 重建为
+    /// 本地模型）；缺省保留平台元数据（平台模型回投走 `POST /sync/adopt`）。
+    #[serde(default)]
+    pub strip_provenance: bool,
+}
+
 /// `GET /api/v1/devmodel/{model_id}/export`（V2B-15）：模型 JSON 导出下载。
 ///
 /// 返回 `application/json` 附件（`Content-Disposition: attachment`，文件名
 /// `<model_id>.model.json`）——模型内容原样（含平台元数据与 `x_` 扩展键，可
-/// 直接回投 `POST /devmodel/set` 或 `sync/apply`）。不存在 404；平台托管模型
-/// 同样可导出（只读闸只限制写）。
-pub async fn export(State(st): State<AppState>, Path(model_id): Path<String>) -> Response {
+/// 直接回投 `POST /sync/adopt`）。`?strip_provenance=true` 去掉 provenance 后
+/// 可回投 `POST /devmodel/set` 重建为本地模型。不存在 404；平台托管模型同样
+/// 可导出（只读闸只限制写）。
+pub async fn export(
+    State(st): State<AppState>,
+    Path(model_id): Path<String>,
+    Query(q): Query<ExportQuery>,
+) -> Response {
     match store::get_model(&st.lux, &model_id).await {
-        Ok(Some(model)) => {
+        Ok(Some(mut model)) => {
+            if q.strip_provenance {
+                model.provenance = None;
+            }
             let bytes = match serde_json::to_vec_pretty(&model) {
                 Ok(b) => b,
                 Err(e) => return internal_error_json(e.to_string()),
