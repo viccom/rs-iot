@@ -1,11 +1,12 @@
 //! mole server REST 客户端（RPX C-3/C-4；只读 + **写路径** R1.1，已按 mole 源码契约对齐）。
 //!
 //! 隧道权威源在 server：读 `GET /api/v1/nodes|tunnels`，写 `POST /api/v1/tunnels`
-//! （创建）、`DELETE /api/v1/tunnels/{name}`（撤销）、`POST /api/v1/tunnels/{name}/action`
-//! （start/stop/restart，body 必须带 `node_id`）。响应统一为 `{code,msg,data}`，本模块
-//! 自动解包 `data`。鉴权同时携带 `Authorization: Bearer`（JWT）与 `W-Access-Key`（全局
-//! AccessKey），由 server 自行匹配；凭据经 `db/secrets::resolve_ref` 解析，明文只在请求
-//! 生命周期内存在，绝不进日志/响应。需 `lua-http`（reqwest）。
+//! （创建 / 重放 upsert）、`DELETE /api/v1/tunnels/{name}?node_id=…`（撤销）。HTTP 隧道
+//! 在 mole client 侧不支持 `POST /api/v1/tunnels/{name}/action`（仅 vpn-manager/ser2mq/
+//! ser2tcp/ser2udp 有运行时动作），故「重启隧道」语义用 upsert 重放配置实现。响应统一为
+//! `{code,msg,data}`，本模块自动解包 `data`。鉴权同时携带 `Authorization: Bearer`（JWT）
+//! 与 `W-Access-Key`（全局 AccessKey），由 server 自行匹配；凭据经 `db/secrets::resolve_ref`
+//! 解析，明文只在请求生命周期内存在，绝不进日志/响应。需 `lua-http`（reqwest）。
 
 use super::{config, normalize_base, ProbeError, ProbeReport, ProbeState, TunnelSummary};
 use crate::config::NetworkingConfig;
@@ -184,9 +185,10 @@ impl ServerApi {
         .await
     }
 
-    /// 重新启用已存在但被禁用的隧道：upsert body 保留既有 domain/listen_port/para/rate_limit，
-    /// 避免整包覆盖丢掉 server 侧人工补充的字段。
-    pub(crate) async fn enable_existing_tunnel(
+    /// 重放已存在隧道的配置（upsert）：按本机配置重设 `type=http` / `target` / `enabled=true`，
+    /// 保留既有 `domain`/`listen_port`/`para`/`rate_limit`，由 server 重新持久化、推送 client
+    /// 并刷新运行态。用于重新启用被禁用隧道与「重启隧道」（替代 HTTP 不支持的动作端点）。
+    pub(crate) async fn reapply_tunnel(
         &self,
         name: &str,
         node_id: &str,
@@ -221,20 +223,6 @@ impl ServerApi {
         let url = self.url(&path);
         let req = auth_request(self.client.delete(&url), &self.token)?;
         Ok(self.send(req, &url, true).await?.is_some())
-    }
-
-    /// 隧道动作（start / stop / restart）。
-    pub(crate) async fn tunnel_action(
-        &self,
-        name: &str,
-        node_id: &str,
-        action: &str,
-    ) -> Result<Value, ProbeError> {
-        self.post(
-            &format!("/api/v1/tunnels/{name}/action"),
-            &json!({ "action": action, "node_id": node_id }),
-        )
-        .await
     }
 }
 

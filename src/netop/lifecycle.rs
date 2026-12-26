@@ -4,7 +4,9 @@
 //!   找本机节点 → 同名隧道存在则复用（幂等）否则 `POST /tunnels` → 读回。
 //! - **disable** = 撤销本节点隧道（带 `node_id` 精确匹配，404 幂等）；若 client 由 rs-iot
 //!   受管监督则一并停止（外部 / delegated 进程不停）。
-//! - **restart_tunnel** = server 侧 `action=restart`（重启隧道，不是 client 进程）。
+//! - **restart_tunnel** = 重放隧道配置（`POST /api/v1/tunnels` upsert）：HTTP 隧道在
+//!   mole client 侧不支持 `action=restart`，用重推配置让 server 重新下发 client 并刷新
+//!   运行态；不是重启 client 进程。
 //! - **restart_client** = 仅 managed 且由 rs-iot 监督时重启受管 client。
 //! - **auto_start** = 进程启动后按生效配置自动 enable（失败退避重试，shutdown 取消）。
 //!
@@ -271,7 +273,7 @@ pub(crate) async fn enable(
         // 已存在但被禁用（server 侧手动关过）→ 幂等重新启用，保留 domain/para 等既有字段。
         let existing = if existing.get("enabled").and_then(Value::as_bool) == Some(false) {
             let response = api
-                .enable_existing_tunnel(&tunnel_name, &node_id, &cfg.target, &existing)
+                .reapply_tunnel(&tunnel_name, &node_id, &cfg.target, &existing)
                 .await?;
             warn_if_client_not_synced(&tunnel_name, "重新启用", &response);
             tracing::info!(
@@ -364,7 +366,12 @@ pub(crate) async fn disable(
     })
 }
 
-/// 重启隧道（server 侧 action=restart；body 需带 node_id）。
+/// 重启隧道 = 重放隧道配置。
+///
+/// mole client 的 `handleTunnelAction` 只实现 vpn-manager/ser2mq/ser2tcp/ser2udp，
+/// HTTP 隧道走 server `action=restart` 会被拒绝（server 500 → 本端 502）。改为按本机
+/// 生效配置 upsert 重放（保留既有 domain/para 等字段、`enabled=true`），由 server 重新
+/// 持久化、推送 client 并刷新运行态。
 pub(crate) async fn restart_tunnel(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
@@ -382,17 +389,27 @@ pub(crate) async fn restart_tunnel(
     let tunnel_name =
         subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let api = ServerApi::connect(cfg, lux).await?;
-    if api.find_tunnel(&tunnel_name, &client_id).await?.is_none() {
+    let Some(existing) = api.find_tunnel(&tunnel_name, &client_id).await? else {
         return Err(LifecycleError::Rejected(format!(
             "无本机隧道 {tunnel_name}（节点 {client_id}）；先执行「启用并建隧道」"
         )));
+    };
+    let ex_type = existing.get("type").and_then(Value::as_str);
+    if ex_type.is_some_and(|t| t != "http") {
+        return Err(LifecycleError::Rejected(format!(
+            "隧道 {tunnel_name} 类型为 {ex_type:?}（非本机管理的 http 隧道），拒绝重放"
+        )));
     }
+    let previous_target = existing.get("target").and_then(Value::as_str);
     let out = api
-        .tunnel_action(&tunnel_name, &client_id, "restart")
+        .reapply_tunnel(&tunnel_name, &client_id, &cfg.target, &existing)
         .await?;
+    warn_if_client_not_synced(&tunnel_name, "重放", &out);
     tracing::info!(
         target: super::LOG_TARGET,
-        "[audit] mole restart_tunnel：{tunnel_name}（node={client_id}）"
+        "[audit] mole restart_tunnel：重放隧道 {tunnel_name}（node={client_id}，target={} → {}）",
+        previous_target.unwrap_or("<未知>"),
+        cfg.target
     );
     Ok(out)
 }
