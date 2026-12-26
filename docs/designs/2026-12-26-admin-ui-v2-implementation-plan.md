@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：implemented（2026-12-26 T0–T14 全部完成；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
+> **状态**：implemented（2026-12-26 T0–T14 全部完成 + 审计缺陷 A1–A6 修复；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）
+> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；实现后审计修复 `df96e01`（§11.1 FIX1 A1–A6）
 > **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
-> **测试**：Vitest 125 用例 + Playwright 40 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-26）；`dist/` 692K、入口 gzip 46.4KB、Scripts 路由 gzip 91KB；视觉以像素/DOM 程序化核验（D-03）
-> **遗留**：无阻塞项；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
+> **测试**：Vitest 136 用例 + Playwright 45 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-26）；视觉以像素/DOM 程序化核验（D-03）
+> **遗留**：§11.1 B 级细节差异（各视图原型行为补全）待排期；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -446,6 +446,25 @@ cd ../rs-iot-auv2-T<n>
 | D-03 | T4–T14 | skipped | 视觉对照：执行模型无图像输入，无法人工目检截图 | 四张 1440×900/390×844 截图 + ImageMagick 主色盘抽样（浅 #F5F6F8/#FFFFFF/#E8F0FB/#1F4E8C；深 #0E1116/#161B22/#16283F/#6EA8F0 无白底）；DOM/computed-style e2e（导航文字逐字、图标前置 boundingBox、aria-current、≤880 横向、无溢出） | 以程序化核验替代目检；T14 收尾时若有视觉模型可补人工核对，否则在交付报告标注未目检 | accepted |
 | D-04 | T14 | deviation | 阶段 B 的「`frontend/index.html` 切 v2 + 删除 v1 视图」改为「gateway 指向 `frontend-v2/dist`，v1 保留可回退」 | D-01 独立工程已成立；改 gateway 静态目录属后端配置（`crates/rsiot-gateway`），超出“不改后端”边界 | 交付面为 `frontend-v2/dist`；切换与 v1 归档由部署侧执行；回退=改回 v1 dist | accepted |
 | D-01 | T1 | deviation | v2 落在与 `frontend/` 平级的独立工程 `frontend-v2/`，非 §3.1 的 `frontend/src/v2/` 并行入口 | 用户 2026-12-26 启动指令「请为前端 v2 版本创建新的前端文件夹，功能代码可以参考 v1 版本前端」；实作提交 `fcedc3e` | 写集映射 `frontend/src/v2/*`→`frontend-v2/src/*`；`frontend/v2.html`、`vitest.v2.config.ts` 更名为 v2 自带 `index.html` / `vitest.config.ts`；v1 `frontend/` 零改动（D2 目标不变）；T14 切换改为 gateway 指向 `frontend-v2/dist`；dev 端口 5280、e2e 5296 | accepted |
+
+---
+
+### 11.1 实现后审计与修复（2026-12-26）
+
+> 对照原型逐视图复核后登记；A 级为功能缺陷（已修，FIX1 `df96e01`），B 级为「原型有、实现缺/不完整」的细节差异（待排期，不阻塞交付）。
+
+**A 级（已修，FIX1 `df96e01`）**
+
+| ID | 视图 | 缺陷 | 修复 |
+|---|---|---|---|
+| A1 | 实例表单 | `string[]`（`subscribe`）按纯文本保存；后端 schema 以 `stringarray` 下发（`src/plugin/schema.rs` rename_all），未归一化 → 整串写回被 `lua_transform/config.rs` 拒绝 | `resolveFields` 归一化 `stringarray`→`string[]`；`InstanceFormDrawer` 输入镜像 + 提交拆数组；number 空串删键 |
+| A2 | 实例表单 | 「按模型新建并绑定」新设备 bind 为空且从无关已有绑定行抄 `slave_id`；默认插件误取 `sources∪sinks` 排序首项（`luaNorth`）；`selectedModel` 按 map 键查表落空 | `bindDefaults`（collect_group/interval_ms/Modbus 族 slave_id）；`defaultAppFor(role)` 按 sources/sinks 取默认；按 `model_id` 在值里查找；模型列表晚到补默认选中 |
+| A3 | 外部集成 | 配置表单 `select`/`textarea` 一律渲染成文本框（`runtime_mode` 可填非法值） | 按字段 `type` 渲染 select/textarea/secret；schema 里 `type=secret` 与 secrets 列表去重且不回显 |
+| A4 | 数据/历史 | 第 3 种及以上单位的序列被静默画到左轴，误导读数 | `splitByUnits`：仅前两种单位入图，其余进 `skipped`；图例半透明 + 说明列名「未绘出」 |
+| A5 | 壳层 | 顶栏网关 ID 永远显示「—」（`AppShell` 收不到 `gatewayId`） | `gatewayIdOf` 取 `GET /config` 的 `api.hwid`；取不到仍显示「—」 |
+| A6 | 实例 | 编辑「保存并重载」对非 Lua 实例 `/lua/reload` 400 被 `.catch` 吞掉 | 保存与重载分开汇报，toast 明示「重载未执行：<服务端原因>」 |
+
+**B 级（未修，待排期）**：横切两项——SSE 仅消费 `log` 帧（计划 §3.3 要求 `log/packet/state/rtdata/alarm/integration`；告警页无推送也无刷新按钮）、能力位 `capabilities` 零使用（历史标签硬编码）；视图级——实例详情无 `/inst/stats`、表单插件未按角色过滤/缺宿主形态与外部自由 `app_code`、数据卡片缺模型/归属/单位、告警确认态计数、模型详情抽屉与解除托管/删除二次确认、脚本编辑器反馈页签与包结构化详情、市场安装预检(`sync dry_run`)/复刻-解除托管/我的发布抽屉、集成规范抽屉/测试连接/vnt2 面板表格、设计规范查看文档按钮。逐条证据（原型行号 + `file:line`）见 2026-12-26 审计报告。
 
 ---
 
