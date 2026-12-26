@@ -145,6 +145,7 @@ pub(crate) fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
             cfg.runtime_mode
         )));
     }
+    reject_weak_tokens(cfg)?;
     if cfg
         .server_url
         .as_deref()
@@ -186,6 +187,38 @@ fn require_tls(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
         return Err(LifecycleError::Rejected(
             "安全门禁：server_url 非 https（公网启用必须 TLS；loopback 开发例外）".into(),
         ));
+    }
+    Ok(())
+}
+
+/// 弱凭据拒绝（RPX R2.1）：字面 token 命中公开弱值名单 / 过短时拒绝 enable。
+///
+/// mole server 的 access token 由服务端随机生成、JWT 由登录换取（SEC-05 已强制
+/// 轮换默认 admin 口令），服务端弱口令面不在本端控制范围；本端能拦的是**配置
+/// 面**——把演示值/占位串/短串写进 `server_token`/`node_token` 字面值的部署。
+/// `secret:<ref>` 引用不检查（明文不经此处，值在 lux secrets，无法也不应在此读）。
+const WEAK_TOKENS: &[&str] = &["admin", "password", "token", "secret", "test", "changeme"];
+
+fn reject_weak_tokens(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
+    for (field, value) in [
+        ("server_token", &cfg.server_token),
+        ("node_token", &cfg.node_token),
+    ] {
+        let Some(raw) = value else { continue };
+        if raw.starts_with(crate::db::secrets::REF_PREFIX) {
+            continue;
+        }
+        let t = raw.trim();
+        if t.len() < 16 {
+            return Err(LifecycleError::Rejected(format!(
+                "安全门禁：{field} 过短（<16 字符，字面值应为长随机串或改用 secret:<ref>）"
+            )));
+        }
+        if WEAK_TOKENS.iter().any(|w| t.eq_ignore_ascii_case(w)) {
+            return Err(LifecycleError::Rejected(format!(
+                "安全门禁：{field} 为公开弱值（演示/占位串不能用于真实启用）"
+            )));
+        }
     }
     Ok(())
 }
@@ -618,5 +651,50 @@ fn report_from(
             .map(str::to_string),
         host_prefix: host_prefix.to_string(),
         managed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_with(server_token: Option<&str>) -> NetworkingConfig {
+        NetworkingConfig {
+            enabled: true,
+            server_url: Some("https://mole.example".into()),
+            server_token: server_token.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// R2.1 弱凭据拒绝：字面短串/公开弱值拒；secret: ref 与长随机串过。
+    #[test]
+    fn gates_reject_weak_literal_tokens() {
+        // 长随机串 → 通过门禁（走到 require_tls 后续/managed 分支均过）。
+        assert!(gates(&cfg_with(Some("a1b2c3d4e5f6g7h8i9j0k1l2"))).is_ok());
+        // secret: ref → 本端不检查明文（门禁过，值解析在 ServerApi）。
+        assert!(gates(&cfg_with(Some("secret:mole_server_token"))).is_ok());
+        // 短字面串 → 拒。
+        let err = gates(&cfg_with(Some("short"))).unwrap_err().to_string();
+        assert!(err.contains("过短"), "{err}");
+        // 公开弱值（大小写不敏感）→ 拒（<16 字符命中长度闸，语义同为拒绝）。
+        for weak in ["admin", "Password", "CHANGEME", "test"] {
+            let err = gates(&cfg_with(Some(weak))).unwrap_err().to_string();
+            assert!(err.contains("过短"), "{weak}: {err}");
+        }
+        // 弱值名单为防御性（名单值均 <16 字符，实际由长度闸拦截；若未来放宽
+        // 长度下限，名单兜底）——精确匹配语义：长串含弱词不误拦。
+        assert!(gates(&cfg_with(Some("mole-admin-prod-token-0001"))).is_ok());
+        // 弱值带前后空白同样拒（trim 后进长度/名单闸）。
+        let err = gates(&cfg_with(Some("  changeme  ")))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("过短"), "{err}");
+        // node_token 同规则（managed 前置）。
+        let mut cfg = cfg_with(Some("a1b2c3d4e5f6g7h8i9j0k1l2"));
+        cfg.runtime_mode = "managed".into();
+        cfg.node_token = Some("short".into());
+        let err = gates(&cfg).unwrap_err().to_string();
+        assert!(err.contains("node_token") && err.contains("过短"), "{err}");
     }
 }
