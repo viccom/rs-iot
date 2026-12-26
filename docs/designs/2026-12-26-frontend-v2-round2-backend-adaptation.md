@@ -48,7 +48,7 @@
 | ID | 改造 | 现状与证据 | 建议 | 优先级 |
 |---|---|---|---|---|
 | **V2B-5** | 错误语义统一 | ✅ 已落地：`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 业务失败统一 4xx + `{error:{code,message,...details}}`（`src/api/mod.rs` 的 `error_json`/`model_error_json`/`rsiot_error_json`）；`inst/set` 不再 200+`status:error`；v1 前端同步解析 | 统一为 `{error:{code,message,details?}}` + 合理 4xx；旧调用方需兼容的端点可加版本/开关 | **P0（已完成）** |
-| **V2B-6** | `devreg/batch` 与可选复合端点 | 一期已裁决前端编排（逐台 `devreg/set` → `inst/set`，失败回滚本次新建设备）；后端无批量端点 | 后置：`POST /api/v1/devreg/batch` 复用 `store::set_devices_unlocked`（整批原子）；可选「设备+实例」复合端点。保持现有失败回滚语义 | **P2（已裁决后置）** |
+| **V2B-6** | `devreg/batch` 与可选复合端点 | ✅ 已落地：`POST /api/v1/devreg/batch` 复用 `store::set_devices_unlocked`（全量校验 + 旧值快照，写失败回滚已写条目）；复合端点裁决不做 | 后置：`POST /api/v1/devreg/batch` 复用 `store::set_devices_unlocked`（整批原子）；可选「设备+实例」复合端点。保持现有失败回滚语义 | **P2（已完成；复合端点不做）** |
 
 ### 2.3 脚本
 
@@ -57,7 +57,7 @@
 | **V2B-7** | 本地脚本摘要 | ✅ 已落地：`GET /lua/scripts?detail=1` 返回 `{name, role, version_count, latest_ts, referenced_by, managed}`（`src/api/routes_lua.rs`；role 经 `manage::script_role` 取 `-- @role`，引用复用包管理器同一口径） | 增加 `?detail=1` 或新摘要端点，返回 `{name, role, version_count, latest_ts, referenced_by, modified?}`（role 可由 `main.lua` 头部 `-- @role` 解析）；避免前端 3N+1 | **P1（已完成）** |
 | **V2B-8** | 本地脚本校验 | ✅ 已落地：`POST /lua/script/validate`（`src/plugin/lua_core/validate.rs`）仅 `Lua::load().into_function()` 编译不执行；api_ver/未知 role 为 error、契约缺失为 warning；支持仅传 `name` 校验磁盘现有文件 | 新增 `POST /api/v1/lua/script/validate`（仅编译/解析、不执行），返回 `{ok, role, errors:[{line,message}], warnings}`；可选保存前校验。试运行仍不做（沙箱另行设计） | **P1（已完成）** |
 | **V2B-9** | 统一 reload | ✅ 已落地：`POST /lua/reload?inst_id=` 覆盖 `luaClient/luaNorth/luaTransform`（South→start_source、North→start_sink，`src/plugin/lua_core/reload.rs`）；批量 VM 级 reload（stdlib sync / `_lib` watcher）同步覆盖三类 | 扩展现有 reload（或新增 `POST /inst/reload`）覆盖三类 Lua 实例；或前端对 transform/north 走 stopinst+startinst，并在 UI 标注语义 | **P1（已完成）** |
-| **V2B-10** | 派生点 / 实例运行时视图 | 脚本编辑器的「实时数据」需要展示派生点；`/rtdatas` 是全设备数据，无不按实例过滤的派生点视图 | 约定派生点 devid 规则（如实例 id）或提供按实例查询的轻量端点；否则前端只能按实例绑定的设备过滤，transform 派生点会漏 | **P2** |
+| **V2B-10** | 派生点 / 实例运行时视图 | ✅ 已落地：`GET /rtdatas?inst_id=` 按 `dev2inst` 归属过滤（含 transform 派生点；与 `dev_id` 交集） | 约定派生点 devid 规则（如实例 id）或提供按实例查询的轻量端点；否则前端只能按实例绑定的设备过滤，transform 派生点会漏 | **P2（已完成）** |
 
 ### 2.4 外部集成（mole / vnt2 / 未来）
 
@@ -65,9 +65,9 @@
 |---|---|---|---|---|
 | **V2B-11** | 集成注册表与统一 API | ✅ 已落地：`src/integration/`（`Provider` trait + 声明式 manifest 注册表 + 状态聚合）+ `routes_integration.rs`；`GET/PUT/POST /api/v1/integrations[/{id}[/config|/actions/{action}|/logs|/view/{panel}]]`（未实现写路径的 provider 由 trait 缺省 501）；默认关零变化；secret 只返回 `*_configured`；SSE `integration` 帧已落地（动作完成/配置写入发帧，成功失败均发） | 新增 `src/integration/` 聚合层：`GET /api/v1/integrations`、`GET /{id}`、`PUT /{id}/config`、`POST /{id}/actions/{action}`、`GET /{id}/logs`、`GET /{id}/view/{panel}`（+ SSE `integration` 帧）；provider 接口返回 manifest + state + action；默认关、无配置零变化；secrets 写-only | **P1（已完成）** |
 | **V2B-12** | mole provider（对齐 RPX） | ✅ RPX P0 只读 + P1 写路径 + T3 受管进程/auto_start 已落地：`src/netop/`（探针 / 配置覆盖层 / 子域名 / 生命周期 / 受管进程监督）+ `[networking]` 配置 + `sysstatus.netop`；`enable`/`disable`/`restart_tunnel`/`restart`/`check-update`/`self-update`；`runtime_mode=managed` 拉起并监督 `moleagent-client`（委托优先、进程组整组回收）；默认关零出网；secret 经 `db/secrets` | 按 RPX P0–P2 实现，并适配成 integration provider：配置 `[networking]`（enabled/server_url/client_id/server_token→secrets/mapping_name/client_rest/target）；probes（client `/api/status|version`、server `/api/v1/nodes|tunnels`）；动作 enable/disable/restart/check-update/self-update；子域名派生；TLS+强凭据+Token+RBAC 门禁。进程监督先 delegated（warden/systemd），managed 后置 | **P1–P2（P1 已落地；P2 安全硬化/现场验收后置）** |
-| **V2B-13** | vnt2 provider（需另立 ADR） | 仅契约讨论（ADR §3 明确 vnt2 另立 ADR）；vnt2_web 本地 API 已具备（`/api/instances`、`/api/start|stop|restart`、`/api/config`、`/api/subscription/preview|status|detach`、`/api/peers`、`/api/instance/logs`） | 另立 ADR 后实现 provider：配置 web_addr/web_token(secret)/auth_strict/runtime_mode/auto_start/poll_secs；实例列表/启停/重启/移除；添加配置（订阅码 preview 或 TOML）；对端/路由；实例日志。**vnt2_web 无 check-update 接口**，原型的「检查更新」需禁用或改走订阅/远程升级 | **P2** |
+| **V2B-13** | vnt2 provider（需另立 ADR） | ✅ 已落地：`src/integration/vnt2.rs` + ADR（`2026-12-26-vnt2-integration.md`）；按真实 vnt2_web 提取器对齐（start/stop/restart JSON body、remove query；面板/日志带 `file_name`；config 解 envelope）；`enabled=false` 零出网、日志按 `(instance,time,level,message)` 去重 | 另立 ADR 后实现 provider：配置 web_addr/web_token(secret)/auth_strict/runtime_mode/auto_start/poll_secs；实例列表/启停/重启/移除；添加配置（订阅码 preview 或 TOML）；对端/路由；实例日志。**vnt2_web 无 check-update 接口**，原型的「检查更新」需禁用或改走订阅/远程升级 | **P2（已完成）** |
 | **V2B-14** | 集成日志 / 密钥 / 审计 | mole client 无日志 API（仅 vpn-manager 隧道日志）；vnt2_web 有 `/api/instance/logs`；`db/secrets` / `/api/secret/*` 已有（`src/api/routes_secret.rs`）。✅ 已落地（2026-12-26 复核补齐）：mole 受管进程 stdout/stderr 已脱敏入日志环（T3 既有）；vnt2 探针顺带拉 `/api/instance/logs` 归一化入 `integration:vnt2`；mole 外部（delegated）client 日志采集 **blocked**（无 API，需 warden/journald）；`redact_config` 已覆盖 `[networking]` 与 `[vnt2]`；动作审计壳层统一；安全门禁后端强制 | 定 provider 日志来源：mole 用受管进程 stdout / warden / journald 采集并写入 `integration:<id>` 日志环；vnt2 透传 `/api/instance/logs` 归一化；secret 走 secrets 只写不回显；若配置并入 `AppConfig` 须扩展 `redact_config`（`src/api/routes_sys.rs:259`）；动作加管理员审计；安全门禁必须后端强制 | **P1–P2（已完成；mole 外部 client 日志 blocked）** |
-| **V2B-15** | 我的发布 / 本地导出（后期） | 原型为占位；Hub 有 Publish/Review 雏形，DMP 账户待补；本地模型导出与 `.luapkg` 打包器未实现 | 后期：`GET /devmodel/{id}/export`、本地 `.luapkg` 打包（manifest v1 + 签名）、Hub/DMP 发布者账户与提交审核；发布凭据走配置 / secrets，不进浏览器 | **P3** |
+| **V2B-15** | 我的发布 / 本地导出（后期） | ✅ 本地部分已落地：`GET /devmodel/{id}/export`（`?strip_provenance=true` 可回投 `devmodel/set`）、`POST /lua/packages/pack`（顶层白名单文件 + lib/ 递归）；云端发布流（Hub/DMP 账户/签名）缺凭据 blocked | 后期：`GET /devmodel/{id}/export`、本地 `.luapkg` 打包（manifest v1 + 签名）、Hub/DMP 发布者账户与提交审核；发布凭据走配置 / secrets，不进浏览器 | **P3（本地部分已完成；云端发布 blocked）** |
 
 ### 2.5 总览 / 可选优化
 
