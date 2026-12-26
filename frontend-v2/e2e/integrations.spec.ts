@@ -1,0 +1,113 @@
+// frontend-v2/e2e/integrations.spec.ts
+import { expect, test, type Page } from '@playwright/test'
+
+const mole = {
+  id: 'mole',
+  name: 'mole 反代',
+  mark: 'MOLE',
+  category: '反代',
+  description: '把本机服务映射到公网子域名',
+  state: 'running',
+  summary: '2 条隧道在线',
+  version: '0.9.0',
+  runtime_mode: 'sidecar',
+  configured: true,
+  capabilities: ['tunnel'],
+  probes: [{ id: 'server', state: 'ok', summary: 'connected' }],
+  security: { all_passed: false, items: [{ id: 'tls', label: 'TLS 校验', passed: false, detail: '未开启' }] },
+  actions: [
+    { id: 'start', label: '启动', available: true },
+    { id: 'stop', label: '停止', available: true, danger: true },
+    { id: 'restart', label: '重启', available: false, reason: '未配置服务端' },
+  ],
+  panels: ['tunnels'],
+}
+const vnt = { ...mole, id: 'vnt2', name: 'vnt2 VPN', mark: 'VNT', state: 'not_configured', description: '点对点 VPN', configured: false, summary: '', security: { all_passed: true, items: [] }, panels: [] }
+
+const detail = {
+  manifest: {
+    schema_version: 1,
+    id: 'mole',
+    name: 'mole 反代',
+    config_schema: [
+      { section: '连接', fields: [{ key: 'server', label: '服务端', type: 'string', required: true, help: 'wss://…' }] },
+      { section: '隧道', fields: [{ key: 'subdomain', label: '子域名', type: 'string' }] },
+    ],
+    secrets: ['server_token'],
+    actions: mole.actions,
+    panels: ['tunnels'],
+    logs: { target: 'integration:mole' },
+  },
+  status: mole,
+  config: { server: 'wss://mole.example', subdomain: 'edge', server_token_configured: true },
+}
+
+async function mockAll(page: Page) {
+  const routes: [string, unknown][] = [
+    ['**/api/v1/integrations', { integrations: [mole, vnt] }],
+    ['**/api/v1/integrations/mole/logs*', { logs: [{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tunnel up' }] }],
+    ['**/api/v1/integrations/mole/view/tunnels', { tunnels: [{ name: 'web', domain: 'iot.example', state: 'online', target: '127.0.0.1:18081' }], state: 'ok' }],
+    ['**/api/v1/integrations/mole/actions/*', { status: 'ok' }],
+    ['**/api/v1/integrations/mole/config', { status: 'ok', config: { server: 'wss://mole.example', subdomain: 'new', server_token_configured: true } }],
+    ['**/api/v1/integrations/mole', detail],
+  ]
+  for (const [p, body] of routes) {
+    await page.route(p, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }))
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('webhmi_token', 'e2e')
+    localStorage.setItem('webhmi_user', 'admin')
+  })
+  await mockAll(page)
+})
+
+test('@T12 集成卡片 + 状态筛选', async ({ page }) => {
+  await page.goto('/integrations')
+  await expect(page.locator('.int-card:not(.future)')).toHaveCount(2)
+  await page.getByRole('button', { name: /未配置/ }).click()
+  await expect(page.locator('.int-card:not(.future)')).toHaveCount(1)
+  await expect(page.locator('.int-card:not(.future)')).toContainText('vnt2 VPN')
+  await page.getByRole('button', { name: /全部/ }).click()
+})
+
+test('@T12 详情抽屉五页签：配置 secret 只写、动作可用性、日志、隧道', async ({ page }) => {
+  let put: Record<string, unknown> = {}
+  await page.route('**/api/v1/integrations/mole/config', async (r) => {
+    put = r.request().postDataJSON()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', config: { server: 'wss://mole.example', subdomain: 'new' } }) })
+  })
+  await page.goto('/integrations')
+  await page.locator('.int-card', { hasText: 'mole 反代' }).click()
+  const drawer = page.getByRole('dialog', { name: /mole 反代/ })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.locator('.int-sec-row.bad')).toContainText('TLS 校验')
+
+  // 配置页：secret 输入为空，填写子域名并保存
+  await drawer.getByRole('tab', { name: '配置' }).click()
+  await expect(drawer.getByLabel('server_token（secret）')).toHaveValue('')
+  await drawer.getByLabel('子域名').fill('new')
+  await drawer.getByRole('button', { name: '保存配置' }).click()
+  await expect.poll(() => put.subdomain).toBe('new')
+  expect('server_token' in put).toBe(false)
+
+  // 运行页：不可用动作显示原因；危险动作需确认
+  await drawer.getByRole('tab', { name: '运行' }).click()
+  await expect(drawer.getByRole('button', { name: '重启' })).toBeDisabled()
+  await expect(drawer.locator('.note.warn')).toContainText('未配置服务端')
+  await drawer.getByRole('button', { name: '停止' }).click()
+  const confirm = page.getByRole('dialog', { name: /确认执行 stop/ })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: '取消' }).click()
+  await expect(confirm).toBeHidden()
+
+  // 日志页
+  await drawer.getByRole('tab', { name: '日志' }).click()
+  await expect(drawer.locator('.stream')).toContainText('tunnel up')
+
+  // 清单页
+  await drawer.getByRole('tab', { name: '清单' }).click()
+  await expect(drawer.locator('pre.preview')).toContainText('config_schema')
+})
