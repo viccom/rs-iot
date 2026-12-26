@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：partially-implemented（2026-12-26 T1–T8 完成；T9–T14 待实施；用户已授权本任务全程无人确认实施）
+> **状态**：partially-implemented（2026-12-26 T1–T9 完成；T10–T14 待实施；用户已授权本任务全程无人确认实施）
 > **日期**：2026-12-26
 > **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）、`51ec8e4` T3（16 个 UI 基元 + 组件样式）、`efb40c2` T4（壳层/登录/主题/守卫）、`e9709a5` T5（总览视图）、`07e4e95` T6（实例页）
 > **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
-> **测试**：T1：Vitest 15（router 4 + http 11）；T8：Vitest 109（+alarms 4 +control 4 +realtime 2）；Playwright 27（+alarms 2 +control 2 +syslogs 1）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
-> **遗留**：AUV2-T9–T14（T0–T8 已完成；逐项状态见 §7 任务表）
+> **测试**：T1：Vitest 15（router 4 + http 11）；T9：Vitest 112（+modelsModel 3）；Playwright 30（+models 3）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
+> **遗留**：AUV2-T10–T14（T0–T9 已完成；逐项状态见 §7 任务表）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -307,7 +307,7 @@ frontend/
 | **T6** | 实例：角色 Tab/协议族/状态筛选/表格/详情抽屉（日志/报文）/新建/编辑/删除/外部 token | T4 | `src/v2/views/InstancesView.vue`、`src/v2/components/domain/instances/*`（拟新增）、`src/v2/api/instances.ts`（拟新增）、`src/v2/stores/instances.ts`（拟新增） | `instances.test.ts`：角色/协议族筛选、schema 回退、设备绑定双模式、批量生成 `{n}`/步长、删除级联、token 只显示一次；`instances.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T7** | 数据：设备宫格/实时抽屉/行内下置/单点历史/多选带入历史/历史查询+图表+表格+质量位 | T4 | `src/v2/views/DataView.vue`、`src/v2/components/domain/data/*`（拟新增）、`src/v2/api/data.ts`（拟新增）、`src/v2/stores/data.ts`（拟新增） | `data.test.ts`：cell 四元组/质量/只读点禁用/下置回执/历史参数钳制/多选带入；`data.e2e.spec.ts`（含 60/300/600s、聚合、双轴、图例显隐） | done（2026-12-26，`frontend-v2/`） |
 | **T8** | 告警 + 控制 + 系统日志：ack/clear/批量；写点位/指令/预览/确认/会话记录；订阅/级别/实例/关键字/跟随 | T4 | `src/v2/views/{Alarms,Control,Syslogs}View.vue`、`src/v2/components/domain/{alarms,control,syslogs}/*`（拟新增）、`src/v2/api/{alarms,control,logs}.ts`（拟新增）、`src/v2/stores/*`（拟新增） | `alarms.test.ts`（ack 幂等/批量/筛选）、`control.test.ts`（可写点/载荷校验/12s 回执映射/会话记录）、`syslogs.test.ts`（level_exact/inst_id/SSE fake）；三条 e2e | done（2026-12-26，`frontend-v2/`） |
-| **T9** | 设备模型 + 设备注册：双 Tab/同步状态/模型表/新建编辑抽屉/clone/detach/发布占位/设备表/批量升级 | T4 | `src/v2/views/ModelsView.vue`、`src/v2/components/domain/models/*`（拟新增）、`src/v2/api/models.ts`（拟新增）、`src/v2/stores/models.ts`（拟新增） | `models.test.ts`：平台托管只读/参数与标签模板校验/clone 去 provenance/retarget 冲突明细；`models.e2e.spec.ts` | todo |
+| **T9** | 设备模型 + 设备注册：双 Tab/同步状态/模型表/新建编辑抽屉/clone/detach/发布占位/设备表/批量升级 | T4 | `src/v2/views/ModelsView.vue`、`src/v2/components/domain/models/*`（拟新增）、`src/v2/api/models.ts`（拟新增）、`src/v2/stores/models.ts`（拟新增） | `models.test.ts`：平台托管只读/参数与标签模板校验/clone 去 provenance/retarget 冲突明细；`models.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T10** | 脚本 + 已安装包：双 Tab/脚本表/编辑器（CodeMirror）/版本回滚/validate/运行反馈/包表/包详情/clone/detach | T4 | `src/v2/views/ScriptsView.vue`、`src/v2/components/domain/scripts/*`（拟新增）、`src/v2/api/scripts.ts`（拟新增）、`src/v2/stores/scripts.ts`（拟新增） | `scripts.test.ts`：`-- @role` 解析/模板骨架/validate 错误行号/版本 ts 排序/包 clone/detach；`scripts.e2e.spec.ts` | todo |
 | **T11** | 云端市场：双 Tab/源状态条/子类型/状态/排序/卡片列表/搜索/安装预检/模型抽屉/clone/detach/我的发布占位 | T4 | `src/v2/views/MarketView.vue`、`src/v2/components/domain/market/*`（拟新增）、`src/v2/api/market.ts`（拟新增）、`src/v2/stores/market.ts`（拟新增） | `market.test.ts`：两市场数据不混排/子类型切 Tab 复位/状态计数联动/未授权禁用/安装走 sync/pull；`market.e2e.spec.ts` | todo |
 | **T12** | 外部集成：卡片/详情五 Tab/配置 schema/secret/动作/日志/清单/安全门禁/确认 | T4 | `src/v2/views/IntegrationsView.vue`、`src/v2/components/domain/integrations/*`（拟新增）、`src/v2/api/integrations.ts`（拟新增）、`src/v2/stores/integrations.ts`（拟新增） | `integrations.test.ts`：manifest 驱动渲染/secret 只写不回显/动作可用性/409-502 映射/危险确认；`integrations.e2e.spec.ts` | todo |
