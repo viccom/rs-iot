@@ -1,0 +1,137 @@
+// frontend-v2/src/lib/configModel.ts
+// 系统配置/设计规范纯逻辑（AUV2-T13）：敏感项脱敏、五组只读映射、弱密钥判定、WCAG 对比度实算。
+
+const SENSITIVE = /token|password|passwd|secret|api_?key/i
+
+export function maskSecrets<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => maskSecrets(v)) as unknown as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE.test(k) && v !== null && v !== undefined && v !== '') out[k] = '***'
+      else if (v && typeof v === 'object') out[k] = maskSecrets(v)
+      else out[k] = v
+    }
+    return out as T
+  }
+  return value
+}
+
+export interface ConfigItem {
+  key: string
+  value: string
+  mono?: boolean
+  warn?: boolean
+}
+export interface ConfigGroup {
+  title: string
+  icon: string
+  items: ConfigItem[]
+}
+
+function s(v: unknown, fallback = '—'): string {
+  if (v === undefined || v === null || v === '') return fallback
+  if (Array.isArray(v)) return v.length ? v.join(', ') : fallback
+  return String(v)
+}
+
+export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
+  const api = (cfg.api ?? cfg) as Record<string, unknown>
+  const lux = (cfg.lux ?? {}) as Record<string, unknown>
+  const history = (cfg.history ?? {}) as Record<string, unknown>
+  const lua = (cfg.lua ?? {}) as Record<string, unknown>
+  const log = (cfg.log ?? {}) as Record<string, unknown>
+  const mqtt = (cfg.mqtt ?? {}) as Record<string, unknown>
+  const bridge = (cfg.bridge ?? {}) as Record<string, unknown>
+
+  const histText = history.enabled
+    ? `已启用${history.retention_days ? ` · ${history.retention_days} 天` : ''}`
+    : '未启用'
+
+  return [
+    {
+      title: '服务',
+      icon: 'server',
+      items: [
+        { key: 'API 端口', value: s(api.api_port), mono: true },
+        { key: '绑定地址', value: s(api.api_bind_host, '0.0.0.0'), mono: true },
+        { key: '网关 ID', value: s(api.hwid ?? cfg.hwid), mono: true },
+        { key: 'JWT 密钥', value: s(cfg.jwt_secret ?? api.jwt_secret), mono: true, warn: weakJwt(String(cfg.jwt_secret ?? api.jwt_secret ?? '')) },
+      ],
+    },
+    {
+      title: '存储',
+      icon: 'hard-drive',
+      items: [
+        { key: 'lux RESP', value: s(lux.resp ?? lux.resp_addr), mono: true },
+        { key: '数据目录', value: s(lux.data_dir), mono: true },
+        { key: '历史存储', value: histText },
+        { key: '历史内存上限', value: history.max_memory_mb ? `${history.max_memory_mb} MB` : '—' },
+      ],
+    },
+    {
+      title: '脚本与包',
+      icon: 'package',
+      items: [
+        { key: '脚本根目录', value: s(lua.scripts_dir, 'scripts'), mono: true },
+        { key: '包目录源', value: s(lua.catalog_url, '未配置'), mono: true },
+        { key: '目录 token', value: lua.catalog_token === '***' ? '***（脱敏）' : s(lua.catalog_token, '未配置'), mono: true },
+        { key: 'publisher 白名单', value: s(lua.publishers), mono: true },
+      ],
+    },
+    {
+      title: '设备模型平台',
+      icon: 'cpu',
+      items: [
+        { key: '平台目录源', value: s(cfg.devmodel_catalog_url, '未配置'), mono: true },
+        { key: '目录 token', value: cfg.devmodel_catalog_token === '***' ? '***（脱敏）' : s(cfg.devmodel_catalog_token, '未配置'), mono: true },
+        { key: '消费投影', value: s(cfg.devmodel_projection), mono: true },
+      ],
+    },
+    {
+      title: '北向与日志',
+      icon: 'globe',
+      items: [
+        { key: 'MQTT broker', value: mqtt.host ? s(mqtt.host) : '未配置（默认发布已关闭）' },
+        { key: '日志级别', value: s(log.level, 'info'), mono: true },
+        { key: '日志目录', value: s(log.dir, './logs'), mono: true },
+        { key: 'bridge', value: bridge.enabled ? '已启用' : '未启用' },
+      ],
+    },
+  ]
+}
+
+/** 开发默认/弱密钥判定（长度 < 32 或含 dev/default/secret/changeme 视为弱）。 */
+export function weakJwt(secret: string): boolean {
+  if (!secret || secret.length < 32) return true
+  return /dev|default|secret|changeme|password/i.test(secret)
+}
+
+// ── 设计规范：WCAG 相对亮度与对比度 ──
+function channel(c: number): number {
+  const v = c / 255
+  return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+}
+
+export function relativeLuminance(hex: string): number {
+  const h = hex.replace('#', '')
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h
+  const r = parseInt(full.slice(0, 2), 16)
+  const g = parseInt(full.slice(2, 4), 16)
+  const b = parseInt(full.slice(4, 6), 16)
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+export function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg)
+  const l2 = relativeLuminance(bg)
+  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1]
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100
+}
+
+export const CONTRAST_PAIRS = [
+  { label: '正文 / 页面底', fg: '--iot-text', bg: '--iot-bg', min: 4.5 },
+  { label: '次要文字 / 面板', fg: '--iot-muted', bg: '--iot-surface', min: 4.5 },
+  { label: '主色按钮文字', fg: '--iot-on-primary', bg: '--iot-primary', min: 4.5 },
+  { label: '主色链接 / 面板', fg: '--iot-primary', bg: '--iot-surface', min: 4.5 },
+] as const

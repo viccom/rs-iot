@@ -1654,3 +1654,68 @@ th .sort-btn {
   flex-wrap: wrap;
   margin: 10px 0;
 }
+
+/* ── 系统配置 / 设计规范（AUV2-T13） ── */
+.stat-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 16px;
+}
+.stat-list .k {
+  font-size: 12px;
+  color: var(--iot-muted);
+}
+.stat-list .v {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.swatch {
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  overflow: hidden;
+}
+.swatch .c {
+  height: 52px;
+}
+.swatch .t {
+  padding: 8px 10px;
+  font-size: 11px;
+}
+.swatch .t b {
+  display: block;
+  font-size: 12px;
+}
+.swatch .t span {
+  font-family: var(--iot-mono);
+  color: var(--iot-muted);
+}
+.demo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--iot-border);
+}
+.demo-row:last-child {
+  border-bottom: 0;
+}
+.demo-row .lbl {
+  width: 96px;
+  font-size: 12px;
+  color: var(--iot-muted);
+  flex: none;
+}
+.type-scale span {
+  display: inline-block;
+  margin-right: 16px;
+  vertical-align: baseline;
+}
