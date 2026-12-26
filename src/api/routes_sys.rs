@@ -194,7 +194,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
         "instances": st.mgr.status(),
         // RPX R0.6：反代编排配置态摘要（**不做网络探测**——热路径不出网；
         // 实时探针见 GET /api/v1/integrations/mole-reverse-proxy）。
-        "netop": crate::netop::config_summary(&st.config.networking, st.hwid.as_ref()),
+        "netop": crate::netop::config_summary(&st.config.networking, st.hwid.as_ref(), &st.lux).await,
         "metrics": {
             "ctl_send_count": m.ctl_send_count.load(std::sync::atomic::Ordering::Relaxed),
             "ctl_dropped_count": m.ctl_dropped_count.load(std::sync::atomic::Ordering::Relaxed),

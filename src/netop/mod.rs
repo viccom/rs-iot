@@ -1,9 +1,10 @@
-//! mole 反代编排域（RPX P0：只读可见；默认关、无配置零变化）。
+//! mole 反代编排域（RPX P0 只读 + P1 写路径；默认关、无配置零变化）。
 //!
-//! 与 `plugin/`（数据面 Source/Sink）平级但**不是数据面**：本域只做控制面只读探测
-//! ——`client_rest`（mole client 内置 REST，本机无鉴权，仅回读）与 `server_api`
-//! （mole server REST，Bearer token；隧道权威源）。P0 不 spawn 进程、不写隧道；
-//! 写路径与子域名生成随 RPX P1 另期落地。
+//! 与 `plugin/`（数据面 Source/Sink）平级但**不是数据面**：本域只做控制面编排
+//! ——`client_rest`（client 内置 REST，本机无鉴权，回读 + 自更新透传）、`server_api`
+//! （server REST，Bearer token；隧道权威源，读 + 写）、`config`（运行时覆盖层 + secrets）、
+//! `subdomain`（`<mapping>-<clientId>` 前缀）、`lifecycle`（enable/disable/restart_tunnel）。
+//! 不 spawn 进程（T3 委托优先；自管兜底随 RPX 后续期），不维护隧道本地副本。
 //!
 //! 依赖方向：`netop → config/db(secrets)`；`api` 经 `integration`/`routes_*` 调本域
 //! 公开面，本域绝不反向依赖 api（分层门禁 `scripts/check_layers.py`）。
@@ -12,8 +13,12 @@
 
 #[cfg(feature = "lua-http")]
 pub(crate) mod client_rest;
+pub(crate) mod config;
+#[cfg(feature = "lua-http")]
+pub(crate) mod lifecycle;
 #[cfg(feature = "lua-http")]
 pub(crate) mod server_api;
+pub(crate) mod subdomain;
 
 use crate::config::NetworkingConfig;
 use serde::Serialize;
@@ -84,7 +89,7 @@ pub struct NetopState {
     /// 聚合状态：`disabled` / `not_configured` / `running` / `degraded` / `offline` /
     /// `auth_failed` / `unavailable`。
     pub state: String,
-    /// `delegated` / `managed`（P0 仅委托）。
+    /// `delegated`（`managed` 进程监督未落地）。
     pub runtime_mode: String,
     /// 生效 client_id（显式配置或 hwid 回退）。
     pub client_id: Option<String>,
@@ -254,7 +259,18 @@ pub fn aggregate_state(
 }
 
 /// 配置派生摘要（`sysstatus.netop` 用；**不做网络探测**，避免热路径出网）。
-pub fn config_summary(cfg: &NetworkingConfig, hwid: &str) -> Value {
+/// 按生效配置（文件 ⊕ lux 覆盖层）计算：一次进程内 HGET，不出网。
+pub async fn config_summary(
+    cfg: &NetworkingConfig,
+    hwid: &str,
+    lux: &lux::EmbeddedClient,
+) -> Value {
+    let cfg = config::effective(cfg, lux).await;
+    config_summary_of(&cfg, hwid)
+}
+
+/// 纯配置摘要（已解析生效配置；便于复用）。
+pub(crate) fn config_summary_of(cfg: &NetworkingConfig, hwid: &str) -> Value {
     let configured = cfg
         .server_url
         .as_deref()
@@ -449,8 +465,8 @@ mod tests {
             server_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         };
-        let started = std::time::Instant::now();
         let client = test_client("netop-disabled").await;
+        let started = std::time::Instant::now();
         let state = snapshot(&cfg, "hw", &client).await;
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(state.state, "disabled");

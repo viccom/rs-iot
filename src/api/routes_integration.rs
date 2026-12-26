@@ -1,14 +1,16 @@
 //! 外部集成 REST（V2B-11，设计标准 §6.5.3）：注册表 / 详情 / 配置 / 动作 / 日志 / 面板。
 //!
-//! P0 只读阶段：`GET` 五端点可用；`PUT config` 与 `POST actions/{action}` 在校验
-//! 集成存在后统一返回 **501 `not_implemented`**（写路径随 RPX P1 / vnt2 ADR 落地）。
-//! 全部默认 JWT 保护；错误统一 `{error:{code,message,...}}` 信封。
+//! P1：`GET` 五端点 + `PUT config` / `POST actions/{action}` 委托 provider；未实现写路径的
+//! provider（vnt2 等 P0 只读）由 trait 缺省返回 **501 `not_implemented`**。动作 id 先按
+//! manifest 校验（未知 → 404）；业务拒绝 / 上游失败走 `Rejected{status,code}`。
+//! 全部默认 JWT 保护；错误统一 `{error:{code,message,...}}` 信封；动作与配置写入落审计日志。
 
 use crate::api::{error_json, AppState};
 use crate::integration::{self, IntegrationError};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
@@ -34,10 +36,28 @@ fn map_error(error: IntegrationError) -> Response {
         IntegrationError::NotImplemented(what) => error_json(
             StatusCode::NOT_IMPLEMENTED,
             "not_implemented",
-            format!("{what}：P0 只读阶段，写动作随 RPX P1 落地"),
+            format!("{what}：该集成未实现写路径"),
             json!({}),
         ),
+        IntegrationError::Rejected {
+            status,
+            code,
+            message,
+            details,
+        } => error_json(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            &code,
+            message,
+            details,
+        ),
     }
+}
+
+/// 操作者（JWT 用户；AccessKey 直通无 AuthedUser → "accesskey"）。
+fn operator(auth: &Option<Extension<crate::api::auth::AuthedUser>>) -> String {
+    auth.as_ref()
+        .map(|a| a.user_id.clone())
+        .unwrap_or_else(|| "accesskey".into())
 }
 
 /// `GET /api/v1/integrations` → `{integrations:[IntegrationStatus]}`。
@@ -53,27 +73,47 @@ pub async fn detail(State(st): State<AppState>, Path(id): Path<String>) -> Respo
     }
 }
 
-/// `PUT /api/v1/integrations/{id}/config` → P0 只读阶段 501（校验 id 后）。
+/// `PUT /api/v1/integrations/{id}/config` → 写配置 + secrets（write-only）；provider 缺省 501。
 pub async fn put_config(
-    _st: State<AppState>,
+    State(st): State<AppState>,
     Path(id): Path<String>,
-    _body: Option<Json<serde_json::Value>>,
+    auth: Option<Extension<crate::api::auth::AuthedUser>>,
+    body: Option<Json<serde_json::Value>>,
 ) -> Response {
-    match integration::validate_write_target(&id) {
-        Ok(_) => map_error(IntegrationError::NotImplemented("config write")),
+    let Some(provider) = integration::provider(&id) else {
+        return map_error(IntegrationError::NotFound(id));
+    };
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    tracing::info!(
+        target: crate::integration::AUDIT_TARGET,
+        "[audit] integration={id} config write by={}",
+        operator(&auth)
+    );
+    match provider.write_config(&ctx(&st), &body).await {
+        Ok(value) => Json(value).into_response(),
         Err(error) => map_error(error),
     }
 }
 
-/// `POST /api/v1/integrations/{id}/actions/{action}` → P0 只读阶段 501（校验 id 后）。
-pub async fn action(_st: State<AppState>, Path((id, action)): Path<(String, String)>) -> Response {
-    match integration::validate_write_target(&id) {
-        Ok(_) => error_json(
-            StatusCode::NOT_IMPLEMENTED,
-            "not_implemented",
-            format!("action {action:?}：P0 只读阶段，写动作随 RPX P1 落地"),
-            json!({ "id": id, "action": action }),
-        ),
+/// `POST /api/v1/integrations/{id}/actions/{action}` → 委托 provider（未知动作 404）。
+pub async fn action(
+    State(st): State<AppState>,
+    Path((id, action)): Path<(String, String)>,
+    auth: Option<Extension<crate::api::auth::AuthedUser>>,
+) -> Response {
+    if let Err(error) = integration::action_spec(&id, &action) {
+        return map_error(error);
+    }
+    let Some(provider) = integration::provider(&id) else {
+        return map_error(IntegrationError::NotFound(id));
+    };
+    tracing::info!(
+        target: crate::integration::AUDIT_TARGET,
+        "[audit] integration={id} action={action} by={}",
+        operator(&auth)
+    );
+    match provider.run_action(&ctx(&st), &action).await {
+        Ok(value) => Json(value).into_response(),
         Err(error) => map_error(error),
     }
 }

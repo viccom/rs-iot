@@ -1,8 +1,8 @@
 //! V2B-11/V2B-12 REST e2e：集成注册表 + mole 只读探针（mock mole client/server）。
 //!
 //! 覆盖：running（client/server 双探针 + 隧道投影 + 脱敏）、disabled（**零出网**：
-//! mock 命中计数不变）、auth_failed（401）、offline（连接拒绝）、501（写动作 P0 未实现）、
-//! 404（未知集成/面板）、401（未鉴权）、`sysstatus.netop` 配置态摘要。
+//! mock 命中计数不变）、auth_failed（401）、offline（连接拒绝）、写路径委托（PUT 空补丁 /
+//! 缺 token 409）、404（未知集成/动作/面板）、401（未鉴权）、`sysstatus.netop` 配置态摘要。
 #![cfg(feature = "lua-http")]
 
 mod common;
@@ -92,7 +92,7 @@ async fn spawn_mole_server(hits: Arc<AtomicUsize>) -> String {
                     )
                     .await?;
                     Ok::<_, StatusCode>(Json(json!({"items": [
-                        {"name": "admin", "domain": "rsiot-gw-e2e.px.example", "status": "running",
+                        {"name": "rsiot-gw-e2e", "domain": "rsiot-gw-e2e.px.example", "status": "running",
                          "enabled": true, "node_id": "n1", "target": "127.0.0.1:20000"},
                         {"name": "foreign", "status": "stopped", "node_id": "n2"}
                     ]})))
@@ -255,17 +255,31 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     let probes = it["probes"].as_array().unwrap();
     assert_eq!(probes.len(), 2);
     assert!(probes.iter().all(|p| p["state"] == "ok"), "{probes:?}");
-    assert_eq!(it["security"]["blocking"], false, "P0 只读：门禁不阻断");
+    assert_eq!(
+        it["security"]["blocking"], true,
+        "enable 动作强制 tls/token 门禁"
+    );
     assert_eq!(it["security"]["items"][0]["id"], "tls");
     assert_eq!(
-        it["security"]["items"][0]["passed"], false,
-        "http mock 非 https"
+        it["security"]["items"][0]["passed"], true,
+        "loopback http 为开发例外，不算 TLS 缺失"
     );
-    assert!(it["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|a| a["available"] == false));
+    let actions = it["actions"].as_array().unwrap();
+    let avail = |id: &str| {
+        actions
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("{id}"))["available"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(avail("enable"), "已配置 + 双探针 ok → enable 可用");
+    assert!(avail("check-update"));
+    assert!(
+        avail("disable"),
+        "mock 已有本机隧道 rsiot-gw-e2e → disable 可用"
+    );
+    assert!(!avail("restart"), "delegated 模式不重启 client 进程");
     assert_eq!(it["logs_target"], "integration:mole-reverse-proxy");
     assert!(
         server_hits.load(Ordering::SeqCst) >= 2,
@@ -296,7 +310,7 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     );
     assert_eq!(v["status"]["state"], "running");
 
-    // 面板：隧道只读投影（本机节点 n1 → admin.mine=true，foreign.mine=false）。
+    // 面板：隧道只读投影（本机节点 n1 → 本机隧道 mine=true，foreign.mine=false）。
     let (status, v) = call(
         &app,
         "GET",
@@ -308,9 +322,12 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     assert_eq!(status, StatusCode::OK, "{v}");
     let tunnels = v["tunnels"].as_array().unwrap();
     assert_eq!(tunnels.len(), 2);
-    let admin = tunnels.iter().find(|t| t["name"] == "admin").unwrap();
-    assert_eq!(admin["mine"], true);
-    assert_eq!(admin["domain"], "rsiot-gw-e2e.px.example");
+    let own = tunnels
+        .iter()
+        .find(|t| t["name"] == "rsiot-gw-e2e")
+        .unwrap();
+    assert_eq!(own["mine"], true);
+    assert_eq!(own["domain"], "rsiot-gw-e2e.px.example");
     let foreign = tunnels.iter().find(|t| t["name"] == "foreign").unwrap();
     assert_eq!(foreign["mine"], false);
     assert_eq!(v["client_id"], "gw-e2e");
@@ -462,9 +479,9 @@ async fn probe_failure_states_auth_offline_and_missing_secret() {
     common::stop_lux(handle).await;
 }
 
-/// 写端点 P0 → 501；未知 id / 面板 → 404；未鉴权 → 401。
+/// 写端点委托 provider（PUT 空补丁 200；enable 缺 token → 409）；未知 id / 动作 / 面板 → 404；未鉴权 → 401。
 #[tokio::test]
-async fn write_endpoints_501_unknown_404_and_auth_401() {
+async fn write_endpoints_dispatch_unknown_404_and_auth_401() {
     let client_hits = Arc::new(AtomicUsize::new(0));
     let server_hits = Arc::new(AtomicUsize::new(0));
     let client_base = spawn_mole_client(client_hits).await;
@@ -480,17 +497,21 @@ async fn write_endpoints_501_unknown_404_and_auth_401() {
     .await;
     let token = login(&app).await;
 
+    // PUT 空补丁：200 + 脱敏配置回告（server_token 只出 *_configured）。
     let (status, v) = call(
         &app,
         "PUT",
         "/api/v1/integrations/mole-reverse-proxy/config",
         Some(&token),
-        Some(json!({"enabled": true})),
+        Some(json!({})),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{v}");
-    assert_eq!(v["error"]["code"], "not_implemented");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["status"], "ok");
+    assert!(v["config"].get("server_token").is_none(), "{v}");
+    assert_eq!(v["config"]["server_token_configured"], false);
 
+    // enable 缺 server_token → 409 action_rejected（门禁在连接上游之前）。
     let (status, v) = call(
         &app,
         "POST",
@@ -499,9 +520,21 @@ async fn write_endpoints_501_unknown_404_and_auth_401() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{v}");
-    assert_eq!(v["error"]["code"], "not_implemented");
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "action_rejected");
     assert_eq!(v["error"]["action"], "enable");
+
+    // 未知动作 id → 404（manifest 校验先于 provider）。
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/api/v1/integrations/mole-reverse-proxy/actions/bogus",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v["error"]["code"], "not_found");
 
     for uri in [
         "/api/v1/integrations/nope",

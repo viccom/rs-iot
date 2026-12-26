@@ -4,11 +4,12 @@
 //! 与数据面 `plugin/`、`InstConfig`、采样管道无关。本模块只做两件事：
 //! 1. **manifest 注册表**：内置 provider 的声明式清单（配置 schema / 探针 / 动作 / 面板 /
 //!    日志过滤），前端按清单渲染卡片、配置表单与面板，新增 provider 不改前端壳层；
-//! 2. **状态聚合**：把各 provider 的只读状态（P0）汇总成统一 `IntegrationStatus`。
+//! 2. **状态聚合与写路径委托**：把各 provider 的状态汇总成统一 `IntegrationStatus`；
+//!    `PUT config` / `POST actions/{action}` 经 [`Provider`] 的 `write_config` / `run_action`
+//!    委托到具体 provider（未实现写路径的 provider 由 trait 缺省返回 `NotImplemented`）。
 //!
 //! 分层：`integration → netop/config/db/log_ringbuffer`；`api::routes_integration` 调本模块
-//! 公开面，本模块**不依赖 api**（避免 `api ↔ integration` 模块环）。动作/配置写入在
-//! P0 只读阶段统一返回 `NotImplemented`（随 RPX P1 / vnt2 ADR 落地）。
+//! 公开面，本模块**不依赖 api**（避免 `api ↔ integration` 模块环）。
 //!
 //! 前向兼容：未知 manifest 字段由 serde 忽略；未知面板/动作 id 以 404 拒绝，不整页失败。
 
@@ -23,6 +24,8 @@ use std::sync::OnceLock;
 
 /// 集成日志 target 前缀（`integration:<id>`，与既有日志环 / SSE 共用）。
 pub const LOG_TARGET_PREFIX: &str = "integration:";
+/// 集成写操作审计日志 target（配置写入 / 动作；与 provider 日志分开，避免污染探针日志）。
+pub const AUDIT_TARGET: &str = "integration:audit";
 
 /// 集成日志查询上限（与 `/logs/recent` 同口径）。
 const LOGS_LIMIT_MAX: usize = 1000;
@@ -96,7 +99,7 @@ pub struct ProbeSpec {
     pub url: &'static str,
 }
 
-/// 动作声明（标准动作 + 插件动作；P0 只读阶段 `available=false` 并给出原因）。
+/// 动作声明（标准动作 + 插件动作；`available=false` 时由 provider 给出原因）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionSpec {
     /// 动作 id。
@@ -167,7 +170,7 @@ pub struct IntegrationManifest {
     pub logs: LogsSpec,
 }
 
-/// 安全门禁项（P0 仅展示；enable 强制随 RPX P1）。
+/// 安全门禁项（provider 强制执行；前端据此提示）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SecurityGate {
     /// 门禁 id。
@@ -185,7 +188,7 @@ pub struct SecurityGate {
 pub struct SecuritySummary {
     /// 全部门禁是否通过。
     pub all_passed: bool,
-    /// P0 是否阻断（只读阶段恒 false；写动作落地后按 RPX P2 置 true）。
+    /// 是否阻断（mole 写动作会强制 TLS / token 等门禁）。
     pub blocking: bool,
     /// 门禁项。
     pub items: Vec<SecurityGate>,
@@ -211,7 +214,7 @@ pub struct IntegrationStatus {
     pub summary: String,
     /// 当前版本。
     pub version: Option<String>,
-    /// 最新版本（P0 无 check-update，恒 None）。
+    /// 最新版本（check-update 动作结果尚未回填，当前恒 None）。
     pub latest: Option<String>,
     /// 运行方式。
     pub runtime_mode: &'static str,
@@ -238,17 +241,31 @@ pub struct IntegrationDetail {
     pub manifest: IntegrationManifest,
     /// 状态摘要。
     pub status: IntegrationStatus,
-    /// 非敏感配置（secret 以 `<key>_configured` 布尔替代，绝不回显明文）。
+    /// 非敏感生效配置（文件 ⊕ 运行时覆盖层；secret 以 `<key>_configured` 布尔替代）。
     pub config: Value,
 }
 
-/// 注册表错误（REST 映射 404 / 501）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 注册表错误（REST 映射：NotFound→404、NotImplemented→501、Rejected→携带的状态码）。
+#[derive(Debug, Clone, PartialEq)]
 pub enum IntegrationError {
-    /// 未知集成 id / 面板 id。
+    /// 未知集成 id / 面板 id / 动作 id。
     NotFound(String),
-    /// P0 只读阶段未落地的写动作 / 配置写入。
+    /// provider 未实现写路径（vnt2 等 P0 只读 provider）。
     NotImplemented(&'static str),
+    /// 业务拒绝 / 上游失败：`status` 为 HTTP 码（409 门禁与前置、502 上游、400 校验），
+    /// `code` 供前端分支，`details` 平铺进 `error` 对象（绝不含凭据）。
+    Rejected {
+        /// HTTP 状态码。
+        status: u16,
+        /// 错误码（`validation_failed` / `action_rejected` / `action_unavailable` /
+        /// `not_configured` / `upstream_unreachable` / `upstream_auth_failed` /
+        /// `upstream_error` / `internal_error`）。
+        code: String,
+        /// 可读文案。
+        message: String,
+        /// 附加明细。
+        details: Value,
+    },
 }
 
 /// 聚合上下文（由 API 层构造；避免 integration 反向依赖 api::AppState）。
@@ -275,11 +292,11 @@ impl std::fmt::Debug for Ctx<'_> {
     }
 }
 
-/// 集成 provider 契约：一个外部程序 = 一份 manifest + 状态 + 面板 + 脱敏配置。
+/// 集成 provider 契约：一个外部程序 = 一份 manifest + 状态 + 面板 + 脱敏配置 + 写路径。
 ///
 /// 注册表只认本 trait——新增 vnt2 等集成只需实现 provider 并在 [`providers`] 追加一行，
-/// 壳层（卡片 / 配置表单 / 日志 / 404 / 501）零改动。P0 只读：写路径由路由层统一 501，
-/// provider 不实现写方法（随 RPX P1 / vnt2 ADR 再扩 `write_config` / `run_action`）。
+/// 壳层（卡片 / 配置表单 / 日志 / 404 / 501）零改动；只读 provider 不实现 `write_config` /
+/// `run_action` 即可（trait 缺省返回 `NotImplemented` → REST 501）。
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// 集成 id（= manifest.id）。
@@ -290,8 +307,29 @@ pub trait Provider: Send + Sync {
     async fn status(&self, ctx: &Ctx<'_>) -> IntegrationStatus;
     /// 自定义面板数据（未知面板 → `NotFound`）。
     async fn view(&self, ctx: &Ctx<'_>, panel: &str) -> Result<Value, IntegrationError>;
-    /// 非敏感配置（secret 只以 `*_configured` 布尔出现，绝不回显明文/ref）。
-    fn config(&self, ctx: &Ctx<'_>) -> Value;
+    /// 非敏感生效配置（secret 只以 `*_configured` 布尔出现，绝不回显明文/ref）。
+    async fn config(&self, ctx: &Ctx<'_>) -> Value;
+
+    /// 写配置（P1）：body 为 manifest `config_schema` 字段子集 + secret 字段（明文只写
+    /// 不回显）。缺省 501（P0 只读 provider）。
+    async fn write_config(&self, _ctx: &Ctx<'_>, _body: &Value) -> Result<Value, IntegrationError> {
+        Err(IntegrationError::NotImplemented("config write"))
+    }
+
+    /// 执行动作（P1）：动作 id 已由路由层按 manifest 校验存在；不可用 / 前置不满足
+    /// 返回 `Rejected{409, action_unavailable|action_rejected}`。缺省 501。
+    async fn run_action(&self, _ctx: &Ctx<'_>, _action: &str) -> Result<Value, IntegrationError> {
+        Err(IntegrationError::NotImplemented("action"))
+    }
+}
+
+/// 按 id 取动作声明（路由层用于 404）。
+pub fn action_spec(id: &str, action: &str) -> Result<&'static ActionSpec, IntegrationError> {
+    let m = manifest(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
+    m.actions
+        .iter()
+        .find(|a| a.id == action)
+        .ok_or_else(|| IntegrationError::NotFound(format!("{id}/actions/{action}")))
 }
 
 /// 内置 provider 注册表（当前仅 mole；vnt2 另立 ADR 后追加）。
@@ -328,7 +366,7 @@ pub async fn detail(ctx: &Ctx<'_>, id: &str) -> Result<IntegrationDetail, Integr
     Ok(IntegrationDetail {
         manifest: p.manifest().clone(),
         status,
-        config: p.config(ctx),
+        config: p.config(ctx).await,
     })
 }
 
@@ -375,11 +413,6 @@ pub fn logs(
         .collect())
 }
 
-/// 写路径守门（P0 只读）：校验集成存在，调用方据此返回 501 / 404。
-pub fn validate_write_target(id: &str) -> Result<&'static IntegrationManifest, IntegrationError> {
-    manifest(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,8 +425,9 @@ mod tests {
         assert_eq!(m.id, providers()[0].manifest().id);
         assert!(provider("nope").is_none());
         assert!(manifest("nope").is_none());
-        assert!(validate_write_target("nope").is_err());
-        assert!(validate_write_target("mole-reverse-proxy").is_ok());
+        assert!(action_spec("nope", "enable").is_err());
+        assert!(action_spec("mole-reverse-proxy", "bogus").is_err());
+        assert!(action_spec("mole-reverse-proxy", "enable").is_ok());
     }
 
     #[tokio::test]

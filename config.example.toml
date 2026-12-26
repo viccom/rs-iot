@@ -18,9 +18,12 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # devmodel_catalog_url = "https://models.px.metme.top"
 # devmodel_catalog_token = "<Bearer token，绝不回显>"
 
-# mole 反代编排（RPX P0 只读 / V2B-12）。默认关：不发任何出站请求、不 spawn 进程。
-# 启用后 GET /api/v1/integrations 只读探测 client/server；写动作随 RPX P1 落地。
-# server_token 推荐 secret:<ref>（POST /api/v1/secret/set 写入；绝不回显/落日志）。
+# mole 反代编排（RPX P0 只读 + P1 写路径 / V2B-12）。默认关：不发任何出站请求、不 spawn 进程。
+# 本文件是基线；运行时 PUT /api/v1/integrations/mole-reverse-proxy/config 写 lux
+# integration_config 覆盖层（生效 = 文件 ⊕ 覆盖层，进程不重启）。
+# server_token 推荐经 PUT config 写入（自动落 db/secrets，ref secret:mole_server_token；
+# 绝不回显/落日志）；也可手工 POST /api/v1/secret/set 后在此写 secret:mole_server_token。
+# 写动作（隧道 enable/disable/restart）走 server REST；runtime_mode 仅 delegated（自管进程后置）。
 # [networking]
 # enabled = false
 # server_url = "https://mole.example"
@@ -31,7 +34,7 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # target = "127.0.0.1:20000"           # 反代回源
 # runtime_mode = "delegated"           # warden/systemd 已管，rs-iot 只探测
 # probe_secs = 30
-# auto_start = false                   # P0 不生效，保留给 RPX P1
+# auto_start = false                   # 尚未接线，保留给 RPX 后续期
 
 [lux]
 port = 6390

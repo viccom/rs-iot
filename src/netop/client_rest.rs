@@ -1,7 +1,9 @@
 //! mole client 内置 REST 只读探测（RPX C-7：默认 `127.0.0.1:59870`，无鉴权仅本机；`lua-http` 门控）。
 //!
-//! 仅作**回读面**（`/api/status`、`/api/version`）；隧道权威源在 server，client
-//! 内置 API 不作写入面（RPX T1）。需 `lua-http`（reqwest）。
+//! 主要作**回读面**（`/api/status`、`/api/version`、`/api/check-update`）；隧道权威源在
+//! server，client 内置 API 不作隧道写入面（RPX T1）。唯一例外是 mole client 自带的
+//! `/api/self-update`（更新由 client 自己执行，rs-iot 只触发，RPX R1 动作「自更新」）。
+//! 需 `lua-http`（reqwest）。
 
 use super::{normalize_base, ProbeError, ProbeReport, ProbeState};
 use serde_json::Value;
@@ -16,38 +18,82 @@ pub(crate) struct ClientProbe {
     pub report: ProbeReport,
 }
 
+fn build_client() -> Result<reqwest::Client, ProbeError> {
+    reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .build()
+        .map_err(|e| ProbeError::Invalid(format!("构建 HTTP client 失败: {e}")))
+}
+
+/// GET 并解析 JSON（非 2xx → `BadStatus`；无体 → Null）。
+async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value, ProbeError> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| ProbeError::Offline(format!("GET {url}: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ProbeError::BadStatus(
+            resp.status().as_u16(),
+            format!("GET {url}"),
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ProbeError::Invalid(format!("{url} 读响应体: {e}")))?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| ProbeError::Invalid(format!("{url} 响应体非 JSON: {e}")))
+}
+
+/// `GET /api/check-update`（client 自检更新；返回体原样透传给动作响应）。
+pub(crate) async fn check_update(client_rest: &str) -> Result<Value, ProbeError> {
+    let client = build_client()?;
+    let url = format!("{}/api/check-update", normalize_base(client_rest));
+    get_json(&client, &url).await
+}
+
+/// `POST /api/self-update`（由 mole client 自己执行更新；rs-iot 只触发）。
+pub(crate) async fn self_update(client_rest: &str) -> Result<Value, ProbeError> {
+    let client = build_client()?;
+    let url = format!("{}/api/self-update", normalize_base(client_rest));
+    let resp = client
+        .post(&url)
+        .send()
+        .await
+        .map_err(|e| ProbeError::Offline(format!("POST {url}: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ProbeError::BadStatus(
+            resp.status().as_u16(),
+            format!("POST {url}"),
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ProbeError::Invalid(format!("{url} 读响应体: {e}")))?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| ProbeError::Invalid(format!("{url} 响应体非 JSON: {e}")))
+}
+
 /// 探测 mole client：`/api/version` 失败不阻断（版本缺失），`/api/status` 失败才算离线。
 pub(crate) async fn probe(client_rest: &str) -> Result<ClientProbe, ProbeError> {
     let base = normalize_base(client_rest);
-    let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|e| ProbeError::Invalid(format!("构建 HTTP client 失败: {e}")))?;
+    let client = build_client()?;
     let status_url = format!("{base}/api/status");
     let version_url = format!("{base}/api/version");
     let (status, version) = tokio::join!(
-        client.get(&status_url).send(),
-        client.get(&version_url).send()
+        get_json(&client, &status_url),
+        get_json(&client, &version_url)
     );
-    let status_resp = status.map_err(|e| ProbeError::Offline(format!("GET {status_url}: {e}")))?;
-    if !status_resp.status().is_success() {
-        return Err(ProbeError::BadStatus(
-            status_resp.status().as_u16(),
-            format!("GET {status_url}"),
-        ));
-    }
-    let status_raw: Value = status_resp
-        .json()
-        .await
-        .map_err(|e| ProbeError::Invalid(format!("{status_url} 响应体非 JSON: {e}")))?;
-    let version = match version {
-        Ok(resp) if resp.status().is_success() => resp
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| extract_version(&v)),
-        _ => None,
-    };
+    let status_raw = status?;
+    let version = version.ok().and_then(|v| extract_version(&v));
     let summary = summarize_status(&status_raw);
     Ok(ClientProbe {
         report: ProbeReport {

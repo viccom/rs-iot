@@ -109,7 +109,7 @@ pub struct AppConfig {
     pub devmodel_catalog_token: Option<String>,
     /// 设备模型平台消费投影默认值（`catalog`/`pull` 未显式传 `projection` 时使用）。
     pub devmodel_projection: String,
-    /// `[networking]` mole 反代编排配置（RPX P0 只读；默认关，存量配置零变化）。
+    /// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径；默认关，存量配置零变化）。
     #[serde(default)]
     pub networking: NetworkingConfig,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
@@ -223,7 +223,7 @@ impl Default for MqttConfig {
     }
 }
 
-/// `[networking]` mole 反代编排配置（RPX P0：只读探测 + 前端只读面）。
+/// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径）。
 ///
 /// **默认关**：`enabled=false` 时 `netop` 不发任何出站请求、不 spawn 进程，
 /// `sysstatus`/`/integrations` 只报「未启用」，存量部署逐字段不变。
@@ -250,7 +250,7 @@ pub struct NetworkingConfig {
     pub runtime_mode: String,
     /// 探针周期秒（P0 仅供前端轮询参考；服务端不后台定时探测）。
     pub probe_secs: u64,
-    /// 是否随 rs-iot 启动自动启用（P0 不生效，保留给 RPX P1）。
+    /// 是否随 rs-iot 启动自动启用（尚未接线，保留给 RPX 后续期）。
     pub auto_start: bool,
 }
 
