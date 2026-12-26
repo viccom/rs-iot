@@ -133,6 +133,12 @@ const fn number(key: &'static str, label: &'static str, default: DefaultValue) -
     )
 }
 
+#[cfg(any(
+    feature = "modbus",
+    feature = "opcua",
+    feature = "s7",
+    feature = "dlt645"
+))]
 const fn boolean(key: &'static str, label: &'static str, default: DefaultValue) -> PluginField {
     field(
         key,
@@ -335,22 +341,28 @@ mod tests {
                 .unwrap_or_else(|| panic!("{app}.{key} 不在 schema"))
                 .default
         };
-        assert_eq!(
-            get("modbusClient", "period"),
-            Some(DefaultValue::U64(modbus::DEFAULT_PERIOD_SECS))
-        );
-        assert_eq!(
-            get("modbusClient", "verify_write"),
-            Some(DefaultValue::Bool(modbus::DEFAULT_VERIFY_WRITE))
-        );
-        assert_eq!(
-            get("opcuaClient", "period"),
-            Some(DefaultValue::U64(opcua::DEFAULT_PERIOD_SECS))
-        );
-        assert_eq!(
-            get("opcuaClient", "verify_write"),
-            Some(DefaultValue::Bool(opcua::DEFAULT_VERIFY_WRITE))
-        );
+        #[cfg(feature = "modbus")]
+        {
+            assert_eq!(
+                get("modbusClient", "period"),
+                Some(DefaultValue::U64(modbus::DEFAULT_PERIOD_SECS))
+            );
+            assert_eq!(
+                get("modbusClient", "verify_write"),
+                Some(DefaultValue::Bool(modbus::DEFAULT_VERIFY_WRITE))
+            );
+        }
+        #[cfg(feature = "opcua")]
+        {
+            assert_eq!(
+                get("opcuaClient", "period"),
+                Some(DefaultValue::U64(opcua::DEFAULT_PERIOD_SECS))
+            );
+            assert_eq!(
+                get("opcuaClient", "verify_write"),
+                Some(DefaultValue::Bool(opcua::DEFAULT_VERIFY_WRITE))
+            );
+        }
         #[cfg(feature = "s7")]
         {
             assert_eq!(
@@ -376,6 +388,7 @@ mod tests {
 
     /// schema 版本可序列化；`app_code` 与字段 key 稳定（前端按 key 取值）。
     #[test]
+    #[cfg(feature = "modbus")]
     fn schema_json_shape_is_stable() {
         let s = schema_for("modbusClient").unwrap();
         let v = serde_json::to_value(s).unwrap();

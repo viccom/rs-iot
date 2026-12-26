@@ -13,7 +13,7 @@
 //! - `POST /api/v1/devreg/retarget`：批量把设备指向另一模型（版本升级 /
 //!   本地模型迁移到平台模型）；逐台引用完整性预检，整批 409 带明细。
 
-use crate::api::{error_json, AppState};
+use crate::api::{error_json, internal_error_json, rsiot_error_json, AppState};
 use crate::model::effective;
 use crate::model::store;
 use crate::model::types::DeviceEntry;
@@ -25,10 +25,6 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-fn err(code: StatusCode, msg: &str) -> Response {
-    (code, msg.to_string()).into_response()
-}
 
 /// `GET /api/v1/devreg` query。
 #[derive(Deserialize)]
@@ -45,11 +41,11 @@ pub struct ListQuery {
 pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Response {
     let devs = match store::list_devices(&st.lux).await {
         Ok(v) => v,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     };
     let models = match store::list_models(&st.lux).await {
         Ok(m) => m,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     };
     let mut out = serde_json::Map::new();
     for dev in devs {
@@ -69,7 +65,7 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Res
             .unwrap_or_default();
         let mut v = match serde_json::to_value(&dev) {
             Ok(v) => v,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            Err(e) => return internal_error_json(e.to_string()),
         };
         if let Some(obj) = v.as_object_mut() {
             obj.insert(
@@ -86,7 +82,7 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Res
 pub async fn set(State(st): State<AppState>, Json(dev): Json<DeviceEntry>) -> Response {
     match store::set_device(&st.lux, &dev).await {
         Ok(()) => Json(json!({"status": "ok", "devid": dev.devid})).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => rsiot_error_json(e),
     }
 }
 
@@ -104,8 +100,13 @@ pub async fn delete(State(st): State<AppState>, Json(req): Json<DeleteReq>) -> R
         Ok(Some(unbound)) => {
             Json(json!({"status": "ok", "unbound_instances": unbound})).into_response()
         }
-        Ok(None) => err(StatusCode::NOT_FOUND, "device not found"),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(None) => error_json(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("device {} not found", req.devid),
+            json!({"devid": req.devid}),
+        ),
+        Err(e) => internal_error_json(e.to_string()),
     }
 }
 
@@ -126,11 +127,12 @@ fn retarget_conflict(conflicts: Vec<(String, String)>) -> Response {
         .into_iter()
         .map(|(devid, reason)| json!({"devid": devid, "reason": reason}))
         .collect();
-    (
+    error_json(
         StatusCode::CONFLICT,
-        Json(json!({"status": "conflict", "conflicts": items})),
+        "reference_conflict",
+        "retarget conflicts with devices",
+        json!({"conflicts": items}),
     )
-        .into_response()
 }
 
 /// `POST /api/v1/devreg/retarget`：批量把设备从 `from_model` 指向 `to_model`。
@@ -153,7 +155,7 @@ pub async fn retarget(State(st): State<AppState>, Json(req): Json<RetargetReq>) 
                 json!({"model_id": req.to_model}),
             );
         }
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     };
     match store::get_model(&st.lux, &req.from_model).await {
         Ok(Some(_)) => {}
@@ -165,11 +167,11 @@ pub async fn retarget(State(st): State<AppState>, Json(req): Json<RetargetReq>) 
                 json!({"model_id": req.from_model}),
             );
         }
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     }
     let devices = match store::list_devices(&st.lux).await {
         Ok(v) => v,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     };
 
     let selected: Vec<DeviceEntry> = match &req.devids {
@@ -230,7 +232,7 @@ pub async fn retarget(State(st): State<AppState>, Json(req): Json<RetargetReq>) 
     }
     if !updated.is_empty() {
         if let Err(e) = store::set_devices_unlocked(&st.lux, &updated).await {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+            return rsiot_error_json(e);
         }
     }
     let devids: Vec<String> = updated.iter().map(|d| d.devid.clone()).collect();
@@ -262,6 +264,6 @@ pub async fn migrate_inline(State(st): State<AppState>) -> Response {
             "failures": sum.failures,
         }))
         .into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => internal_error_json(e.to_string()),
     }
 }

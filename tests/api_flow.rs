@@ -161,6 +161,59 @@ async fn token_grants_access_to_sysinfo() {
     common::stop_lux(handle).await;
 }
 
+/// V2B-5：`inst/set` 业务失败不再是 HTTP 200 `{status:"error"}`，统一 400 错误信封；
+/// `purge` 非法 scope 同样返回 400 信封。
+#[tokio::test]
+async fn inst_set_and_purge_errors_use_unified_envelope() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/inst/set")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"inst_id":"bad-inst","object":{"app_code":"dataSim","app_type":"bogus"}}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"]["code"], "validation_failed", "{json}");
+    assert_eq!(json["error"]["inst_id"], "bad-inst");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("invalid instance config")),
+        "{json}"
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purge")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"scope":"weird"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"]["code"], "validation_failed", "{json}");
+    assert_eq!(json["error"]["scope"], "weird");
+
+    common::stop_lux(handle).await;
+}
+
 /// B1（审计：写路径谎报 ok）正向守门：set 正常路径 200 ok + 回读一致
 /// ——锁定修复（失败路径返 5xx）不破坏正常路径。
 /// 失败路径行为红测**不可达**（豁免登记）：EmbeddedClient 进程内直连

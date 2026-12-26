@@ -23,9 +23,7 @@ use tower::ServiceExt;
 const BUNDLE: &str = include_str!("fixtures/sync_projection.json");
 
 /// 起 mock 平台：`/api/v1/sync/catalog` 与 `/api/v1/sync/bundle`。返回基址。
-async fn spawn_platform() -> String {
-    let fixture: Value = serde_json::from_str(BUNDLE).unwrap();
-    let bundle = fixture["bundle"].clone();
+async fn spawn_platform_with(bundle: Value) -> String {
     let app = axum::Router::new()
         .route(
             "/api/v1/sync/catalog",
@@ -67,7 +65,15 @@ async fn spawn_platform() -> String {
     format!("http://{addr}")
 }
 
-async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle) {
+async fn spawn_platform() -> String {
+    let fixture: Value = serde_json::from_str(BUNDLE).unwrap();
+    spawn_platform_with(fixture["bundle"].clone()).await
+}
+
+async fn test_app_with_config(
+    name: &str,
+    config: rs_iot::config::AppConfig,
+) -> (axum::Router, lux::ServerHandle) {
     let data_dir = common::test_data_dir(name);
     if data_dir.exists() {
         std::fs::remove_dir_all(&data_dir).expect("清空上轮 data_dir");
@@ -105,7 +111,7 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle) {
         trace_registry,
         log_ringbuffer: Arc::new(LogRingBuffer::new(64)),
         event_bus,
-        config: Arc::new(rs_iot::config::AppConfig::default()),
+        config: Arc::new(config),
         history_stats: None,
         history_engine_state: Arc::from("disabled"),
         history_reader: None,
@@ -113,6 +119,10 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle) {
         rtdata_watch: Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle)
+}
+
+async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle) {
+    test_app_with_config(name, rs_iot::config::AppConfig::default()).await
 }
 
 async fn jwt(app: &axum::Router) -> String {
@@ -252,5 +262,95 @@ async fn catalog_failure_semantics() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["error"]["code"], "catalog_unreachable");
 
+    common::stop_lux(handle).await;
+}
+
+/// V2B-1/V2B-4：catalog/pull 缺省使用配置投影，拉取后的扩展元数据完整落库。
+#[tokio::test]
+async fn pull_defaults_projection_and_persists_extended_metadata() {
+    let mut model = json!({
+        "model_id": "acme-dtz341@1",
+        "name": "三相电表（增强元数据）",
+        "protocol": "modbus-tcp",
+        "vendor": "ACME",
+        "model_no": "DTZ341",
+        "category": "电表",
+        "params": ["base"],
+        "param_specs": {"base": {"desc": "起始寄存器", "default": "0"}},
+        "tags": [{
+            "name": "ua", "data_type": "f32", "unit": "V",
+            "addr": "holding:{base}:f32", "rw": "r",
+            "props": {"history": true, "deadband": 0.5}
+        }],
+        "comm_profiles": []
+    });
+    let hash = rs_iot::model::sync::content_hash(&model);
+    model["provenance"] = json!({
+        "source": "platform",
+        "source_id": "acme-dtz341",
+        "source_version": "1.4.0",
+        "source_revision": 1,
+        "projection": "rs-iot-edge@3",
+        "synced_at": 1_734_835_200,
+        "content_hash": hash
+    });
+    let base = spawn_platform_with(json!({
+        "projection": "rs-iot-edge@3",
+        "schema": 1,
+        "models": [model]
+    }))
+    .await;
+    let (app, handle) = test_app("devmodel-pull-meta").await;
+    let token = jwt(&app).await;
+
+    let (status, body) = get_json(
+        &app,
+        &token,
+        &format!("/api/v1/devmodel/catalog?catalog_url={base}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["projection"], "rs-iot-edge@3", "缺省取配置投影");
+
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/pull",
+        json!({"catalog_url": base}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], json!(["acme-dtz341@1"]));
+
+    let (_, models) = get_json(&app, &token, "/api/v1/devmodels?model_id=acme-dtz341%401").await;
+    assert_eq!(models["acme-dtz341@1"]["name"], "三相电表（增强元数据）");
+    assert_eq!(models["acme-dtz341@1"]["protocol"], "modbus-tcp");
+    assert_eq!(
+        models["acme-dtz341@1"]["param_specs"]["base"]["default"],
+        "0"
+    );
+    common::stop_lux(handle).await;
+}
+
+/// V2B-4：请求未传且配置投影为空 → 400 `catalog_invalid`（统一信封）。
+#[tokio::test]
+async fn blank_configured_projection_returns_catalog_invalid() {
+    let (app, handle) = test_app_with_config(
+        "devmodel-pull-blank-projection",
+        rs_iot::config::AppConfig {
+            devmodel_projection: "   ".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let token = jwt(&app).await;
+    let (status, body) = get_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/catalog?catalog_url=http://127.0.0.1:9",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "catalog_invalid");
     common::stop_lux(handle).await;
 }

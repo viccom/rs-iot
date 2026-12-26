@@ -41,6 +41,17 @@ pub enum CreateOutcome {
     AlreadyExists,
 }
 
+/// 模型复刻结果（V2B-2；[`clone_model`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloneOutcome {
+    /// 已生成去 provenance 的本地副本。
+    Cloned(Box<DeviceModel>),
+    /// 源模型不存在（REST 404 `not_found`）。
+    SourceNotFound,
+    /// 目标 model_id 已被占用（REST 409 `local_collision`）。
+    TargetExists,
+}
+
 /// 模型删除结果：被 devreg 引用时拒绝（REST 409 载荷为引用方 devid 列表）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteOutcome {
@@ -160,6 +171,36 @@ pub async fn create_model(
     }
     set_model_unlocked(c, m).await?;
     Ok(CreateOutcome::Created)
+}
+
+/// 复刻模型为本地副本：复制全部内容（含 tags/params/元数据/通讯档案），
+/// 改 `model_id` 并去掉 `provenance`；源记录原样保留。
+///
+/// 写锁内完成「源存在 → 目标不存在 → 校验 → 落盘」，目标冲突返回
+/// [`CloneOutcome::TargetExists`]；新 id 非法返回 `InvalidId`。
+pub async fn clone_model(
+    c: &EmbeddedClient,
+    source_model_id: &str,
+    new_model_id: &str,
+) -> Result<CloneOutcome, RsIotError> {
+    if !validate::valid_id(new_model_id) {
+        return Err(RsIotError::Model(validate::ModelError::InvalidId {
+            what: "model_id",
+            value: new_model_id.to_string(),
+        }));
+    }
+    let _guard = lock_registry_write().await;
+    let Some(source) = get_model(c, source_model_id).await? else {
+        return Ok(CloneOutcome::SourceNotFound);
+    };
+    if get_model(c, new_model_id).await?.is_some() {
+        return Ok(CloneOutcome::TargetExists);
+    }
+    let mut cloned = source;
+    cloned.model_id = new_model_id.to_string();
+    cloned.provenance = None;
+    set_model_unlocked(c, &cloned).await?;
+    Ok(CloneOutcome::Cloned(Box::new(cloned)))
 }
 
 /// 批量写入模型：先全部校验，再逐条 HSET，末尾只刷新一次 effective 缓存。
@@ -888,6 +929,61 @@ mod tests {
             "托管模型 delete 被 store 层只读闸拒绝"
         );
         assert!(get_model(&c, "acme-dtz341@3").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn clone_model_strips_provenance_and_keeps_source() {
+        let c = test_client("clone-model").await;
+        let mut source = managed_model();
+        source.name = Some("三相电表".into());
+        source.protocol = Some("modbus-tcp".into());
+        source.param_specs = Some(
+            [(
+                "base".to_string(),
+                crate::model::types::DeviceParamSpec {
+                    desc: Some("起始寄存器".into()),
+                    default: Some("0".into()),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        set_model_unlocked(&c, &source).await.unwrap();
+
+        let outcome = clone_model(&c, "acme-dtz341@3", "acme-dtz341-local")
+            .await
+            .unwrap();
+        let cloned = match outcome {
+            CloneOutcome::Cloned(cloned) => cloned,
+            other => panic!("应成功复刻，实际 {other:?}"),
+        };
+        let cloned = *cloned;
+        assert_eq!(cloned.model_id, "acme-dtz341-local");
+        assert!(cloned.provenance.is_none());
+        assert_eq!(cloned.name, source.name);
+        assert_eq!(cloned.protocol, source.protocol);
+        assert_eq!(cloned.param_specs, source.param_specs);
+
+        let original = get_model(&c, "acme-dtz341@3").await.unwrap().unwrap();
+        assert_eq!(original, source, "源托管模型原样保留");
+        assert_eq!(
+            get_model(&c, "acme-dtz341-local").await.unwrap().unwrap(),
+            cloned
+        );
+        assert_eq!(
+            clone_model(&c, "acme-dtz341@3", "acme-dtz341-local")
+                .await
+                .unwrap(),
+            CloneOutcome::TargetExists
+        );
+        assert_eq!(
+            clone_model(&c, "nope", "x-local").await.unwrap(),
+            CloneOutcome::SourceNotFound
+        );
+        assert!(matches!(
+            clone_model(&c, "acme-dtz341@3", "bad id").await,
+            Err(RsIotError::Model(ModelError::InvalidId { .. }))
+        ));
     }
 
     #[tokio::test]

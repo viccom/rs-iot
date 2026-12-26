@@ -19,7 +19,7 @@ pub(crate) use crate::plugin::lua_core::stdlib_sync::InventoryEntry;
 
 pub(crate) use crate::plugin::lua_core::packages::bundle::import_bundle;
 pub(crate) use crate::plugin::lua_core::packages::install::{install_bytes, validate_bytes};
-pub(crate) use crate::plugin::lua_core::packages::ops::{detach, remove, rollback};
+pub(crate) use crate::plugin::lua_core::packages::ops::{clone_local, detach, remove, rollback};
 pub(crate) use crate::plugin::lua_core::packages::query::{
     capabilities, detail as package_detail, list as package_list, references as package_references,
 };
@@ -33,6 +33,7 @@ pub(crate) use crate::plugin::lua_core::packages::{
 };
 
 /// 目录 URL 归一化：去首尾空白/尾斜杠、去 query/fragment，scheme 与 host 小写，路径保留。
+#[cfg(any(feature = "lua-http", test))]
 pub(crate) fn normalize_catalog_url(url: &str) -> String {
     let trimmed = url.trim();
     let trimmed = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
@@ -55,6 +56,7 @@ pub(crate) fn normalize_catalog_url(url: &str) -> String {
 }
 
 /// 一次 sync 的信任决策：公钥集 + publisher 白名单 + 是否命中专用 trust 条目。
+#[cfg(any(feature = "lua-http", test))]
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogTrustDecision {
     pub(crate) keys: Vec<[u8; 32]>,
@@ -70,6 +72,7 @@ pub(crate) struct CatalogTrustDecision {
 /// - 未命中：回退全局 `lua_package_verify_keys` + 内置官方钥（`trust_bound=false`，
 ///   调用方应回告 warning）。
 /// - 重复 url / 空 keys → `catalog_invalid`。
+#[cfg(any(feature = "lua-http", test))]
 pub(crate) fn catalog_verify_keys(
     catalog_url: &str,
     trust: &[crate::config::CatalogTrust],

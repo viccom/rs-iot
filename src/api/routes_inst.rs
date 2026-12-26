@@ -1,8 +1,10 @@
 //! instance CRUD（lux Hash `instances`，经 `db::instances` 访问）。
 
-use crate::api::AppState;
+use crate::api::{error_json, internal_error_json, AppState};
 use crate::plugin::instance::InstState;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use lux::EmbeddedValue;
 use serde::Deserialize;
@@ -101,7 +103,7 @@ pub struct SetReq {
     pub object: serde_json::Value,
 }
 
-pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<serde_json::Value> {
+pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Response {
     let mut obj = req.object;
     if let Some(m) = obj.as_object_mut() {
         m.insert("inst_id".into(), req.inst_id.clone().into());
@@ -117,34 +119,44 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Json<se
     let inst: crate::types::InstConfig = match serde_json::from_value(obj.clone()) {
         Ok(i) => i,
         Err(e) => {
-            return Json(serde_json::json!({
-                "status": "error",
-                "msg": format!("invalid instance config: {e}")
-            }));
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                format!("invalid instance config: {e}"),
+                serde_json::json!({"inst_id": req.inst_id}),
+            );
         }
     };
     // T1.1：内置轮询插件的采集组保留键在保存期校验（启动期会再校验一次，避免
     // 存进去的非法 collect_group/interval_ms 到 startinst 才暴露）。
     if crate::plugin::collect_group::GROUPED_APP_CODES.contains(&inst.app_code.as_str()) {
         if let Err(e) = crate::plugin::collect_group::validate_bindings(&inst.devices) {
-            return Json(serde_json::json!({"status": "error", "msg": e}));
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                e,
+                serde_json::json!({"inst_id": req.inst_id}),
+            );
         }
     }
     let s = serde_json::to_string(&obj).unwrap_or_default();
     if let Err(e) = crate::db::instances::set_raw(&st.lux, &req.inst_id, &s).await {
         tracing::warn!("[routes_inst] HSET instances {} 失败: {e}", req.inst_id);
-        return Json(serde_json::json!({"status": "error", "msg": "instance 落库失败"}));
+        return internal_error_json(format!("instance {} 落库失败", req.inst_id));
     }
 
     // 外部插件实例（host_kind=External）：签发 token，仅此次返回明文（管理员交付给外部进程）。
     // 注意：set 每次调 issue 会覆盖旧 token（旧 token 失效）；重复 set 即轮换。
     if inst.host_kind == crate::types::HostKind::External {
         match crate::db::ext_token::issue(&st.lux, &st.jwt_secret, &req.inst_id).await {
-            Ok(token) => return Json(serde_json::json!({"status": "ok", "plugin_token": token})),
+            Ok(token) => {
+                return Json(serde_json::json!({"status": "ok", "plugin_token": token}))
+                    .into_response()
+            }
             Err(e) => tracing::warn!("[routes_inst] issue token for {} failed: {e}", req.inst_id),
         }
     }
-    Json(serde_json::json!({"status": "ok"}))
+    Json(serde_json::json!({"status": "ok"})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -268,10 +280,7 @@ pub struct PurgeReq {
 ///   并同步清归属表 `dev2inst`——rtdata 已清，保留归属无意义（D-OWN-2）。
 ///
 /// 无 FLUSHDB（lux 未验证支持），全用 `KEYS` + `DEL`（对标 `routes_rtdata.rs:88` 遍历）。
-pub async fn purge(
-    State(st): State<AppState>,
-    Json(req): Json<PurgeReq>,
-) -> Json<serde_json::Value> {
+pub async fn purge(State(st): State<AppState>, Json(req): Json<PurgeReq>) -> Response {
     match req.scope.as_str() {
         "all" => {
             let insts = crate::db::instances::list_raw(&st.lux)
@@ -300,6 +309,7 @@ pub async fn purge(
                 "instances": n_inst,
                 "rtdata_keys": n_rtdata,
             }))
+            .into_response()
         }
         "rtdata" => {
             let n = crate::db::rtdata::purge_all(&st.rtdata_lux)
@@ -312,12 +322,14 @@ pub async fn purge(
             if let Err(e) = crate::db::dev_registry::clear(&st.lux).await {
                 tracing::warn!("[routes_inst] purge clear dev2inst failed: {e}");
             }
-            Json(serde_json::json!({"status": "purged", "rtdata_keys": n}))
+            Json(serde_json::json!({"status": "purged", "rtdata_keys": n})).into_response()
         }
-        other => Json(serde_json::json!({
-            "status": "error",
-            "msg": format!("unknown scope: '{other}', expected 'all' or 'rtdata'")
-        })),
+        other => error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            format!("unknown scope: '{other}', expected 'all' or 'rtdata'"),
+            serde_json::json!({"scope": other}),
+        ),
     }
 }
 

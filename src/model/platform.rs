@@ -158,6 +158,7 @@ fn str_field(v: &serde_json::Value, key: &str) -> String {
 }
 
 /// 极简 percent 编码（projection 值含 `@`，需转义为 `%40`）。
+#[cfg(any(feature = "lua-http", test))]
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {

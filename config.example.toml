@@ -12,6 +12,12 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # 旧式全局信任（仅未命中 trust 条目时回退；自建 Hub 不推荐）：
 # lua_package_verify_keys = ["<64 位 hex ed25519 公钥>"]
 
+# 设备模型平台（DMP）主动拉取。projection 为 catalog/pull 缺省消费投影；
+# 请求体/query 显式传入时优先。
+# devmodel_projection = "rs-iot-edge@3"
+# devmodel_catalog_url = "https://models.px.metme.top"
+# devmodel_catalog_token = "<Bearer token，绝不回显>"
+
 [lux]
 port = 6390
 # 非 loopback 绑定必须配 password（启动期校验，缺则拒绝启动）

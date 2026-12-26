@@ -103,6 +103,32 @@ pub async fn detach(State(st): State<AppState>, Path(install_name): Path<String>
     }
 }
 
+/// `POST /api/v1/lua/packages/{install_name}/clone` body（V2B-3）。
+#[derive(Deserialize)]
+pub struct CloneBody {
+    /// 新本地脚本目录名（`[A-Za-z0-9_-]`；不得与已有目录冲突）。
+    pub new_name: String,
+}
+
+/// `POST /api/v1/lua/packages/{install_name}/clone`：复制整包并去掉 `.package.json`，
+/// 生成可编辑的本地脚本副本；原托管包保留。
+pub async fn clone_package(
+    State(st): State<AppState>,
+    Path(install_name): Path<String>,
+    Json(body): Json<CloneBody>,
+) -> Response {
+    match manage::clone_local(&root(&st), &install_name, &body.new_name) {
+        Ok(()) => Json(serde_json::json!({
+            "status": "ok",
+            "source_install_name": install_name,
+            "install_name": body.new_name,
+            "kind": "local",
+        }))
+        .into_response(),
+        Err(error) => map_error(error),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct RemoveBody {
     #[serde(default)]

@@ -363,6 +363,134 @@ async fn import_query_readonly_rollback_detach_remove() {
     common::stop_lux(t.handle).await;
 }
 
+/// V2B-3：托管包复刻为本地——整包目录复制、移除 sidecar、原托管包保留。
+#[tokio::test]
+async fn clone_managed_package_to_local_keeps_source_and_files() {
+    let t = test_app(Vec::new()).await;
+    let pkg = package("viccom/demo", "1.0.0", "function collect() end");
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/import",
+        &t.token,
+        Some("application/vnd.iot.luapkg"),
+        pkg,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let source = t.scripts.join("viccom__demo");
+    std::fs::write(source.join("README.md"), "package docs").unwrap();
+    std::fs::create_dir_all(source.join("lib")).unwrap();
+    std::fs::write(source.join("lib/helper.lua"), "return {}").unwrap();
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "demo-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["install_name"], "demo-local");
+    assert_eq!(body["source_install_name"], "viccom__demo");
+    assert_eq!(body["kind"], "local");
+
+    let cloned = t.scripts.join("demo-local");
+    assert!(cloned.join("main.lua").is_file());
+    assert!(cloned.join("manifest.json").is_file());
+    assert!(cloned.join("README.md").is_file());
+    assert!(cloned.join("lib/helper.lua").is_file());
+    assert!(!cloned.join(".package.json").exists(), "副本必须去 sidecar");
+    assert!(
+        source.join(".package.json").is_file(),
+        "原托管包保留 sidecar"
+    );
+
+    // 副本是普通本地脚本：编辑器 save 放行。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/script/save",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(
+            &serde_json::json!({"name":"demo-local","content":"function collect() end -- local"}),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 目标冲突 / 非法名 / 源不存在。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "demo-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(resp).await["error"]["code"], "local_collision");
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "../escape"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"]["code"], "invalid_id");
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/missing__pkg/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "other-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_json(resp).await["error"]["code"], "not_found");
+
+    // detach 后原目录不再托管 → clone 拒绝。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/detach",
+        &t.token,
+        None,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "other-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(resp).await["error"]["code"],
+        "not_package_managed"
+    );
+
+    let _ = std::fs::remove_dir_all(&t.scripts);
+    common::stop_lux(t.handle).await;
+}
+
 #[cfg(feature = "lua-http")]
 #[tokio::test]
 async fn sync_from_signed_catalog_and_capabilities() {

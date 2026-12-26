@@ -183,6 +183,7 @@ async fn model_endpoints_require_jwt() {
         ("GET", "/api/v1/devmodels"),
         ("POST", "/api/v1/devmodel/set"),
         ("POST", "/api/v1/devmodel/update"),
+        ("POST", "/api/v1/devmodel/clone"),
         ("POST", "/api/v1/devmodel/delete"),
         ("GET", "/api/v1/devreg"),
         ("POST", "/api/v1/devreg/set"),
@@ -261,8 +262,9 @@ async fn devmodel_duplicate_create_conflict() {
     let token = jwt(&app).await;
     let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
     assert_eq!(st, StatusCode::CONFLICT, "重名建 409");
+    assert_eq!(v["error"]["code"], "local_collision", "统一错误信封：{v}");
 }
 
 /// 被引用 409 + 引用列表（删除守卫）。
@@ -288,7 +290,8 @@ async fn devmodel_delete_referenced_conflict() {
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "被引用拒删");
-    let refs = v["referenced_by"].as_array().expect("引用列表");
+    assert_eq!(v["error"]["code"], "referenced", "统一错误信封：{v}");
+    let refs = v["error"]["referenced_by"].as_array().expect("引用列表");
     assert!(refs.iter().any(|r| r == "d_ref"), "引用列表含 d_ref：{v}");
 }
 
@@ -299,8 +302,40 @@ async fn devmodel_invalid_create_bad_request() {
     let token = jwt(&app).await;
     let mut bad = model_body("m_bad");
     bad["tags"][1]["name"] = serde_json::json!("ua"); // 重复
-    let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"]["code"], "validation_failed", "统一错误信封：{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("重复")));
+}
+
+/// V2B-1：模型扩展元数据（name/protocol/param_specs）落库回显 + param_specs 键约束。
+#[tokio::test]
+async fn devmodel_extended_metadata_roundtrip_and_validated() {
+    let (app, _handle) = test_app("model-meta").await;
+    let token = jwt(&app).await;
+    let mut m = model_body("m_meta");
+    m["name"] = serde_json::json!("三相电表（本地版）");
+    m["protocol"] = serde_json::json!("modbus-tcp");
+    m["param_specs"] = serde_json::json!({
+        "base": {"desc": "起始寄存器地址", "default": "0"}
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", m).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, got) = get_json(&app, &token, "/api/v1/devmodels?model_id=m_meta").await;
+    assert_eq!(got["m_meta"]["name"], "三相电表（本地版）");
+    assert_eq!(got["m_meta"]["protocol"], "modbus-tcp");
+    assert_eq!(got["m_meta"]["param_specs"]["base"]["default"], "0");
+
+    let mut bad = model_body("m_meta_bad");
+    bad["param_specs"] = serde_json::json!({"ghost": {"desc": "未声明"}});
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+    assert!(v["error"]["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("ghost")));
 }
 
 /// extra 扩展槽端到端（设计 §4）：合法 `x_` 键（模型级 + tag 级）建模型 200
@@ -358,6 +393,8 @@ async fn devreg_reference_matrix_4xx() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "未知模型 400：{v}");
+    assert_eq!(v["error"]["code"], "validation_failed", "统一错误信封：{v}");
+    assert_eq!(v["error"]["model_id"], "nope");
 
     // 参数不齐 → 400。
     let mut missing = device_body("d1", "m_dev");
@@ -604,7 +641,11 @@ async fn devmodel_update_propagates_and_conflict_guards() {
         .push("extra".into());
     let (st, v) = post_json(&app, &token, "/api/v1/devmodel/update", bad_params).await;
     assert_eq!(st, StatusCode::CONFLICT, "破坏 params 齐套 409：{v}");
-    let conflicts = v["conflicts"].as_array().expect("冲突明细");
+    assert_eq!(
+        v["error"]["code"], "reference_conflict",
+        "统一错误信封：{v}"
+    );
+    let conflicts = v["error"]["conflicts"].as_array().expect("冲突明细");
     assert!(
         conflicts.iter().any(|c| c["devid"] == "d_upd"),
         "冲突列出违规设备：{v}"

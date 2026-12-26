@@ -6,7 +6,7 @@
 //!   建议（名/类型/地址/单位）并入模型 tags（同名跳过，模型是共享模板不误改），
 //!   成功后对账清除队列中已建模条目（[`model::discovery::sweep_modeled`]）。
 
-use crate::api::{error_json, AppState};
+use crate::api::{error_json, internal_error_json, rsiot_error_json, AppState};
 use crate::model::discovery;
 use crate::model::store::{self, UpdateOutcome};
 use crate::model::types::TagTemplate;
@@ -16,10 +16,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
-
-fn err(code: StatusCode, msg: &str) -> Response {
-    (code, msg.to_string()).into_response()
-}
 
 /// `GET /api/v1/discoveries` query。
 #[derive(Deserialize)]
@@ -32,7 +28,7 @@ pub struct ListQuery {
 pub async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Response {
     let all = match discovery::list(&st.lux).await {
         Ok(m) => m,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return internal_error_json(e.to_string()),
     };
     let mut items: Vec<discovery::Discovery> = all
         .into_iter()
@@ -57,7 +53,7 @@ pub struct ClearReq {
 pub async fn clear(State(st): State<AppState>, Json(req): Json<ClearReq>) -> Response {
     match discovery::clear(&st.lux, req.dev_id.as_deref()).await {
         Ok(n) => Json(json!({"status": "ok", "cleared": n})).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => internal_error_json(e.to_string()),
     }
 }
 
@@ -94,8 +90,15 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
     let _guard = store::lock_registry_write().await;
     let mut model = match store::get_model(&st.lux, &req.model_id).await {
         Ok(Some(m)) => m,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "model not found"),
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(None) => {
+            return error_json(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("model {} not found", req.model_id),
+                json!({"model_id": req.model_id}),
+            )
+        }
+        Err(e) => return internal_error_json(e.to_string()),
     };
     if model.provenance.is_some() {
         return error_json(
@@ -131,9 +134,9 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
                 Ok(swept) => {
                     Json(json!({"status": "ok", "merged": 0, "swept": swept})).into_response()
                 }
-                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+                Err(e) => internal_error_json(e.to_string()),
             },
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            Err(e) => internal_error_json(e.to_string()),
         };
     }
     match store::update_model_unlocked(&st.lux, &model).await {
@@ -144,11 +147,16 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
                 Ok(swept) => {
                     Json(json!({"status": "ok", "merged": merged, "swept": swept})).into_response()
                 }
-                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+                Err(e) => internal_error_json(e.to_string()),
             }
         }
         // update_model 语义上模型必存在（上文已查），NotFound 是并发删除的罕见竞态。
-        Ok(UpdateOutcome::NotFound) => err(StatusCode::NOT_FOUND, "model not found"),
+        Ok(UpdateOutcome::NotFound) => error_json(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("model {} not found", req.model_id),
+            json!({"model_id": req.model_id}),
+        ),
         Ok(UpdateOutcome::PlatformManaged) => error_json(
             StatusCode::CONFLICT,
             "platform_managed",
@@ -166,12 +174,13 @@ pub async fn adopt(State(st): State<AppState>, Json(req): Json<AdoptReq>) -> Res
                 .iter()
                 .map(|(devid, e)| json!({"devid": devid, "reason": e.to_string()}))
                 .collect();
-            (
+            error_json(
                 StatusCode::CONFLICT,
-                Json(json!({"status": "conflict", "conflicts": conflicts})),
+                "reference_conflict",
+                format!("model {} conflicts with referencing devices", req.model_id),
+                json!({"model_id": req.model_id, "conflicts": conflicts}),
             )
-                .into_response()
         }
-        Err(e) => err(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(e) => rsiot_error_json(e),
     }
 }

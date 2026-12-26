@@ -168,6 +168,13 @@ pub enum ModelError {
         /// 非法原因。
         reason: String,
     },
+    /// `param_specs` 引用了模型 `params` 未声明的参数名。
+    UndeclaredParamSpec {
+        /// 模型 id。
+        model: String,
+        /// 未声明的参数名。
+        param: String,
+    },
 }
 
 impl std::fmt::Display for ModelError {
@@ -218,6 +225,9 @@ impl std::fmt::Display for ModelError {
                 field,
                 reason,
             } => write!(f, "模型 {model} 的 {field} 非法：{reason}"),
+            Self::UndeclaredParamSpec { model, param } => {
+                write!(f, "模型 {model} 的 param_specs 引用了未声明参数 {param:?}")
+            }
         }
     }
 }

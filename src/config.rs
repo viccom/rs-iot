@@ -107,6 +107,8 @@ pub struct AppConfig {
     pub devmodel_catalog_url: Option<String>,
     /// 设备模型平台 Bearer token（可选；绝不回显/落日志）。
     pub devmodel_catalog_token: Option<String>,
+    /// 设备模型平台消费投影默认值（`catalog`/`pull` 未显式传 `projection` 时使用）。
+    pub devmodel_projection: String,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -186,6 +188,7 @@ impl Default for AppConfig {
             lua_package_cache_versions: 3,
             devmodel_catalog_url: None,
             devmodel_catalog_token: None,
+            devmodel_projection: "rs-iot-edge@3".into(),
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }
@@ -955,6 +958,15 @@ lua_package_cache_versions = 5
         );
         assert_eq!(cfg.lua_package_verify_keys.len(), 1);
         assert_eq!(cfg.lua_package_cache_versions, 5);
+    }
+
+    #[test]
+    fn devmodel_projection_default_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.devmodel_projection, "rs-iot-edge@3");
+
+        let cfg: AppConfig = toml::from_str(r#"devmodel_projection = "rs-iot-edge@4""#).unwrap();
+        assert_eq!(cfg.devmodel_projection, "rs-iot-edge@4");
     }
 
     /// EventBus 容量配置化（C 阶段 T2 / R6）：缺省 256，显式配置覆盖。
