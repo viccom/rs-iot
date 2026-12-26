@@ -236,8 +236,9 @@ async fn sysstatus_has_netop_summary_disabled_by_default() {
     assert_eq!(json["netop"]["state"], "disabled");
     assert_eq!(json["netop"]["runtime_mode"], "delegated");
     assert_eq!(
-        json["netop"]["client_id"], "it-hwid",
-        "无显式 client_id 时回退 hwid（ADR R2 提示撞号风险）"
+        json["netop"]["client_id"],
+        serde_json::Value::Null,
+        "普通 hwid 不是合法 mole 节点 ID（8 位小写字母数字，首字符字母）→ 不回退"
     );
     common::stop_lux(handle).await;
 }

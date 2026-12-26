@@ -1,32 +1,49 @@
-//! 子域名 / 隧道名派生（RPX R1.2，ADR D4 / C-6）。
+//! 子域名 / 隧道名派生（RPX R1.2，按 mole server 源码契约对齐）。
 //!
-//! server 泛域名规则 `<mappingName>-<clientId>.<domain>`（`gateway.hyphen_routing: true`）：
-//! rs-iot 只负责生成**规范化前缀**并校验字符集（DNS label 合法），完整域名以 server
-//! 返回的 tunnel `domain` 为权威源（rs-iot 不猜 `<domain>`）。前缀同时作为隧道名。
+//! mole server `gateway.hyphen_routing: true` 将 Host 首段按 `-` 拆成
+//! `<mappingName>-<clientId>`：`mappingName` 作为隧道名匹配，`clientId` 作为
+//! node ID 匹配。因此：
+//! - `mapping_name` = 隧道名，只允许小写字母数字，不得含 `-` / `.`；
+//! - `client_id` = mole 节点 ID，固定 8 位小写字母数字且首字符为字母；
+//! - 对外子域名前缀为 `<mapping>-<client_id>`（完整域名由部署侧域名决定）。
 
-/// 规范化前缀 `<mapping>-<clientId>`（小写；每段 `[a-z0-9-]`，不得以 `-` 开头/结尾，
-/// 整体 ≤ 63 字符 = DNS label 上限）。
-pub(crate) fn host_prefix(mapping: &str, client_id: &str) -> Result<String, String> {
-    let part = |name: &str, value: &str| -> Result<String, String> {
-        let v = value.trim().to_ascii_lowercase();
-        if v.is_empty() {
-            return Err(format!("{name} 为空"));
-        }
-        if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(format!("{name}={value:?} 非法：仅允许 [A-Za-z0-9-]"));
-        }
-        if v.starts_with('-') || v.ends_with('-') {
-            return Err(format!("{name}={value:?} 非法：不得以 - 开头/结尾"));
-        }
-        Ok(v)
-    };
-    let prefix = format!(
-        "{}-{}",
-        part("mapping_name", mapping)?,
-        part("client_id", client_id)?
-    );
-    if prefix.len() > 63 {
-        return Err(format!("子域名前缀过长（{} > 63）：{prefix}", prefix.len()));
+/// 校验并规范化 mole 节点 ID（8 位小写字母数字，首字符字母）。
+pub(crate) fn node_id(value: &str) -> Result<String, String> {
+    let v = value.trim();
+    let mut chars = v.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase());
+    if v.len() != 8 || !first_ok || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+        return Err(format!(
+            "node_id={value:?} 非法：mole 节点 ID 须为 8 位小写字母数字且首字符为字母"
+        ));
     }
-    Ok(prefix)
+    Ok(v.to_string())
+}
+
+/// 校验 `mappingName` / 隧道名（小写字母数字，1..=32，不得含连字符或点）。
+pub(crate) fn mapping_name(value: &str) -> Result<String, String> {
+    let v = value.trim();
+    if v.is_empty()
+        || v.len() > 32
+        || !v
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        return Err(format!(
+            "mapping_name={value:?} 非法：须为 1..=32 位小写字母数字（mole server 按 '-' 拆分 Host）"
+        ));
+    }
+    Ok(v.to_string())
+}
+
+/// 隧道名 = `mappingName`（server 网关用 Host 解析出的 mappingName 匹配隧道名）。
+pub(crate) fn tunnel_name(mapping: &str) -> Result<String, String> {
+    mapping_name(mapping)
+}
+
+/// 对外子域名前缀 `<mappingName>-<nodeId>`（DNS label；不含根域名）。
+pub(crate) fn host_prefix(mapping: &str, client_id: &str) -> Result<String, String> {
+    let mapping = mapping_name(mapping)?;
+    let node_id = node_id(client_id)?;
+    Ok(format!("{mapping}-{node_id}"))
 }

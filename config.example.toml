@@ -18,23 +18,29 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # devmodel_catalog_url = "https://models.px.metme.top"
 # devmodel_catalog_token = "<Bearer token，绝不回显>"
 
-# mole 反代编排（RPX P0 只读 + P1 写路径 / V2B-12）。默认关：不发任何出站请求、不 spawn 进程。
+# mole 反代编排（RPX P0 只读 + P1 写路径 + T3 受管进程 / V2B-12）。默认关：不发任何出站请求、不 spawn 进程。
 # 本文件是基线；运行时 PUT /api/v1/integrations/mole-reverse-proxy/config 写 lux
 # integration_config 覆盖层（生效 = 文件 ⊕ 覆盖层，进程不重启）。
 # server_token 推荐经 PUT config 写入（自动落 db/secrets，ref secret:mole_server_token；
 # 绝不回显/落日志）；也可手工 POST /api/v1/secret/set 后在此写 secret:mole_server_token。
-# 写动作（隧道 enable/disable/restart）走 server REST；runtime_mode 仅 delegated（自管进程后置）。
+# server_token 是 mole server API 凭据（JWT 或全局 W-Access-Key）；node_token 是 managed
+# client 的节点接入令牌（mat_... / 兼容 nodetoken，落 secret:mole_node_token）。
+# 写动作（隧道 enable/disable/restart）走 server REST；managed 模式由 rs-iot 拉起并监督
+# moleagent-client（发现外部 client 时不重复拉起）。
 # [networking]
 # enabled = false
 # server_url = "https://mole.example"
-# client_id = "gw-001"                 # 缺省回退 hwid（同型号 CPU 可能撞号，多网关须显式）
-# server_token = "secret:mole_token"
-# mapping_name = "rsiot"               # 子域名前缀 <mapping>-<clientId>.<domain>
-# client_rest = "127.0.0.1:59870"      # mole client 内置 REST（本机无鉴权，仅回读）
+# client_id = "rsiot001"               # mole 节点 ID：8 位小写字母数字且首字符字母
+# server_token = "secret:mole_token"   # server API JWT / 全局 AccessKey
+# node_token = "secret:mole_node_token" # managed client -token（节点接入令牌）
+# mapping_name = "rsiot"               # 隧道名 / 子域名前缀 <mapping>-<nodeId>（小写字母数字）
+# client_server = "host:9981"          # 可选：host:port / tcp:// / tls:// / ws:// / wss://；默认 server_url 主机 + :9981
+# client_binary = "moleagent-client"   # 可选：受管 client 可执行文件路径
+# client_rest = "127.0.0.1:59870"      # mole client 内置 REST（managed 须 loopback，本机无鉴权）
 # target = "127.0.0.1:20000"           # 反代回源
-# runtime_mode = "delegated"           # warden/systemd 已管，rs-iot 只探测
+# runtime_mode = "delegated"           # delegated（warden/systemd 已管）| managed（rs-iot 受管监督）
 # probe_secs = 30
-# auto_start = false                   # 尚未接线，保留给 RPX 后续期
+# auto_start = false                   # 随 rs-iot 启动自动拉起（managed）并建隧道；失败退避重试
 
 [lux]
 port = 6390

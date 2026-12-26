@@ -279,6 +279,7 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         mask_secret_if_set(obj, "devmodel_catalog_token");
         if let Some(serde_json::Value::Object(networking)) = obj.get_mut("networking") {
             mask_secret_if_set(networking, "server_token");
+            mask_secret_if_set(networking, "node_token");
         }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
@@ -482,25 +483,29 @@ port = 1883
         assert_eq!(v["jwt_secret"], "***");
     }
 
-    /// `[networking].server_token`（`secret:<ref>` 或字面值）必须脱敏——ref 也不回显。
+    /// `[networking].server_token` / `node_token`（`secret:<ref>` 或字面值）必须脱敏——ref 也不回显。
     #[test]
     fn redact_masks_networking_server_token() {
         let cfg = AppConfig {
             networking: crate::config::NetworkingConfig {
                 server_token: Some("secret:mole_token".into()),
+                node_token: Some("secret:mole_node_token".into()),
                 ..Default::default()
             },
             ..Default::default()
         };
         let v = redact_config(&cfg);
         assert_eq!(v["networking"]["server_token"], "***");
+        assert_eq!(v["networking"]["node_token"], "***");
         assert!(!v.to_string().contains("mole_token"));
+        assert!(!v.to_string().contains("mole_node_token"));
         // 非 token 字段保留（前端只读配置页需要看形态）。
         assert_eq!(v["networking"]["client_rest"], "127.0.0.1:59870");
         // 未配置（null）不得伪装成 "***"。
         let cfg = AppConfig::default();
         let v = redact_config(&cfg);
         assert!(v["networking"]["server_token"].is_null(), "{v}");
+        assert!(v["networking"]["node_token"].is_null(), "{v}");
         assert!(v["devmodel_catalog_token"].is_null(), "{v}");
     }
 

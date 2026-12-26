@@ -1,10 +1,11 @@
-//! mole 反代编排域（RPX P0 只读 + P1 写路径；默认关、无配置零变化）。
+//! mole 反代编排域（RPX P0 只读 + P1 写路径 + T3 受管进程/auto_start；默认关、无配置零变化）。
 //!
 //! 与 `plugin/`（数据面 Source/Sink）平级但**不是数据面**：本域只做控制面编排
 //! ——`client_rest`（client 内置 REST，本机无鉴权，回读 + 自更新透传）、`server_api`
 //! （server REST，Bearer token；隧道权威源，读 + 写）、`config`（运行时覆盖层 + secrets）、
-//! `subdomain`（`<mapping>-<clientId>` 前缀）、`lifecycle`（enable/disable/restart_tunnel）。
-//! 不 spawn 进程（T3 委托优先；自管兜底随 RPX 后续期），不维护隧道本地副本。
+//! `subdomain`（`<mapping>-<nodeId>` 前缀）、`lifecycle`（enable/disable/restart_tunnel/
+//! restart_client/auto_start）、`managed`（T3 受管 mole client 子进程监督）。委托优先：
+//! delegated 模式不 spawn；managed 模式仅在未发现外部 client 时拉起并监督。不维护隧道本地副本。
 //!
 //! 依赖方向：`netop → config/db(secrets)`；`api` 经 `integration`/`routes_*` 调本域
 //! 公开面，本域绝不反向依赖 api（分层门禁 `scripts/check_layers.py`）。
@@ -16,6 +17,7 @@ pub(crate) mod client_rest;
 pub(crate) mod config;
 #[cfg(feature = "lua-http")]
 pub(crate) mod lifecycle;
+pub mod managed;
 #[cfg(feature = "lua-http")]
 pub(crate) mod server_api;
 pub(crate) mod subdomain;
@@ -89,7 +91,7 @@ pub struct NetopState {
     /// 聚合状态：`disabled` / `not_configured` / `running` / `degraded` / `offline` /
     /// `auth_failed` / `unavailable`。
     pub state: String,
-    /// `delegated`（`managed` 进程监督未落地）。
+    /// `delegated`（warden/systemd 已管）或 `managed`（rs-iot 受管子进程）。
     pub runtime_mode: String,
     /// 生效 client_id（显式配置或 hwid 回退）。
     pub client_id: Option<String>,
@@ -107,7 +109,16 @@ pub struct NetopState {
     pub tunnels: Vec<TunnelSummary>,
     /// 非阻断提示（如 token 走字面值、client_id 回退 hwid）。
     pub warnings: Vec<String>,
+    /// 受管 mole client 进程状态（delegated 且无受管进程时为 None；无 `lua-http` 恒 None）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<ManagedStatus>,
 }
+
+/// 受管进程状态别名（`lua-http` 缺席时为空占位，保持 `NetopState` 形状稳定）。
+#[cfg(not(feature = "lua-http"))]
+pub type ManagedStatus = serde_json::Value;
+#[cfg(feature = "lua-http")]
+pub use managed::ManagedStatus;
 
 /// 探针错误（REST 层不暴露 500 裸错，映射为状态徽标）。
 #[derive(Debug)]
@@ -149,6 +160,10 @@ impl ProbeError {
 /// 采集只读快照。**未启用直接返回，不做任何网络请求**（默认关零变化）。
 pub async fn snapshot(cfg: &NetworkingConfig, hwid: &str, lux: &lux::EmbeddedClient) -> NetopState {
     let client_id = effective_client_id(cfg, hwid);
+    #[cfg(feature = "lua-http")]
+    let managed = managed::status().await;
+    #[cfg(not(feature = "lua-http"))]
+    let managed: Option<ManagedStatus> = None;
     if !cfg.enabled {
         return NetopState {
             enabled: false,
@@ -172,6 +187,7 @@ pub async fn snapshot(cfg: &NetworkingConfig, hwid: &str, lux: &lux::EmbeddedCli
             client_version: None,
             tunnels: Vec::new(),
             warnings: Vec::new(),
+            managed,
         };
     }
     let configured = cfg
@@ -198,19 +214,25 @@ pub async fn snapshot(cfg: &NetworkingConfig, hwid: &str, lux: &lux::EmbeddedCli
             client_version: None,
             tunnels: Vec::new(),
             warnings: Vec::new(),
+            managed,
         };
     }
-    probe_all(cfg, lux, client_id).await
+    probe_all(cfg, lux, client_id, managed).await
 }
 
-/// 生效 client_id：显式配置优先，缺省回退 hwid（ADR R2：同型号 CPU 可能撞号）。
+/// 生效 client_id（= mole node ID）：显式配置优先；缺省仅当 hwid 本身满足 8 位节点 ID
+/// 规则时才回退（普通 `eiot`+8hex hwid 不满足，故 managed 应显式配置）。
 pub fn effective_client_id(cfg: &NetworkingConfig, hwid: &str) -> Option<String> {
-    cfg.client_id
+    let explicit = cfg
+        .client_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| (!hwid.trim().is_empty()).then(|| hwid.trim().to_string()))
+        .map(str::to_string);
+    if explicit.is_some() {
+        return explicit;
+    }
+    subdomain::node_id(hwid).ok()
 }
 
 /// 把 `host:port` / `http(s)://host` 归一为带 scheme、无尾斜杠的基址。
@@ -231,12 +253,16 @@ pub fn aggregate_state(
     configured: bool,
     client: Option<ProbeState>,
     server: Option<ProbeState>,
+    managed: Option<ProbeState>,
 ) -> &'static str {
     if !enabled {
         return "disabled";
     }
     if !configured {
         return "not_configured";
+    }
+    if matches!(managed, Some(ProbeState::Offline | ProbeState::Unavailable)) {
+        return "degraded";
     }
     if matches!(server, Some(ProbeState::AuthFailed)) {
         return "auth_failed";
@@ -292,6 +318,7 @@ async fn probe_all(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
     client_id: Option<String>,
+    managed: Option<managed::ManagedStatus>,
 ) -> NetopState {
     let (client, server) = tokio::join!(
         client_rest::probe(&cfg.client_rest),
@@ -305,8 +332,23 @@ async fn probe_all(
     {
         warnings.push("server_token 为字面值（建议改用 secret:<ref>，避免明文落配置）".into());
     }
-    if cfg.client_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        warnings.push("client_id 未显式配置，回退 hwid（同型号 CPU 可能撞号）".into());
+    if cfg
+        .node_token
+        .as_deref()
+        .is_some_and(|t| !t.starts_with(crate::db::secrets::REF_PREFIX))
+    {
+        warnings.push("node_token 为字面值（建议改用 secret:<ref>，避免明文落配置）".into());
+    }
+    match cfg.client_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => {
+            if let Err(e) = subdomain::node_id(id) {
+                warnings.push(format!("client_id 非合法 mole 节点 ID：{e}"));
+            }
+        }
+        _ => warnings.push(
+            "client_id 未配置（mole 节点 ID 须为 8 位小写字母数字且首字符字母；默认 hwid 不满足，managed 必须显式配置）"
+                .into(),
+        ),
     }
     let client_version = client.as_ref().ok().and_then(|c| c.report.version.clone());
     let tunnels = server
@@ -320,11 +362,21 @@ async fn probe_all(
     let server_report = server
         .map(|p| p.report)
         .unwrap_or_else(|e| error_report("server", &e));
+    let managed_probe_state = managed.as_ref().map(|p| {
+        if p.running {
+            ProbeState::Ok
+        } else if p.supervising {
+            ProbeState::Offline
+        } else {
+            ProbeState::Unavailable
+        }
+    });
     let state = aggregate_state(
         true,
         true,
         Some(client_report.state),
         Some(server_report.state),
+        managed_probe_state,
     );
     // 失败落 info（页面轮询时避免 warn 刷屏 / 误触告警），成功落 debug。
     if client_report.state != ProbeState::Ok {
@@ -349,6 +401,7 @@ async fn probe_all(
         client_version,
         tunnels,
         warnings,
+        managed,
     }
 }
 
@@ -369,6 +422,7 @@ async fn probe_all(
     _cfg: &NetworkingConfig,
     _lux: &lux::EmbeddedClient,
     client_id: Option<String>,
+    managed: Option<managed::ManagedStatus>,
 ) -> NetopState {
     NetopState {
         enabled: true,
@@ -395,6 +449,7 @@ async fn probe_all(
         client_version: None,
         tunnels: Vec::new(),
         warnings: Vec::new(),
+        managed,
     }
 }
 
@@ -405,13 +460,25 @@ mod tests {
     #[test]
     fn client_id_explicit_overrides_hwid() {
         let mut cfg = NetworkingConfig::default();
-        assert_eq!(effective_client_id(&cfg, "hw-1").as_deref(), Some("hw-1"));
-        cfg.client_id = Some("gw-001".into());
-        assert_eq!(effective_client_id(&cfg, "hw-1").as_deref(), Some("gw-001"));
-        cfg.client_id = Some("   ".into());
+        assert_eq!(
+            effective_client_id(&cfg, "node0001").as_deref(),
+            Some("node0001"),
+            "hwid 本身为合法 8 位节点 ID 时可回退"
+        );
         assert_eq!(
             effective_client_id(&cfg, "hw-1").as_deref(),
-            Some("hw-1"),
+            None,
+            "普通 hwid 不满足 mole 节点 ID 规则"
+        );
+        cfg.client_id = Some("node0002".into());
+        assert_eq!(
+            effective_client_id(&cfg, "node0001").as_deref(),
+            Some("node0002")
+        );
+        cfg.client_id = Some("   ".into());
+        assert_eq!(
+            effective_client_id(&cfg, "node0001").as_deref(),
+            Some("node0001"),
             "空白视为未配置"
         );
         assert_eq!(
@@ -424,36 +491,47 @@ mod tests {
     #[test]
     fn aggregate_state_matrix() {
         use ProbeState::{AuthFailed, NotConfigured, Offline, Ok};
-        assert_eq!(aggregate_state(false, true, Some(Ok), Some(Ok)), "disabled");
         assert_eq!(
-            aggregate_state(true, false, Some(Ok), Some(Ok)),
+            aggregate_state(false, true, Some(Ok), Some(Ok), None),
+            "disabled"
+        );
+        assert_eq!(
+            aggregate_state(true, false, Some(Ok), Some(Ok), None),
             "not_configured"
         );
         assert_eq!(
-            aggregate_state(true, true, Some(Ok), Some(AuthFailed)),
+            aggregate_state(true, true, Some(Ok), Some(AuthFailed), None),
             "auth_failed"
         );
         assert_eq!(
-            aggregate_state(true, true, Some(Offline), Some(Offline)),
+            aggregate_state(true, true, Some(Offline), Some(Offline), None),
             "offline"
         );
         assert_eq!(
-            aggregate_state(true, true, Some(Offline), Some(NotConfigured)),
+            aggregate_state(true, true, Some(Offline), Some(NotConfigured), None),
             "offline"
         );
         assert_eq!(
-            aggregate_state(true, true, Some(Ok), Some(Offline)),
+            aggregate_state(true, true, Some(Ok), Some(Offline), None),
             "degraded"
         );
         assert_eq!(
-            aggregate_state(true, true, Some(Offline), Some(Ok)),
+            aggregate_state(true, true, Some(Offline), Some(Ok), None),
             "degraded"
         );
-        assert_eq!(aggregate_state(true, true, Some(Ok), Some(Ok)), "running");
         assert_eq!(
-            aggregate_state(true, true, None, Some(Ok)),
+            aggregate_state(true, true, Some(Ok), Some(Ok), None),
+            "running"
+        );
+        assert_eq!(
+            aggregate_state(true, true, None, Some(Ok), None),
             "running",
             "单侧缺席按 ok 聚合"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Ok), Some(Ok), Some(Offline)),
+            "degraded",
+            "受管进程退避中 → degraded"
         );
     }
 

@@ -47,6 +47,7 @@ impl Provider for MoleProvider {
             "tunnels" => {
                 let cfg = effective(ctx).await;
                 let net = netop::snapshot(&cfg, ctx.hwid, ctx.lux).await;
+                let tunnel_name = netop::subdomain::tunnel_name(&cfg.mapping_name).ok();
                 let host_prefix = net
                     .client_id
                     .as_deref()
@@ -56,8 +57,10 @@ impl Provider for MoleProvider {
                     "state": net.state,
                     "client_id": net.client_id,
                     "mapping_name": cfg.mapping_name,
-                    // 预期子域名前缀（完整域名以 server 返回的 tunnel.domain 为权威）。
+                    "tunnel_name": tunnel_name,
+                    // 预期子域名前缀（完整域名由部署侧泛域名决定）。
                     "expected_host_prefix": host_prefix,
+                    "managed": net.managed,
                 }))
             }
             other => Err(IntegrationError::NotFound(format!(
@@ -98,15 +101,11 @@ impl Provider for MoleProvider {
     async fn run_action(&self, ctx: &Ctx<'_>, action: &str) -> Result<Value, IntegrationError> {
         let cfg = effective(ctx).await;
         match action {
-            "enable" | "disable" | "restart_tunnel" => lifecycle_action(&cfg, ctx, action).await,
+            "enable" | "disable" | "restart_tunnel" | "restart" => {
+                lifecycle_action(&cfg, ctx, action).await
+            }
             "check-update" => client_passthrough(&cfg, action).await,
             "self-update" => client_passthrough(&cfg, action).await,
-            "restart" => Err(IntegrationError::Rejected {
-                status: 409,
-                code: "action_unavailable".into(),
-                message: "rs-iot 不重启 mole client 进程（delegated 由 warden/systemd 管理；managed 未落地）；请用「重启隧道」或在宿主侧重启服务".into(),
-                details: json!({ "runtime_mode": cfg.runtime_mode }),
-            }),
             other => Err(IntegrationError::NotFound(format!(
                 "mole-reverse-proxy/actions/{other}"
             ))),
@@ -114,17 +113,23 @@ impl Provider for MoleProvider {
     }
 }
 
-/// `enable` / `disable` / `restart_tunnel` → `netop::lifecycle`，错误按语义映射状态码。
+/// `enable` / `disable` / `restart_tunnel` / `restart` → `netop::lifecycle`。
 #[cfg(feature = "lua-http")]
 async fn lifecycle_action(
     cfg: &NetworkingConfig,
     ctx: &Ctx<'_>,
     action: &str,
 ) -> Result<Value, IntegrationError> {
-    use netop::lifecycle::{disable, enable, restart_tunnel};
+    use netop::lifecycle::{disable, enable, restart_client, restart_tunnel};
+    let data_dir = std::path::Path::new(&ctx.config.lux.data_dir);
     let outcome = match action {
-        "enable" => enable(cfg, ctx.lux, ctx.hwid).await.map(|r| json!(r)),
+        "enable" => enable(cfg, ctx.lux, ctx.hwid, data_dir)
+            .await
+            .map(|r| json!(r)),
         "disable" => disable(cfg, ctx.lux, ctx.hwid).await.map(|r| json!(r)),
+        "restart" => restart_client(cfg, ctx.lux, ctx.hwid, data_dir)
+            .await
+            .map(|r| json!(r)),
         _ => restart_tunnel(cfg, ctx.lux, ctx.hwid).await,
     };
     outcome.map_err(|e| map_lifecycle_error(e, action))
@@ -185,6 +190,12 @@ fn map_lifecycle_error(error: netop::lifecycle::LifecycleError, action: &str) ->
             message,
             details: json!({ "action": action }),
         },
+        LifecycleError::Internal(message) => IntegrationError::Rejected {
+            status: 500,
+            code: "internal_error".into(),
+            message,
+            details: json!({ "action": action }),
+        },
         LifecycleError::Probe(ProbeError::NotConfigured(message)) => IntegrationError::Rejected {
             status: 409,
             code: "not_configured".into(),
@@ -223,7 +234,8 @@ fn map_lifecycle_error(error: netop::lifecycle::LifecycleError, action: &str) ->
 async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatus {
     let cfg = effective(ctx).await;
     let net = netop::snapshot(&cfg, ctx.hwid, ctx.lux).await;
-    let probes = net
+    #[cfg_attr(not(feature = "lua-http"), expect(unused_mut))]
+    let mut probes: Vec<ProbeReport> = net
         .client
         .iter()
         .chain(net.server.iter())
@@ -235,19 +247,45 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
             detail: p.detail.clone(),
         })
         .collect();
-    let host_prefix = net
-        .client_id
-        .as_deref()
-        .and_then(|c| netop::subdomain::host_prefix(&cfg.mapping_name, c).ok());
-    let has_tunnel = host_prefix.as_deref().is_some_and(|prefix| {
-        net.tunnels
-            .iter()
-            .any(|t| t.name == prefix && t.mine != Some(false))
+    #[cfg(feature = "lua-http")]
+    if let Some(process) = &net.managed {
+        probes.push(ProbeReport {
+            id: "process".into(),
+            state: if process.running {
+                "ok"
+            } else if process.supervising {
+                "degraded"
+            } else {
+                "offline"
+            }
+            .into(),
+            summary: managed_summary(process),
+            version: None,
+            detail: serde_json::to_value(process).unwrap_or(Value::Null),
+        });
+    }
+    let client_id = net.client_id.as_deref();
+    let tunnel_name = netop::subdomain::tunnel_name(&cfg.mapping_name).ok();
+    let has_tunnel = tunnel_name.as_deref().is_some_and(|name| {
+        net.tunnels.iter().any(|t| {
+            t.name == name
+                && client_id.is_some_and(|id| t.node_id.as_deref() == Some(id))
+                && t.mine != Some(false)
+        })
     });
     let client_ok = net
         .client
         .as_ref()
         .is_some_and(|c| c.state == netop::ProbeState::Ok);
+    let runtime_mode: &'static str = if cfg.runtime_mode == "managed" {
+        "managed"
+    } else {
+        "delegated"
+    };
+    let configured = net.configured
+        && has_token(&cfg)
+        && client_id_valid(client_id)
+        && (cfg.runtime_mode != "managed" || has_node_token(&cfg));
     IntegrationStatus {
         id: m.id,
         name: m.name,
@@ -258,53 +296,112 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
         summary: summarize_mole(&net),
         version: net.client_version.clone(),
         latest: None,
-        runtime_mode: m.runtime.mode,
-        // 「已配置」= server_url 与 server_token 均就位（config_schema 两个必填项）。
-        configured: net.configured && has_token(&cfg),
+        runtime_mode,
+        configured,
         capabilities: m.capabilities.clone(),
         probes,
         security: security_gates(&cfg),
-        actions: actions_for(m, &cfg, has_tunnel, client_ok),
+        actions: actions_for(
+            m,
+            &cfg,
+            client_id,
+            has_tunnel,
+            client_ok,
+            #[cfg(feature = "lua-http")]
+            net.managed.as_ref(),
+            #[cfg(not(feature = "lua-http"))]
+            None,
+        ),
         panels: m.panels.clone(),
         logs_target: m.logs.target.clone(),
     }
+}
+
+#[cfg(feature = "lua-http")]
+fn managed_summary(process: &netop::managed::ManagedStatus) -> String {
+    if process.running {
+        let pid = process
+            .pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "?".into());
+        format!("受管进程运行中（PID {pid}，重启 {} 次）", process.restarts)
+    } else if process.supervising {
+        let detail = process
+            .last_error
+            .as_deref()
+            .map(|e| format!("：{e}"))
+            .unwrap_or_default();
+        format!("受管进程监督中（等待重启{detail}）")
+    } else if let Some(error) = &process.last_error {
+        format!("受管进程未运行：{error}")
+    } else if let Some(exit) = &process.last_exit {
+        format!("受管进程已停止（{exit}）")
+    } else {
+        "受管进程未运行".into()
+    }
+}
+
+fn enable_reason(cfg: &NetworkingConfig, client_id: Option<&str>) -> Option<&'static str> {
+    if !cfg.enabled {
+        Some("功能未启用（先保存配置 enabled=true）")
+    } else if !matches!(cfg.runtime_mode.as_str(), "delegated" | "managed") {
+        Some("runtime_mode 仅支持 delegated / managed")
+    } else if cfg
+        .server_url
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        Some("缺少 server_url")
+    } else if !has_token(cfg) {
+        Some("缺少 server_token（mole server API 令牌）")
+    } else if !cfg
+        .server_url
+        .as_deref()
+        .is_some_and(netop::config::is_https_or_loopback)
+    {
+        Some("安全门禁：server_url 非 https（loopback 开发例外）")
+    } else if !client_id_valid(client_id) {
+        Some("缺少合法 client_id（mole 节点 ID：8 位小写字母数字，首字符字母）")
+    } else if netop::subdomain::mapping_name(&cfg.mapping_name).is_err() {
+        Some("mapping_name 非法（须为小写字母数字，无连字符/点）")
+    } else if cfg.runtime_mode == "managed" && !has_node_token(cfg) {
+        Some("managed 模式缺少 node_token")
+    } else if cfg.runtime_mode == "managed" && netop::config::client_endpoint(cfg).is_err() {
+        Some("受管模式 client_server / server_url 无法确定控制地址")
+    } else if cfg.runtime_mode == "managed"
+        && netop::config::builtin_http_addr(&cfg.client_rest).is_err()
+    {
+        Some("受管模式 client_rest 须为 loopback host:port")
+    } else {
+        None
+    }
+}
+
+fn client_id_valid(client_id: Option<&str>) -> bool {
+    client_id.is_some_and(|id| netop::subdomain::node_id(id).is_ok())
 }
 
 /// 动作可用性按当前配置 / 运行态动态计算（前端据此禁用并显示 reason）。
 fn actions_for(
     m: &IntegrationManifest,
     cfg: &NetworkingConfig,
+    client_id: Option<&str>,
     has_tunnel: bool,
     client_ok: bool,
+    #[cfg(feature = "lua-http")] managed: Option<&netop::managed::ManagedStatus>,
+    #[cfg(not(feature = "lua-http"))] _managed: Option<()>,
 ) -> Vec<ActionSpec> {
+    #[cfg(feature = "lua-http")]
+    let managed_owned = managed.is_some_and(|p| p.supervising);
+    #[cfg(not(feature = "lua-http"))]
+    let managed_owned = false;
+    let enable_reason = enable_reason(cfg, client_id);
     m.actions
         .iter()
         .cloned()
         .map(|mut a| {
             let unavailable: Option<&'static str> = match a.id {
-                "enable" => {
-                    if !cfg.enabled {
-                        Some("功能未启用（先保存配置 enabled=true）")
-                    } else if cfg
-                        .server_url
-                        .as_deref()
-                        .is_none_or(|s| s.trim().is_empty())
-                    {
-                        Some("缺少 server_url")
-                    } else if !has_token(cfg) {
-                        Some("缺少 server_token")
-                    } else if cfg.runtime_mode != "delegated" {
-                        Some("runtime_mode 仅支持 delegated（managed 未落地）")
-                    } else if !cfg
-                        .server_url
-                        .as_deref()
-                        .is_some_and(netop::config::is_https_or_loopback)
-                    {
-                        Some("安全门禁：server_url 非 https（loopback 开发例外）")
-                    } else {
-                        None
-                    }
-                }
+                "enable" => enable_reason,
                 "disable" | "restart_tunnel" => {
                     if has_tunnel {
                         None
@@ -319,8 +416,17 @@ fn actions_for(
                         Some("mole client 不可达（client_rest 探针失败）")
                     }
                 }
-                // restart（重启 client 进程）：delegated 由 warden/systemd 管；managed 未落地。
-                "restart" => Some("delegated 模式由 warden/systemd 管理进程；rs-iot 不重启 client"),
+                "restart" => {
+                    if cfg.runtime_mode != "managed" {
+                        Some("delegated 模式由 warden/systemd 管理进程；rs-iot 不重启 client")
+                    } else if enable_reason.is_some() {
+                        Some("受管模式配置不完整（需 enabled/server_url/server_token/node_token/client_id）")
+                    } else if client_ok && !managed_owned {
+                        Some("检测到外部 mole client，不受 rs-iot 管理")
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             };
             a.available = unavailable.is_none();
@@ -333,6 +439,13 @@ fn actions_for(
 /// `server_token` 是否配置（`secret:<ref>` 是否已写入 lux 由探针判定，这里只看配置面）。
 fn has_token(cfg: &NetworkingConfig) -> bool {
     cfg.server_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+}
+
+/// `node_token` 是否配置（managed client 的节点接入令牌）。
+fn has_node_token(cfg: &NetworkingConfig) -> bool {
+    cfg.node_token
         .as_deref()
         .is_some_and(|t| !t.trim().is_empty())
 }
@@ -365,18 +478,19 @@ fn summarize_mole(net: &netop::NetopState) -> String {
     }
 }
 
-/// 安全门禁（TLS / token / 显式 client_id / 委托运行）。
+/// 安全门禁（TLS / API 令牌 / 节点令牌 / 合法 client_id / 运行方式）。
 fn security_gates(cfg: &NetworkingConfig) -> SecuritySummary {
     let https = cfg
         .server_url
         .as_deref()
         .is_some_and(netop::config::is_https_or_loopback);
     let token = has_token(cfg);
-    let client_id_explicit = cfg
+    let node_token_ok = cfg.runtime_mode != "managed" || has_node_token(cfg);
+    let client_id_ok = cfg
         .client_id
         .as_deref()
-        .is_some_and(|c| !c.trim().is_empty());
-    let delegated = cfg.runtime_mode == "delegated";
+        .is_some_and(|c| netop::subdomain::node_id(c.trim()).is_ok());
+    let runtime_ok = matches!(cfg.runtime_mode.as_str(), "delegated" | "managed");
     let items = vec![
         SecurityGate {
             id: "tls",
@@ -390,53 +504,70 @@ fn security_gates(cfg: &NetworkingConfig) -> SecuritySummary {
         },
         SecurityGate {
             id: "token",
-            label: "访问令牌",
+            label: "server API 令牌",
             passed: token,
             detail: if token {
-                "server_token 已配置（secret:<ref> 优先）".into()
+                "server_token 已配置（JWT 或全局 AccessKey）".into()
             } else {
                 "server_token 未配置".into()
             },
         },
         SecurityGate {
-            id: "client_id",
-            label: "显式 client_id",
-            passed: client_id_explicit,
-            detail: if client_id_explicit {
-                "client_id 显式配置".into()
+            id: "node_token",
+            label: "节点接入令牌",
+            passed: node_token_ok,
+            detail: if cfg.runtime_mode != "managed" {
+                "delegated 模式由外部 mole client 持有节点 token".into()
+            } else if has_node_token(cfg) {
+                "node_token 已配置（managed client -token）".into()
             } else {
-                "回退 hwid（同型号 CPU 可能撞号，多网关须显式配置）".into()
+                "managed 模式缺少 node_token".into()
+            },
+        },
+        SecurityGate {
+            id: "client_id",
+            label: "合法节点 ID",
+            passed: client_id_ok,
+            detail: if client_id_ok {
+                "client_id 为合法 mole 节点 ID".into()
+            } else {
+                "需配置 8 位小写字母数字节点 ID（首字符字母）".into()
             },
         },
         SecurityGate {
             id: "runtime",
             label: "运行方式",
-            passed: delegated,
-            detail: if delegated {
-                "delegated（warden/systemd 已管，rs-iot 只探测）".into()
-            } else {
-                "managed 尚未落地（RPX 后续期）".into()
+            passed: runtime_ok,
+            detail: match cfg.runtime_mode.as_str() {
+                "delegated" => "delegated（warden/systemd 已管，rs-iot 只探测）".into(),
+                "managed" => "managed（rs-iot 拉起并监督 moleagent-client）".into(),
+                other => format!("runtime_mode={other:?} 非法"),
             },
         },
     ];
     SecuritySummary {
         all_passed: items.iter().all(|g| g.passed),
-        // enable 动作强制 tls / token / runtime（见 lifecycle::gates）；client_id 仅提示。
+        // enable / restart 强制 tls、server/node token、合法 client_id 与运行方式。
         blocking: true,
         items,
     }
 }
 
-/// 脱敏配置：移除 `server_token`，以 `server_token_configured` 布尔替代。
+/// 脱敏配置：移除 `server_token` / `node_token`，以各自 `*_configured` 布尔替代。
 fn redacted_config(cfg: &NetworkingConfig) -> Value {
     let mut v = serde_json::to_value(cfg).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
-        let configured = obj
-            .get("server_token")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        obj.remove("server_token");
-        obj.insert("server_token_configured".into(), json!(configured));
+        for (field, flag) in [
+            ("server_token", "server_token_configured"),
+            ("node_token", "node_token_configured"),
+        ] {
+            let configured = obj
+                .get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            obj.remove(field);
+            obj.insert(flag.into(), json!(configured));
+        }
     }
     v
 }
@@ -458,10 +589,10 @@ fn mole_manifest() -> IntegrationManifest {
         name: "mole 反代客户端",
         mark: "RP",
         category: "网络",
-        description: "经公网子域名访问本机 admin WEB 的控制面编排；隧道权威源在 mole server，rs-iot 只做编排与只读状态。仅当网关无公网 / NAT 后使用。",
+        description: "经公网子域名访问本机 admin WEB 的控制面编排；隧道权威源在 mole server，rs-iot 委托或受管监督 moleagent-client。仅当网关无公网 / NAT 后使用。",
         runtime: RuntimeSpec {
             mode: "delegated",
-            binary: Some("molec"),
+            binary: Some("moleagent-client"),
             detect: Some("/api/version"),
         },
         capabilities: vec!["reverse-proxy", "subdomain"],
@@ -489,20 +620,29 @@ fn mole_manifest() -> IntegrationManifest {
                     },
                     ConfigField {
                         key: "server_token",
-                        label: "访问令牌",
+                        label: "server API 令牌",
                         kind: "secret",
                         required: true,
                         default: None,
-                        help: Some("写入走 db/secrets（secret:mole_server_token），绝不回显；留空保持不变"),
+                        help: Some("mole server API 的 JWT 或全局 AccessKey；写入 db/secrets（secret:mole_server_token），留空保持不变"),
+                        options: None,
+                    },
+                    ConfigField {
+                        key: "node_token",
+                        label: "节点接入令牌",
+                        kind: "secret",
+                        required: false,
+                        default: None,
+                        help: Some("managed 模式下 mole client -token（用户级接入 Token / 兼容 nodetoken）；写入 db/secrets（secret:mole_node_token），留空保持不变"),
                         options: None,
                     },
                     ConfigField {
                         key: "client_id",
-                        label: "节点 client_id",
+                        label: "节点 ID（client_id）",
                         kind: "string",
                         required: false,
                         default: None,
-                        help: Some("缺省回退 hwid；多网关接同一 server 须显式配置"),
+                        help: Some("mole 节点 ID：8 位小写字母数字且首字符字母；与 Host <mapping>-<nodeId> 及 server node_id 一致"),
                         options: None,
                     },
                     ConfigField {
@@ -511,21 +651,48 @@ fn mole_manifest() -> IntegrationManifest {
                         kind: "string",
                         required: false,
                         default: Some(json!("rsiot")),
-                        help: Some("子域名前缀：<mapping>-<clientId>.<domain>（隧道名同前缀）"),
+                        help: Some("隧道名 / 子域名前缀：<mapping>-<nodeId>.<domain>（小写字母数字，无连字符/点）"),
                         options: None,
                     },
                 ],
             },
             ConfigSection {
-                section: "本机",
+                section: "受管进程与本地端点",
                 fields: vec![
+                    ConfigField {
+                        key: "runtime_mode",
+                        label: "运行方式",
+                        kind: "select",
+                        required: false,
+                        default: Some(json!("delegated")),
+                        help: Some("delegated = warden/systemd 已管；managed = rs-iot 拉起并监督 moleagent-client（发现外部进程时不重复拉起）"),
+                        options: Some(vec!["delegated", "managed"]),
+                    },
+                    ConfigField {
+                        key: "client_server",
+                        label: "client 控制地址",
+                        kind: "string",
+                        required: false,
+                        default: None,
+                        help: Some("managed 连接 server 控制口：host:port / tcp:// / tls:// / ws:// / wss://；留空按 server_url 主机 + :9981 推导"),
+                        options: None,
+                    },
+                    ConfigField {
+                        key: "client_binary",
+                        label: "client 可执行文件",
+                        kind: "string",
+                        required: false,
+                        default: None,
+                        help: Some("受管 mole client 路径或命令名（默认 moleagent-client）"),
+                        options: None,
+                    },
                     ConfigField {
                         key: "client_rest",
                         label: "client REST",
                         kind: "string",
                         required: false,
                         default: Some(json!("127.0.0.1:59870")),
-                        help: Some("mole client 内置 REST（无鉴权仅本机，回读 + 自更新透传）"),
+                        help: Some("mole client 内置 REST（无鉴权，受管模式要求 loopback；回读 + 自更新透传）"),
                         options: None,
                     },
                     ConfigField {
@@ -536,15 +703,6 @@ fn mole_manifest() -> IntegrationManifest {
                         default: Some(json!("127.0.0.1:20000")),
                         help: Some("隧道回源地址"),
                         options: None,
-                    },
-                    ConfigField {
-                        key: "runtime_mode",
-                        label: "运行方式",
-                        kind: "select",
-                        required: false,
-                        default: Some(json!("delegated")),
-                        help: Some("delegated = warden/systemd 已管，只探测（managed 未落地）"),
-                        options: Some(vec!["delegated"]),
                     },
                     ConfigField {
                         key: "probe_secs",
@@ -561,13 +719,13 @@ fn mole_manifest() -> IntegrationManifest {
                         kind: "bool",
                         required: false,
                         default: Some(json!(false)),
-                        help: Some("保留给 RPX 后续期（随进程启动自动建隧道尚未接线）"),
+                        help: Some("随 rs-iot 启动按生效配置拉起（managed）并建隧道；失败退避重试"),
                         options: None,
                     },
                 ],
             },
         ],
-        secrets: vec!["server_token"],
+        secrets: vec!["server_token", "node_token"],
         probes: vec![
             ProbeSpec {
                 id: "client",
@@ -578,6 +736,11 @@ fn mole_manifest() -> IntegrationManifest {
                 id: "server",
                 kind: "http",
                 url: "{server_url}/api/v1/nodes",
+            },
+            ProbeSpec {
+                id: "process",
+                kind: "process",
+                url: "{client_binary}",
             },
         ],
         actions: vec![
@@ -611,6 +774,7 @@ mod tests {
         assert_eq!(m.id, "mole-reverse-proxy");
         assert_eq!(m.schema_version, 1);
         assert!(m.secrets.contains(&"server_token"));
+        assert!(m.secrets.contains(&"node_token"));
         assert_eq!(m.panels[0].id, "tunnels");
         // P1：动作基线声明可用；真实可用性由 status 按配置/运行态动态计算。
         assert!(m.actions.iter().all(|a| a.available), "manifest 基线可用");
@@ -622,6 +786,7 @@ mod tests {
         );
         let v = serde_json::to_value(m).unwrap();
         assert_eq!(v["config_schema"][0]["fields"][2]["type"], "secret");
+        assert_eq!(v["config_schema"][0]["fields"][3]["type"], "secret");
         assert_eq!(v["panels"][0]["type"], "table");
         assert_eq!(v["runtime"]["mode"], "delegated");
     }
@@ -630,14 +795,19 @@ mod tests {
     fn redacted_config_never_exposes_token() {
         let cfg = crate::config::NetworkingConfig {
             server_token: Some("secret:mole_token".into()),
+            node_token: Some("secret:mole_node".into()),
             ..Default::default()
         };
         let v = redacted_config(&cfg);
         assert!(v.get("server_token").is_none(), "明文/ref 都不得出现：{v}");
+        assert!(v.get("node_token").is_none(), "明文/ref 都不得出现：{v}");
         assert_eq!(v["server_token_configured"], true);
+        assert_eq!(v["node_token_configured"], true);
         assert!(!v.to_string().contains("mole_token"));
+        assert!(!v.to_string().contains("mole_node"));
         let cfg = crate::config::NetworkingConfig::default();
         assert_eq!(redacted_config(&cfg)["server_token_configured"], false);
+        assert_eq!(redacted_config(&cfg)["node_token_configured"], false);
     }
 
     #[test]
@@ -648,14 +818,14 @@ mod tests {
         assert!(s.blocking, "enable 动作强制 tls/token 门禁");
         assert_eq!(
             s.items.iter().filter(|g| g.passed).count(),
-            1,
-            "仅 runtime=delegated 通过"
+            2,
+            "delegated 下 node_token 与 runtime 通过"
         );
 
         let cfg = crate::config::NetworkingConfig {
             server_url: Some("https://mole.example".into()),
             server_token: Some("secret:t".into()),
-            client_id: Some("gw-1".into()),
+            client_id: Some("node0001".into()),
             ..Default::default()
         };
         assert!(security_gates(&cfg).all_passed);
@@ -681,7 +851,7 @@ mod tests {
         let ring = crate::log_ringbuffer::LogRingBuffer::new(8);
         let ctx = Ctx {
             config: &cfg,
-            hwid: "hw",
+            hwid: "node0001",
             lux: &client,
             logs: &ring,
         };
@@ -693,7 +863,7 @@ mod tests {
         let v = MOLE.view(&ctx, "tunnels").await.unwrap();
         assert_eq!(v["state"], "disabled");
         assert_eq!(v["tunnels"], serde_json::json!([]));
-        assert_eq!(v["client_id"], "hw");
+        assert_eq!(v["client_id"], "node0001");
     }
 
     async fn lux_test_client() -> lux::EmbeddedClient {

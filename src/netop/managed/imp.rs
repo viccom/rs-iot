@@ -1,0 +1,549 @@
+//! `lua-http` 构建下的受管 mole client 子进程实现（由 `managed.rs` 门控引入）。
+
+use super::super::{config, effective_client_id, subdomain, LOG_TARGET};
+use crate::config::NetworkingConfig;
+use crate::db::secrets;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+/// 受管进程状态（序列化给集成探测/面板；绝不含凭据）。
+#[derive(Debug, Clone, serde::Serialize, Default)]
+pub struct ManagedStatus {
+    /// 监督任务是否在运行（含崩溃后的退避期）。
+    pub supervising: bool,
+    /// 子进程当前是否存活。
+    pub running: bool,
+    /// 当前子进程 PID。
+    pub pid: Option<u32>,
+    /// 本次监督周期内的重启次数。
+    pub restarts: u32,
+    /// 上一次退出原因（exit code / signal / wait error）。
+    pub last_exit: Option<String>,
+    /// 最近一次启动/运行错误（不含凭据）。
+    pub last_error: Option<String>,
+    /// 当前子进程启动时间（Unix 毫秒）。
+    pub started_at_ms: Option<u64>,
+    /// 受管节点 ID。
+    pub node_id: Option<String>,
+    /// 受管可执行文件。
+    pub binary: Option<String>,
+}
+
+/// 受管进程错误：配置/前置拒绝 vs 本机 I/O 失败。
+#[derive(Debug)]
+pub(crate) enum ManagedError {
+    /// 缺配置 / 缺令牌 / 找不到二进制等可行动错误。
+    Rejected(String),
+    /// 文件、进程或任务级失败。
+    Internal(String),
+}
+
+impl std::fmt::Display for ManagedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(message) | Self::Internal(message) => f.write_str(message),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ManagerState {
+    active: Option<ActiveSupervision>,
+    last: Option<ManagedStatus>,
+}
+
+struct ActiveSupervision {
+    fingerprint: String,
+    cancel: CancellationToken,
+    handle: JoinHandle<()>,
+    snapshot: Arc<StdMutex<ManagedStatus>>,
+}
+
+/// 进程级监督单例（登记见 `docs/architecture.md` §四；测试以 `shutdown_all` 复位运行态）。
+static MANAGER: OnceLock<Mutex<ManagerState>> = OnceLock::new();
+
+fn manager() -> &'static Mutex<ManagerState> {
+    MANAGER.get_or_init(|| Mutex::new(ManagerState::default()))
+}
+
+struct PreparedClient {
+    config_path: PathBuf,
+    config_json: Vec<u8>,
+    fingerprint: String,
+    binary: String,
+    node_id: String,
+    node_token: String,
+}
+
+/// 当前受管进程状态（未启动过返回 None）。
+pub(crate) async fn status() -> Option<ManagedStatus> {
+    let mgr = manager().lock().await;
+    match &mgr.active {
+        Some(active) => Some(snapshot_clone(&active.snapshot)),
+        None => mgr.last.clone(),
+    }
+}
+
+/// 是否有 rs-iot 自己的监督任务在跑。
+pub(crate) async fn is_supervising() -> bool {
+    manager().lock().await.active.is_some()
+}
+
+/// 确保受管 client 运行：配置未变且监督中则复用；配置变化则重启；未启动则拉起。
+pub(crate) async fn ensure_running(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    data_dir: &Path,
+    hwid: &str,
+) -> Result<ManagedStatus, ManagedError> {
+    let prepared = prepare(cfg, lux, data_dir, hwid).await?;
+    let mut mgr = manager().lock().await;
+    if let Some(active) = &mgr.active {
+        if active.fingerprint == prepared.fingerprint {
+            return Ok(snapshot_clone(&active.snapshot));
+        }
+        if let Some(active) = mgr.active.take() {
+            mgr.last = Some(stop_active(active).await);
+        }
+    }
+    write_private_file(&prepared.config_path, &prepared.config_json)
+        .map_err(ManagedError::Internal)?;
+    let (child, logs) = match spawn_child(
+        &prepared.binary,
+        &prepared.config_path,
+        &prepared.node_token,
+    ) {
+        Ok(v) => v,
+        Err(error) => {
+            let _ = std::fs::remove_file(&prepared.config_path);
+            return Err(error);
+        }
+    };
+    let snapshot = Arc::new(StdMutex::new(ManagedStatus {
+        supervising: true,
+        running: true,
+        pid: child.id(),
+        restarts: 0,
+        last_exit: None,
+        last_error: None,
+        started_at_ms: now_ms(),
+        node_id: Some(prepared.node_id.clone()),
+        binary: Some(prepared.binary.clone()),
+    }));
+    let cancel = CancellationToken::new();
+    let handle = tokio::spawn(supervise(
+        child,
+        logs,
+        prepared.binary.clone(),
+        prepared.config_path.clone(),
+        prepared.node_token.clone(),
+        snapshot.clone(),
+        cancel.clone(),
+    ));
+    mgr.active = Some(ActiveSupervision {
+        fingerprint: prepared.fingerprint,
+        cancel,
+        handle,
+        snapshot: snapshot.clone(),
+    });
+    let status = snapshot_clone(&snapshot);
+    mgr.last = Some(status.clone());
+    Ok(status)
+}
+
+/// 重启受管 client（仅接受 rs-iot 自己监督的进程；外部 client 由调用方先行拒绝）。
+pub(crate) async fn restart(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    data_dir: &Path,
+    hwid: &str,
+) -> Result<ManagedStatus, ManagedError> {
+    let _ = stop_if_owned().await;
+    ensure_running(cfg, lux, data_dir, hwid).await
+}
+
+/// 停止 rs-iot 自己监督的子进程；返回是否确有受管进程被停止。
+pub(crate) async fn stop_if_owned() -> bool {
+    let mut mgr = manager().lock().await;
+    let Some(active) = mgr.active.take() else {
+        return false;
+    };
+    mgr.last = Some(stop_active(active).await);
+    true
+}
+
+/// 进程退出收尾（幂等）。
+pub(crate) async fn shutdown_all() {
+    let _ = stop_if_owned().await;
+}
+
+async fn stop_active(active: ActiveSupervision) -> ManagedStatus {
+    let ActiveSupervision {
+        cancel,
+        mut handle,
+        snapshot,
+        ..
+    } = active;
+    cancel.cancel();
+    if tokio::time::timeout(Duration::from_secs(5), &mut handle)
+        .await
+        .is_err()
+    {
+        handle.abort();
+        let _ = handle.await;
+    }
+    update_snapshot(&snapshot, |s| {
+        s.supervising = false;
+        s.running = false;
+        s.pid = None;
+    });
+    snapshot_clone(&snapshot)
+}
+
+async fn prepare(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    data_dir: &Path,
+    hwid: &str,
+) -> Result<PreparedClient, ManagedError> {
+    let node_id = effective_client_id(cfg, hwid).ok_or_else(|| {
+        ManagedError::Rejected(
+            "managed 模式需要合法 client_id（mole 节点 ID：8 位小写字母数字且首字符字母）".into(),
+        )
+    })?;
+    let node_id = subdomain::node_id(&node_id).map_err(ManagedError::Rejected)?;
+    let node_token = secrets::resolve_ref(cfg.node_token.as_deref(), lux)
+        .await
+        .map_err(ManagedError::Rejected)?
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| {
+            ManagedError::Rejected(
+                "managed 模式缺少 node_token（mole client 节点接入令牌，经 PUT config 写入 secrets）"
+                    .into(),
+            )
+        })?;
+    let endpoint = config::client_endpoint(cfg).map_err(ManagedError::Rejected)?;
+    let http_port = config::builtin_http_addr(&cfg.client_rest).map_err(ManagedError::Rejected)?;
+    let binary = cfg
+        .client_binary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_binary);
+    let client_cfg = serde_json::json!({
+        "server_addr": endpoint.addr,
+        "token": node_token,
+        "node_id": node_id,
+        "node_name": format!("rs-iot-{node_id}"),
+        "transport": endpoint.transport,
+        "tls": endpoint.tls,
+        "enc": "on",
+        "http_port": http_port,
+        "tunnels": [],
+    });
+    let config_json = serde_json::to_vec(&client_cfg)
+        .map_err(|e| ManagedError::Internal(format!("序列化 mole client 配置失败：{e}")))?;
+    let fingerprint = hash_hex(&config_json);
+    Ok(PreparedClient {
+        config_path: data_dir.join("netop").join("moleagent-client.json"),
+        config_json,
+        fingerprint,
+        binary,
+        node_id,
+        node_token,
+    })
+}
+
+fn default_binary() -> String {
+    if cfg!(windows) {
+        "moleagent-client.exe".into()
+    } else {
+        "moleagent-client".into()
+    }
+}
+
+fn spawn_child(
+    binary: &str,
+    config_path: &Path,
+    token: &str,
+) -> Result<(Child, Vec<JoinHandle<()>>), ManagedError> {
+    let mut cmd = Command::new(binary);
+    cmd.arg("-config")
+        .arg(config_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // 独立进程组：client_binary 可能是会再派生子进程的包装脚本，只杀直接子进程会
+    // 留下孤儿（内置 REST 端口被占、下次拉起 bind 失败）。停机时整组回收。
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ManagedError::Rejected(format!(
+                "未找到受管 mole client 可执行文件 {binary:?}（请安装或配置 client_binary）"
+            ))
+        } else {
+            ManagedError::Internal(format!("启动受管 mole client {binary:?} 失败：{e}"))
+        }
+    })?;
+    let mut logs = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        logs.push(spawn_log_reader(stdout, "stdout", token.to_string()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        logs.push(spawn_log_reader(stderr, "stderr", token.to_string()));
+    }
+    Ok((child, logs))
+}
+
+/// 杀掉受管进程及其整个进程组（包装脚本派生的孙进程一并回收）。
+async fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // 负 pid = 进程组；忽略 ESRCH（进程已退出）。
+        unsafe {
+            kill_group(pid as i32);
+        }
+    }
+    let _ = child.kill().await;
+}
+
+#[cfg(unix)]
+unsafe fn kill_group(pgid: i32) {
+    // 直接复用 libc 的 kill，避免为一行系统调用新增依赖。
+    extern "C" {
+        fn kill(pgid: i32, sig: i32) -> i32;
+    }
+    kill(-pgid, 9);
+}
+
+fn spawn_log_reader<R>(reader: R, stream: &'static str, token: String) -> JoinHandle<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(mut line)) => {
+                    if line.len() > 4096 {
+                        line.truncate(4096);
+                        line.push('…');
+                    }
+                    if !token.is_empty() {
+                        line = line.replace(&token, "***");
+                    }
+                    tracing::info!(target: LOG_TARGET, "[managed:{stream}] {line}");
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::debug!(target: LOG_TARGET, "[managed:{stream}] 读取子进程输出失败: {e}");
+                    break;
+                }
+            }
+        }
+    })
+}
+
+async fn supervise(
+    first_child: Child,
+    mut logs: Vec<JoinHandle<()>>,
+    binary: String,
+    config_path: PathBuf,
+    token: String,
+    snapshot: Arc<StdMutex<ManagedStatus>>,
+    cancel: CancellationToken,
+) {
+    let mut next_child = Some(first_child);
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        if cancel.is_cancelled() {
+            if let Some(mut child) = next_child.take() {
+                kill_tree(&mut child).await;
+            }
+            break;
+        }
+        let mut child = match next_child.take() {
+            Some(child) => child,
+            None => {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                if cancel.is_cancelled() {
+                    break;
+                }
+                match spawn_child(&binary, &config_path, &token) {
+                    Ok((child, new_logs)) => {
+                        logs = new_logs;
+                        let pid = child.id();
+                        update_snapshot(&snapshot, |s| {
+                            s.supervising = true;
+                            s.running = true;
+                            s.pid = pid;
+                            s.restarts = s.restarts.saturating_add(1);
+                            s.started_at_ms = now_ms();
+                            s.last_error = None;
+                        });
+                        backoff = Duration::from_secs(1);
+                        child
+                    }
+                    Err(error) => {
+                        update_snapshot(&snapshot, |s| {
+                            s.supervising = true;
+                            s.running = false;
+                            s.pid = None;
+                            s.last_error = Some(error.to_string());
+                        });
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                }
+            }
+        };
+        let pid = child.id();
+        update_snapshot(&snapshot, |s| {
+            s.supervising = true;
+            s.running = true;
+            s.pid = pid;
+        });
+        let started = Instant::now();
+        let wait = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                kill_tree(&mut child).await;
+                break;
+            }
+            res = child.wait() => res,
+        };
+        for handle in logs.drain(..) {
+            handle.abort();
+        }
+        let desc = describe_exit(wait);
+        update_snapshot(&snapshot, |s| {
+            s.running = false;
+            s.pid = None;
+            s.last_exit = Some(desc);
+        });
+        if cancel.is_cancelled() {
+            break;
+        }
+        backoff = if started.elapsed() >= Duration::from_secs(30) {
+            Duration::from_secs(1)
+        } else {
+            (backoff * 2).min(Duration::from_secs(30))
+        };
+    }
+    for handle in logs.drain(..) {
+        handle.abort();
+    }
+    let _ = std::fs::remove_file(&config_path);
+    update_snapshot(&snapshot, |s| {
+        s.supervising = false;
+        s.running = false;
+        s.pid = None;
+    });
+}
+
+fn describe_exit(result: Result<std::process::ExitStatus, std::io::Error>) -> String {
+    match result {
+        Ok(status) => {
+            if let Some(code) = status.code() {
+                return format!("exit code {code}");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(signal) = status.signal() {
+                    return format!("signal {signal}");
+                }
+            }
+            "terminated".into()
+        }
+        Err(e) => format!("wait error: {e}"),
+    }
+}
+
+fn snapshot_clone(snapshot: &Arc<StdMutex<ManagedStatus>>) -> ManagedStatus {
+    snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn update_snapshot(snapshot: &Arc<StdMutex<ManagedStatus>>, f: impl FnOnce(&mut ManagedStatus)) {
+    let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard);
+}
+
+fn now_ms() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("创建受管配置目录 {} 失败：{e}", dir.display()))?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("创建受管配置目录 {} 失败：{e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("写受管配置 {} 失败：{e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("收紧受管配置权限失败：{e}"))?;
+    }
+    use std::io::Write;
+    file.write_all(bytes)
+        .map_err(|e| format!("写受管配置 {} 失败：{e}", path.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("同步受管配置 {} 失败：{e}", path.display()))?;
+    Ok(())
+}

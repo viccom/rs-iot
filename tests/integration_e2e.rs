@@ -72,10 +72,17 @@ async fn spawn_mole_server(hits: Arc<AtomicUsize>) -> String {
                             .map(str::to_string),
                     )
                     .await?;
-                    Ok::<_, StatusCode>(Json(json!({"items": [
-                        {"id": "n1", "client_id": "gw-e2e"},
-                        {"id": "n2", "client_id": "other"}
-                    ]})))
+                    Ok::<_, StatusCode>(Json(json!({
+                        "code": 0,
+                        "msg": "success",
+                        "data": {
+                            "items": [
+                                {"id": "node0001", "status": "online"},
+                                {"id": "other001", "status": "online", "client_id": "other"}
+                            ],
+                            "total": 2
+                        }
+                    })))
                 },
             ),
         )
@@ -91,11 +98,18 @@ async fn spawn_mole_server(hits: Arc<AtomicUsize>) -> String {
                             .map(str::to_string),
                     )
                     .await?;
-                    Ok::<_, StatusCode>(Json(json!({"items": [
-                        {"name": "rsiot-gw-e2e", "domain": "rsiot-gw-e2e.px.example", "status": "running",
-                         "enabled": true, "node_id": "n1", "target": "127.0.0.1:20000"},
-                        {"name": "foreign", "status": "stopped", "node_id": "n2"}
-                    ]})))
+                    Ok::<_, StatusCode>(Json(json!({
+                        "code": 0,
+                        "msg": "success",
+                        "data": {
+                            "items": [
+                                {"name": "rsiot", "domain": "rsiot-node0001.px.example", "status": "active",
+                                 "enabled": true, "node_id": "node0001", "target": "127.0.0.1:20000"},
+                                {"name": "foreign", "status": "stopped", "node_id": "other001"}
+                            ],
+                            "total": 2
+                        }
+                    })))
                 },
             ),
         )
@@ -206,7 +220,7 @@ fn networking(server_url: String, client_rest: String, token: Option<String>) ->
         networking: rs_iot::config::NetworkingConfig {
             enabled: true,
             server_url: Some(server_url),
-            client_id: Some("gw-e2e".into()),
+            client_id: Some("node0001".into()),
             server_token: token,
             client_rest,
             ..Default::default()
@@ -277,7 +291,7 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     assert!(avail("check-update"));
     assert!(
         avail("disable"),
-        "mock 已有本机隧道 rsiot-gw-e2e → disable 可用"
+        "mock 已有本机隧道 rsiot（node0001）→ disable 可用"
     );
     assert!(!avail("restart"), "delegated 模式不重启 client 进程");
     assert_eq!(it["logs_target"], "integration:mole-reverse-proxy");
@@ -310,7 +324,7 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     );
     assert_eq!(v["status"]["state"], "running");
 
-    // 面板：隧道只读投影（本机节点 n1 → 本机隧道 mine=true，foreign.mine=false）。
+    // 面板：隧道只读投影（本机节点 node0001 → 本机隧道 mine=true，foreign.mine=false）。
     let (status, v) = call(
         &app,
         "GET",
@@ -322,15 +336,14 @@ async fn registry_running_state_probes_tunnels_and_redaction() {
     assert_eq!(status, StatusCode::OK, "{v}");
     let tunnels = v["tunnels"].as_array().unwrap();
     assert_eq!(tunnels.len(), 2);
-    let own = tunnels
-        .iter()
-        .find(|t| t["name"] == "rsiot-gw-e2e")
-        .unwrap();
+    let own = tunnels.iter().find(|t| t["name"] == "rsiot").unwrap();
     assert_eq!(own["mine"], true);
-    assert_eq!(own["domain"], "rsiot-gw-e2e.px.example");
+    assert_eq!(own["domain"], "rsiot-node0001.px.example");
     let foreign = tunnels.iter().find(|t| t["name"] == "foreign").unwrap();
     assert_eq!(foreign["mine"], false);
-    assert_eq!(v["client_id"], "gw-e2e");
+    assert_eq!(v["client_id"], "node0001");
+    assert_eq!(v["tunnel_name"], "rsiot");
+    assert_eq!(v["expected_host_prefix"], "rsiot-node0001");
 
     // 日志：按 integration:<id> 过滤，形状 {logs:[...]}（内容可为空）。
     let (status, v) = call(
@@ -393,7 +406,7 @@ async fn disabled_state_makes_zero_outbound_requests() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["netop"]["enabled"], false);
     assert_eq!(v["netop"]["state"], "disabled");
-    assert_eq!(v["netop"]["client_id"], "gw-e2e");
+    assert_eq!(v["netop"]["client_id"], "node0001");
     assert_eq!(client_hits.load(Ordering::SeqCst), 0);
     assert_eq!(server_hits.load(Ordering::SeqCst), 0);
 

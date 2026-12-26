@@ -4,8 +4,8 @@
 //! 文件。本模块把覆盖层存 lux Hash `integration_config`（field = 集成 id，value =
 //! `NetworkingConfig` 字段 JSON，仅非敏感字段 + `secret:` 引用），**生效配置 =
 //! 文件配置 ⊕ 覆盖层**（字段级替换；文件后续改动的未覆盖字段仍跟随）。
-//! `server_token` 明文只经 `db/secrets` 落库（固定 ref [`SERVER_TOKEN_REF`]），覆盖层
-//! 与响应里只出现 ref / `*_configured` 布尔。
+//! `server_token` / `node_token` 明文只经 `db/secrets` 落库（固定 ref
+//! [`SERVER_TOKEN_REF`] / [`NODE_TOKEN_REF`]），覆盖层与响应里只出现 ref / `*_configured`。
 
 use crate::config::NetworkingConfig;
 use crate::db::secrets;
@@ -18,6 +18,8 @@ pub(crate) const HASH: &str = "integration_config";
 pub(crate) const FIELD: &str = "mole-reverse-proxy";
 /// `server_token` 在 `db/secrets` 的固定 ref（写入 / 清除都走它；覆盖层只存此 ref）。
 pub(crate) const SERVER_TOKEN_REF: &str = "secret:mole_server_token";
+/// `node_token` 在 `db/secrets` 的固定 ref（managed client `-token`）。
+pub(crate) const NODE_TOKEN_REF: &str = "secret:mole_node_token";
 
 /// 配置写入错误：校验失败映射 400，持久化失败映射 500。
 #[derive(Debug)]
@@ -85,10 +87,9 @@ pub(crate) async fn effective(file: &NetworkingConfig, lux: &EmbeddedClient) -> 
 
 /// 写覆盖层：先完成全部字段校验，再写 secret 与覆盖层，返回生效配置。
 ///
-/// body 为 `NetworkingConfig` 字段子集；额外键：`clear_server_token: true`（删除 secret）。
-/// `server_token` 为字面明文（**只写不回显**）——留空保持原值，显式清除走
-/// `clear_server_token: true` 或 `server_token: null`。未知键拒绝（防拼写错误静默失效）。
-/// `runtime_mode` 当前仅支持 `delegated`（managed 进程监督未落地）。
+/// body 为 `NetworkingConfig` 字段子集；秘密字段 `server_token` / `node_token` 为字面明文
+/// （**只写不回显**）——留空保持原值，显式清除走 `clear_<field>: true` 或 `<field>: null`。
+/// 未知键拒绝（防拼写错误静默失效）。`runtime_mode` 支持 `delegated` / `managed`。
 pub(crate) async fn write(
     file: &NetworkingConfig,
     lux: &EmbeddedClient,
@@ -104,57 +105,16 @@ pub(crate) async fn write(
         Ok(None) => Map::new(),
         Err(e) => return Err(ConfigError::Internal(e)),
     };
-    let mut token_op = TokenOp::None;
+    let mut server_secret = SecretStage::new("server_token", SERVER_TOKEN_REF);
+    let mut node_secret = SecretStage::new("node_token", NODE_TOKEN_REF);
     for (key, value) in patch {
         match key.as_str() {
-            "server_token" => match value {
-                Value::String(s) if !s.trim().is_empty() => {
-                    if matches!(token_op, TokenOp::Clear) {
-                        return Err(ConfigError::Validation(
-                            "server_token 与 clear_server_token=true 不能同时提供".into(),
-                        ));
-                    }
-                    token_op = TokenOp::Set(s.trim().to_string());
-                    over.insert(
-                        "server_token".into(),
-                        Value::String(SERVER_TOKEN_REF.into()),
-                    );
-                }
-                Value::String(_) => {}
-                Value::Null => {
-                    if matches!(token_op, TokenOp::Set(_)) {
-                        return Err(ConfigError::Validation(
-                            "server_token 不能同时提供明文与 null".into(),
-                        ));
-                    }
-                    token_op = TokenOp::Clear;
-                    over.insert("server_token".into(), Value::Null);
-                }
-                other => {
-                    return Err(ConfigError::Validation(format!(
-                        "server_token 类型非法：{other}"
-                    )))
-                }
-            },
-            "clear_server_token" => match value {
-                Value::Bool(true) => {
-                    if matches!(token_op, TokenOp::Set(_)) {
-                        return Err(ConfigError::Validation(
-                            "server_token 与 clear_server_token=true 不能同时提供".into(),
-                        ));
-                    }
-                    token_op = TokenOp::Clear;
-                    over.insert("server_token".into(), Value::Null);
-                }
-                Value::Bool(false) => {}
-                other => {
-                    return Err(ConfigError::Validation(format!(
-                        "clear_server_token 类型非法（须为 bool）：{other}"
-                    )))
-                }
-            },
+            "server_token" => server_secret.stage_value(value, &mut over)?,
+            "node_token" => node_secret.stage_value(value, &mut over)?,
+            "clear_server_token" => server_secret.stage_clear(value, &mut over)?,
+            "clear_node_token" => node_secret.stage_clear(value, &mut over)?,
             "enabled" | "server_url" | "client_id" | "mapping_name" | "client_rest" | "target"
-            | "runtime_mode" | "probe_secs" | "auto_start" => {
+            | "client_server" | "client_binary" | "runtime_mode" | "probe_secs" | "auto_start" => {
                 over.insert(key.clone(), value.clone());
             }
             other => {
@@ -165,9 +125,9 @@ pub(crate) async fn write(
         }
     }
     if let Some(mode) = over.get("runtime_mode").and_then(Value::as_str) {
-        if mode != "delegated" {
+        if !matches!(mode, "delegated" | "managed") {
             return Err(ConfigError::Validation(format!(
-                "runtime_mode={mode:?} 尚不支持（当前仅 delegated；managed 进程监督随 RPX 后续期）"
+                "runtime_mode={mode:?} 非法（仅支持 delegated / managed）"
             )));
         }
     }
@@ -186,21 +146,8 @@ pub(crate) async fn write(
     let cfg: NetworkingConfig = serde_json::from_value(Value::Object(merged))
         .map_err(|e| ConfigError::Validation(format!("配置合并后非法：{e}")))?;
     validate(&cfg).map_err(ConfigError::Validation)?;
-    match token_op {
-        TokenOp::None => {}
-        TokenOp::Set(value) => {
-            secrets::set(lux, SERVER_TOKEN_REF, &value)
-                .await
-                .map_err(|e| {
-                    ConfigError::Internal(format!("server_token 写入 secrets 失败：{e}"))
-                })?;
-        }
-        TokenOp::Clear => {
-            secrets::del(lux, SERVER_TOKEN_REF)
-                .await
-                .map_err(|e| ConfigError::Internal(format!("server_token 清除失败：{e}")))?;
-        }
-    }
+    server_secret.apply(lux).await?;
+    node_secret.apply(lux).await?;
     let field_count = over.len();
     let raw = serde_json::to_string(&Value::Object(over))
         .map_err(|e| ConfigError::Internal(e.to_string()))?;
@@ -212,10 +159,105 @@ pub(crate) async fn write(
 }
 
 /// 待执行的 secret 操作（校验全部通过后才落库，避免 400 请求产生副作用）。
+#[derive(Default)]
 enum TokenOp {
+    #[default]
     None,
     Set(String),
     Clear,
+}
+
+/// 单个 secret 字段的暂存写入（留空保持；显式 clear / null 清除）。
+struct SecretStage {
+    field: &'static str,
+    reference: &'static str,
+    op: TokenOp,
+}
+
+impl SecretStage {
+    fn new(field: &'static str, reference: &'static str) -> Self {
+        Self {
+            field,
+            reference,
+            op: TokenOp::None,
+        }
+    }
+
+    fn stage_value(
+        &mut self,
+        value: &Value,
+        over: &mut Map<String, Value>,
+    ) -> Result<(), ConfigError> {
+        match value {
+            Value::String(s) if !s.trim().is_empty() => {
+                if matches!(self.op, TokenOp::Clear) {
+                    return Err(ConfigError::Validation(format!(
+                        "{} 与 clear_{}=true 不能同时提供",
+                        self.field, self.field
+                    )));
+                }
+                self.op = TokenOp::Set(s.trim().to_string());
+                over.insert(self.field.into(), Value::String(self.reference.into()));
+            }
+            Value::String(_) => {}
+            Value::Null => {
+                if matches!(self.op, TokenOp::Set(_)) {
+                    return Err(ConfigError::Validation(format!(
+                        "{} 不能同时提供明文与 null",
+                        self.field
+                    )));
+                }
+                self.op = TokenOp::Clear;
+                over.insert(self.field.into(), Value::Null);
+            }
+            other => {
+                return Err(ConfigError::Validation(format!(
+                    "{} 类型非法：{other}",
+                    self.field
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    fn stage_clear(
+        &mut self,
+        value: &Value,
+        over: &mut Map<String, Value>,
+    ) -> Result<(), ConfigError> {
+        match value {
+            Value::Bool(true) => {
+                if matches!(self.op, TokenOp::Set(_)) {
+                    return Err(ConfigError::Validation(format!(
+                        "{} 与 clear_{}=true 不能同时提供",
+                        self.field, self.field
+                    )));
+                }
+                self.op = TokenOp::Clear;
+                over.insert(self.field.into(), Value::Null);
+            }
+            Value::Bool(false) => {}
+            other => {
+                return Err(ConfigError::Validation(format!(
+                    "clear_{} 类型非法（须为 bool）：{other}",
+                    self.field
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply(&self, lux: &EmbeddedClient) -> Result<(), ConfigError> {
+        match &self.op {
+            TokenOp::None => Ok(()),
+            TokenOp::Set(value) => secrets::set(lux, self.reference, value).await.map_err(|e| {
+                ConfigError::Internal(format!("{} 写入 secrets 失败：{e}", self.field))
+            }),
+            TokenOp::Clear => secrets::del(lux, self.reference)
+                .await
+                .map_err(|e| ConfigError::Internal(format!("{} 清除失败：{e}", self.field))),
+        }
+    }
 }
 
 /// 字段级校验（给可行动文案）。
@@ -236,18 +278,45 @@ fn validate(cfg: &NetworkingConfig) -> Result<(), String> {
             ));
         }
     }
-    if !valid_label(cfg.mapping_name.trim(), 32) {
+    if !matches!(cfg.runtime_mode.as_str(), "delegated" | "managed") {
         return Err(format!(
-            "mapping_name 非法：{:?}（仅 [A-Za-z0-9-]，1..=32）",
-            cfg.mapping_name
+            "runtime_mode={:?} 非法（仅支持 delegated / managed）",
+            cfg.runtime_mode
         ));
     }
+    super::subdomain::mapping_name(&cfg.mapping_name)?;
     if let Some(c) = cfg.client_id.as_deref().filter(|c| !c.trim().is_empty()) {
-        super::subdomain::host_prefix(&cfg.mapping_name, c.trim())
-            .map_err(|e| format!("client_id / mapping_name 非法：{e}"))?;
+        super::subdomain::node_id(c)?;
+    }
+    if let Some(raw) = cfg
+        .client_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parse_client_server(raw)?;
+    }
+    if let Some(binary) = cfg.client_binary.as_deref() {
+        if binary.trim().is_empty() {
+            return Err("client_binary 不能为空串（留空请省略或传 null 使用默认值）".into());
+        }
     }
     if cfg.client_rest.trim().is_empty() || cfg.client_rest.chars().any(char::is_whitespace) {
         return Err("client_rest 不能为空且不含空白".into());
+    }
+    if cfg.runtime_mode == "managed" {
+        builtin_http_addr(&cfg.client_rest)?;
+        if cfg
+            .server_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || cfg
+                .client_server
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            client_endpoint(cfg)?;
+        }
     }
     if cfg.target.trim().is_empty() || cfg.target.chars().any(char::is_whitespace) {
         return Err("target 不能为空且不含空白".into());
@@ -258,37 +327,176 @@ fn validate(cfg: &NetworkingConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// DNS label：`[A-Za-z0-9-]`、不以 `-` 开头/结尾、长度 1..=max。
-fn valid_label(s: &str, max: usize) -> bool {
-    !s.is_empty()
-        && s.len() <= max
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+/// 受管 mole client 的控制连接参数（映射到 client JSON 的 server_addr/transport/tls）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientEndpoint {
+    /// mole client `-server` / `server_addr`。
+    pub addr: String,
+    /// `tcp` 或 `ws`。
+    pub transport: &'static str,
+    /// 是否启用 TLS（`tls://` / `wss://`）。
+    pub tls: bool,
+}
+
+/// 解析受管 mole client 控制地址：显式 `client_server` 优先，否则从 `server_url` 主机 + `:9981` 推导。
+pub(crate) fn client_endpoint(cfg: &NetworkingConfig) -> Result<ClientEndpoint, String> {
+    if let Some(raw) = cfg
+        .client_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return parse_client_server(raw);
+    }
+    let server = cfg
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少 client_server（且无法从 server_url 推导控制地址）".to_string())?;
+    let host =
+        url_host(server).ok_or_else(|| format!("无法从 server_url 提取主机名：{server:?}"))?;
+    let addr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:9981")
+    } else {
+        format!("{host}:9981")
+    };
+    Ok(ClientEndpoint {
+        addr,
+        transport: "tcp",
+        tls: false,
+    })
+}
+
+fn parse_client_server(raw: &str) -> Result<ClientEndpoint, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err("client_server 不能为空且不含空白".into());
+    }
+    if let Some(rest) = raw.strip_prefix("ws://") {
+        if rest.is_empty() {
+            return Err("client_server ws:// 缺少主机地址".into());
+        }
+        return Ok(ClientEndpoint {
+            addr: raw.to_string(),
+            transport: "ws",
+            tls: false,
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("wss://") {
+        if rest.is_empty() {
+            return Err("client_server wss:// 缺少主机地址".into());
+        }
+        return Ok(ClientEndpoint {
+            addr: raw.to_string(),
+            transport: "ws",
+            tls: true,
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("tcp://") {
+        validate_host_port(rest, "client_server")?;
+        return Ok(ClientEndpoint {
+            addr: rest.to_string(),
+            transport: "tcp",
+            tls: false,
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("tls://") {
+        validate_host_port(rest, "client_server")?;
+        return Ok(ClientEndpoint {
+            addr: rest.to_string(),
+            transport: "tcp",
+            tls: true,
+        });
+    }
+    if raw.contains("://") {
+        return Err(format!(
+            "client_server={raw:?} 协议不受支持（仅支持 host:port / tcp:// / tls:// / ws:// / wss://）"
+        ));
+    }
+    validate_host_port(raw, "client_server")?;
+    Ok(ClientEndpoint {
+        addr: raw.to_string(),
+        transport: "tcp",
+        tls: false,
+    })
+}
+
+/// 受管 client 内置 REST 监听地址（mole client `-http`）：仅允许 loopback，不能为 `off`。
+pub(crate) fn builtin_http_addr(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err("client_rest 不能为空且不含空白".into());
+    }
+    let addr = raw
+        .strip_prefix("http://")
+        .unwrap_or(raw)
+        .trim_end_matches('/');
+    if addr.starts_with("https://") {
+        return Err("client_rest 为 mole client 内置 HTTP，仅支持 http:// 或 host:port".into());
+    }
+    if addr.eq_ignore_ascii_case("off") {
+        return Err("受管模式 client_rest 不能为 off（需要内置 REST 做探测/回读）".into());
+    }
+    validate_host_port(addr, "client_rest")?;
+    let host = addr
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if !(host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")) {
+        return Err(format!(
+            "受管模式 client_rest={addr:?} 须为 loopback（内置 REST 无鉴权）"
+        ));
+    }
+    Ok(addr.to_string())
+}
+
+fn validate_host_port(value: &str, field: &str) -> Result<(), String> {
+    let value = value.trim();
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return Err(format!("{field}={value:?} 非法：须为 host:port"));
+    };
+    if host.is_empty() || value.contains('/') {
+        return Err(format!("{field}={value:?} 非法：须为 host:port"));
+    }
+    let port: u16 = port
+        .parse()
+        .map_err(|_| format!("{field}={value:?} 端口非法"))?;
+    if port == 0 {
+        return Err(format!("{field}={value:?} 端口非法（须为 1..=65535）"));
+    }
+    Ok(())
+}
+
+fn url_host(raw: &str) -> Option<&str> {
+    let after_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().filter(|h| !h.is_empty());
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port))
+            if !host.contains(':')
+                && !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => authority,
+    };
+    (!host.is_empty()).then_some(host)
 }
 
 /// loopback 判定（开发 / 本机 mock 允许 http；公网启用仍要求 https）。
 pub(crate) fn is_loopback_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    // 丢弃 userinfo，防止 `localhost:80@evil.com` 被误判为 loopback。
-    let authority = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match authority.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => match authority.rsplit_once(':') {
-            Some((host, port))
-                if !host.contains(':')
-                    && !port.is_empty()
-                    && port.chars().all(|c| c.is_ascii_digit()) =>
-            {
-                host
-            }
-            _ => authority,
-        },
-    };
+    let host = url_host(url.trim()).unwrap_or_default();
     host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")
 }
 

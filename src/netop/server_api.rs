@@ -1,13 +1,15 @@
-//! mole server REST 客户端（RPX C-3/C-4；只读 + **写路径** R1.1）。
+//! mole server REST 客户端（RPX C-3/C-4；只读 + **写路径** R1.1，已按 mole 源码契约对齐）。
 //!
 //! 隧道权威源在 server：读 `GET /api/v1/nodes|tunnels`，写 `POST /api/v1/tunnels`
 //! （创建）、`DELETE /api/v1/tunnels/{name}`（撤销）、`POST /api/v1/tunnels/{name}/action`
-//! （start/stop/restart）。凭据经 `db/secrets::resolve_ref`（`secret:<ref>`）解析，明文只在
-//! 请求生命周期内存在，绝不进日志/响应。路由形态按 RPX 计划 C-3 文字引用，**未与真实
-//! mole server 联调**——字段/路径漂移时只改本文件。需 `lua-http`（reqwest）。
+//! （start/stop/restart，body 必须带 `node_id`）。响应统一为 `{code,msg,data}`，本模块
+//! 自动解包 `data`。鉴权同时携带 `Authorization: Bearer`（JWT）与 `W-Access-Key`（全局
+//! AccessKey），由 server 自行匹配；凭据经 `db/secrets::resolve_ref` 解析，明文只在请求
+//! 生命周期内存在，绝不进日志/响应。需 `lua-http`（reqwest）。
 
 use super::{config, normalize_base, ProbeError, ProbeReport, ProbeState, TunnelSummary};
 use crate::config::NetworkingConfig;
+use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -93,10 +95,16 @@ impl ServerApi {
             )));
         }
         if !status.is_success() {
-            return Err(ProbeError::BadStatus(
-                status.as_u16(),
-                format!("请求 {url}"),
-            ));
+            let detail = resp
+                .text()
+                .await
+                .ok()
+                .and_then(|body| extract_error_msg(&body));
+            let message = match detail {
+                Some(message) => format!("请求 {url}：{message}"),
+                None => format!("请求 {url}"),
+            };
+            return Err(ProbeError::BadStatus(status.as_u16(), message));
         }
         let bytes = resp
             .bytes()
@@ -107,25 +115,23 @@ impl ServerApi {
         }
         let value = serde_json::from_slice::<Value>(&bytes)
             .map_err(|e| ProbeError::Invalid(format!("{url} 响应体非 JSON: {e}")))?;
-        Ok(Some(value))
+        Ok(Some(unwrap_envelope(value)))
     }
 
     async fn get(&self, path: &str) -> Result<Value, ProbeError> {
         let url = self.url(path);
-        self.send(self.client.get(&url).bearer_auth(&self.token), &url, false)
+        let req = auth_request(self.client.get(&url), &self.token)?;
+        self.send(req, &url, false)
             .await?
             .ok_or_else(|| ProbeError::Invalid(format!("{url}: 204 无体")))
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ProbeError> {
         let url = self.url(path);
-        self.send(
-            self.client.post(&url).bearer_auth(&self.token).json(body),
-            &url,
-            false,
-        )
-        .await?
-        .ok_or_else(|| ProbeError::Invalid(format!("{url}: 204 无体")))
+        let req = auth_request(self.client.post(&url).json(body), &self.token)?;
+        self.send(req, &url, false)
+            .await?
+            .ok_or_else(|| ProbeError::Invalid(format!("{url}: 204 无体")))
     }
 
     /// 节点列表。
@@ -146,12 +152,16 @@ impl ServerApi {
         Ok(node_ids_for_client(&self.nodes().await?, client_id))
     }
 
-    /// 按名查隧道。
-    pub(crate) async fn find_tunnel(&self, name: &str) -> Result<Option<Value>, ProbeError> {
+    /// 按名 + node_id 查隧道（多节点可共用同一 mappingName）。
+    pub(crate) async fn find_tunnel(
+        &self,
+        name: &str,
+        node_id: &str,
+    ) -> Result<Option<Value>, ProbeError> {
         let all = self.tunnels().await?;
-        Ok(extract_list(&all)
-            .into_iter()
-            .find(|t| tunnel_name(t) == Some(name)))
+        Ok(extract_list(&all).into_iter().find(|t| {
+            tunnel_name(t) == Some(name) && tunnel_node_id(t).as_deref() == Some(node_id)
+        }))
     }
 
     /// 创建隧道（RPX C-5 body：`{name,type,target,node_id,enabled}`；调用方先查重保证幂等）。
@@ -174,32 +184,69 @@ impl ServerApi {
         .await
     }
 
-    /// 撤销隧道；返回是否存在并删除（404 → false，幂等）。
-    pub(crate) async fn delete_tunnel(&self, name: &str) -> Result<bool, ProbeError> {
-        let path = format!("/api/v1/tunnels/{name}");
+    /// 撤销本节点隧道；返回是否存在并删除（404 → false，幂等）。`node_id` 精确限定节点，
+    /// 避免同名 mapping 隧道在其他节点上被误删。
+    pub(crate) async fn delete_tunnel(
+        &self,
+        name: &str,
+        node_id: &str,
+    ) -> Result<bool, ProbeError> {
+        let path = format!("/api/v1/tunnels/{name}?node_id={node_id}");
         let url = self.url(&path);
-        Ok(self
-            .send(
-                self.client.delete(&url).bearer_auth(&self.token),
-                &url,
-                true,
-            )
-            .await?
-            .is_some())
+        let req = auth_request(self.client.delete(&url), &self.token)?;
+        Ok(self.send(req, &url, true).await?.is_some())
     }
 
     /// 隧道动作（start / stop / restart）。
     pub(crate) async fn tunnel_action(
         &self,
         name: &str,
+        node_id: &str,
         action: &str,
     ) -> Result<Value, ProbeError> {
         self.post(
             &format!("/api/v1/tunnels/{name}/action"),
-            &json!({ "action": action }),
+            &json!({ "action": action, "node_id": node_id }),
         )
         .await
     }
+}
+
+fn auth_request(
+    req: reqwest::RequestBuilder,
+    token: &str,
+) -> Result<reqwest::RequestBuilder, ProbeError> {
+    let invalid = || ProbeError::Invalid("server_token 含非法字符（无法用于 HTTP 头）".into());
+    let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?;
+    let access = HeaderValue::from_str(token).map_err(|_| invalid())?;
+    Ok(req
+        .header(AUTHORIZATION, bearer)
+        .header(HeaderName::from_static("w-access-key"), access))
+}
+
+fn unwrap_envelope(value: Value) -> Value {
+    let is_envelope = value.as_object().is_some_and(|obj| {
+        obj.contains_key("code") && (obj.contains_key("msg") || obj.contains_key("data"))
+    });
+    if is_envelope {
+        value.get("data").cloned().unwrap_or(Value::Null)
+    } else {
+        value
+    }
+}
+
+fn extract_error_msg(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let msg = value
+        .get("msg")
+        .or_else(|| value.get("message"))
+        .or_else(|| value.get("error"))
+        .and_then(Value::as_str)?
+        .trim();
+    if msg.is_empty() {
+        return None;
+    }
+    Some(msg.chars().take(200).collect())
 }
 
 /// 只读探针（P0）：拉节点与隧道，按 `client_id` 匹配本机节点。
@@ -241,11 +288,20 @@ pub(crate) async fn probe(
 
 /// 列表提取：裸数组，或 `{items|data|list|nodes|tunnels: [...]}` 一层包装。
 pub(crate) fn extract_list(v: &Value) -> Vec<Value> {
+    let v = if let Some(obj) = v.as_object() {
+        if obj.contains_key("code") && (obj.contains_key("msg") || obj.contains_key("data")) {
+            obj.get("data").unwrap_or(&Value::Null)
+        } else {
+            v
+        }
+    } else {
+        v
+    };
     if let Some(items) = v.as_array() {
         return items.clone();
     }
     if let Some(obj) = v.as_object() {
-        for key in ["items", "data", "list", "nodes", "tunnels"] {
+        for key in ["items", "list", "nodes", "tunnels", "data"] {
             if let Some(items) = obj.get(key).and_then(Value::as_array) {
                 return items.clone();
             }
@@ -261,23 +317,19 @@ fn node_ids_for_client(nodes_raw: &Value, client_id: Option<&str>) -> BTreeSet<S
         return out;
     };
     for node in extract_list(nodes_raw) {
-        let belongs = ["client_id", "clientId", "clientID"]
+        let node_id = ["id", "node_id", "nodeId"]
+            .iter()
+            .find_map(|key| match node.get(*key) {
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            });
+        let belongs_by_client = ["client_id", "clientId", "clientID"]
             .iter()
             .any(|k| node.get(*k).and_then(Value::as_str) == Some(want));
-        if !belongs {
-            continue;
-        }
-        for key in ["id", "node_id", "nodeId"] {
-            match node.get(key) {
-                Some(Value::String(s)) => {
-                    out.insert(s.clone());
-                    break;
-                }
-                Some(Value::Number(n)) => {
-                    out.insert(n.to_string());
-                    break;
-                }
-                _ => {}
+        if let Some(id) = node_id {
+            if belongs_by_client || id == want {
+                out.insert(id);
             }
         }
     }
@@ -291,19 +343,23 @@ pub(crate) fn tunnel_name(t: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// 隧道所属节点 id（字符串或数字统一为字符串）。
+pub(crate) fn tunnel_node_id(t: &Value) -> Option<String> {
+    t.get("node_id")
+        .or_else(|| t.get("nodeId"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+}
+
 /// 隧道列表解析（字段名按 mole server 常见形态探测；缺字段为 None）。
 fn parse_tunnels(tunnels_raw: &Value, mine_node_ids: &BTreeSet<String>) -> Vec<TunnelSummary> {
     extract_list(tunnels_raw)
         .into_iter()
         .map(|t| {
-            let node_id = t
-                .get("node_id")
-                .or_else(|| t.get("nodeId"))
-                .and_then(|v| match v {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                });
+            let node_id = tunnel_node_id(&t);
             let mine = if mine_node_ids.is_empty() {
                 None
             } else {
@@ -335,6 +391,13 @@ mod tests {
         assert_eq!(extract_list(&serde_json::json!([1, 2])).len(), 2);
         assert_eq!(extract_list(&serde_json::json!({"items": [1]})).len(), 1);
         assert_eq!(
+            extract_list(
+                &serde_json::json!({"code": 0, "msg": "success", "data": {"items": [1, 2]}})
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
             extract_list(&serde_json::json!({"data": {"x": 1}})).len(),
             0
         );
@@ -342,22 +405,31 @@ mod tests {
 
     #[test]
     fn node_matching_and_tunnel_parse() {
-        let nodes = serde_json::json!({"items": [
-            {"id": "n1", "client_id": "gw-001"},
-            {"node_id": 7, "clientId": "other"}
-        ]});
-        let ids = node_ids_for_client(&nodes, Some("gw-001"));
-        assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec!["n1".to_string()]);
+        let nodes = serde_json::json!({"code": 0, "msg": "success", "data": {"items": [
+            {"id": "node0001"},
+            {"id": "other001", "client_id": "alias001"}
+        ]}});
+        let ids = node_ids_for_client(&nodes, Some("node0001"));
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            vec!["node0001".to_string()]
+        );
+        assert_eq!(
+            node_ids_for_client(&nodes, Some("alias001"))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["other001".to_string()]
+        );
 
         let tunnels = serde_json::json!([
-            {"name": "admin", "domain": "rsiot-gw-001.px.example", "status": "running",
-             "enabled": true, "node_id": "n1", "target": "127.0.0.1:20000"},
+            {"name": "rsiot", "domain": "rsiot-node0001.px.example", "status": "running",
+             "enabled": true, "node_id": "node0001", "target": "127.0.0.1:20000"},
             {"name": "other", "nodeId": "7", "state": "stopped"}
         ]);
-        let ids = BTreeSet::from(["n1".to_string()]);
+        let ids = BTreeSet::from(["node0001".to_string()]);
         let parsed = parse_tunnels(&tunnels, &ids);
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].name, "admin");
+        assert_eq!(parsed[0].name, "rsiot");
         assert_eq!(parsed[0].mine, Some(true));
         assert_eq!(parsed[1].node_id.as_deref(), Some("7"));
         assert_eq!(parsed[1].mine, Some(false));

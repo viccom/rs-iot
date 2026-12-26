@@ -1,34 +1,46 @@
-//! mole 开 / 关编排（RPX P1 R1.3；T1 写路径走 server REST，T3 委托优先）。
+//! mole 开 / 关编排（RPX P1 R1.3 + T3 managed / auto_start）。
 //!
-//! - **enable** = 门禁 → 找本机节点 → 同名隧道存在则复用（幂等）否则 `POST /tunnels` → 读回。
-//! - **disable** = 撤销同名隧道（404 视为已撤销，幂等）；不删节点、不停进程。
-//! - **restart_tunnel** = server 侧 `action=restart`（重启的是隧道，不是 client 进程）。
+//! - **enable** = 门禁 →（managed 且未发现外部 client）拉起 client 并等待节点注册 →
+//!   找本机节点 → 同名隧道存在则复用（幂等）否则 `POST /tunnels` → 读回。
+//! - **disable** = 撤销本节点隧道（带 `node_id` 精确匹配，404 幂等）；若 client 由 rs-iot
+//!   受管监督则一并停止（外部 / delegated 进程不停）。
+//! - **restart_tunnel** = server 侧 `action=restart`（重启隧道，不是 client 进程）。
+//! - **restart_client** = 仅 managed 且由 rs-iot 监督时重启受管 client。
+//! - **auto_start** = 进程启动后按生效配置自动 enable（失败退避重试，shutdown 取消）。
 //!
-//! T3「委托优先」：rs-iot 不拉起 / 不重启 mole client 进程（warden/systemd 已管）；
-//! 「自管兜底」需 mole client 的启动契约（二进制 / 参数 / 凭据注入），**尚未落地**——
-//! `runtime_mode` 目前只接受 `delegated`，client 未注册到 server 时 enable 以可行动错误拒绝。
-//! 隧道权威源在 server：每次动作后读回，不维护本地副本。
+//! 隧道权威源在 server：每次动作后读回，不维护本地副本。mole server 的 hyphen 路由把
+//! Host `<mapping>-<nodeId>` 拆成 tunnel name `mapping` 与 node ID `nodeId`。
 
-use super::{config, server_api::ServerApi, subdomain, ProbeError};
-use crate::config::NetworkingConfig;
+use super::{client_rest, config, managed, server_api::ServerApi, subdomain, ProbeError};
+use crate::config::{AppConfig, NetworkingConfig};
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+/// 受管模式等待节点注册的上限。
+const REGISTER_WAIT: Duration = Duration::from_secs(10);
 
 /// enable 结果（读回的隧道投影 + 是否本次新建）。
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct EnableReport {
-    /// 隧道名（= 子域名前缀）。
+    /// 隧道名（= mappingName）。
     pub name: String,
     /// 本次是否新建（false = 同名隧道已存在，幂等复用）。
     pub created: bool,
-    /// server 派生域名（权威；None = server 未回）。
+    /// server 返回的精确域名（None = 使用 hyphen 泛域名，无需显式 domain）。
     pub domain: Option<String>,
-    /// 所属节点 id。
+    /// 所属节点 id（= client_id / mole node ID）。
     pub node_id: String,
     /// 隧道运行态（原样）。
     pub state: Option<String>,
-    /// 规范化子域名前缀（`<mapping>-<clientId>`）。
+    /// 对外子域名前缀（`<mapping>-<nodeId>`）。
     pub host_prefix: String,
+    /// 本客户端是否由 rs-iot 受管监督（false = delegated 或复用外部进程）。
+    pub managed: bool,
 }
 
 /// disable 结果。
@@ -36,15 +48,38 @@ pub(crate) struct EnableReport {
 pub(crate) struct DisableReport {
     /// 本次删除的隧道名（空 = 本来就没有，幂等）。
     pub deleted: Vec<String>,
+    /// 是否停止了 rs-iot 自己监督的 mole client。
+    pub client_stopped: bool,
 }
 
-/// 编排错误：`Rejected` = 门禁 / 前置不满足（REST 409）；`Probe` = 上游探测/写入失败。
+/// restart client 结果。
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RestartReport {
+    /// 重新注册后的节点 id。
+    pub node_id: String,
+    /// 受管进程状态。
+    pub process: managed::ManagedStatus,
+}
+
+/// 编排错误：`Rejected` = 门禁 / 前置不满足（REST 409）；`Internal` = 本机 I/O 失败；
+/// `Probe` = 上游探测 / 写入失败。
 #[derive(Debug)]
 pub(crate) enum LifecycleError {
     /// 业务拒绝（可行动文案，不含凭据）。
     Rejected(String),
+    /// 受管进程 / 本机文件错误。
+    Internal(String),
     /// 上游错误（映射 502 / 409 not_configured）。
     Probe(ProbeError),
+}
+
+impl std::fmt::Display for LifecycleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(message) | Self::Internal(message) => f.write_str(message),
+            Self::Probe(error) => f.write_str(&error.message()),
+        }
+    }
 }
 
 impl From<ProbeError> for LifecycleError {
@@ -53,23 +88,37 @@ impl From<ProbeError> for LifecycleError {
     }
 }
 
-/// 生效 client_id（无 → 拒绝：无法定位节点 / 派生前缀）。
-fn require_client_id(cfg: &NetworkingConfig, hwid: &str) -> Result<String, LifecycleError> {
-    super::effective_client_id(cfg, hwid).ok_or_else(|| {
-        LifecycleError::Rejected("client_id 无法确定（配置 client_id 或 hwid 均为空）".into())
-    })
+impl From<managed::ManagedError> for LifecycleError {
+    fn from(e: managed::ManagedError) -> Self {
+        match e {
+            managed::ManagedError::Rejected(message) => Self::Rejected(message),
+            managed::ManagedError::Internal(message) => Self::Internal(message),
+        }
+    }
 }
 
-/// 启用前置门禁：功能开、runtime=delegated、server_url、token、https（loopback 开发例外）。
+/// 生效 client_id（= mole node ID）并校验格式。
+fn require_client_id(cfg: &NetworkingConfig, hwid: &str) -> Result<String, LifecycleError> {
+    let id = super::effective_client_id(cfg, hwid).ok_or_else(|| {
+        LifecycleError::Rejected(
+            "client_id 未配置：managed 须显式配置 mole 节点 ID（8 位小写字母数字且首字符字母）；delegated 须与外部 client 的 -id 一致"
+                .into(),
+        )
+    })?;
+    subdomain::node_id(&id).map_err(LifecycleError::Rejected)
+}
+
+/// 启用前置门禁：功能开、runtime 合法、server_url、server_token、https（loopback 例外）；
+/// managed 额外要求 node_token、合法控制地址与 loopback 内置 REST。
 fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
     if !cfg.enabled {
         return Err(LifecycleError::Rejected(
             "功能未启用（[networking].enabled=false）；先保存配置启用".into(),
         ));
     }
-    if cfg.runtime_mode != "delegated" {
+    if !matches!(cfg.runtime_mode.as_str(), "delegated" | "managed") {
         return Err(LifecycleError::Rejected(format!(
-            "runtime_mode={:?} 尚不支持（当前仅 delegated；managed 进程监督随 RPX 后续期）",
+            "runtime_mode={:?} 非法（仅支持 delegated / managed）",
             cfg.runtime_mode
         )));
     }
@@ -86,13 +135,28 @@ fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
         .is_none_or(|s| s.trim().is_empty())
     {
         return Err(LifecycleError::Rejected(
-            "缺少 server_token（PUT config 写入，走 db/secrets）".into(),
+            "缺少 server_token（mole server API JWT / 全局 AccessKey，经 PUT config 写入 db/secrets）"
+                .into(),
         ));
+    }
+    if cfg.runtime_mode == "managed" {
+        if cfg
+            .node_token
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(LifecycleError::Rejected(
+                "managed 模式缺少 node_token（mole client 节点接入令牌，经 PUT config 写入 db/secrets）"
+                    .into(),
+            ));
+        }
+        config::client_endpoint(cfg).map_err(LifecycleError::Rejected)?;
+        config::builtin_http_addr(&cfg.client_rest).map_err(LifecycleError::Rejected)?;
     }
     require_tls(cfg)
 }
 
-/// 出站 TLS 门禁（loopback 开发例外）；所有会携带 Bearer 的 server 写动作共用。
+/// 出站 TLS 门禁（loopback 开发例外）；所有会携带凭据的 server 写动作共用。
 fn require_tls(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
     let url = cfg.server_url.as_deref().unwrap_or_default();
     if !config::is_https_or_loopback(url) {
@@ -103,56 +167,127 @@ fn require_tls(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
     Ok(())
 }
 
-/// 启用并建隧道（幂等：同名隧道存在则复用并校验 node/target 一致）。
+async fn client_rest_reachable(addr: &str) -> bool {
+    client_rest::probe(addr).await.is_ok()
+}
+
+/// 等待受管 client 在 server 上注册出节点；超过上限返回可行动错误。
+async fn wait_for_node(
+    api: &ServerApi,
+    client_id: &str,
+    timeout: Duration,
+) -> Result<String, LifecycleError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let ids = api.my_node_ids(Some(client_id)).await?;
+        if let Some(id) = ids.into_iter().next() {
+            return Ok(id);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let detail = managed::status()
+                .await
+                .and_then(|s| s.last_error.or(s.last_exit))
+                .map(|reason| format!("；client 状态：{reason}"))
+                .unwrap_or_default();
+            return Err(LifecycleError::Rejected(format!(
+                "mole client 未在 {} 秒内注册节点 {client_id}（检查 node_token、client_server 与控制网连通性）{detail}",
+                timeout.as_secs()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// 启用并建隧道（幂等：同名且同节点的隧道存在则复用并校验 target 一致）。
 pub(crate) async fn enable(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
     hwid: &str,
+    data_dir: &Path,
 ) -> Result<EnableReport, LifecycleError> {
     gates(cfg)?;
     let client_id = require_client_id(cfg, hwid)?;
+    let tunnel_name =
+        subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let host_prefix =
         subdomain::host_prefix(&cfg.mapping_name, &client_id).map_err(LifecycleError::Rejected)?;
+    let mut managed_owned = false;
+    if cfg.runtime_mode == "managed" {
+        let supervising = managed::is_supervising().await;
+        let external = !supervising && client_rest_reachable(&cfg.client_rest).await;
+        if external {
+            tracing::warn!(
+                target: super::LOG_TARGET,
+                "[audit] mole enable：检测到外部 mole client，跳过自管拉起（委托优先）"
+            );
+        } else {
+            managed::ensure_running(cfg, lux, data_dir, hwid).await?;
+            managed_owned = true;
+        }
+    }
     let api = ServerApi::connect(cfg, lux).await?;
-    let node_ids = api.my_node_ids(Some(&client_id)).await?;
-    let Some(node_id) = pick_node(&node_ids) else {
-        return Err(LifecycleError::Rejected(format!(
-            "server 上未找到 client_id={client_id:?} 的节点；delegated 模式请先启动 mole client 完成注册"
-        )));
+    let node_id = if managed_owned {
+        wait_for_node(&api, &client_id, REGISTER_WAIT).await?
+    } else {
+        let ids = api.my_node_ids(Some(&client_id)).await?;
+        pick_node(&ids).ok_or_else(|| {
+            LifecycleError::Rejected(format!(
+                "server 上未找到节点 {client_id}；delegated 模式请先启动外部 mole client 并确认 -id 与 client_id 一致"
+            ))
+        })?
     };
-    if let Some(existing) = api.find_tunnel(&host_prefix).await? {
-        let ex_node = existing
-            .get("node_id")
-            .or_else(|| existing.get("nodeId"))
-            .and_then(Value::as_str);
+    if let Some(existing) = api.find_tunnel(&tunnel_name, &node_id).await? {
+        let ex_node = super::server_api::tunnel_node_id(&existing);
         let ex_target = existing.get("target").and_then(Value::as_str);
-        if ex_node.is_some_and(|n| n != node_id) || ex_target.is_some_and(|t| t != cfg.target) {
+        if ex_node.as_deref().is_some_and(|n| n != node_id)
+            || ex_target.is_some_and(|t| t != cfg.target)
+        {
             return Err(LifecycleError::Rejected(format!(
-                "同名隧道 {host_prefix} 已存在但 node/target 与本机配置不一致（node={ex_node:?} target={ex_target:?}）；请先在 server 侧处理"
+                "同名隧道 {tunnel_name} 已存在但 node/target 与本机配置不一致（node={ex_node:?} target={ex_target:?}）；请先在 server 侧处理"
             )));
         }
-        tracing::info!(target: super::LOG_TARGET, "[audit] mole enable：隧道 {host_prefix} 已存在，幂等复用");
-        return Ok(report_from(&existing, false, &node_id, &host_prefix));
+        tracing::info!(
+            target: super::LOG_TARGET,
+            "[audit] mole enable：隧道 {tunnel_name}（节点 {node_id}）已存在，幂等复用"
+        );
+        return Ok(report_from(
+            &existing,
+            false,
+            &tunnel_name,
+            &node_id,
+            &host_prefix,
+            managed_owned,
+        ));
     }
-    api.create_tunnel(&host_prefix, &node_id, &cfg.target)
+    api.create_tunnel(&tunnel_name, &node_id, &cfg.target)
         .await?;
-    // 读回为权威（POST 响应形状不依赖）；读不到时以请求参数构造最小报告。
-    let readback = api.find_tunnel(&host_prefix).await?;
-    tracing::info!(target: super::LOG_TARGET, "[audit] mole enable：隧道 {host_prefix} 已创建（node={node_id}）");
+    let readback = api.find_tunnel(&tunnel_name, &node_id).await?;
+    tracing::info!(
+        target: super::LOG_TARGET,
+        "[audit] mole enable：隧道 {tunnel_name} 已创建（node={node_id}，host={host_prefix}，managed={managed_owned}）"
+    );
     Ok(match readback {
-        Some(t) => report_from(&t, true, &node_id, &host_prefix),
+        Some(t) => report_from(
+            &t,
+            true,
+            &tunnel_name,
+            &node_id,
+            &host_prefix,
+            managed_owned,
+        ),
         None => EnableReport {
-            name: host_prefix.clone(),
+            name: tunnel_name,
             created: true,
             domain: None,
             node_id,
             state: None,
             host_prefix,
+            managed: managed_owned,
         },
     })
 }
 
-/// 停用并撤销隧道（幂等）。
+/// 停用并撤销本节点隧道（幂等）；若 client 由 rs-iot 受管监督则一并停止。
 pub(crate) async fn disable(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
@@ -167,19 +302,27 @@ pub(crate) async fn disable(
     }
     require_tls(cfg)?;
     let client_id = require_client_id(cfg, hwid)?;
-    let host_prefix =
-        subdomain::host_prefix(&cfg.mapping_name, &client_id).map_err(LifecycleError::Rejected)?;
+    let tunnel_name =
+        subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let api = ServerApi::connect(cfg, lux).await?;
-    let deleted = if api.delete_tunnel(&host_prefix).await? {
-        vec![host_prefix.clone()]
+    let deleted = if api.delete_tunnel(&tunnel_name, &client_id).await? {
+        vec![tunnel_name.clone()]
     } else {
         Vec::new()
     };
-    tracing::info!(target: super::LOG_TARGET, "[audit] mole disable：隧道 {host_prefix} 撤销={}", !deleted.is_empty());
-    Ok(DisableReport { deleted })
+    let client_stopped = managed::stop_if_owned().await;
+    tracing::info!(
+        target: super::LOG_TARGET,
+        "[audit] mole disable：隧道 {tunnel_name} 撤销={} 受管 client 停止={client_stopped}",
+        !deleted.is_empty()
+    );
+    Ok(DisableReport {
+        deleted,
+        client_stopped,
+    })
 }
 
-/// 重启隧道（server 侧 action=restart）。
+/// 重启隧道（server 侧 action=restart；body 需带 node_id）。
 pub(crate) async fn restart_tunnel(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
@@ -194,41 +337,132 @@ pub(crate) async fn restart_tunnel(
     }
     require_tls(cfg)?;
     let client_id = require_client_id(cfg, hwid)?;
-    let host_prefix =
-        subdomain::host_prefix(&cfg.mapping_name, &client_id).map_err(LifecycleError::Rejected)?;
+    let tunnel_name =
+        subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let api = ServerApi::connect(cfg, lux).await?;
-    if api.find_tunnel(&host_prefix).await?.is_none() {
+    if api.find_tunnel(&tunnel_name, &client_id).await?.is_none() {
         return Err(LifecycleError::Rejected(format!(
-            "无本机隧道 {host_prefix}；先执行「启用并建隧道」"
+            "无本机隧道 {tunnel_name}（节点 {client_id}）；先执行「启用并建隧道」"
         )));
     }
-    let out = api.tunnel_action(&host_prefix, "restart").await?;
-    tracing::info!(target: super::LOG_TARGET, "[audit] mole restart_tunnel：{host_prefix}");
+    let out = api
+        .tunnel_action(&tunnel_name, &client_id, "restart")
+        .await?;
+    tracing::info!(
+        target: super::LOG_TARGET,
+        "[audit] mole restart_tunnel：{tunnel_name}（node={client_id}）"
+    );
     Ok(out)
+}
+
+/// 重启受管 client（仅 managed 且由 rs-iot 监督；外部进程拒绝）。
+pub(crate) async fn restart_client(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    hwid: &str,
+    data_dir: &Path,
+) -> Result<RestartReport, LifecycleError> {
+    gates(cfg)?;
+    if cfg.runtime_mode != "managed" {
+        return Err(LifecycleError::Rejected(
+            "delegated 模式由 warden/systemd 管理 mole client；rs-iot 不重启外部进程".into(),
+        ));
+    }
+    let client_id = require_client_id(cfg, hwid)?;
+    if !managed::is_supervising().await && client_rest_reachable(&cfg.client_rest).await {
+        return Err(LifecycleError::Rejected(
+            "检测到外部 mole client（非 rs-iot 拉起），拒绝重启；请改用 delegated 或在宿主侧重启"
+                .into(),
+        ));
+    }
+    let process = managed::restart(cfg, lux, data_dir, hwid).await?;
+    let api = ServerApi::connect(cfg, lux).await?;
+    let node_id = wait_for_node(&api, &client_id, REGISTER_WAIT).await?;
+    tracing::info!(
+        target: super::LOG_TARGET,
+        "[audit] mole restart_client：node={node_id} pid={:?}",
+        process.pid
+    );
+    Ok(RestartReport { node_id, process })
+}
+
+/// 启动时自动启用（仅当生效配置 enabled && auto_start；失败退避重试，shutdown 取消）。
+pub(crate) async fn spawn_auto_start(
+    app: Arc<AppConfig>,
+    hwid: &str,
+    lux: lux::EmbeddedClient,
+    shutdown: CancellationToken,
+) -> Option<JoinHandle<()>> {
+    let first = config::effective(&app.networking, &lux).await;
+    if !first.enabled || !first.auto_start {
+        return None;
+    }
+    let hwid = hwid.to_string();
+    Some(tokio::spawn(async move {
+        let data_dir = std::path::PathBuf::from(&app.lux.data_dir);
+        let mut delay = Duration::from_secs(5);
+        loop {
+            if shutdown.is_cancelled() {
+                break;
+            }
+            let cfg = config::effective(&app.networking, &lux).await;
+            if !cfg.enabled || !cfg.auto_start {
+                break;
+            }
+            match enable(&cfg, &lux, &hwid, &data_dir).await {
+                Ok(report) => {
+                    tracing::info!(
+                        target: super::LOG_TARGET,
+                        "[auto_start] mole 已启用：隧道 {}（host={}，managed={}）",
+                        report.name,
+                        report.host_prefix,
+                        report.managed
+                    );
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: super::LOG_TARGET,
+                        "[auto_start] mole 自动启用失败（{} 秒后重试）：{error}",
+                        delay.as_secs()
+                    );
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(Duration::from_secs(60));
+        }
+    }))
 }
 
 fn pick_node(ids: &std::collections::BTreeSet<String>) -> Option<String> {
     ids.iter().next().cloned()
 }
 
-fn report_from(t: &Value, created: bool, node_id: &str, host_prefix: &str) -> EnableReport {
+fn report_from(
+    t: &Value,
+    created: bool,
+    tunnel_name: &str,
+    node_id: &str,
+    host_prefix: &str,
+    managed: bool,
+) -> EnableReport {
     EnableReport {
         name: super::server_api::tunnel_name(t)
-            .unwrap_or(host_prefix)
+            .unwrap_or(tunnel_name)
             .to_string(),
         created,
         domain: t.get("domain").and_then(Value::as_str).map(str::to_string),
-        node_id: t
-            .get("node_id")
-            .or_else(|| t.get("nodeId"))
-            .and_then(Value::as_str)
-            .unwrap_or(node_id)
-            .to_string(),
+        node_id: super::server_api::tunnel_node_id(t).unwrap_or_else(|| node_id.to_string()),
         state: t
             .get("status")
             .or_else(|| t.get("state"))
             .and_then(Value::as_str)
             .map(str::to_string),
         host_prefix: host_prefix.to_string(),
+        managed,
     }
 }

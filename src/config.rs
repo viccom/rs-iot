@@ -223,12 +223,12 @@ impl Default for MqttConfig {
     }
 }
 
-/// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径）。
+/// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径 + T3 受管进程/auto_start）。
 ///
 /// **默认关**：`enabled=false` 时 `netop` 不发任何出站请求、不 spawn 进程，
 /// `sysstatus`/`/integrations` 只报「未启用」，存量部署逐字段不变。
 /// `server_token` 推荐 `secret:<ref>`（经 `db/secrets` 解析，不入日志/响应）；
-/// 字面值仅开发验证用。
+/// `node_token` 同理；字面值仅开发验证用。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkingConfig {
@@ -236,21 +236,29 @@ pub struct NetworkingConfig {
     pub enabled: bool,
     /// mole server 基址（如 `https://mole.example`）；None = 未配置。
     pub server_url: Option<String>,
-    /// 本机节点 client_id（T4：部署期显式配置；缺省回退 `hwid`，同型号 CPU 有撞号风险）。
+    /// mole 节点 ID（= server `clientId`；8 位小写字母数字且首字符为字母）。
+    /// 部署期显式配置；缺省仅当 `hwid` 本身是合法节点 ID 时回退，否则视为未配置。
     pub client_id: Option<String>,
-    /// server 访问令牌（`secret:<ref>` 或字面值；绝不回显）。
+    /// mole server **API** 访问令牌（JWT 或全局 AccessKey；`secret:<ref>` 或字面值；绝不回显）。
     pub server_token: Option<String>,
-    /// 隧道 mappingName（子域名前缀，默认 `rsiot`）。
+    /// mole client 节点接入令牌（`-token`，用户级 `mat_...` 或兼容 nodetoken；仅 managed 需要）。
+    pub node_token: Option<String>,
+    /// 隧道名 / mappingName（小写字母数字，默认 `rsiot`）；对外子域名为 `<mapping>-<nodeId>`。
     pub mapping_name: String,
     /// mole client 内置 REST 地址（默认 `127.0.0.1:59870`，无鉴权仅本机，只作回读）。
     pub client_rest: String,
+    /// 受管 client 连接 server 控制口的地址（`host:port` / `tcp://` / `tls://` / `ws://` / `wss://`）；
+    /// None = 从 `server_url` 主机名 + `:9981` 推导。
+    pub client_server: Option<String>,
+    /// 受管 mole client 可执行文件路径或命令名（None = `moleagent-client`）。
+    pub client_binary: Option<String>,
     /// 反代目标（默认本机 rs-iot API `127.0.0.1:20000`）。
     pub target: String,
-    /// 运行方式：`delegated`（warden/systemd 已管，只探测）| `managed`（后续期拉起）。
+    /// 运行方式：`delegated`（warden/systemd 已管，只探测）| `managed`（rs-iot 拉起并监督）。
     pub runtime_mode: String,
     /// 探针周期秒（P0 仅供前端轮询参考；服务端不后台定时探测）。
     pub probe_secs: u64,
-    /// 是否随 rs-iot 启动自动启用（尚未接线，保留给 RPX 后续期）。
+    /// 是否随 rs-iot 启动自动拉起（managed）并建隧道。
     pub auto_start: bool,
 }
 
@@ -261,8 +269,11 @@ impl Default for NetworkingConfig {
             server_url: None,
             client_id: None,
             server_token: None,
+            node_token: None,
             mapping_name: "rsiot".into(),
             client_rest: "127.0.0.1:59870".into(),
+            client_server: None,
+            client_binary: None,
             target: "127.0.0.1:20000".into(),
             runtime_mode: "delegated".into(),
             probe_secs: 30,
