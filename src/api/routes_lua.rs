@@ -284,7 +284,8 @@ pub async fn validate_script(State(st): State<AppState>, Json(req): Json<Validat
             }
         }
     };
-    let report = crate::plugin::lua_core::manage::validate_source(&source, &root);
+    let report =
+        crate::plugin::lua_core::manage::validate_source(&source, &root, matches!(kind, "script"));
     Json(report).into_response()
 }
 

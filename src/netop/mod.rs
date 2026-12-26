@@ -10,7 +10,9 @@
 //! 出站 HTTP 复用 `lua-http` 已引入的 reqwest——无该 feature 时探针返回
 //! `Unavailable`（注册表/配置面仍可用），零新增依赖。
 
+#[cfg(feature = "lua-http")]
 pub(crate) mod client_rest;
+#[cfg(feature = "lua-http")]
 pub(crate) mod server_api;
 
 use crate::config::NetworkingConfig;

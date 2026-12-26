@@ -55,11 +55,10 @@ pub async fn detail(State(st): State<AppState>, Path(id): Path<String>) -> Respo
 
 /// `PUT /api/v1/integrations/{id}/config` → P0 只读阶段 501（校验 id 后）。
 pub async fn put_config(
-    State(st): State<AppState>,
+    _st: State<AppState>,
     Path(id): Path<String>,
     _body: Option<Json<serde_json::Value>>,
 ) -> Response {
-    let _ = &st;
     match integration::validate_write_target(&id) {
         Ok(_) => map_error(IntegrationError::NotImplemented("config write")),
         Err(error) => map_error(error),
@@ -67,11 +66,7 @@ pub async fn put_config(
 }
 
 /// `POST /api/v1/integrations/{id}/actions/{action}` → P0 只读阶段 501（校验 id 后）。
-pub async fn action(
-    State(st): State<AppState>,
-    Path((id, action)): Path<(String, String)>,
-) -> Response {
-    let _ = &st;
+pub async fn action(_st: State<AppState>, Path((id, action)): Path<(String, String)>) -> Response {
     match integration::validate_write_target(&id) {
         Ok(_) => error_json(
             StatusCode::NOT_IMPLEMENTED,

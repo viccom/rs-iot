@@ -14,9 +14,11 @@
 
 use crate::config::AppConfig;
 use crate::log_ringbuffer::{LogQuery, LogRingBuffer};
-use crate::netop::{self, ProbeReport};
+
+pub(crate) mod mole;
+use async_trait::async_trait;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::OnceLock;
 
 /// 集成日志 target 前缀（`integration:<id>`，与既有日志环 / SSE 共用）。
@@ -24,6 +26,22 @@ pub const LOG_TARGET_PREFIX: &str = "integration:";
 
 /// 集成日志查询上限（与 `/logs/recent` 同口径）。
 const LOGS_LIMIT_MAX: usize = 1000;
+
+/// 单探针报告（REST 直出；`state` 为 provider 词汇的 snake_case 字符串，如
+/// `ok` / `offline` / `auth_failed` / `not_configured` / `disabled` / `unavailable`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ProbeReport {
+    /// 探针 id（如 `client` / `server`）。
+    pub id: String,
+    /// 探测状态（snake_case）。
+    pub state: String,
+    /// 一行可读摘要（脱敏：绝不含 token）。
+    pub summary: String,
+    /// 版本（client 探针可给；其余 None）。
+    pub version: Option<String>,
+    /// 上游原始响应的有界子集（调试/面板用；不含凭据）。
+    pub detail: Value,
+}
 
 /// 运行方式：`managed`（rs-iot 拉起并监督）/ `delegated`（warden/systemd 已管，只探测）/
 /// `remote`（只调远端 API）。
@@ -257,59 +275,67 @@ impl std::fmt::Debug for Ctx<'_> {
     }
 }
 
-/// 内置 provider 清单（当前仅 mole；vnt2 另立 ADR 后追加）。
-pub fn manifests() -> &'static [IntegrationManifest] {
-    static MANIFESTS: OnceLock<Vec<IntegrationManifest>> = OnceLock::new();
-    MANIFESTS.get_or_init(|| vec![mole_manifest()])
+/// 集成 provider 契约：一个外部程序 = 一份 manifest + 状态 + 面板 + 脱敏配置。
+///
+/// 注册表只认本 trait——新增 vnt2 等集成只需实现 provider 并在 [`providers`] 追加一行，
+/// 壳层（卡片 / 配置表单 / 日志 / 404 / 501）零改动。P0 只读：写路径由路由层统一 501，
+/// provider 不实现写方法（随 RPX P1 / vnt2 ADR 再扩 `write_config` / `run_action`）。
+#[async_trait]
+pub trait Provider: Send + Sync {
+    /// 集成 id（= manifest.id）。
+    fn id(&self) -> &'static str;
+    /// 声明式清单（进程内不可变）。
+    fn manifest(&self) -> &'static IntegrationManifest;
+    /// 当前只读状态（含探针与安全门禁；探针失败不得返回 Err，映射进 `probes[].state`）。
+    async fn status(&self, ctx: &Ctx<'_>) -> IntegrationStatus;
+    /// 自定义面板数据（未知面板 → `NotFound`）。
+    async fn view(&self, ctx: &Ctx<'_>, panel: &str) -> Result<Value, IntegrationError>;
+    /// 非敏感配置（secret 只以 `*_configured` 布尔出现，绝不回显明文/ref）。
+    fn config(&self, ctx: &Ctx<'_>) -> Value;
+}
+
+/// 内置 provider 注册表（当前仅 mole；vnt2 另立 ADR 后追加）。
+///
+/// 进程级不可变单例（`OnceLock`，无复位需求）——登记见 `docs/architecture.md` §四。
+pub fn providers() -> &'static [&'static dyn Provider] {
+    static PROVIDERS: OnceLock<[&'static dyn Provider; 1]> = OnceLock::new();
+    PROVIDERS.get_or_init(|| [&mole::MOLE])
+}
+
+/// 按 id 取 provider。
+pub fn provider(id: &str) -> Option<&'static dyn Provider> {
+    providers().iter().copied().find(|p| p.id() == id)
 }
 
 /// 按 id 取清单。
 pub fn manifest(id: &str) -> Option<&'static IntegrationManifest> {
-    manifests().iter().find(|m| m.id == id)
+    provider(id).map(Provider::manifest)
 }
 
-/// 列表：逐 provider 聚合状态（P0 仅 mole，按 id 分发；新增 provider 加一支 match）。
+/// 列表：逐 provider 聚合状态。
 pub async fn list(ctx: &Ctx<'_>) -> Vec<IntegrationStatus> {
     let mut out = Vec::new();
-    for m in manifests() {
-        if let Some(status) = status_for(ctx, m).await {
-            out.push(status);
-        }
+    for p in providers() {
+        out.push(p.status(ctx).await);
     }
     out
 }
 
 /// 详情：清单 + 状态 + 脱敏配置。
 pub async fn detail(ctx: &Ctx<'_>, id: &str) -> Result<IntegrationDetail, IntegrationError> {
-    let m = manifest(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
-    let status = status_for(ctx, m)
-        .await
-        .ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
+    let p = provider(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
+    let status = p.status(ctx).await;
     Ok(IntegrationDetail {
-        manifest: m.clone(),
+        manifest: p.manifest().clone(),
         status,
-        config: redacted_config(&ctx.config.networking),
+        config: p.config(ctx),
     })
 }
 
-/// 自定义面板数据（P0：`tunnels` → 只读隧道投影；未知面板 404）。
+/// 自定义面板数据（委托 provider；未知面板由 provider 判 404）。
 pub async fn view(ctx: &Ctx<'_>, id: &str, panel: &str) -> Result<Value, IntegrationError> {
-    let m = manifest(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
-    if !m.panels.iter().any(|p| p.id == panel) {
-        return Err(IntegrationError::NotFound(format!("{id}/view/{panel}")));
-    }
-    match (id, panel) {
-        ("mole-reverse-proxy", "tunnels") => {
-            let net = netop::snapshot(&ctx.config.networking, ctx.hwid, ctx.lux).await;
-            Ok(json!({
-                "tunnels": net.tunnels,
-                "state": net.state,
-                "client_id": net.client_id,
-                "mapping_name": net.mapping_name,
-            }))
-        }
-        _ => Err(IntegrationError::NotFound(format!("{id}/view/{panel}"))),
-    }
+    let p = provider(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))?;
+    p.view(ctx, panel).await
 }
 
 /// 集成日志：按 `integration:<id>` 精确 target 查日志环，再按关键字过滤。
@@ -349,292 +375,9 @@ pub fn logs(
         .collect())
 }
 
-/// 写配置：P0 只读阶段统一 501（随 RPX P1 / vnt2 ADR 落地）。
+/// 写路径守门（P0 只读）：校验集成存在，调用方据此返回 501 / 404。
 pub fn validate_write_target(id: &str) -> Result<&'static IntegrationManifest, IntegrationError> {
     manifest(id).ok_or_else(|| IntegrationError::NotFound(id.to_string()))
-}
-
-async fn status_for(ctx: &Ctx<'_>, m: &IntegrationManifest) -> Option<IntegrationStatus> {
-    match m.id {
-        "mole-reverse-proxy" => Some(mole_status(ctx, m).await),
-        _ => None,
-    }
-}
-
-async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatus {
-    let net = netop::snapshot(&ctx.config.networking, ctx.hwid, ctx.lux).await;
-    let probes = net
-        .client
-        .clone()
-        .into_iter()
-        .chain(net.server.clone())
-        .collect();
-    IntegrationStatus {
-        id: m.id,
-        name: m.name,
-        mark: m.mark,
-        category: m.category,
-        description: m.description,
-        state: net.state.clone(),
-        summary: summarize_mole(&net),
-        version: net.client_version.clone(),
-        latest: None,
-        runtime_mode: m.runtime.mode,
-        configured: net.configured,
-        capabilities: m.capabilities.clone(),
-        probes,
-        security: security_gates(&ctx.config.networking),
-        actions: m.actions.clone(),
-        panels: m.panels.clone(),
-        logs_target: m.logs.target.clone(),
-    }
-}
-
-/// 一行摘要（脱敏；状态友好文案）。
-fn summarize_mole(net: &netop::NetopState) -> String {
-    match net.state.as_str() {
-        "disabled" => "未启用（[networking].enabled=false；默认关、零出网）".into(),
-        "not_configured" => "已启用但缺少 server_url".into(),
-        "auth_failed" => "server 鉴权失败（检查 server_token / 权限）".into(),
-        "offline" => "mole client / server 均不可达".into(),
-        "degraded" => "部分探针失败（client 与 server 仅一侧可达）".into(),
-        "unavailable" => "编译未含 lua-http，无法探测（配置面仍可读）".into(),
-        _ => {
-            let ver = net
-                .client_version
-                .as_deref()
-                .map(|v| format!("client v{v}"))
-                .unwrap_or_else(|| "client 在线".into());
-            format!("{ver} · server 可达 · 隧道 {} 条", net.tunnels.len())
-        }
-    }
-}
-
-/// 安全门禁（P0 仅展示；TLS / token / 显式 client_id / 委托运行）。
-fn security_gates(cfg: &crate::config::NetworkingConfig) -> SecuritySummary {
-    let https = cfg
-        .server_url
-        .as_deref()
-        .is_some_and(|u| u.trim().starts_with("https://"));
-    let token = cfg
-        .server_token
-        .as_deref()
-        .is_some_and(|t| !t.trim().is_empty());
-    let client_id_explicit = cfg
-        .client_id
-        .as_deref()
-        .is_some_and(|c| !c.trim().is_empty());
-    let delegated = cfg.runtime_mode == "delegated";
-    let items = vec![
-        SecurityGate {
-            id: "tls",
-            label: "TLS",
-            passed: https,
-            detail: if https {
-                "server_url 为 https".into()
-            } else {
-                "server_url 非 https（或未配置）；上公网前必须 TLS".into()
-            },
-        },
-        SecurityGate {
-            id: "token",
-            label: "访问令牌",
-            passed: token,
-            detail: if token {
-                "server_token 已配置（secret:<ref> 优先）".into()
-            } else {
-                "server_token 未配置".into()
-            },
-        },
-        SecurityGate {
-            id: "client_id",
-            label: "显式 client_id",
-            passed: client_id_explicit,
-            detail: if client_id_explicit {
-                "client_id 显式配置".into()
-            } else {
-                "回退 hwid（同型号 CPU 可能撞号，多网关须显式配置）".into()
-            },
-        },
-        SecurityGate {
-            id: "runtime",
-            label: "运行方式",
-            passed: delegated,
-            detail: if delegated {
-                "delegated（warden/systemd 已管，rs-iot 只探测）".into()
-            } else {
-                "managed 尚未落地（RPX 后续期）".into()
-            },
-        },
-    ];
-    SecuritySummary {
-        all_passed: items.iter().all(|g| g.passed),
-        blocking: false,
-        items,
-    }
-}
-
-/// 脱敏配置：移除 `server_token`，以 `server_token_configured` 布尔替代。
-fn redacted_config(cfg: &crate::config::NetworkingConfig) -> Value {
-    let mut v = serde_json::to_value(cfg).unwrap_or_else(|_| json!({}));
-    if let Some(obj) = v.as_object_mut() {
-        let configured = obj
-            .get("server_token")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        obj.remove("server_token");
-        obj.insert("server_token_configured".into(), json!(configured));
-    }
-    v
-}
-
-/// mole 反代 provider 清单（设计标准 §6.5.4；动作在 P0 全部标记不可用）。
-fn mole_manifest() -> IntegrationManifest {
-    let unavailable =
-        |id: &'static str, label: &'static str, confirm: bool, danger: bool| ActionSpec {
-            id,
-            label,
-            confirm,
-            danger,
-            available: false,
-            reason: Some("P0 只读阶段：写动作随 RPX P1 落地"),
-        };
-    IntegrationManifest {
-        schema_version: 1,
-        id: "mole-reverse-proxy",
-        name: "mole 反代客户端",
-        mark: "RP",
-        category: "网络",
-        description: "经公网子域名访问本机 admin WEB 的控制面编排；隧道权威源在 mole server，rs-iot 只做编排与只读状态。仅当网关无公网 / NAT 后使用。",
-        runtime: RuntimeSpec {
-            mode: "delegated",
-            binary: Some("molec"),
-            detect: Some("/api/version"),
-        },
-        capabilities: vec!["reverse-proxy", "subdomain"],
-        config_schema: vec![
-            ConfigSection {
-                section: "连接（mole server）",
-                fields: vec![
-                    ConfigField {
-                        key: "server_url",
-                        label: "服务器地址",
-                        kind: "string",
-                        required: true,
-                        default: None,
-                        help: Some("mole server 基址，公网必须 https"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "server_token",
-                        label: "访问令牌",
-                        kind: "secret",
-                        required: true,
-                        default: None,
-                        help: Some("secret:<ref>（经 db/secrets 解析，绝不回显）"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "client_id",
-                        label: "节点 client_id",
-                        kind: "string",
-                        required: false,
-                        default: None,
-                        help: Some("缺省回退 hwid；多网关接同一 server 须显式配置"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "mapping_name",
-                        label: "mappingName",
-                        kind: "string",
-                        required: false,
-                        default: Some(json!("rsiot")),
-                        help: Some("子域名前缀：<mapping>-<clientId>.<domain>"),
-                        options: None,
-                    },
-                ],
-            },
-            ConfigSection {
-                section: "本机",
-                fields: vec![
-                    ConfigField {
-                        key: "client_rest",
-                        label: "client REST",
-                        kind: "string",
-                        required: false,
-                        default: Some(json!("127.0.0.1:59870")),
-                        help: Some("mole client 内置 REST（无鉴权仅本机，只作回读）"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "target",
-                        label: "反代目标",
-                        kind: "string",
-                        required: false,
-                        default: Some(json!("127.0.0.1:20000")),
-                        help: Some("隧道回源地址"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "runtime_mode",
-                        label: "运行方式",
-                        kind: "select",
-                        required: false,
-                        default: Some(json!("delegated")),
-                        help: Some("delegated = warden/systemd 已管，只探测"),
-                        options: Some(vec!["delegated"]),
-                    },
-                    ConfigField {
-                        key: "probe_secs",
-                        label: "探针周期（秒）",
-                        kind: "number",
-                        required: false,
-                        default: Some(json!(30)),
-                        help: Some("前端轮询参考；服务端不后台定时探测"),
-                        options: None,
-                    },
-                    ConfigField {
-                        key: "auto_start",
-                        label: "自动启用",
-                        kind: "bool",
-                        required: false,
-                        default: Some(json!(false)),
-                        help: Some("P0 不生效，保留给 RPX P1"),
-                        options: None,
-                    },
-                ],
-            },
-        ],
-        secrets: vec!["server_token"],
-        probes: vec![
-            ProbeSpec {
-                id: "client",
-                kind: "http",
-                url: "http://{client_rest}/api/status",
-            },
-            ProbeSpec {
-                id: "server",
-                kind: "http",
-                url: "{server_url}/api/v1/nodes",
-            },
-        ],
-        actions: vec![
-            unavailable("enable", "启用并建隧道", false, false),
-            unavailable("disable", "停用并撤销隧道", true, true),
-            unavailable("restart", "重启 client", true, false),
-            unavailable("check-update", "检查更新", false, false),
-            unavailable("self-update", "自更新", true, true),
-        ],
-        panels: vec![PanelSpec {
-            id: "tunnels",
-            label: "隧道",
-            kind: "table",
-            endpoint: "/api/v1/integrations/{id}/view/tunnels",
-        }],
-        logs: LogsSpec {
-            target: format!("{LOG_TARGET_PREFIX}mole-reverse-proxy"),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -642,52 +385,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_has_mole_and_lookup() {
-        let all = manifests();
-        assert_eq!(all.len(), 1);
+    fn registry_lookup_via_provider_trait() {
+        assert_eq!(providers().len(), 1);
+        assert_eq!(providers()[0].id(), "mole-reverse-proxy");
         let m = manifest("mole-reverse-proxy").expect("mole");
-        assert_eq!(m.schema_version, 1);
-        assert!(m.secrets.contains(&"server_token"));
-        assert_eq!(m.panels[0].id, "tunnels");
-        assert!(m.actions.iter().all(|a| !a.available), "P0 动作全部不可用");
+        assert_eq!(m.id, providers()[0].manifest().id);
+        assert!(provider("nope").is_none());
         assert!(manifest("nope").is_none());
-        let v = serde_json::to_value(m).unwrap();
-        assert_eq!(v["config_schema"][0]["fields"][1]["type"], "secret");
-        assert_eq!(v["panels"][0]["type"], "table");
-    }
-
-    #[test]
-    fn redacted_config_never_exposes_token() {
-        let cfg = crate::config::NetworkingConfig {
-            server_token: Some("secret:mole_token".into()),
-            ..Default::default()
-        };
-        let v = redacted_config(&cfg);
-        assert!(v.get("server_token").is_none(), "明文/ref 都不得出现：{v}");
-        assert_eq!(v["server_token_configured"], true);
-        assert!(!v.to_string().contains("mole_token"));
-        let cfg = crate::config::NetworkingConfig::default();
-        assert_eq!(redacted_config(&cfg)["server_token_configured"], false);
-    }
-
-    #[test]
-    fn security_gates_reflect_config() {
-        let cfg = crate::config::NetworkingConfig::default();
-        let s = security_gates(&cfg);
-        assert!(!s.all_passed && !s.blocking);
-        assert_eq!(
-            s.items.iter().filter(|g| g.passed).count(),
-            1,
-            "仅 runtime=delegated 通过"
-        );
-
-        let cfg = crate::config::NetworkingConfig {
-            server_url: Some("https://mole.example".into()),
-            server_token: Some("secret:t".into()),
-            client_id: Some("gw-1".into()),
-            ..Default::default()
-        };
-        assert!(security_gates(&cfg).all_passed);
+        assert!(validate_write_target("nope").is_err());
+        assert!(validate_write_target("mole-reverse-proxy").is_ok());
     }
 
     #[tokio::test]

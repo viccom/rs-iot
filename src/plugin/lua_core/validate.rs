@@ -43,7 +43,13 @@ pub(crate) struct ScriptValidation {
 /// 校验一段 Lua 源文本：manifest 头 → api_ver 协商 → 编译 → 角色契约静态扫描。
 ///
 /// `scripts_root` 仅用于读取本机 stdlib index 做 `@stdlib` 范围提示（缺 index 跳过）。
-pub(crate) fn validate_source(source: &str, scripts_root: &Path) -> ScriptValidation {
+/// `role_contract=false`（共享库 `kind=lib`）跳过 `@role` 契约检查——库不是入口脚本，
+/// 没有 collector/transform 角色，缺省 warning 会误导。
+pub(crate) fn validate_source(
+    source: &str,
+    scripts_root: &Path,
+    role_contract: bool,
+) -> ScriptValidation {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -95,6 +101,7 @@ pub(crate) fn validate_source(source: &str, scripts_root: &Path) -> ScriptValida
 
     // 3) 角色契约静态扫描（与 dry_run 的 All/Any 清单同口径；文本启发式 → warning）。
     match header.role.as_deref() {
+        _ if !role_contract => {}
         Some("collector") => warn_missing(&mut warnings, source, &["collect"], false),
         Some("mqtt-north") => warn_missing(&mut warnings, source, &["auth", "up"], false),
         Some("transform") => warn_missing(&mut warnings, source, &["on_timer", "on_rtdata"], true),
@@ -200,7 +207,7 @@ mod tests {
     #[test]
     fn good_collector_passes_without_warnings() {
         let src = "-- @role collector\nfunction collect() return {} end";
-        let report = validate_source(src, &root());
+        let report = validate_source(src, &root(), true);
         assert!(report.ok, "{report:?}");
         assert_eq!(report.role.as_deref(), Some("collector"));
         assert!(report.errors.is_empty());
@@ -211,7 +218,7 @@ mod tests {
     fn syntax_error_reports_line_without_executing() {
         // 顶层含死循环：若校验误执行会挂死；只编译则瞬间返回。
         let src = "-- @role collector\nwhile true do end\nfunction collect( end";
-        let report = validate_source(src, &root());
+        let report = validate_source(src, &root(), true);
         assert!(!report.ok);
         assert_eq!(report.errors.len(), 1, "{report:?}");
         assert_eq!(report.errors[0].line, Some(3));
@@ -220,7 +227,7 @@ mod tests {
 
     #[test]
     fn role_contract_missing_callback_is_warning_not_error() {
-        let report = validate_source("-- @role transform\nreturn {}", &root());
+        let report = validate_source("-- @role transform\nreturn {}", &root(), true);
         assert!(report.ok, "契约缺失只是 warning：{report:?}");
         assert!(
             report
@@ -230,7 +237,7 @@ mod tests {
             "{report:?}"
         );
 
-        let report = validate_source("-- @role mqtt-north\nfunction auth() end", &root());
+        let report = validate_source("-- @role mqtt-north\nfunction auth() end", &root(), true);
         assert!(report.ok);
         assert!(
             report.warnings.iter().any(|w| w.contains("up()")),
@@ -240,38 +247,57 @@ mod tests {
 
     #[test]
     fn local_function_does_not_count_as_global_callback() {
-        let report = validate_source("-- @role collector\nlocal function collect() end", &root());
+        let report = validate_source(
+            "-- @role collector\nlocal function collect() end",
+            &root(),
+            true,
+        );
         assert!(
             report.warnings.iter().any(|w| w.contains("collect()")),
             "local function 不是全局回调：{report:?}"
         );
-        let report = validate_source("-- @role collector\ncollect = function() end", &root());
+        let report = validate_source(
+            "-- @role collector\ncollect = function() end",
+            &root(),
+            true,
+        );
         assert!(report.warnings.is_empty(), "赋值形态应识别：{report:?}");
     }
 
     #[test]
     fn unknown_role_and_api_ver_are_errors() {
-        let report = validate_source("-- @role dashboard\nreturn {}", &root());
+        let report = validate_source("-- @role dashboard\nreturn {}", &root(), true);
         assert!(!report.ok);
         assert!(report.errors[0].message.contains("未知"));
 
-        let report = validate_source("-- @api_ver 999\nreturn {}", &root());
+        let report = validate_source("-- @api_ver 999\nreturn {}", &root(), true);
         assert!(!report.ok);
         assert!(report.errors[0].message.contains("升级宿主"));
 
-        let report = validate_source("-- @api_ver abc\nreturn {}", &root());
+        let report = validate_source("-- @api_ver abc\nreturn {}", &root(), true);
         assert!(!report.ok);
         assert!(report.errors[0].message.contains("@api_ver"));
     }
 
     #[test]
+    fn lib_mode_skips_role_contract() {
+        let report = validate_source("local M = {}\nreturn M", &root(), false);
+        assert!(
+            report.ok && report.warnings.is_empty(),
+            "库无 @role 不应告警：{report:?}"
+        );
+        let report = validate_source("-- @role collector\nreturn {}", &root(), false);
+        assert!(report.warnings.is_empty(), "库模式跳过契约：{report:?}");
+    }
+
+    #[test]
     fn undeclared_role_warns_and_stdlib_hint() {
-        let report = validate_source("function collect() end", &root());
+        let report = validate_source("function collect() end", &root(), true);
         assert!(report.ok);
         assert!(report.role.is_none());
         assert!(report.warnings.iter().any(|w| w.contains("@role")));
 
-        let report = validate_source("-- @stdlib >=99.0\nfunction collect() end", &root());
+        let report = validate_source("-- @stdlib >=99.0\nfunction collect() end", &root(), true);
         assert!(report.ok);
         assert!(
             report.warnings.iter().any(|w| w.contains("stdlib")),

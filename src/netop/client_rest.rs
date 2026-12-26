@@ -1,9 +1,7 @@
-//! mole client 内置 REST 只读探测（RPX C-7：默认 `127.0.0.1:59870`，无鉴权仅本机）。
+//! mole client 内置 REST 只读探测（RPX C-7：默认 `127.0.0.1:59870`，无鉴权仅本机；`lua-http` 门控）。
 //!
 //! 仅作**回读面**（`/api/status`、`/api/version`）；隧道权威源在 server，client
 //! 内置 API 不作写入面（RPX T1）。需 `lua-http`（reqwest）。
-
-#![cfg(feature = "lua-http")]
 
 use super::{normalize_base, ProbeError, ProbeReport, ProbeState};
 use serde_json::Value;

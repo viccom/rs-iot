@@ -275,16 +275,10 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         if obj.contains_key("jwt_secret") {
             obj.insert("jwt_secret".into(), serde_json::json!("***"));
         }
-        if obj.contains_key("lua_package_catalog_token") {
-            obj.insert("lua_package_catalog_token".into(), serde_json::json!("***"));
-        }
-        if obj.contains_key("devmodel_catalog_token") {
-            obj.insert("devmodel_catalog_token".into(), serde_json::json!("***"));
-        }
+        mask_secret_if_set(obj, "lua_package_catalog_token");
+        mask_secret_if_set(obj, "devmodel_catalog_token");
         if let Some(serde_json::Value::Object(networking)) = obj.get_mut("networking") {
-            if networking.contains_key("server_token") {
-                networking.insert("server_token".into(), serde_json::json!("***"));
-            }
+            mask_secret_if_set(networking, "server_token");
         }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
@@ -301,6 +295,14 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         }
     }
     v
+}
+
+/// 遮蔽对象里的字符串型密钥；值为 `null`（未配置）时**保持 null**——`***` 只表示
+/// "有值但不回显"，不能让未配置的 token 伪装成已配置。
+fn mask_secret_if_set(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    if obj.get(key).is_some_and(serde_json::Value::is_string) {
+        obj.insert(key.into(), serde_json::json!("***"));
+    }
 }
 
 pub async fn inststatus(State(st): State<AppState>) -> Json<serde_json::Value> {
@@ -423,6 +425,10 @@ mod tests {
         // 用 toml 构造带敏感值的配置（避免 field_reassign_with_default lint）。
         let toml_str = r#"
 jwt_secret = "real-secret-32-bytes-aaaaaaaaaaaaa"
+lua_package_catalog_token = "hub-catalog-tok"
+devmodel_catalog_token = "dmp-catalog-tok"
+[networking]
+server_token = "secret:mole_tok"
 [lux]
 password = "resp-pass"
 port = 6390
@@ -440,6 +446,18 @@ port = 1883
         assert_eq!(
             v["lua_package_catalog_token"], "***",
             "lua package catalog token must be masked"
+        );
+        assert_eq!(
+            v["devmodel_catalog_token"], "***",
+            "dmp token must be masked"
+        );
+        assert_eq!(
+            v["networking"]["server_token"], "***",
+            "mole token must be masked"
+        );
+        assert!(
+            !v.to_string().contains("catalog-tok") && !v.to_string().contains("mole_tok"),
+            "token 明文/ref 不得出现"
         );
         assert_eq!(v["mqtt"]["username"], "***", "mqtt username must be masked");
         assert_eq!(v["mqtt"]["password"], "***", "mqtt password must be masked");
@@ -479,6 +497,11 @@ port = 1883
         assert!(!v.to_string().contains("mole_token"));
         // 非 token 字段保留（前端只读配置页需要看形态）。
         assert_eq!(v["networking"]["client_rest"], "127.0.0.1:59870");
+        // 未配置（null）不得伪装成 "***"。
+        let cfg = AppConfig::default();
+        let v = redact_config(&cfg);
+        assert!(v["networking"]["server_token"].is_null(), "{v}");
+        assert!(v["devmodel_catalog_token"].is_null(), "{v}");
     }
 
     // ---- Task 17：history.health 三档判档（累计占比口径，纯函数；

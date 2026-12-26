@@ -4,8 +4,6 @@
 //! RPX P1）。凭据经 `db/secrets::resolve_ref`（`secret:<ref>`）解析，明文只在请求
 //! 生命周期内存在，绝不进日志/响应。需 `lua-http`（reqwest）。
 
-#![cfg(feature = "lua-http")]
-
 use super::{normalize_base, ProbeError, ProbeReport, ProbeState, TunnelSummary};
 use crate::config::NetworkingConfig;
 use serde_json::Value;
