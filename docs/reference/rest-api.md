@@ -208,10 +208,11 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 | Method | Path | Body/Query | 响应 |
 |---|---|---|---|
-| POST | `/api/v1/lua/reload` | `?inst_id=` | `{"status":"ok"}`；实例不存在 404；非 luaClient 400 |
-| GET | `/api/v1/lua/scripts` | `?kind=script\|lib`（缺省 script） | script：`{"scripts":["<目录名>",...]}`；lib：`{"libs":["<org>/<路径>.lua",...]}` |
+| POST | `/api/v1/lua/reload` | `?inst_id=` | `{"status":"ok"}`（stop+start；South→start_source / North→start_sink）；实例不存在 404；非 Lua 实例 400。V2B-9 起覆盖 `luaClient`/`luaNorth`/`luaTransform` |
+| GET | `/api/v1/lua/scripts` | `?kind=script\|lib`（缺省 script）、`?detail=1` | script：`{"scripts":["<目录名>",...]}`；`?detail=1` → `{"scripts":[{name,role,version_count,latest_ts,referenced_by,managed}]}`（V2B-7：role 取 `-- @role` 原始声明、latest_ts 为最新版本快照 ts、referenced_by 为引用该脚本名的 Lua 实例）；lib：`{"libs":["<org>/<路径>.lua",...]}` |
 | GET | `/api/v1/lua/script` | `?name=`、`?kind=` | `{"name","kind","content","size","mtime?"}`；不存在 404 |
 | POST | `/api/v1/lua/script/save` | `{"name","content","kind?"}` | script 写 `scripts/<名>/main.lua`；lib 写 `scripts/_lib/<org>/...`；覆盖前自动存版本快照 |
+| POST | `/api/v1/lua/script/validate` | `{"content"?,"name"?,"kind?"}`（二者至少其一；仅 `name` = 校验磁盘现有文件） | **保存前校验**（V2B-8，仅编译不执行）：HTTP 恒 200 `{ok,role,api_ver,errors:[{line,message}],warnings}`；语法错误带行号、`@api_ver`/未知 `@role` 为 error，角色契约缺失仅 warning；kind 非法 / 二者均缺 / 路径非法 → 400 `validation_failed`，文件不存在 → 404 `not_found` |
 | GET | `/api/v1/lua/script/versions` | `?name=`、`?kind=` | `{"versions":[{ts,size},...]}`（ts 降序） |
 | POST | `/api/v1/lua/script/rollback` | `{"name","ts","kind?"}` | 回滚到 `versions/<ts>.lua`（回滚点另存快照） |
 | GET | `/api/v1/lua/stdlib` | — | `{"version","files":[{name,path,ver,source}]}`（source：`synced`/`seed`；`scripts/` 模板条目不列入） |
@@ -227,7 +228,9 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/packages/{install_name}/clone` | `{"new_name"}`（本地脚本名 `[A-Za-z0-9_-]`） | 复制整包为新本地脚本并去掉 `.package.json`；原托管包保留。`{status:"ok",source_install_name,install_name,kind:"local"}`；目标冲突 409 `local_collision`；源非托管 409 `not_package_managed` |
 | POST | `/api/v1/lua/packages/{install_name}/remove` | `{"purge_cache?":false}` | 被实例引用 409 `referenced`（附 `referenced_by`）；否则删除安装目录 |
 
-- `reload` 仅对 `app_code=="luaClient"` 生效（stop+start，IO 重连）；与文件 notify 自动热加载等价
+- `reload` 对 `luaClient`/`luaNorth`/`luaTransform` 生效（stop+start，IO 重连；与文件 notify 自动热加载等价）；批量 VM 级 reload（stdlib sync / `_lib` watcher）同样覆盖三类运行中 Lua 实例，非运行态不复活
+- `?detail=1` 供脚本列表页一次取齐摘要（避免前端逐脚本读 `GET /lua/script` 解析 `@role` 的 N+1）；`managed=true` 表示目录含 `.package.json`（托管包只读，编辑器需禁写）
+- `validate` 只编译顶层 chunk（`Lua::load().into_function()`），**不会执行**脚本——死循环/IO 不会触发；角色契约是文本启发式（warning），权威拒载仍由实例启动期 dry-run 承担
 - **`/lua/packages/catalog`（V2G-G6）**：代理 Hub 目录的**只读投影**——拉 `index.json` + 验签（与 `sync` 同信任口径），**不下载 artifact**；每 id 取渠道内最高版本；`installed`/`installed_version` 标本地已装，`allowed` 由 publisher 白名单判定（`false` → 前端置灰，安装会被 `publisher_not_allowed` 拒）。安装仍走 `POST /lua/packages/sync`
 - `kind=lib` 路径校验：**≥2 段**（`<org>/<库名>.lua`）、首段非官方保留段（`algo`/`codec`/`proto`/`cloud`/`util`/`oo`）、防穿越；脚本名白名单 `[A-Za-z0-9_-]` 且拒绝保留目录 `_lib`/`_stdlib`/`_packages`/`_packages.tmp`
 - **托管包**：`save_script`/`rollback_script` 对含 `.package.json` 的目录返回 409 `package_managed`；契约权威源为 `../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md` §4

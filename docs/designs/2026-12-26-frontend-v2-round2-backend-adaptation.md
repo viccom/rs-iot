@@ -1,11 +1,11 @@
 # 前端 v2（二轮原型）后端改造与接口适配清单
 
-> **状态**：partially-implemented（P0 的 V2B-1/2/3/4/5 已落地；P1–P3 待排期）
+> **状态**：partially-implemented（P0 的 V2B-1/2/3/4/5 与 P1 的 V2B-7/8/9 已落地；V2B-11/12 与 P2–P3 待排期）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 完成 P0——V2B-1 模型扩展元数据（`name`/`protocol`/`param_specs`，零迁移）；V2B-2 `POST /devmodel/clone`（去 provenance 本地副本，源保留）；V2B-3 `POST /lua/packages/{name}/clone`（整包复制去 sidecar，源保留）；V2B-4 配置 `devmodel_projection`（默认 `rs-iot-edge@3`，catalog/pull 可省 projection）；V2B-5 统一错误信封（`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 业务失败改 4xx + `{error:{code,message,...}}`）
-> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/error.rs`、`src/api/mod.rs`、`src/api/routes_model.rs`、`src/api/routes_devreg.rs`、`src/api/routes_discovery.rs`、`src/api/routes_inst.rs`、`src/api/routes_sync.rs`、`src/api/routes_lua_packages.rs`、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/packages/ops.rs`、`src/plugin/lua_core/packages/install.rs`、`src/config.rs`、`config.example.toml`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/stores/monitor.ts`、`frontend/src/views/Collectors.vue`
-> **测试**：`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/plugin/lua_core/packages/ops.rs` 内单测；`tests/model_registry_e2e.rs`（元数据回显/约束/401/错误信封）、`tests/model_sync_e2e.rs`（clone + 错误信封）、`tests/devmodel_pull_e2e.rs`（projection 缺省/空配置 + 元数据落库）、`tests/lua_packages_e2e.rs`（包 clone 全路径）、`tests/api_flow.rs`（inst/set + purge 信封）；前端 `frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/stores/monitor.test.ts`
-> **遗留**：P1（V2B-7 脚本摘要、V2B-8 validate、V2B-9 统一 reload、V2B-11 集成注册表、V2B-12 mole 只读）、P2（V2B-6 batch/复合端点、V2B-10 派生点、V2B-12 写动作、V2B-13 vnt2 provider、V2B-14 安全/审计、可选 V2B-16/17）、P3（V2B-15 发布/导出）均未实施；历史端点（`routes_lua`、`routes_tag`、`routes_trace` 等）纯文本错误未在本期统一范围
+> **实施**：2026-12-26 完成 P0——V2B-1 模型扩展元数据（`name`/`protocol`/`param_specs`，零迁移）；V2B-2 `POST /devmodel/clone`（去 provenance 本地副本，源保留）；V2B-3 `POST /lua/packages/{name}/clone`（整包复制去 sidecar，源保留）；V2B-4 配置 `devmodel_projection`（默认 `rs-iot-edge@3`，catalog/pull 可省 projection）；V2B-5 统一错误信封（`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 业务失败改 4xx + `{error:{code,message,...}}`）；同日完成 P1 的 V2B-7（`GET /lua/scripts?detail=1` 脚本摘要）、V2B-8（`POST /lua/script/validate` 仅编译不执行）、V2B-9（`POST /lua/reload` 与批量 VM 级 reload 覆盖三类 Lua 实例）
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/error.rs`、`src/api/mod.rs`、`src/api/routes_model.rs`、`src/api/routes_devreg.rs`、`src/api/routes_discovery.rs`、`src/api/routes_inst.rs`、`src/api/routes_sync.rs`、`src/api/routes_lua.rs`、`src/api/routes_lua_packages.rs`、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/reload.rs`、`src/plugin/lua_core/validate.rs`、`src/plugin/lua_core/packages/ops.rs`、`src/plugin/lua_core/packages/install.rs`、`src/config.rs`、`config.example.toml`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/stores/monitor.ts`、`frontend/src/views/Collectors.vue`
+> **测试**：`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/plugin/lua_core/packages/ops.rs` / `src/plugin/lua_core/validate.rs` / `src/plugin/lua_core/reload.rs` 内单测；`tests/model_registry_e2e.rs`（元数据回显/约束/401/错误信封）、`tests/model_sync_e2e.rs`（clone + 错误信封）、`tests/devmodel_pull_e2e.rs`（projection 缺省/空配置 + 元数据落库）、`tests/lua_packages_e2e.rs`（包 clone 全路径）、`tests/api_flow.rs`（inst/set + purge 信封）、`tests/lua_api_e2e.rs`（脚本摘要 + validate 矩阵）、`tests/lua_transform_e2e.rs`（手动 reload 覆盖 luaTransform / 非 Lua 400）；前端 `frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/stores/monitor.test.ts`
+> **遗留**：P1 的 V2B-11 集成注册表、V2B-12 mole 只读；P2（V2B-6 batch/复合端点、V2B-10 派生点、V2B-12 写动作、V2B-13 vnt2 provider、V2B-14 安全/审计、可选 V2B-16/17）；P3（V2B-15 发布/导出）；`luaNorth` 手动 reload 走 `start_sink` 分支但 REST 级未单独 e2e（需 MQTT broker，`lua_north_e2e` 既有 SKIP 口径）；历史端点（`routes_lua` 的 reload/list、`routes_tag`、`routes_trace` 等）纯文本错误未在统一信封范围
 > **任务前缀**：V2B
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§6.3 / §6.5）、[v2 原型](2026-12-24-admin-ui-redesign-prototype.html)、[一轮缺口 TODO](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[mole 反代 RPX 计划](2026-12-25-reverse-proxy-mole-orchestration-plan.md)
 
@@ -54,9 +54,9 @@
 
 | ID | 改造 | 现状与证据 | 建议 | 优先级 |
 |---|---|---|---|---|
-| **V2B-7** | 本地脚本摘要 | `GET /lua/scripts` 只返回名字（`src/api/routes_lua.rs:85`）；原型列表要角色 / 版本 / 引用实例；v1 已用 roster 反查引用（`frontend/src/views/Lua.vue:82`） | 增加 `?detail=1` 或新摘要端点，返回 `{name, role, version_count, latest_ts, referenced_by, modified?}`（role 可由 `main.lua` 头部 `-- @role` 解析）；避免前端 3N+1 | **P1** |
-| **V2B-8** | 本地脚本校验 | `save_script` 直接落盘，无语法/角色校验；本地脚本没有 validate / 试运行端点 | 新增 `POST /api/v1/lua/script/validate`（仅编译/解析、不执行），返回 `{ok, role, errors:[{line,message}], warnings}`；可选保存前校验。试运行仍不做（沙箱另行设计） | **P1** |
-| **V2B-9** | 统一 reload | 手动 `POST /lua/reload?inst_id=` 仅接受 `luaClient`（`src/api/routes_lua.rs:65`、`src/plugin/lua_core/reload.rs:47`）；批量/包引用 reload 已覆盖 `luaClient/luaNorth/luaTransform`（`reload.rs:108`） | 扩展现有 reload（或新增 `POST /inst/reload`）覆盖三类 Lua 实例；或前端对 transform/north 走 stopinst+startinst，并在 UI 标注语义 | **P1** |
+| **V2B-7** | 本地脚本摘要 | ✅ 已落地：`GET /lua/scripts?detail=1` 返回 `{name, role, version_count, latest_ts, referenced_by, managed}`（`src/api/routes_lua.rs`；role 经 `manage::script_role` 取 `-- @role`，引用复用包管理器同一口径） | 增加 `?detail=1` 或新摘要端点，返回 `{name, role, version_count, latest_ts, referenced_by, modified?}`（role 可由 `main.lua` 头部 `-- @role` 解析）；避免前端 3N+1 | **P1（已完成）** |
+| **V2B-8** | 本地脚本校验 | ✅ 已落地：`POST /lua/script/validate`（`src/plugin/lua_core/validate.rs`）仅 `Lua::load().into_function()` 编译不执行；api_ver/未知 role 为 error、契约缺失为 warning；支持仅传 `name` 校验磁盘现有文件 | 新增 `POST /api/v1/lua/script/validate`（仅编译/解析、不执行），返回 `{ok, role, errors:[{line,message}], warnings}`；可选保存前校验。试运行仍不做（沙箱另行设计） | **P1（已完成）** |
+| **V2B-9** | 统一 reload | ✅ 已落地：`POST /lua/reload?inst_id=` 覆盖 `luaClient/luaNorth/luaTransform`（South→start_source、North→start_sink，`src/plugin/lua_core/reload.rs`）；批量 VM 级 reload（stdlib sync / `_lib` watcher）同步覆盖三类 | 扩展现有 reload（或新增 `POST /inst/reload`）覆盖三类 Lua 实例；或前端对 transform/north 走 stopinst+startinst，并在 UI 标注语义 | **P1（已完成）** |
 | **V2B-10** | 派生点 / 实例运行时视图 | 脚本编辑器的「实时数据」需要展示派生点；`/rtdatas` 是全设备数据，无不按实例过滤的派生点视图 | 约定派生点 devid 规则（如实例 id）或提供按实例查询的轻量端点；否则前端只能按实例绑定的设备过滤，transform 派生点会漏 | **P2** |
 
 ### 2.4 外部集成（mole / vnt2 / 未来）
@@ -83,7 +83,7 @@
 - **`GET /devmodels` / `GET /devreg`**：返回对象 map（按 `model_id` / `devid`），非数组；`devreg` 每项带 `effective`（可能较大，设备抽屉优先用 `GET /tags?dev_id=`）；模型引用数、设备归属实例需分别 join `devreg` / `inst/roster`。
 - **模型新建 vs 编辑**：新建 `POST /devmodel/set`（create-only，重名 409）；编辑 `POST /devmodel/update`（整包替换 + 引用预检 409 `conflicts`）；更新后引用设备需重启实例生效。
 - **目录 / 同步**：`GET /devmodel/catalog`、`POST /devmodel/pull` 都必须带 `projection`；市场「可升级」用 `sync/status`（`ManagedModelStatus`，`src/model/sync.rs:129`）与 catalog join；`synced` 只表示同 `model_id` 已托管。
-- **`GET /lua/scripts`**：仅名字；role 需读 `GET /lua/script?name=` 解析 `-- @role`，引用实例从 `inst/roster` 的 `app_config.script` 反查。**版本接口 `GET /lua/script/versions` 返回 `{ts,size}`**（`src/api/routes_lua.rs:221`），UI 以时间戳展示（原型 vN 为示意）。
+- **`GET /lua/scripts`**：缺省仅名字；`?detail=1` 一次返回 role / 版本数 / 最新版本 ts / 引用实例 / 托管标记（V2B-7 已落地，前端不必再逐脚本读回解析 `-- @role`）。**版本接口 `GET /lua/script/versions` 返回 `{ts,size}`**，UI 以时间戳展示（原型 vN 为示意）。
 - **报文 / 日志**：`GET /inst/trace` 只列激活实例（`src/api/routes_trace.rs:70`），报文数据走 `POST /inst/trace` 激活 60s 后订阅 SSE `packet`（`src/event_bus.rs:70`），断连可补拉 `GET /logs/recent?target=io_trace&inst_id=`；普通日志 `GET /logs/recent?inst_id=`（`level` 为阈值语义，精确 chips 前端过滤）。
 - **市场包**：`GET /lua/packages` 已含 `referenced_by / modified / trust / source / roles`，可直接用于已安装托管包表；目录条目无名称/描述，卡片丰富信息是示意。
 - **Feature 门控**：`devmodel/catalog|pull` 与 `lua/packages/catalog|sync` 受 `lua-http` 门控（`src/api/mod.rs` 的 cfg 块）；裁剪构建（如仅 `lua`）下这些路由不存在（404），前端应显示「市场不可用」而不是空目录；建议后端补稳定 501/disabled 响应或由 `/plugins` 暴露能力位。
@@ -96,7 +96,7 @@
 | 阶段 | 内容 | 依赖 / 说明 |
 |---|---|---|
 | **P0** | ✅ 已完成（2026-12-26）：V2B-1 元数据扩展、V2B-2 / V2B-3 clone、V2B-4 projection、V2B-5 错误语义 | 已落地；见头部实施/测试字段 |
-| **P1** | V2B-7 脚本摘要、V2B-8 validate、V2B-9 reload、V2B-11 集成注册表、V2B-12 mole 只读（RPX P0） | mole 读写按 RPX P1 继续；vnt2 需先立 ADR |
+| **P1** | ✅ V2B-7/8/9 已完成（2026-12-26）；待做：V2B-11 集成注册表、V2B-12 mole 只读（RPX P0） | mole 读写按 RPX P1 继续；vnt2 需先立 ADR |
 | **P2** | V2B-6 batch/复合端点、V2B-10 派生点视图、V2B-12 写动作、V2B-13 vnt2 provider、V2B-14 安全/审计、可选 V2B-16/17 | 与 RPX P2 安全硬化同步 |
 | **P3** | V2B-15 我的发布 / 本地导出 / 云端账户 | Hub / DMP 云端账户与打包器就绪后 |
 
