@@ -1,0 +1,134 @@
+// frontend-v2/src/lib/instancesModel.test.ts
+// T6 红→绿起点：角色/协议族/筛选、批量生成、schema 回退、InstConfig 组装。
+import { describe, expect, it } from 'vitest'
+import {
+  buildRows,
+  expandBatch,
+  familyOf,
+  filterRows,
+  resolveFields,
+  roleOf,
+  toInstConfig,
+} from './instancesModel'
+import type { RosterEntry } from '../api/overview'
+
+const inst = (over: Partial<RosterEntry>): RosterEntry => ({
+  inst_id: 'i',
+  app_code: 'modbusClient',
+  app_type: 'south',
+  state: 'running',
+  app_config: {},
+  devices: [],
+  ...over,
+})
+
+describe('roleOf：五类角色（设计标准 §6.3）', () => {
+  it('采集/加工/北向/外部插件/系统', () => {
+    expect(roleOf(inst({ app_code: 'modbusClient' }))).toBe('collect')
+    expect(roleOf(inst({ app_code: 'luaTransform' }))).toBe('transform')
+    expect(roleOf(inst({ app_code: 'luaNorth', app_type: 'north' }))).toBe('north')
+    expect(roleOf(inst({ app_code: 'sidecarClient', host_kind: 'external' }))).toBe('external')
+    expect(roleOf(inst({ app_code: 'selfMonitor' }))).toBe('system')
+  })
+})
+
+describe('familyOf：采集协议族（chip 过滤）', () => {
+  it('modbus/opcua/siemens/iec/meter/script；无 chip 的插件返回 null', () => {
+    expect(familyOf('modbusClient')).toBe('modbus')
+    expect(familyOf('opcuaClient')).toBe('opcua')
+    expect(familyOf('s7Client')).toBe('siemens')
+    expect(familyOf('iec104Client')).toBe('iec')
+    expect(familyOf('dlt645Client')).toBe('meter')
+    expect(familyOf('dlmsClient')).toBe('meter')
+    expect(familyOf('luaClient')).toBe('script')
+    expect(familyOf('dataSim')).toBe('script')
+    expect(familyOf('eipClient')).toBeNull()
+  })
+})
+
+describe('filterRows：角色 Tab + 协议族 + 状态 + 关键字', () => {
+  const roster = [
+    inst({ inst_id: 'mb_gateway', app_code: 'modbusClient', app_config: { endpoint: '10.0.0.5:502', period: 2 } }),
+    inst({ inst_id: 'ua_meters', app_code: 'opcuaClient', state: 'stopped', app_config: { endpoint: 'opc.tcp://10.0.0.9:4840' } }),
+    inst({ inst_id: 'cx_power', app_code: 'luaTransform' }),
+    inst({ inst_id: 'mqtt_out', app_code: 'luaNorth', app_type: 'north' }),
+  ]
+  const rows = buildRows(roster)
+
+  it('表格行带目标/周期/状态语义', () => {
+    expect(rows.find((r) => r.inst_id === 'mb_gateway')!.target).toBe('10.0.0.5:502')
+    expect(rows.find((r) => r.inst_id === 'mb_gateway')!.period).toBe('2s')
+    expect(rows.find((r) => r.inst_id === 'ua_meters')!.stateLabel).toBe('已停止')
+    expect(rows.find((r) => r.inst_id === 'ua_meters')!.tone).toBe('off')
+    expect(rows.find((r) => r.inst_id === 'mqtt_out')!.period).toBe('—')
+  })
+
+  it('按角色/协议族/状态/关键字组合过滤', () => {
+    expect(filterRows(rows, { role: 'collect', family: 'all', state: 'all', q: '' })).toHaveLength(2)
+    expect(filterRows(rows, { role: 'collect', family: 'modbus', state: 'all', q: '' }).map((r) => r.inst_id)).toEqual(['mb_gateway'])
+    expect(filterRows(rows, { role: 'collect', family: 'all', state: 'stopped', q: '' }).map((r) => r.inst_id)).toEqual(['ua_meters'])
+    expect(filterRows(rows, { role: 'collect', family: 'all', state: 'all', q: 'opc.tcp' }).map((r) => r.inst_id)).toEqual(['ua_meters'])
+    expect(filterRows(rows, { role: 'north', family: 'all', state: 'all', q: '' }).map((r) => r.inst_id)).toEqual(['mqtt_out'])
+    expect(filterRows(rows, { role: 'transform', family: 'all', state: 'all', q: '' })).toHaveLength(1)
+  })
+})
+
+describe('expandBatch：{n} 递增 + 地址块按步长递增', () => {
+  it('devid 用 {n} 展开，stepParams 按步长累加，普通参数不递增', () => {
+    const out = expandBatch({
+      pattern: 'dev_wm{n}',
+      count: 3,
+      start: 1,
+      params: { hbase: 0, io: 5 },
+      stepParams: ['hbase'],
+      step: 100,
+    })
+    expect(out.map((d) => d.devid)).toEqual(['dev_wm1', 'dev_wm2', 'dev_wm3'])
+    expect(out.map((d) => d.params.hbase)).toEqual([0, 100, 200])
+    expect(out.every((d) => d.params.io === 5)).toBe(true)
+  })
+
+  it('count/step 边界：count 0 → 空；start 可非 1', () => {
+    expect(expandBatch({ pattern: 'x{n}', count: 0, start: 1, params: {}, stepParams: [], step: 1 })).toEqual([])
+    const out = expandBatch({ pattern: 'x{n}', count: 2, start: 10, params: {}, stepParams: [], step: 1 })
+    expect(out.map((d) => d.devid)).toEqual(['x10', 'x11'])
+  })
+})
+
+describe('resolveFields：后端 schema 优先、本地镜像回退、否则 JSON 文本框', () => {
+  const remote = { modbusClient: [{ key: 'endpoint', label: 'TCP 端点', type: 'string' as const }] }
+  it('后端下发优先；本地有则本地；都没有返回 null', () => {
+    expect(resolveFields('modbusClient', remote)![0].label).toBe('TCP 端点')
+    expect(resolveFields('opcuaClient', remote)!.some((f) => f.key === 'endpoint')).toBe(true)
+    expect(resolveFields('eipClient', remote)).toBeNull()
+    expect(resolveFields('modbusClient', null)).not.toBeNull()
+  })
+})
+
+describe('toInstConfig：表单 → InstConfig（app_type 由角色决定）', () => {
+  it('北向填 north，其余 south；保留 devices 与 app_config', () => {
+    const north = toInstConfig({
+      inst_id: 'mq1',
+      inst_name: 'MQTT',
+      app_code: 'luaNorth',
+      role: 'north',
+      auto_start: true,
+      app_config: { broker: 'tcp://x:1883' },
+      devices: [],
+    })
+    expect(north.app_type).toBe('north')
+    expect(north.app_config).toEqual({ broker: 'tcp://x:1883' })
+
+    const south = toInstConfig({
+      inst_id: 'mb1',
+      inst_name: '',
+      app_code: 'modbusClient',
+      role: 'collect',
+      auto_start: false,
+      app_config: { period: 2 },
+      devices: [{ devid: 'devA', bind: { slave_id: '1' } }],
+    })
+    expect(south.app_type).toBe('south')
+    expect(south.devices).toHaveLength(1)
+  })
+})

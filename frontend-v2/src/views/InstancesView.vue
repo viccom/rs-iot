@@ -1,7 +1,196 @@
 <script setup lang="ts">
-import PlaceholderView from './PlaceholderView.vue'
+// 实例（AUV2-T6）：角色 Tab + 协议族 + 状态 + 搜索 + 表格 + 详情/新建编辑/删除级联/token。
+import { computed, onMounted, ref } from 'vue'
+import PageHead from '../components/ui/PageHead.vue'
+import Button from '../components/ui/Button.vue'
+import Tabs from '../components/ui/Tabs.vue'
+import Chip from '../components/ui/Chip.vue'
+import Search from '../components/ui/Search.vue'
+import Toast from '../components/ui/Toast.vue'
+import Skeleton from '../components/ui/Skeleton.vue'
+import Icon from '../components/ui/Icon.vue'
+import InstancesTable from '../components/domain/instances/InstancesTable.vue'
+import InstanceDetailDrawer from '../components/domain/instances/InstanceDetailDrawer.vue'
+import InstanceFormDrawer from '../components/domain/instances/InstanceFormDrawer.vue'
+import DeleteCascadeModal from '../components/domain/instances/DeleteCascadeModal.vue'
+import TokenOnceModal from '../components/domain/instances/TokenOnceModal.vue'
+import { useInstancesStore } from '../stores/instances'
+import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
+import { FAMILIES, ROLE_NOTES, ROLE_TABS, filterRows, type Family, type InstRow, type Role } from '../lib/instancesModel'
+import type { DeviceEntry } from '../lib/devmeta'
+
+const store = useInstancesStore()
+
+const role = ref<Role>('collect')
+const family = ref<Family>('all')
+const stateFilter = ref<'all' | 'running' | 'stopped'>('all')
+const q = ref('')
+
+const tabItems = computed(() => ROLE_TABS.map((t) => ({ ...t, count: store.roleCounts[t.value] })))
+const rows = computed(() =>
+  filterRows(store.rows, { role: role.value, family: family.value, state: stateFilter.value, q: q.value }),
+)
+
+const formOpen = ref(false)
+const formMode = ref<'create' | 'edit'>('create')
+const editing = ref<InstRow | null>(null)
+const detailOpen = ref(false)
+const detailEntry = ref<import('../api/overview').RosterEntry | null>(null)
+const delOpen = ref(false)
+const delId = ref('')
+const busy = ref(false)
+const tokenOpen = ref(false)
+const tokenInfo = ref({ instId: '', token: '' })
+
+const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+function showToast(message: string, tone: 'info' | 'bad' = 'info') {
+  toast.value = { show: true, message, tone }
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value.show = false), 2600)
+}
+
+onMounted(() => {
+  void store.load()
+})
+
+function openCreate() {
+  formMode.value = 'create'
+  editing.value = null
+  formOpen.value = true
+}
+
+function openEdit(row: InstRow) {
+  formMode.value = 'edit'
+  editing.value = row
+  formOpen.value = true
+}
+
+function openDetail(row: InstRow) {
+  detailEntry.value = store.roster.find((r) => r.inst_id === row.inst_id) ?? null
+  detailOpen.value = true
+}
+
+function askDelete(row: InstRow) {
+  delId.value = row.inst_id
+  delOpen.value = true
+}
+
+async function toggle(row: InstRow) {
+  try {
+    if (row.state === 'running') await store.stop(row.inst_id)
+    else await store.start(row.inst_id)
+    showToast(row.state === 'running' ? '已停止' : '已启动')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '操作失败', 'bad')
+  }
+}
+
+async function confirmDelete() {
+  busy.value = true
+  try {
+    await store.remove(delId.value)
+    delOpen.value = false
+    showToast(`已删除 ${delId.value}`)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '删除失败', 'bad')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onFormSubmit(payload: {
+  instId: string
+  config: Record<string, unknown>
+  newDevices: DeviceEntry[]
+  reload: boolean
+}) {
+  busy.value = true
+  const created: string[] = []
+  try {
+    for (const d of payload.newDevices) {
+      await saveDevice(d)
+      created.push(d.devid)
+    }
+    const token = await store.save(payload.instId, payload.config)
+    if (payload.reload) {
+      await reloadInstance(payload.instId).catch(() => undefined)
+    }
+    formOpen.value = false
+    if (token) {
+      tokenInfo.value = { instId: payload.instId, token }
+      tokenOpen.value = true
+    }
+    showToast('已保存')
+  } catch (e) {
+    // 实例保存失败：只回滚本次新建设备
+    for (const id of created) await deleteDevice(id).catch(() => undefined)
+    showToast(e instanceof Error ? e.message : '保存失败', 'bad')
+  } finally {
+    busy.value = false
+  }
+}
+
+function exportJson() {
+  const blob = new Blob([JSON.stringify(store.roster, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'rsiot-instances.json'
+  a.click()
+  URL.revokeObjectURL(url)
+  showToast('已导出实例配置 JSON')
+}
+
+const activeRoleLabel = computed(() => ROLE_TABS.find((t) => t.value === role.value)?.label ?? '')
 </script>
 
 <template>
-  <PlaceholderView title="实例" />
+  <PageHead title="实例" sub="运行单元 = 采集（南向）+ 加工（订阅型 Source）+ 北向发布 + 外部插件 + 系统自监控 · 一套配置、一套启停">
+    <template #actions>
+      <Button icon="download" @click="exportJson()">导出</Button>
+      <Button variant="primary" icon="plus" @click="openCreate()">新建实例</Button>
+    </template>
+  </PageHead>
+
+  <Tabs v-model="role" :tabs="tabItems" label="实例角色" />
+  <p v-if="ROLE_NOTES[role]" class="note" :class="{ warn: role === 'external' }">{{ ROLE_NOTES[role] }}</p>
+
+  <div v-if="role === 'collect'" class="toolbar" style="margin-bottom: 10px">
+    <span class="cell-sub">协议族</span>
+    <Chip v-for="f in FAMILIES" :key="f.value" :pressed="family === f.value" @click="family = f.value">{{ f.label }}</Chip>
+  </div>
+
+  <div class="toolbar">
+    <Chip :pressed="stateFilter === 'all'" @click="stateFilter = 'all'">全部</Chip>
+    <Chip :pressed="stateFilter === 'running'" @click="stateFilter = 'running'">运行中</Chip>
+    <Chip :pressed="stateFilter === 'stopped'" @click="stateFilter = 'stopped'">已停止</Chip>
+    <span class="spacer" />
+    <Search v-model="q" placeholder="搜索实例 / 插件 / 目标" label="搜索实例" />
+    <span class="cell-sub">{{ rows.length }} / {{ store.roleCounts[role] }} 个{{ activeRoleLabel }}实例</span>
+  </div>
+
+  <div v-if="store.error" class="note warn" role="alert">
+    <Icon name="alert" size="sm" /> 实例加载失败：{{ store.error }}
+    <Button size="sm" @click="store.load()">重试</Button>
+  </div>
+  <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="6" /></div>
+  <InstancesTable v-else :rows="rows" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
+
+  <InstanceDetailDrawer :open="detailOpen" :entry="detailEntry" @close="detailOpen = false" />
+  <InstanceFormDrawer
+    :open="formOpen"
+    :mode="formMode"
+    :entry="formMode === 'edit' && editing ? store.roster.find((r) => r.inst_id === editing!.inst_id) ?? null : null"
+    :sources="store.sources"
+    :sinks="store.sinks"
+    :remote-schemas="store.schemas"
+    :models="store.models"
+    :devreg="store.devreg"
+    @close="formOpen = false"
+    @submit="onFormSubmit"
+  />
+  <DeleteCascadeModal :open="delOpen" :inst-id="delId" :busy="busy" @cancel="delOpen = false" @confirm="confirmDelete" />
+  <TokenOnceModal :open="tokenOpen" :inst-id="tokenInfo.instId" :token="tokenInfo.token" @close="tokenOpen = false" />
+  <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />
 </template>

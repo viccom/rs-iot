@@ -23,6 +23,7 @@ export interface RosterEntry {
   app_code: string
   app_type: 'south' | 'north' | string
   state: string
+  host_kind?: 'builtin' | 'external' | string
   auto_start?: boolean
   app_config?: { period?: number } & Record<string, unknown>
   devices?: { devid: string; bind?: Record<string, string> }[]

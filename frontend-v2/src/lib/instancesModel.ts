@@ -1,0 +1,196 @@
+// frontend-v2/src/lib/instancesModel.ts
+// 实例页纯逻辑（AUV2-T6）：角色分类、协议族、筛选、批量生成、schema 回退、InstConfig 组装。
+import type { RosterEntry } from '../api/overview'
+import type { DeviceEntry, DeviceModel } from './devmeta'
+import { PLUGIN_SCHEMAS, type PluginField } from './pluginSchemas'
+import type { Tone } from './overviewModel'
+
+export type Role = 'collect' | 'transform' | 'north' | 'external' | 'system'
+
+export const ROLE_TABS: { value: Role; label: string }[] = [
+  { value: 'collect', label: '采集' },
+  { value: 'transform', label: '加工' },
+  { value: 'north', label: '北向' },
+  { value: 'external', label: '外部插件' },
+  { value: 'system', label: '系统' },
+]
+
+/** 角色旁的角色说明条（原型文案）。 */
+export const ROLE_NOTES: Record<Role, string> = {
+  collect: '',
+  transform: '加工实例是订阅型 Source：按 subscribe 模式消费实时数据，不绑定设备；脚本在「模型与脚本 / 脚本」编辑，这里只配实例与参数。',
+  north: '北向实例把实时数据发布到 MQTT 等外部系统；连接层在宿主，实例只配 broker、批量节奏与脚本。',
+  external: '外部插件经 bridge（sidecarClient）接入，任意语言。保存时签发一次性 token——只显示一次，重新保存即轮换，旧 token 立即失效。',
+  system: '系统实例由进程内置（selfMonitor），不参与设备绑定，也不建议删除。',
+}
+
+export type Family = 'all' | 'modbus' | 'opcua' | 'siemens' | 'iec' | 'meter' | 'script'
+
+export const FAMILIES: { value: Family; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'modbus', label: 'Modbus' },
+  { value: 'opcua', label: 'OPC UA' },
+  { value: 'siemens', label: '西门子' },
+  { value: 'iec', label: 'IEC 60870' },
+  { value: 'meter', label: '电表规约' },
+  { value: 'script', label: '脚本 / 仿真' },
+]
+
+export function roleOf(r: RosterEntry): Role {
+  if (r.host_kind === 'external') return 'external'
+  if (r.app_code === 'selfMonitor') return 'system'
+  if (r.app_code === 'luaTransform') return 'transform'
+  if (r.app_type === 'north') return 'north'
+  return 'collect'
+}
+
+/** 无对应 chip 的插件（fins/melsec/eip/ethercat/pmu…）返回 null，只在「全部」可见。 */
+export function familyOf(appCode: string): Family | null {
+  const c = appCode.toLowerCase()
+  if (c.startsWith('modbus')) return 'modbus'
+  if (c.startsWith('opcua')) return 'opcua'
+  if (c.startsWith('s7')) return 'siemens'
+  if (c.startsWith('iec')) return 'iec'
+  if (c.startsWith('dlt645') || c.startsWith('dlms')) return 'meter'
+  if (c.startsWith('lua') || c === 'datasim' || c === 'sidecarclient') return 'script'
+  return null
+}
+
+export interface InstRow {
+  inst_id: string
+  app_code: string
+  role: Role
+  target: string
+  period: string
+  state: string
+  stateLabel: string
+  tone: Tone
+}
+
+const STATE_VIEW: Record<string, { label: string; tone: Tone }> = {
+  running: { label: '运行中', tone: 'ok' },
+  stopped: { label: '已停止', tone: 'off' },
+  degraded: { label: '降级', tone: 'warn' },
+  starting: { label: '启动中', tone: 'info' },
+  stopping: { label: '停止中', tone: 'info' },
+}
+
+function targetOf(cfg: Record<string, unknown> | undefined): string {
+  if (!cfg) return '—'
+  for (const key of ['endpoint', 'serial', 'serial_port', 'broker', 'url', 'script', 'catalog_url']) {
+    const v = cfg[key]
+    if (typeof v === 'string' && v) return v
+  }
+  return '—'
+}
+
+export function buildRows(roster: RosterEntry[]): InstRow[] {
+  return roster.map((r) => {
+    const sv = STATE_VIEW[r.state] ?? { label: r.state || '未知', tone: 'warn' as Tone }
+    const period = Number((r.app_config as Record<string, unknown> | undefined)?.period)
+    return {
+      inst_id: r.inst_id,
+      app_code: r.app_code,
+      role: roleOf(r),
+      target: targetOf(r.app_config as Record<string, unknown> | undefined),
+      period: Number.isFinite(period) && period > 0 ? `${period}s` : '—',
+      state: r.state,
+      stateLabel: sv.label,
+      tone: sv.tone,
+    }
+  })
+}
+
+export interface FilterOpts {
+  role: Role
+  family: Family
+  state: 'all' | 'running' | 'stopped'
+  q: string
+}
+
+export function filterRows(rows: InstRow[], opts: FilterOpts): InstRow[] {
+  const q = opts.q.trim().toLowerCase()
+  return rows.filter((r) => {
+    if (r.role !== opts.role) return false
+    if (opts.family !== 'all' && familyOf(r.app_code) !== opts.family) return false
+    if (opts.state !== 'all' && r.state !== opts.state) return false
+    if (q && !`${r.inst_id} ${r.app_code} ${r.target}`.toLowerCase().includes(q)) return false
+    return true
+  })
+}
+
+export interface BatchOpts {
+  pattern: string
+  count: number
+  start: number
+  params: Record<string, number>
+  /** 地址块类参数（如 hbase）：按 step 递增；io/dev 等不递增。 */
+  stepParams: string[]
+  step: number
+}
+
+export function expandBatch(opts: BatchOpts): { devid: string; params: Record<string, number> }[] {
+  const n = Math.max(0, Math.floor(opts.count))
+  return Array.from({ length: n }, (_, i) => {
+    const params = { ...opts.params }
+    for (const k of opts.stepParams) params[k] = (Number(opts.params[k]) || 0) + opts.step * i
+    return { devid: opts.pattern.replaceAll('{n}', String(opts.start + i)), params }
+  })
+}
+
+/** 表单字段：后端 schema 优先 → 本地镜像 → null（JSON 文本框）。 */
+export function resolveFields(
+  appCode: string,
+  remote: Record<string, PluginField[]> | null,
+): PluginField[] | null {
+  return remote?.[appCode] ?? PLUGIN_SCHEMAS[appCode] ?? null
+}
+
+export interface InstForm {
+  inst_id: string
+  inst_name: string
+  app_code: string
+  role: Role
+  auto_start: boolean
+  app_config: Record<string, unknown>
+  devices: { devid: string; bind: Record<string, string> }[]
+}
+
+export interface InstConfigOut {
+  inst_id: string
+  inst_name: string
+  app_code: string
+  app_type: 'south' | 'north'
+  auto_start: boolean
+  app_config: Record<string, unknown>
+  devices: { devid: string; bind: Record<string, string> }[]
+}
+
+export function toInstConfig(form: InstForm): InstConfigOut {
+  return {
+    inst_id: form.inst_id,
+    inst_name: form.inst_name,
+    app_code: form.app_code,
+    app_type: form.role === 'north' ? 'north' : 'south',
+    auto_start: form.auto_start,
+    app_config: form.app_config,
+    devices: form.devices,
+  }
+}
+
+/** 地址块类参数名（批量生成时按步长递增）。 */
+export function isStepParam(name: string): boolean {
+  return /hbase|h_base|base|addr_base|start_addr/i.test(name)
+}
+
+/** 模型实例化默认参数（取参数默认值）。 */
+export function defaultParams(model: DeviceModel | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const name of model?.params ?? []) {
+    const n = Number(model?.param_specs?.[name]?.default)
+    out[name] = Number.isFinite(n) ? n : 0
+  }
+  return out
+}
+
+export type { DeviceEntry, DeviceModel }
