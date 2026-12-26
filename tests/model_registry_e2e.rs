@@ -893,3 +893,65 @@ async fn adopt_rejects_unknown_model_and_undeclared_param_addr() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
     common::stop_lux(handle).await;
 }
+
+// ---------- V2B-6：devreg/batch 整批原子 ----------
+
+/// `POST /api/v1/devreg/batch`：合法整批一次写入（2 台设备）；任一条非法 →
+/// 400 统一信封且**整批不写**（先写入的合法条目也不存在）；空 devices → 400。
+#[tokio::test]
+async fn devreg_batch_atomic_all_or_nothing() {
+    let (app, handle) = test_app("model-batch").await;
+    let token = jwt(&app).await;
+    post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_batch")).await;
+
+    // 合法整批：2 台一次写入。
+    let body = serde_json::json!({
+        "devices": [device_body("devB1", "m_batch"), device_body("devB2", "m_batch")]
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devreg/batch", body).await;
+    assert_eq!(st, StatusCode::OK, "{v:?}");
+    assert_eq!(v["count"], 2);
+    let (_, list) = get_json(&app, &token, "/api/v1/devreg").await;
+    assert!(
+        list.get("devB1").is_some() && list.get("devB2").is_some(),
+        "{list}"
+    );
+
+    // 混批：第 1 台合法 + 第 2 台引用不存在模型 → 400，且第 1 台不落盘。
+    let body = serde_json::json!({
+        "devices": [
+            {"devid": "devB3", "model": "m_batch", "params": {"base": "300"}},
+            {"devid": "devB4", "model": "m_missing", "params": {"base": "1"}}
+        ]
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devreg/batch", body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+    let (_, list) = get_json(&app, &token, "/api/v1/devreg").await;
+    assert!(
+        list.get("devB3").is_none(),
+        "整批原子：合法条目也不落盘 {list}"
+    );
+    assert!(list.get("devB4").is_none());
+
+    // 空数组 → 400（防误传静默成功）。
+    let (st, v) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/batch",
+        serde_json::json!({"devices": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
+
+    // 未鉴权 401。
+    let (st, _) = post_json(
+        &app,
+        "bad",
+        "/api/v1/devreg/batch",
+        serde_json::json!({"devices": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}

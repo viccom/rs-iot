@@ -449,6 +449,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
 | GET | `/api/v1/devreg` | JWT | `?devid=` `?model=` | `{devid: {…DeviceEntry, effective}}` |
 | POST | `/api/v1/devreg/set` | JWT | DeviceEntry JSON（upsert；写前三级校验：模型存在/params 齐/覆盖 tag ∈ 模型） | `{"status":"ok","devid"}` |
+| POST | `/api/v1/devreg/batch` | JWT | `{"devices":[DeviceEntry,...]}`（V2B-6；语义与逐条 `devreg/set` 一致，upsert） | `{"status":"ok","count":n,"devids":[...]}`；**整批原子**（先全部校验后写，任一条失败 400 `validation_failed` 整批不写）；空 `devices` → 400；复合端点（设备+实例一次提交）维持前端编排裁决 |
 | POST | `/api/v1/devreg/delete` | JWT | `{"devid"}`（级联：**解绑实例引用** + dev2inst + rtdata；历史不动） | `{"status":"ok","unbound_instances":n}` |
 | POST | `/api/v1/devreg/retarget` | JWT | `{"from_model","to_model","devids"?}`（批量改绑；源/目标不存在 404；逐台预检失败 409 带 `conflicts`） | `{"status":"ok","from_model","to_model","retargeted":n,"devids":[...],"skipped":[...],"restart_required":bool}` |
 | POST | `/api/v1/migrate/inline-devices` | JWT | —（幂等；M-2 起**升级必经**——旧内联形态无法反序列化） | `{converted_models, converted_devices, converted_instances, failures}` |

@@ -86,6 +86,45 @@ pub async fn set(State(st): State<AppState>, Json(dev): Json<DeviceEntry>) -> Re
     }
 }
 
+/// `POST /api/v1/devreg/batch` body。
+#[derive(Deserialize)]
+pub struct BatchReq {
+    /// 本批设备条目（语义与 `devreg/set` 逐条一致：upsert 整体替换）。
+    pub devices: Vec<DeviceEntry>,
+}
+
+/// `POST /api/v1/devreg/batch`（V2B-6）：整批原子写设备。
+///
+/// 复用 `store::set_devices_unlocked`：持注册表写锁 → 全部条目先校验（devid 字符集/
+/// 模型存在/params 齐/覆盖 tag ∈ 模型）→ 全过才逐条 HSET → 统一刷新一次 effective
+/// 缓存。任一条校验失败 → 400 统一信封 `validation_failed`，**整批不写**（lux 与
+/// 缓存保持旧态）。空 `devices` → 400（防前端误传空数组静默成功）。复合端点
+/// （设备+实例一次提交）维持一期前端编排裁决，不新增——实例创建失败回滚设备
+/// 的语义前端已有（`devreg/delete` 本次新建设备）。
+pub async fn batch(State(st): State<AppState>, Json(req): Json<BatchReq>) -> Response {
+    if req.devices.is_empty() {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "devices 不能为空（批量删除/清空无此端点；单台用 /devreg/set，删除用 /devreg/delete）",
+            json!({}),
+        );
+    }
+    let _guard = store::lock_registry_write().await;
+    match store::set_devices_unlocked(&st.lux, &req.devices).await {
+        Ok(()) => {
+            let devids: Vec<String> = req.devices.iter().map(|d| d.devid.clone()).collect();
+            Json(json!({
+                "status": "ok",
+                "count": devids.len(),
+                "devids": devids,
+            }))
+            .into_response()
+        }
+        Err(e) => rsiot_error_json(e),
+    }
+}
+
 /// `POST /api/v1/devreg/delete` body。
 #[derive(Deserialize)]
 pub struct DeleteReq {
