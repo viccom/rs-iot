@@ -38,7 +38,8 @@ export const FAMILIES: { value: Family; label: string }[] = [
 
 export function roleOf(r: RosterEntry): Role {
   if (r.host_kind === 'external') return 'external'
-  if (r.app_code === 'selfMonitor') return 'system'
+  // 内置自监控实例在 roster 里只有 inst_id="self" + state（无 app_code/app_type/host_kind）
+  if (r.app_code === 'selfMonitor' || (!r.app_code && r.inst_id === 'self')) return 'system'
   if (r.app_code === 'luaTransform') return 'transform'
   if (r.app_type === 'north') return 'north'
   return 'collect'
@@ -61,7 +62,8 @@ export function appsForRole(role: Role, sources: string[], sinks: string[]): str
 }
 
 /** 无对应 chip 的插件（fins/melsec/eip/ethercat/pmu…）返回 null，只在「全部」可见。 */
-export function familyOf(appCode: string): Family | null {
+export function familyOf(appCode: string | undefined | null): Family | null {
+  if (!appCode) return null
   const c = appCode.toLowerCase()
   if (c.startsWith('modbus')) return 'modbus'
   if (c.startsWith('opcua')) return 'opcua'
@@ -95,6 +97,7 @@ const STATE_VIEW: Record<string, { label: string; tone: Tone }> = {
 
 function targetOf(cfg: Record<string, unknown> | undefined): string {
   if (!cfg) return '—'
+  if (cfg.period !== undefined && Object.keys(cfg).length === 1) return `本进程 · ${cfg.period}s`
   for (const key of ['endpoint', 'serial', 'serial_port', 'broker', 'url', 'script', 'catalog_url']) {
     const v = cfg[key]
     if (typeof v === 'string' && v) return v
@@ -108,8 +111,9 @@ export function buildRows(roster: RosterEntry[]): InstRow[] {
     const period = Number((r.app_config as Record<string, unknown> | undefined)?.period)
     return {
       inst_id: r.inst_id,
-      inst_name: r.inst_name ?? '',
-      app_code: r.app_code,
+      inst_name: r.inst_name ?? (r.inst_id === 'self' ? '自监控（内置）' : ''),
+      // 内置 self 实例无 app_code：展示为 selfMonitor
+      app_code: r.app_code || 'selfMonitor',
       host_kind: r.host_kind,
       role: roleOf(r),
       target: targetOf(r.app_config as Record<string, unknown> | undefined),

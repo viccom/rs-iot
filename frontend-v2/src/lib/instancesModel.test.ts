@@ -221,3 +221,24 @@ describe('FIX3 实例列表/表单纯逻辑', () => {
     expect(rows[0].host_kind).toBe('external')
   })
 })
+
+describe('FIX5 真实 roster 的内置 self 实例（无 app_code/app_type/host_kind）', () => {
+  const self = inst({ inst_id: 'self', app_code: undefined as unknown as string, app_type: undefined as unknown as string, app_config: undefined as unknown as Record<string, unknown>, devices: undefined as unknown as [] })
+
+  it('roleOf → system；familyOf(undefined) → null（不再 toLowerCase 崩渲染）', () => {
+    expect(roleOf(self)).toBe('system')
+    expect(familyOf(undefined)).toBeNull()
+    expect(familyOf(null)).toBeNull()
+  })
+
+  it('buildRows/familyCounts/filterRows 对 self 不抛错：app_code 展示为 selfMonitor，归到系统 Tab', () => {
+    const rows = buildRows([self, inst({ inst_id: 'mb1' })])
+    const r = rows.find((x) => x.inst_id === 'self')!
+    expect(r.app_code).toBe('selfMonitor')
+    expect(r.role).toBe('system')
+    expect(r.inst_name).toContain('自监控')
+    expect(familyCounts(rows).all).toBe(1)
+    expect(filterRows(rows, { role: 'system', family: 'all', state: 'all', q: '' }).map((x) => x.inst_id)).toEqual(['self'])
+    expect(filterRows(rows, { role: 'collect', family: 'modbus', state: 'all', q: '' }).map((x) => x.inst_id)).toEqual(['mb1'])
+  })
+})
