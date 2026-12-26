@@ -232,6 +232,15 @@ history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/his
 5. **`db/` 三层混居**（基础设施 / 存储原语 / 领域服务，见 `src/db/mod.rs` 头注）；
    `db/dev_registry.rs` 命名错位（管 `dev2inst` 归属表而非 `devreg` 设备注册表）。
 
+**进程级单例（`OnceLock`）登记**（编码约定：新增须在此登记并说明测试间是否需复位；
+存量 5 处——`model/cache`、`model/discovery`、`history/engine`、`db/secrets`、
+`process_metrics`——见 AGENTS.md「进程级单例」条目，本表自 2026-12-26 起登记新增项）：
+
+| 单例 | 用途 | 测试间复位 |
+|---|---|---|
+| `integration::providers()`（`PROVIDERS`） | 内置集成 provider 注册表（不可变 `&'static dyn Provider` 列表，V2B-11） | 不需要（纯静态，无运行态） |
+| `integration::mole::MoleProvider::manifest()`（`MANIFEST`） | mole 反代集成清单（不可变，V2B-12） | 不需要（纯静态） |
+
 > 完整优化评估（含 9 项议题的实施顺序、成本与"不建议做"清单）见
 > [2026-10-27-architecture-optimization-review.md](designs/2026-10-27-architecture-optimization-review.md)；
 > 分层耦合专项（三条回边证据链、HostContext 字段使用分布、Lua 管理面）见
