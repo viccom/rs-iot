@@ -637,7 +637,7 @@ async fn pack_local_script_produces_validated_luapkg() {
         ..
     } = test_app(Vec::new()).await;
 
-    // 造本地脚本：main.lua + lib/util.lua。
+    // 造本地脚本：main.lua + lib/util.lua + 根 README.md + lib/icon.png。
     let dir = scripts.join("mypkg");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     std::fs::write(
@@ -646,6 +646,17 @@ async fn pack_local_script_produces_validated_luapkg() {
     )
     .unwrap();
     std::fs::write(dir.join("lib").join("util.lua"), "return {}\n").unwrap();
+    std::fs::write(dir.join("README.md"), "# mypkg\n").unwrap();
+    std::fs::write(dir.join("lib").join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    #[cfg(unix)]
+    {
+        // 符号链接不得打入包（lib/ 内的链接文件）。
+        let outside = scripts.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.md"), "leak\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("leak.md"), dir.join("lib").join("escape.md"))
+            .unwrap();
+    }
 
     let body = |id: &str, version: &str| {
         serde_json::json!({
@@ -680,6 +691,64 @@ async fn pack_local_script_produces_validated_luapkg() {
     let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
         .await
         .unwrap();
+    // 产物必须带顶层 README.md 与 lib/icon.png（此前只打 lib/ 会静默丢根文件，
+    // png 也不在白名单）。
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .collect();
+    for want in [
+        "manifest.json",
+        "main.lua",
+        "README.md",
+        "lib/util.lua",
+        "lib/icon.png",
+    ] {
+        assert!(names.iter().any(|n| n == want), "缺少 {want}：{names:?}");
+    }
+    assert!(
+        !names.iter().any(|n| n == "lib/escape.md"),
+        "lib/ 内符号链接不得打入包：{names:?}"
+    );
+    #[cfg(unix)]
+    {
+        // lib 本身是符号链接：整目录跳过（不跟随到脚本目录外）。
+        let dir2 = scripts.join("sympkg");
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(
+            dir2.join("main.lua"),
+            "-- @role collector\nfunction collect() end\n",
+        )
+        .unwrap();
+        let outside2 = scripts.join("outside2");
+        std::fs::create_dir_all(&outside2).unwrap();
+        std::fs::write(outside2.join("leak.md"), "leak\n").unwrap();
+        std::os::unix::fs::symlink(&outside2, dir2.join("lib")).unwrap();
+        let body2 = serde_json::json!({
+            "name": "sympkg", "id": "local/sympkg", "version": "1.0.0",
+            "name_label": "Symlink Package", "description": "符号链接防护",
+            "license": "MIT", "roles": ["collector"]
+        })
+        .to_string()
+        .into_bytes();
+        let resp = call_pack(&app, &token, body2).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "lib 链接脚本应可打包但跳过 lib"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+            .await
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with("lib/")),
+            "lib 为符号链接时不得跟随打包：{names:?}"
+        );
+    }
     // 回环：产物过 import dry-run。
     let resp2 = call(
         &app,

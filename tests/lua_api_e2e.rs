@@ -454,6 +454,34 @@ async fn validate_script_compiles_without_executing_and_maps_errors() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["error"]["code"], "not_found");
 
+    // 413：name 读取磁盘源码超 2 MiB → handler 先看元数据拒绝（不读入内存）。
+    std::fs::create_dir_all(scripts.join("oversized")).unwrap();
+    std::fs::write(
+        scripts.join("oversized/main.lua"),
+        "x".repeat(2 * 1024 * 1024 + 1),
+    )
+    .unwrap();
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"name": "oversized"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(body["error"]["code"], "payload_too_large");
+
+    // content 超 2 MiB（路由 body 上限放宽到 20 MiB，让 handler 给统一信封）。
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"content": "x".repeat(2 * 1024 * 1024 + 1)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(body["error"]["code"], "payload_too_large");
+
     // 无 JWT → 401。
     let resp = app
         .clone()

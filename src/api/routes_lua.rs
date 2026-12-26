@@ -232,11 +232,16 @@ pub struct ValidateReq {
     pub kind: Option<String>,
 }
 
+/// 保存前校验允许的最大源码字节数（2 MiB，与 luapkg 单文件上限同口径）。
+#[cfg(feature = "lua")]
+const MAX_VALIDATE_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+
 /// `POST /api/v1/lua/script/validate` → 保存前校验：**仅编译不执行**（顶层 chunk 的
 /// 死循环 / IO 不会触发）+ manifest 头静态检查（api_ver 协商、`@role` 合法性、
 /// stdlib 范围提示）。响应恒 200：`{ok, role, api_ver, errors:[{line,message}], warnings}`；
 /// 角色契约缺失只是 warning（文本启发式），权威拒载仍由运行期 dry-run 承担。
-/// 请求非法（kind 未知 / content 与 name 均缺 / name 路径非法 / 文件不存在）→ 400 统一错误信封。
+/// 请求非法（kind 未知 / content 与 name 均缺 / name 路径非法）→ 400；文件不存在 → 404；
+/// 源码超 2 MiB → 413 `payload_too_large`（编译是 CPU/内存密集操作，限制单次输入）。
 #[cfg(feature = "lua")]
 pub async fn validate_script(State(st): State<AppState>, Json(req): Json<ValidateReq>) -> Response {
     let kind = req.kind.as_deref().unwrap_or("script");
@@ -271,6 +276,18 @@ pub async fn validate_script(State(st): State<AppState>, Json(req): Json<Validat
                     )
                 }
             };
+            // 先看元数据，避免把超大文件整个读进内存再拒绝。
+            if std::fs::metadata(&path)
+                .map(|meta| meta.len() > MAX_VALIDATE_SOURCE_BYTES)
+                .unwrap_or(false)
+            {
+                return error_json(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    format!("源码过大（上限 2 MiB）：{name}"),
+                    serde_json::json!({ "limit_bytes": MAX_VALIDATE_SOURCE_BYTES }),
+                );
+            }
             match std::fs::read_to_string(&path) {
                 Ok(content) => content,
                 Err(_) => {
@@ -284,8 +301,31 @@ pub async fn validate_script(State(st): State<AppState>, Json(req): Json<Validat
             }
         }
     };
-    let report =
-        crate::plugin::lua_core::manage::validate_source(&source, &root, matches!(kind, "script"));
+    if source.len() as u64 > MAX_VALIDATE_SOURCE_BYTES {
+        return error_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("源码过大（{} 字节；上限 2 MiB）", source.len()),
+            serde_json::json!({ "limit_bytes": MAX_VALIDATE_SOURCE_BYTES }),
+        );
+    }
+    // Lua 编译是同步 CPU 工作：放 spawn_blocking，避免大脚本阻塞 tokio worker。
+    let role_contract = matches!(kind, "script");
+    let report = match tokio::task::spawn_blocking(move || {
+        crate::plugin::lua_core::manage::validate_source(&source, &root, role_contract)
+    })
+    .await
+    {
+        Ok(report) => report,
+        Err(error) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("脚本校验任务失败：{error}"),
+                serde_json::json!({}),
+            )
+        }
+    };
     Json(report).into_response()
 }
 

@@ -458,7 +458,10 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/lua/stdlib", get(routes_lua::stdlib_list))
         .route(
             "/api/v1/lua/script/validate",
-            post(routes_lua::validate_script),
+            // 放宽提取器 body 上限，让 handler 的 2 MiB 源码上限先给出统一
+            // 413 `payload_too_large` 信封（默认 2 MiB 会在提取器层返回纯文本 413）。
+            post(routes_lua::validate_script)
+                .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
         )
         .route(
             "/api/v1/lua/capabilities",

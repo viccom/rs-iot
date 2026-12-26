@@ -587,10 +587,12 @@ pub async fn pack(State(st): State<AppState>, Json(req): Json<PackReq>) -> Respo
     resp
 }
 
-/// 组 `.luapkg` ZIP（manifest.json + main.lua + lib/ 递归白名单文件）。
+/// 组 `.luapkg` ZIP（manifest.json + main.lua + 顶层白名单文件 + lib/ 递归）。
 ///
-/// 目录不存在/无 lib 时只打单文件；子文件超 2 MiB / 文件数超 256 直接拒绝
-/// （对齐 manifest v1 §2.1；消费端校验兜底，这里提前给可行动错误）。
+/// 顶层文件（README.md / icon.png 等）与 lib/ 递归一并打包（此前只打 lib/，
+/// 会静默丢掉根 README.md）；跳过 `manifest.json`（重新生成）、`.package.json`
+/// （托管 sidecar）与符号链接（防目录环/越界）；`versions/` 等非 lib 子目录不打包。
+/// 子文件超 2 MiB / 文件数超 256 直接拒绝（对齐 manifest v1 §2.1）。
 #[cfg(feature = "lua")]
 fn build_luapkg(
     manifest: &serde_json::Value,
@@ -600,7 +602,9 @@ fn build_luapkg(
     use std::io::Write as _;
     const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
     const MAX_FILES: usize = 256;
-    const ALLOWED_EXT: [&str; 6] = ["lua", "md", "txt", "json", "yaml", "yml"];
+    const MAX_DEPTH: usize = 16;
+    // 与解包端 `packages/archive.rs::ALLOWED_EXTENSIONS` 同集（含 png）。
+    const ALLOWED_EXT: [&str; 7] = ["lua", "md", "txt", "json", "yaml", "yml", "png"];
     let manifest_bytes =
         serde_json::to_vec_pretty(manifest).map_err(|e| format!("manifest 序列化失败：{e}"))?;
     let cursor = std::io::Cursor::new(Vec::new());
@@ -628,11 +632,50 @@ fn build_luapkg(
     };
     put(&mut writer, "manifest.json", &manifest_bytes)?;
     put(&mut writer, "main.lua", main_source)?;
+    // 顶层白名单文件（README.md / icon.png 等；main/manifest/.package.json 已处理/跳过）。
+    let top_entries = std::fs::read_dir(script_dir)
+        .map_err(|e| format!("读 {} 失败：{e}", script_dir.display()))?;
+    for entry in top_entries {
+        let entry = entry.map_err(|e| format!("读 {} 失败：{e}", script_dir.display()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("读 {} 失败：{e}", entry.path().display()))?;
+        if file_type.is_symlink() || file_type.is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if matches!(
+            file_name.as_str(),
+            "main.lua" | "manifest.json" | ".package.json"
+        ) {
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !ALLOWED_EXT.contains(&ext.as_str()) {
+            continue; // 顶层非白名单文件（编辑器临时文件等）忽略
+        }
+        let bytes = std::fs::read(entry.path())
+            .map_err(|e| format!("读 {} 失败：{e}", entry.path().display()))?;
+        put(&mut writer, &file_name, &bytes)?;
+    }
     // lib/ 递归（私有库：require 单段名或 lib. 前缀 → scripts/<name>/lib/）。
     let lib_dir = script_dir.join("lib");
-    if lib_dir.is_dir() {
-        let mut stack = vec![(lib_dir.clone(), String::from("lib"))];
-        while let Some((dir, rel)) = stack.pop() {
+    // `lib` 本身也可能是符号链接：symlink_metadata 不跟随，是链接就整目录跳过
+    // （否则 `is_dir()` 会跟随到脚本目录外，绕过下面的逐项 symlink 检查）。
+    let lib_is_symlink = std::fs::symlink_metadata(&lib_dir)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if !lib_is_symlink && lib_dir.is_dir() {
+        let mut stack = vec![(lib_dir.clone(), String::from("lib"), 0usize)];
+        while let Some((dir, rel, depth)) = stack.pop() {
+            if depth > MAX_DEPTH {
+                return Err(format!("{rel} 目录层级超过 {MAX_DEPTH} 上限"));
+            }
             let entries =
                 std::fs::read_dir(&dir).map_err(|e| format!("读 {} 失败：{e}", dir.display()))?;
             for entry in entries {
@@ -640,8 +683,14 @@ fn build_luapkg(
                 let path = entry.path();
                 let file_name = entry.file_name().to_string_lossy().to_string();
                 let child_rel = format!("{rel}/{file_name}");
-                if path.is_dir() {
-                    stack.push((path, child_rel));
+                let file_type = entry
+                    .file_type()
+                    .map_err(|e| format!("读 {} 失败：{e}", path.display()))?;
+                if file_type.is_symlink() {
+                    continue; // 不跟随符号链接（防目录环/越界）
+                }
+                if file_type.is_dir() {
+                    stack.push((path, child_rel, depth + 1));
                     continue;
                 }
                 let ext = path
