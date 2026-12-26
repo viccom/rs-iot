@@ -47,3 +47,43 @@ pub(crate) fn host_prefix(mapping: &str, client_id: &str) -> Result<String, Stri
     let node_id = node_id(client_id)?;
     Ok(format!("{mapping}-{node_id}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_id_is_exactly_eight_lowercase_alnum_starting_with_letter() {
+        assert_eq!(node_id("node0001").unwrap(), "node0001");
+        assert_eq!(node_id("  node0001  ").unwrap(), "node0001");
+        for bad in [
+            "",
+            "node001",
+            "node00012",
+            "1ode0001",
+            "node-001",
+            "NODE0001",
+            "node_001",
+            "节点00001",
+        ] {
+            assert!(node_id(bad).is_err(), "{bad:?} 应拒绝");
+        }
+    }
+
+    #[test]
+    fn mapping_name_is_lowercase_alnum_without_separators() {
+        assert_eq!(mapping_name("rsiot").unwrap(), "rsiot");
+        assert_eq!(mapping_name("a1").unwrap(), "a1");
+        let too_long = "a".repeat(33);
+        for bad in ["", "r-siot", "a.b", "R", "a_b", "a b", too_long.as_str()] {
+            assert!(mapping_name(bad).is_err(), "{bad:?} 应拒绝");
+        }
+    }
+
+    #[test]
+    fn host_prefix_is_mapping_hyphen_node_id() {
+        assert_eq!(host_prefix("rsiot", "node0001").unwrap(), "rsiot-node0001");
+        assert!(host_prefix("r-siot", "node0001").is_err());
+        assert!(host_prefix("rsiot", "bad").is_err());
+    }
+}

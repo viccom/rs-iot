@@ -21,6 +21,41 @@ pub(crate) const SERVER_TOKEN_REF: &str = "secret:mole_server_token";
 /// `node_token` 在 `db/secrets` 的固定 ref（managed client `-token`）。
 pub(crate) const NODE_TOKEN_REF: &str = "secret:mole_node_token";
 
+/// 公开弱值名单（R2.1）：演示/占位串不能用于真实启用（大小写不敏感）。
+const WEAK_TOKENS: &[&str] = &["admin", "password", "token", "secret", "test", "changeme"];
+
+/// 弱凭据判定（纯函数，供 enable 门禁与 `actions[].available` / `security` 共用）。
+///
+/// 只检查**字面值**：`secret:<ref>` 的明文在 lux secrets，无法也不应在此读取。
+/// 返回首个不合规字段的可行动原因（`&'static str`，直接进 ActionSpec.reason）。
+pub(crate) fn weak_token_reason(cfg: &NetworkingConfig) -> Option<&'static str> {
+    for (field, value) in [
+        ("server_token", &cfg.server_token),
+        ("node_token", &cfg.node_token),
+    ] {
+        let Some(raw) = value else { continue };
+        if raw.starts_with(crate::db::secrets::REF_PREFIX) {
+            continue;
+        }
+        let token = raw.trim();
+        if token.len() < 16 {
+            return Some(match field {
+                "server_token" => {
+                    "server_token 过短（<16 字符；字面值应为长随机串或改用 secret:<ref>）"
+                }
+                _ => "node_token 过短（<16 字符；字面值应为长随机串或改用 secret:<ref>）",
+            });
+        }
+        if WEAK_TOKENS.iter().any(|w| token.eq_ignore_ascii_case(w)) {
+            return Some(match field {
+                "server_token" => "server_token 为公开弱值（演示/占位串不能用于真实启用）",
+                _ => "node_token 为公开弱值（演示/占位串不能用于真实启用）",
+            });
+        }
+    }
+    None
+}
+
 /// 配置写入错误：校验失败映射 400，持久化失败映射 500。
 #[derive(Debug)]
 pub(crate) enum ConfigError {
@@ -146,14 +181,24 @@ pub(crate) async fn write(
     let cfg: NetworkingConfig = serde_json::from_value(Value::Object(merged))
         .map_err(|e| ConfigError::Validation(format!("配置合并后非法：{e}")))?;
     validate(&cfg).map_err(ConfigError::Validation)?;
+    // 快照旧 secret：覆盖层写失败时回滚，避免 500 已产生副作用。
+    let old_server = secrets::get(lux, SERVER_TOKEN_REF).await.ok().flatten();
+    let old_node = secrets::get(lux, NODE_TOKEN_REF).await.ok().flatten();
     server_secret.apply(lux).await?;
-    node_secret.apply(lux).await?;
+    if let Err(error) = node_secret.apply(lux).await {
+        restore_secret(lux, SERVER_TOKEN_REF, old_server).await;
+        return Err(error);
+    }
     let field_count = over.len();
     let raw = serde_json::to_string(&Value::Object(over))
         .map_err(|e| ConfigError::Internal(e.to_string()))?;
-    crate::db::execute_write(lux, "HSET", &[HASH, FIELD, &raw])
-        .await
-        .map_err(|e| ConfigError::Internal(format!("integration_config 写入失败：{e}")))?;
+    if let Err(error) = crate::db::execute_write(lux, "HSET", &[HASH, FIELD, &raw]).await {
+        restore_secret(lux, SERVER_TOKEN_REF, old_server).await;
+        restore_secret(lux, NODE_TOKEN_REF, old_node).await;
+        return Err(ConfigError::Internal(format!(
+            "integration_config 写入失败：{error}"
+        )));
+    }
     tracing::info!(target: crate::netop::LOG_TARGET, "[audit] mole config 写入（覆盖层 {field_count} 字段；secret 不落日志）");
     // 运行态收敛：写入后生效配置若不再满足「受管启用」条件（关闭功能、切回
     // delegated、清空必要令牌等），停止 rs-iot 自己监督的 client——避免遗留进程
@@ -173,6 +218,20 @@ pub(crate) async fn write(
         }
     }
     Ok(cfg)
+}
+
+/// 把 secret 恢复到写入前值（`None` = 原先未配置 → 删除）。
+async fn restore_secret(lux: &EmbeddedClient, reference: &str, old: Option<String>) {
+    let result = match old {
+        Some(value) => secrets::set(lux, reference, &value).await,
+        None => secrets::del(lux, reference).await,
+    };
+    if let Err(error) = result {
+        tracing::warn!(
+            target: crate::netop::LOG_TARGET,
+            "secret 回滚 {reference} 失败: {error}"
+        );
+    }
 }
 
 /// 待执行的 secret 操作（校验全部通过后才落库，避免 400 请求产生副作用）。
@@ -538,4 +597,294 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
 /// 公网必须 https；loopback 开发 / 本机 mock 允许 http。
 pub(crate) fn is_https_or_loopback(url: &str) -> bool {
     url.trim().starts_with("https://") || is_loopback_url(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_accepts_defaults_and_rejects_bad_fields() {
+        assert!(validate(&NetworkingConfig::default()).is_ok());
+
+        let cfg = NetworkingConfig {
+            runtime_mode: "kcp".into(),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("runtime_mode"));
+
+        let cfg = NetworkingConfig {
+            mapping_name: "r-siot".into(),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("mapping_name"));
+
+        let cfg = NetworkingConfig {
+            client_id: Some("bad-id".into()),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("node_id"));
+
+        let cfg = NetworkingConfig {
+            server_url: Some("https://user:pass@mole.example".into()),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("server_url"));
+
+        let cfg = NetworkingConfig {
+            probe_secs: 4,
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("probe_secs"));
+
+        let cfg = NetworkingConfig {
+            target: " ".into(),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("target"));
+
+        // managed 模式 client_rest 必须 loopback；delegated 不强制。
+        let cfg = NetworkingConfig {
+            runtime_mode: "managed".into(),
+            client_rest: "10.0.0.5:59870".into(),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).unwrap_err().contains("loopback"));
+    }
+
+    #[test]
+    fn client_endpoint_parses_supported_forms() {
+        let cfg = NetworkingConfig {
+            server_url: Some("https://mole.example".into()),
+            ..Default::default()
+        };
+        let ep = client_endpoint(&cfg).unwrap();
+        assert_eq!(ep.addr, "mole.example:9981");
+        assert_eq!(ep.transport, "tcp");
+        assert!(!ep.tls);
+
+        let cases = [
+            ("tcp://h:1", "h:1", "tcp", false),
+            ("tls://h:2", "h:2", "tcp", true),
+            ("ws://h:3", "h:3", "ws", false),
+            ("ws://h:4/", "h:4", "ws", false),
+            ("ws://h:5/custom", "ws://h:5/custom", "ws", false),
+            ("wss://h:6/ws", "wss://h:6/ws", "ws", true),
+            ("h:7", "h:7", "tcp", false),
+        ];
+        for (raw, addr, transport, tls) in cases {
+            let cfg = NetworkingConfig {
+                client_server: Some(raw.into()),
+                ..Default::default()
+            };
+            let ep = client_endpoint(&cfg).unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(ep.addr, addr, "{raw}");
+            assert_eq!(ep.transport, transport, "{raw}");
+            assert_eq!(ep.tls, tls, "{raw}");
+        }
+        for bad in ["kcp://h:1", "tcp://h", "tcp://h:0", "ws://", "ws://[::1]"] {
+            let cfg = NetworkingConfig {
+                client_server: Some(bad.into()),
+                ..Default::default()
+            };
+            assert!(client_endpoint(&cfg).is_err(), "{bad:?} 应拒绝");
+        }
+    }
+
+    #[test]
+    fn builtin_http_addr_requires_loopback_host_port() {
+        assert_eq!(
+            builtin_http_addr("127.0.0.1:59870").unwrap(),
+            "127.0.0.1:59870"
+        );
+        assert_eq!(
+            builtin_http_addr("http://127.0.0.1:1/").unwrap(),
+            "127.0.0.1:1"
+        );
+        assert_eq!(builtin_http_addr("localhost:1").unwrap(), "localhost:1");
+        assert_eq!(builtin_http_addr("[::1]:1").unwrap(), "[::1]:1");
+        for bad in [
+            "10.0.0.1:1",
+            "off",
+            "https://127.0.0.1:1",
+            "127.0.0.1",
+            "127.evil.com:1",
+            "127.0.0.1@evil.com:1",
+        ] {
+            assert!(builtin_http_addr(bad).is_err(), "{bad:?} 应拒绝");
+        }
+    }
+
+    #[test]
+    fn loopback_and_tls_gates_are_exact() {
+        for ok in [
+            "http://127.0.0.1:1",
+            "http://localhost:1",
+            "https://127.0.0.1:1",
+        ] {
+            assert!(is_loopback_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://127.evil.com:1",
+            "http://127.0.0.1@evil.com:1",
+            "http://localhost.evil.com:1",
+            "http://10.0.0.1:1",
+        ] {
+            assert!(!is_loopback_url(bad), "{bad}");
+        }
+        assert!(is_https_or_loopback("https://mole.example"));
+        assert!(is_https_or_loopback("http://127.0.0.1:59880"));
+        assert!(!is_https_or_loopback("http://mole.example"));
+        assert!(!is_https_or_loopback("mole.example:8443"));
+    }
+
+    #[test]
+    fn weak_token_reason_matches_gate_semantics() {
+        assert_eq!(weak_token_reason(&NetworkingConfig::default()), None);
+        let cfg = NetworkingConfig {
+            server_token: Some("secret:mole_server_token".into()),
+            ..Default::default()
+        };
+        assert_eq!(weak_token_reason(&cfg), None, "secret ref 不检查字面值");
+        let cfg = NetworkingConfig {
+            server_token: Some("short".into()),
+            ..Default::default()
+        };
+        assert!(weak_token_reason(&cfg).unwrap().contains("过短"));
+        let cfg = NetworkingConfig {
+            server_token: Some("a1b2c3d4e5f6g7h8".into()),
+            ..Default::default()
+        };
+        assert_eq!(weak_token_reason(&cfg), None, "16 字符长随机串通过");
+        let cfg = NetworkingConfig {
+            runtime_mode: "managed".into(),
+            node_token: Some("admin".into()),
+            ..Default::default()
+        };
+        assert!(weak_token_reason(&cfg).unwrap().contains("node_token"));
+    }
+
+    async fn test_lux(tag: &str) -> EmbeddedClient {
+        let cfg = crate::config::AppConfig {
+            lux: crate::config::LuxConfig {
+                port: 0,
+                data_dir: std::env::temp_dir()
+                    .join(format!("netop-config-{tag}-{}", std::process::id()))
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let handle = lux::run_with_config(crate::db::build_lux_config(&cfg))
+            .await
+            .expect("lux");
+        let client = handle.client();
+        std::mem::forget(handle);
+        client
+    }
+
+    #[tokio::test]
+    async fn write_validates_before_persisting_and_clears_secrets() {
+        let lux = test_lux("write").await;
+        let file = NetworkingConfig::default();
+
+        // ① 非法请求（runtime_mode 非法 + 明文 token）：400，overlay 与 secret 均未写。
+        let err = write(
+            &file,
+            &lux,
+            &serde_json::json!({
+                "runtime_mode": "kcp",
+                "server_token": "long-enough-token-1234"
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
+        assert!(
+            load_override(&lux).await.unwrap().is_none(),
+            "400 不得写覆盖层"
+        );
+        assert!(
+            secrets::get(&lux, SERVER_TOKEN_REF)
+                .await
+                .unwrap()
+                .is_none(),
+            "400 不得写 secret"
+        );
+
+        // ② 合法写入：明文只落 secrets，覆盖层只存 ref，生效配置回填 ref。
+        let cfg = write(
+            &file,
+            &lux,
+            &serde_json::json!({
+                "enabled": true,
+                "server_url": "https://mole.example",
+                "server_token": "long-enough-token-1234"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cfg.server_token.as_deref(),
+            Some("secret:mole_server_token")
+        );
+        let over = load_override(&lux).await.unwrap().expect("overlay");
+        assert_eq!(
+            over.get("server_token").and_then(Value::as_str),
+            Some("secret:mole_server_token")
+        );
+        assert_eq!(
+            secrets::get(&lux, SERVER_TOKEN_REF)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("long-enough-token-1234")
+        );
+
+        // ③ 未知键 / 不存在的 clear_ 形态：拒绝且不动覆盖层。
+        let err = write(&file, &lux, &serde_json::json!({"clear_enabled": true}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
+        let over = load_override(&lux).await.unwrap().expect("overlay");
+        assert_eq!(
+            over.get("enabled"),
+            Some(&Value::Bool(true)),
+            "覆盖层未被改动"
+        );
+
+        // ④ clear_server_token：删 secret，覆盖层写 null。
+        let cfg = write(
+            &file,
+            &lux,
+            &serde_json::json!({"clear_server_token": true}),
+        )
+        .await
+        .unwrap();
+        assert!(cfg.server_token.is_none());
+        assert!(secrets::get(&lux, SERVER_TOKEN_REF)
+            .await
+            .unwrap()
+            .is_none());
+        let over = load_override(&lux).await.unwrap().expect("overlay");
+        assert!(over.get("server_token").is_some_and(Value::is_null));
+
+        // ⑤ 字段级合并保留既有覆盖层字段（enabled 仍为 true）。
+        let cfg = write(
+            &file,
+            &lux,
+            &serde_json::json!({"target": "127.0.0.1:21000"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cfg.target, "127.0.0.1:21000");
+        assert!(cfg.enabled);
+        let over = load_override(&lux).await.unwrap().expect("overlay");
+        assert_eq!(
+            over.get("target"),
+            Some(&Value::String("127.0.0.1:21000".into()))
+        );
+    }
 }

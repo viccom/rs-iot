@@ -90,11 +90,19 @@ impl Provider for MoleProvider {
                     details: json!({}),
                 },
             })?;
+        let server_secret_ok = secret_ready(ctx.lux, cfg.server_token.as_deref()).await;
+        let node_secret_ok =
+            cfg.runtime_mode != "managed" || secret_ready(ctx.lux, cfg.node_token.as_deref()).await;
         Ok(json!({
             "status": "ok",
             "config": redacted_config(&cfg),
             // 安全门禁在保存后即时回告（前端不必再拉一次详情）。
-            "security": security_gates(&cfg, netop::effective_client_id(&cfg, ctx.hwid).as_deref()),
+            "security": security_gates(
+                &cfg,
+                netop::effective_client_id(&cfg, ctx.hwid).as_deref(),
+                server_secret_ok,
+                node_secret_ok,
+            ),
         }))
     }
 
@@ -104,8 +112,19 @@ impl Provider for MoleProvider {
             "enable" | "disable" | "restart_tunnel" | "restart" => {
                 lifecycle_action(&cfg, ctx, action).await
             }
-            "check-update" => client_passthrough(&cfg, action).await,
-            "self-update" => client_passthrough(&cfg, action).await,
+            // 默认关零出网：关闭态不触发 client 自更新（rest-api §4.22：
+            // enabled=false 时不发任何出站请求；自更新还是危险动作）。
+            "check-update" | "self-update" => {
+                if !cfg.enabled {
+                    return Err(IntegrationError::Rejected {
+                        status: 409,
+                        code: "action_rejected".into(),
+                        message: "功能未启用（[networking].enabled=false）；先保存配置启用".into(),
+                        details: json!({ "action": action }),
+                    });
+                }
+                client_passthrough(&cfg, action).await
+            }
             other => Err(IntegrationError::NotFound(format!(
                 "mole-reverse-proxy/actions/{other}"
             ))),
@@ -277,6 +296,11 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
         .client
         .as_ref()
         .is_some_and(|c| c.state == netop::ProbeState::Ok);
+    // secret ref 是否已写入（字面值视为已写入）：`configured` 与动作可用性据此判定，
+    // 避免「配置了 ref 但未写值」被当成可启用（此前点 enable 才 409）。
+    let server_secret_ok = secret_ready(ctx.lux, cfg.server_token.as_deref()).await;
+    let node_secret_ok =
+        cfg.runtime_mode != "managed" || secret_ready(ctx.lux, cfg.node_token.as_deref()).await;
     let runtime_mode: &'static str = if cfg.runtime_mode == "managed" {
         "managed"
     } else {
@@ -284,8 +308,15 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
     };
     let configured = net.configured
         && has_token(&cfg)
+        && server_secret_ok
         && client_id_valid(client_id)
-        && (cfg.runtime_mode != "managed" || has_node_token(&cfg));
+        && (cfg.runtime_mode != "managed" || (has_node_token(&cfg) && node_secret_ok));
+    let facts = ActionFacts {
+        has_tunnel,
+        client_ok,
+        server_secret_ok,
+        node_secret_ok,
+    };
     IntegrationStatus {
         id: m.id,
         name: m.name,
@@ -300,13 +331,12 @@ async fn mole_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
         configured,
         capabilities: m.capabilities.clone(),
         probes,
-        security: security_gates(&cfg, client_id),
+        security: security_gates(&cfg, client_id, server_secret_ok, node_secret_ok),
         actions: actions_for(
             m,
             &cfg,
             client_id,
-            has_tunnel,
-            client_ok,
+            &facts,
             #[cfg(feature = "lua-http")]
             net.managed.as_ref(),
             #[cfg(not(feature = "lua-http"))]
@@ -341,7 +371,12 @@ fn managed_summary(process: &netop::managed::ManagedStatus) -> String {
     }
 }
 
-fn enable_reason(cfg: &NetworkingConfig, client_id: Option<&str>) -> Option<&'static str> {
+fn enable_reason(
+    cfg: &NetworkingConfig,
+    client_id: Option<&str>,
+    server_secret_ok: bool,
+    node_secret_ok: bool,
+) -> Option<&'static str> {
     if !cfg.enabled {
         Some("功能未启用（先保存配置 enabled=true）")
     } else if !matches!(cfg.runtime_mode.as_str(), "delegated" | "managed") {
@@ -354,6 +389,11 @@ fn enable_reason(cfg: &NetworkingConfig, client_id: Option<&str>) -> Option<&'st
         Some("缺少 server_url")
     } else if !has_token(cfg) {
         Some("缺少 server_token（mole server API 令牌）")
+    } else if let Some(reason) = netop::config::weak_token_reason(cfg) {
+        // 与 enable 门禁同口径（R2.1 弱凭据拒绝）：UI 直接禁用并显示原因。
+        Some(reason)
+    } else if !server_secret_ok {
+        Some("server_token 的 secret:<ref> 未写入（POST /api/v1/secret/set）")
     } else if !cfg
         .server_url
         .as_deref()
@@ -366,6 +406,8 @@ fn enable_reason(cfg: &NetworkingConfig, client_id: Option<&str>) -> Option<&'st
         Some("mapping_name 非法（须为小写字母数字，无连字符/点）")
     } else if cfg.runtime_mode == "managed" && !has_node_token(cfg) {
         Some("managed 模式缺少 node_token")
+    } else if cfg.runtime_mode == "managed" && !node_secret_ok {
+        Some("node_token 的 secret:<ref> 未写入（POST /api/v1/secret/set）")
     } else if cfg.runtime_mode == "managed" && netop::config::client_endpoint(cfg).is_err() {
         Some("受管模式 client_server / server_url 无法确定控制地址")
     } else if cfg.runtime_mode == "managed"
@@ -381,13 +423,32 @@ fn client_id_valid(client_id: Option<&str>) -> bool {
     client_id.is_some_and(|id| netop::subdomain::node_id(id).is_ok())
 }
 
+/// token 值是否可用：字面值视为已写入；`secret:<ref>` 须在 lux secrets 中有非空值。
+async fn secret_ready(lux: &lux::EmbeddedClient, value: Option<&str>) -> bool {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    crate::db::secrets::resolve_ref(Some(raw), lux)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// 动作可用性判定所需的运行态事实（与配置态分开，避免参数过多）。
+struct ActionFacts {
+    has_tunnel: bool,
+    client_ok: bool,
+    server_secret_ok: bool,
+    node_secret_ok: bool,
+}
+
 /// 动作可用性按当前配置 / 运行态动态计算（前端据此禁用并显示 reason）。
 fn actions_for(
     m: &IntegrationManifest,
     cfg: &NetworkingConfig,
     client_id: Option<&str>,
-    has_tunnel: bool,
-    client_ok: bool,
+    facts: &ActionFacts,
     #[cfg(feature = "lua-http")] managed: Option<&netop::managed::ManagedStatus>,
     #[cfg(not(feature = "lua-http"))] _managed: Option<()>,
 ) -> Vec<ActionSpec> {
@@ -395,22 +456,33 @@ fn actions_for(
     let managed_owned = managed.is_some_and(|p| p.supervising);
     #[cfg(not(feature = "lua-http"))]
     let managed_owned = false;
-    let enable_reason = enable_reason(cfg, client_id);
+    let enable_reason = enable_reason(cfg, client_id, facts.server_secret_ok, facts.node_secret_ok);
     m.actions
         .iter()
         .cloned()
         .map(|mut a| {
             let unavailable: Option<&'static str> = match a.id {
                 "enable" => enable_reason,
-                "disable" | "restart_tunnel" => {
-                    if has_tunnel {
+                "disable" => {
+                    if facts.has_tunnel {
+                        None
+                    } else {
+                        Some("无本机隧道（先执行「启用并建隧道」）")
+                    }
+                }
+                "restart_tunnel" => {
+                    if !cfg.enabled {
+                        Some("功能未启用（[networking].enabled=false）")
+                    } else if facts.has_tunnel {
                         None
                     } else {
                         Some("无本机隧道（先执行「启用并建隧道」）")
                     }
                 }
                 "check-update" | "self-update" => {
-                    if client_ok {
+                    if !cfg.enabled {
+                        Some("功能未启用（[networking].enabled=false）")
+                    } else if facts.client_ok {
                         None
                     } else {
                         Some("mole client 不可达（client_rest 探针失败）")
@@ -421,7 +493,7 @@ fn actions_for(
                         Some("delegated 模式由 warden/systemd 管理进程；rs-iot 不重启 client")
                     } else if enable_reason.is_some() {
                         Some("受管模式配置不完整（需 enabled/server_url/server_token/node_token/client_id）")
-                    } else if client_ok && !managed_owned {
+                    } else if facts.client_ok && !managed_owned {
                         Some("检测到外部 mole client，不受 rs-iot 管理")
                     } else {
                         None
@@ -478,15 +550,22 @@ fn summarize_mole(net: &netop::NetopState) -> String {
     }
 }
 
-/// 安全门禁（TLS / API 令牌 / 节点令牌 / 合法 client_id / 运行方式）。
-/// `client_id` 须为生效值（显式配置或 hwid 回退），与 enable 门禁同口径。
-fn security_gates(cfg: &NetworkingConfig, client_id: Option<&str>) -> SecuritySummary {
+/// 安全门禁（TLS / API 令牌 / 节点令牌 / 弱凭据 / 合法 client_id / 运行方式）。
+/// `client_id` 须为生效值（显式配置或 hwid 回退），与 enable 门禁同口径；
+/// secret ref 未写入与弱凭据都算门禁未过（此前仅看配置面，UI 会误报可启用）。
+fn security_gates(
+    cfg: &NetworkingConfig,
+    client_id: Option<&str>,
+    server_secret_ok: bool,
+    node_secret_ok: bool,
+) -> SecuritySummary {
     let https = cfg
         .server_url
         .as_deref()
         .is_some_and(netop::config::is_https_or_loopback);
-    let token = has_token(cfg);
-    let node_token_ok = cfg.runtime_mode != "managed" || has_node_token(cfg);
+    let weak = netop::config::weak_token_reason(cfg);
+    let token = has_token(cfg) && server_secret_ok && weak.is_none();
+    let node_token_ok = cfg.runtime_mode != "managed" || (has_node_token(cfg) && node_secret_ok);
     let client_id_ok = client_id.is_some_and(|id| netop::subdomain::node_id(id).is_ok());
     let runtime_ok = matches!(cfg.runtime_mode.as_str(), "delegated" | "managed");
     let items = vec![
@@ -504,10 +583,14 @@ fn security_gates(cfg: &NetworkingConfig, client_id: Option<&str>) -> SecuritySu
             id: "token",
             label: "server API 令牌",
             passed: token,
-            detail: if token {
-                "server_token 已配置（JWT 或全局 AccessKey）".into()
-            } else {
+            detail: if let Some(reason) = weak {
+                reason.to_string()
+            } else if !has_token(cfg) {
                 "server_token 未配置".into()
+            } else if !server_secret_ok {
+                "server_token 的 secret:<ref> 未写入（POST /api/v1/secret/set）".into()
+            } else {
+                "server_token 已配置（JWT 或全局 AccessKey）".into()
             },
         },
         SecurityGate {
@@ -516,10 +599,23 @@ fn security_gates(cfg: &NetworkingConfig, client_id: Option<&str>) -> SecuritySu
             passed: node_token_ok,
             detail: if cfg.runtime_mode != "managed" {
                 "delegated 模式由外部 mole client 持有节点 token".into()
+            } else if !has_node_token(cfg) {
+                "managed 模式缺少 node_token".into()
+            } else if !node_secret_ok {
+                "node_token 的 secret:<ref> 未写入（POST /api/v1/secret/set）".into()
             } else if has_node_token(cfg) {
                 "node_token 已配置（managed client -token）".into()
             } else {
                 "managed 模式缺少 node_token".into()
+            },
+        },
+        SecurityGate {
+            id: "weak_token",
+            label: "弱凭据",
+            passed: weak.is_none(),
+            detail: match weak {
+                Some(reason) => reason.to_string(),
+                None => "字面 token 未命中弱值名单（secret:<ref> 不在此检查）".into(),
             },
         },
         SecurityGate {
@@ -811,14 +907,34 @@ mod tests {
     #[test]
     fn security_gates_reflect_config() {
         let cfg = crate::config::NetworkingConfig::default();
-        let s = security_gates(&cfg, None);
+        let s = security_gates(&cfg, None, false, false);
         assert!(!s.all_passed);
         assert!(s.blocking, "enable 动作强制 tls/token 门禁");
         assert_eq!(
             s.items.iter().filter(|g| g.passed).count(),
-            2,
-            "delegated 下 node_token 与 runtime 通过"
+            3,
+            "delegated 下 node_token / weak_token / runtime 通过"
         );
+        // secret ref 已写入 → token 门禁通过；未写入 → 不通过（与 enable 同口径）。
+        let cfg = crate::config::NetworkingConfig {
+            server_url: Some("https://mole.example".into()),
+            server_token: Some("secret:t".into()),
+            ..Default::default()
+        };
+        assert!(
+            !security_gates(&cfg, Some("node0001"), false, false).all_passed,
+            "ref 未写入时不得误报可启用"
+        );
+        let token_gate = |passed: bool| {
+            security_gates(&cfg, Some("node0001"), passed, false)
+                .items
+                .into_iter()
+                .find(|g| g.id == "token")
+                .expect("token gate")
+                .passed
+        };
+        assert!(!token_gate(false));
+        assert!(token_gate(true));
 
         let cfg = crate::config::NetworkingConfig {
             server_url: Some("https://mole.example".into()),
@@ -826,7 +942,17 @@ mod tests {
             ..Default::default()
         };
         // 生效 client_id（含 hwid 回退）与 enable 门禁同口径。
-        assert!(security_gates(&cfg, Some("node0001")).all_passed);
+        assert!(security_gates(&cfg, Some("node0001"), true, false).all_passed);
+
+        // 弱凭据：enable 门禁与 UI 可用性同口径（R2.1）。
+        let cfg = crate::config::NetworkingConfig {
+            server_url: Some("https://mole.example".into()),
+            server_token: Some("short".into()),
+            ..Default::default()
+        };
+        let s = security_gates(&cfg, Some("node0001"), true, false);
+        assert!(!s.all_passed, "弱凭据应使门禁不通过");
+        assert!(s.items.iter().any(|g| g.id == "weak_token" && !g.passed));
     }
 
     #[test]

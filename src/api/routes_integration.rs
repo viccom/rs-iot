@@ -139,6 +139,8 @@ pub async fn put_config(
         return map_error(IntegrationError::NotFound(id));
     };
     let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    // 串行化集成写路径（覆盖层 RMW / secret / 动作 / auto_start 不交错）。
+    let _guard = crate::netop::mutation_guard().await;
     tracing::info!(
         target: crate::integration::AUDIT_TARGET,
         "[audit] integration={id} config write by={}",
@@ -164,6 +166,8 @@ pub async fn action(
     let Some(provider) = integration::provider(&id) else {
         return map_error(IntegrationError::NotFound(id));
     };
+    // 串行化集成写路径（与 PUT config / auto_start 互斥）。
+    let _guard = crate::netop::mutation_guard().await;
     tracing::info!(
         target: crate::integration::AUDIT_TARGET,
         "[audit] integration={id} action={action} by={}",

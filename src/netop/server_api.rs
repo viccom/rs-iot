@@ -8,7 +8,10 @@
 //! 与 `W-Access-Key`（全局 AccessKey），由 server 自行匹配；凭据经 `db/secrets::resolve_ref`
 //! 解析，明文只在请求生命周期内存在，绝不进日志/响应。需 `lua-http`（reqwest）。
 
-use super::{config, normalize_base, ProbeError, ProbeReport, ProbeState, TunnelSummary};
+use super::{
+    config, normalize_base, read_body_limited, ProbeError, ProbeReport, ProbeState, TunnelSummary,
+    MAX_UPSTREAM_BODY,
+};
 use crate::config::NetworkingConfig;
 use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
@@ -115,10 +118,9 @@ impl ServerApi {
             };
             return Err(ProbeError::BadStatus(status.as_u16(), message));
         }
-        let bytes = resp
-            .bytes()
+        let bytes = read_body_limited(resp, MAX_UPSTREAM_BODY)
             .await
-            .map_err(|e| ProbeError::Invalid(format!("{url} 读响应体: {e}")))?;
+            .map_err(|e| ProbeError::Invalid(format!("{url} {e}")))?;
         if bytes.is_empty() {
             return Ok(Some(Value::Null));
         }
@@ -527,5 +529,45 @@ mod tests {
         assert_eq!(parsed[1].node_id.as_deref(), Some("7"));
         assert_eq!(parsed[1].mine, Some(false));
         assert_eq!(parsed[1].state.as_deref(), Some("stopped"));
+    }
+
+    #[test]
+    fn persisted_node_tunnel_projection_and_named_lookup() {
+        let raw = serde_json::json!({"items": [
+            {"id": "node0001", "online": false, "tunnels": [
+                {"name": "rsiot", "type": "http", "target": "127.0.0.1:20000",
+                 "enabled": false, "domain": "rsiot-node0001.px.example"},
+                {"name": "legacy", "type": "http", "target": "127.0.0.1:1"}
+            ]},
+            {"id": "other001", "online": true, "tunnels": []}
+        ]});
+        let node = parse_persisted_node(&raw, "node0001").expect("persisted node");
+        assert!(!node.online);
+        assert_eq!(node.tunnels.len(), 2);
+        let items = parse_persisted_tunnels(&node.tunnels, "node0001");
+        assert_eq!(items[0].name, "rsiot");
+        assert_eq!(items[0].state.as_deref(), Some("offline"));
+        assert_eq!(items[0].enabled, Some(false), "显式 false 保留");
+        assert_eq!(items[1].enabled, Some(true), "省略 enabled 语义为启用");
+        assert_eq!(items[0].mine, Some(true));
+        assert!(parse_persisted_node(&raw, "missing").is_none());
+        assert!(find_named_tunnel(&node.tunnels, "rsiot").is_some());
+        assert!(find_named_tunnel(&node.tunnels, "nope").is_none());
+        assert_eq!(
+            tunnel_node_id(&serde_json::json!({"node_id": 7})).as_deref(),
+            Some("7")
+        );
+    }
+
+    #[test]
+    fn unwrap_envelope_extracts_data_and_passes_plain_json() {
+        assert_eq!(
+            unwrap_envelope(serde_json::json!({"code": 0, "msg": "ok", "data": {"a": 1}})),
+            serde_json::json!({"a": 1})
+        );
+        assert_eq!(
+            unwrap_envelope(serde_json::json!([1, 2])),
+            serde_json::json!([1, 2])
+        );
     }
 }

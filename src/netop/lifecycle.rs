@@ -145,7 +145,9 @@ pub(crate) fn gates(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
             cfg.runtime_mode
         )));
     }
-    reject_weak_tokens(cfg)?;
+    if let Some(reason) = config::weak_token_reason(cfg) {
+        return Err(LifecycleError::Rejected(reason.to_string()));
+    }
     if cfg
         .server_url
         .as_deref()
@@ -187,38 +189,6 @@ fn require_tls(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
         return Err(LifecycleError::Rejected(
             "安全门禁：server_url 非 https（公网启用必须 TLS；loopback 开发例外）".into(),
         ));
-    }
-    Ok(())
-}
-
-/// 弱凭据拒绝（RPX R2.1）：字面 token 命中公开弱值名单 / 过短时拒绝 enable。
-///
-/// mole server 的 access token 由服务端随机生成、JWT 由登录换取（SEC-05 已强制
-/// 轮换默认 admin 口令），服务端弱口令面不在本端控制范围；本端能拦的是**配置
-/// 面**——把演示值/占位串/短串写进 `server_token`/`node_token` 字面值的部署。
-/// `secret:<ref>` 引用不检查（明文不经此处，值在 lux secrets，无法也不应在此读）。
-const WEAK_TOKENS: &[&str] = &["admin", "password", "token", "secret", "test", "changeme"];
-
-fn reject_weak_tokens(cfg: &NetworkingConfig) -> Result<(), LifecycleError> {
-    for (field, value) in [
-        ("server_token", &cfg.server_token),
-        ("node_token", &cfg.node_token),
-    ] {
-        let Some(raw) = value else { continue };
-        if raw.starts_with(crate::db::secrets::REF_PREFIX) {
-            continue;
-        }
-        let t = raw.trim();
-        if t.len() < 16 {
-            return Err(LifecycleError::Rejected(format!(
-                "安全门禁：{field} 过短（<16 字符，字面值应为长随机串或改用 secret:<ref>）"
-            )));
-        }
-        if WEAK_TOKENS.iter().any(|w| t.eq_ignore_ascii_case(w)) {
-            return Err(LifecycleError::Rejected(format!(
-                "安全门禁：{field} 为公开弱值（演示/占位串不能用于真实启用）"
-            )));
-        }
     }
     Ok(())
 }
@@ -457,6 +427,12 @@ pub(crate) async fn restart_tunnel(
     lux: &lux::EmbeddedClient,
     hwid: &str,
 ) -> Result<Value, LifecycleError> {
+    // 关闭态零出网：重放隧道配置会重新启用隧道，不能在 enabled=false 时出网。
+    if !cfg.enabled {
+        return Err(LifecycleError::Rejected(
+            "功能未启用（[networking].enabled=false）；先保存配置启用".into(),
+        ));
+    }
     if cfg
         .server_url
         .as_deref()
@@ -568,18 +544,27 @@ pub(crate) async fn spawn_auto_start(
             if !cfg.enabled || !cfg.auto_start {
                 break;
             }
-            match enable(&cfg, &lux, &hwid, &data_dir).await {
-                Ok(report) => {
-                    if cancel.is_cancelled() {
-                        // 自动启用进行中遇到手动停用：回滚本次结果，避免把刚撤销的隧道又建回来。
-                        if let Err(error) = disable(&cfg, &lux, &hwid).await {
-                            tracing::warn!(
-                                target: super::LOG_TARGET,
-                                "[auto_start] 手动停用竞态回滚失败：{error}"
-                            );
-                        }
-                        break;
+            // 持集成写锁完成 enable + 取消检查 + 回滚，避免与手动 disable / PUT config 交错。
+            let outcome = {
+                let _guard = crate::netop::mutation_guard().await;
+                if shutdown.is_cancelled() || cancel.is_cancelled() {
+                    break;
+                }
+                let outcome = enable(&cfg, &lux, &hwid, &data_dir).await;
+                if outcome.is_ok() && cancel.is_cancelled() {
+                    // 自动启用进行中遇到手动停用：回滚本次结果，避免把刚撤销的隧道又建回来。
+                    if let Err(error) = disable(&cfg, &lux, &hwid).await {
+                        tracing::warn!(
+                            target: super::LOG_TARGET,
+                            "[auto_start] 手动停用竞态回滚失败：{error}"
+                        );
                     }
+                    break;
+                }
+                outcome
+            };
+            match outcome {
+                Ok(report) => {
                     tracing::info!(
                         target: super::LOG_TARGET,
                         "[auto_start] mole 已启用：隧道 {}（host={}，managed={}）",

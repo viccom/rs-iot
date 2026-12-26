@@ -417,6 +417,31 @@ async fn disabled_state_makes_zero_outbound_requests() {
     assert_eq!(client_hits.load(Ordering::SeqCst), 0);
     assert_eq!(server_hits.load(Ordering::SeqCst), 0);
 
+    // 关闭态动作零出网：check-update/self-update/restart_tunnel/enable 全部 409，
+    // 不得触发 client/server 探针或写请求（rest-api §4.22 默认关承诺）。
+    for action in ["check-update", "self-update", "restart_tunnel", "enable"] {
+        let (status, v) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/integrations/mole-reverse-proxy/actions/{action}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {v}");
+        assert_eq!(v["error"]["code"], "action_rejected", "{action}: {v}");
+    }
+    assert_eq!(
+        client_hits.load(Ordering::SeqCst),
+        0,
+        "关闭态动作不得访问 client"
+    );
+    assert_eq!(
+        server_hits.load(Ordering::SeqCst),
+        0,
+        "关闭态动作不得访问 server"
+    );
+
     common::stop_lux(handle).await;
 }
 
@@ -479,9 +504,56 @@ async fn probe_failure_states_auth_offline_and_missing_secret() {
         .find(|p| p["id"] == "server")
         .unwrap();
     assert_eq!(server["state"], "not_configured");
+    // ref 未写入 → configured=false、enable 不可用、token 门禁未过（UI 不应
+    // 误报可启用；此前仅配置面判定，点 enable 才 409）。
+    assert_eq!(it["configured"], false, "{it}");
+    let actions = it["actions"].as_array().unwrap();
+    let enable = actions.iter().find(|a| a["id"] == "enable").unwrap();
+    assert_eq!(enable["available"], false, "ref 未写入不得可启用：{enable}");
+    assert!(
+        enable["reason"].as_str().unwrap().contains("未写入"),
+        "{enable}"
+    );
+    let token_gate = it["security"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "token")
+        .unwrap();
+    assert_eq!(token_gate["passed"], false, "{token_gate}");
     common::stop_lux(handle).await;
 
-    // ③ 两端黑洞端口 → offline。
+    // ③ 弱凭据（字面短串）→ enable 不可用 + weak_token 门禁未过（R2.1）。
+    let (app, handle) = test_app(
+        "integration-weak-token",
+        networking(
+            server_base.clone(),
+            client_rest.clone(),
+            Some("short".into()),
+        ),
+    )
+    .await;
+    let token = login(&app).await;
+    let (status, v) = call(&app, "GET", "/api/v1/integrations", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let it = &v["integrations"][0];
+    let actions = it["actions"].as_array().unwrap();
+    let enable = actions.iter().find(|a| a["id"] == "enable").unwrap();
+    assert_eq!(enable["available"], false, "弱凭据不得可启用：{enable}");
+    assert!(
+        enable["reason"].as_str().unwrap().contains("过短"),
+        "{enable}"
+    );
+    let weak_gate = it["security"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "weak_token")
+        .unwrap();
+    assert_eq!(weak_gate["passed"], false, "{weak_gate}");
+    common::stop_lux(handle).await;
+
+    // ④ 两端黑洞端口 → offline。
     let (app, handle) = test_app(
         "integration-offline",
         networking(
@@ -595,6 +667,21 @@ async fn write_endpoints_dispatch_unknown_404_and_auth_401() {
             .expect("call");
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
     }
+
+    // GET /config 反映覆盖层生效配置：PUT 写 token 后应显示 ***（不是 null）。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/mole-reverse-proxy/config",
+        Some(&token),
+        Some(json!({"server_token": "overlay-token-1234567890"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = call(&app, "GET", "/api/v1/config", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["networking"]["server_token"], "***", "{v}");
+    assert!(!v.to_string().contains("overlay-token"), "凭据泄漏：{v}");
 
     common::stop_lux(handle).await;
 }

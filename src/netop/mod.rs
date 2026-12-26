@@ -29,6 +29,42 @@ use serde_json::Value;
 /// 集成日志 target（与 `integration::mole-reverse-proxy` 的 manifest `logs.filter` 一致）。
 pub const LOG_TARGET: &str = "integration:mole-reverse-proxy";
 
+/// 集成写路径（`PUT config` / `actions` / `auto_start`）进程内串行锁。
+///
+/// 覆盖层写是「读-改-写」，动作与 auto_start 可能交错；统一串行化避免丢更新与
+/// 「刚 disable 又被 enable 建回」。放在 netop（低层）供 `api::routes_integration`
+/// 与 `netop::lifecycle` 共用；纯锁无运行态，测试间无需复位（登记见
+/// `docs/architecture.md` §四）。
+pub(crate) async fn mutation_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+/// 上游响应体上限（探针/动作回读都是小 JSON；防异常上游把内存打爆）。
+#[cfg(feature = "lua-http")]
+pub(crate) const MAX_UPSTREAM_BODY: usize = 1024 * 1024;
+
+/// 分块读取上游响应体并施加字节上限（`reqwest` 未启用 `stream` feature，
+/// 用 `chunk()` 循环；超限即报错，不把整段读进内存再判断）。
+#[cfg(feature = "lua-http")]
+pub(crate) async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    loop {
+        let chunk = resp.chunk().await.map_err(|e| format!("读响应体: {e}"))?;
+        let Some(chunk) = chunk else { break };
+        if body.len() + chunk.len() > max {
+            return Err(format!("响应体超过 {max} 字节上限"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// 单探针状态（前端徽标映射见前端设计标准 §6.5.1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -380,12 +416,13 @@ async fn probe_all(
         Some(server_report.state),
         managed_probe_state,
     );
-    // 失败落 info（页面轮询时避免 warn 刷屏 / 误触告警），成功落 debug。
+    // 失败落 debug：status 被前端周期轮询，info 会把日志环/SSE 刷满
+    // （失败摘要已在探针报告里，卡片直接可见）；成功落 debug。
     if client_report.state != ProbeState::Ok {
-        tracing::info!(target: LOG_TARGET, "mole client 探针失败: {}", client_report.summary);
+        tracing::debug!(target: LOG_TARGET, "mole client 探针失败: {}", client_report.summary);
     }
     if server_report.state != ProbeState::Ok {
-        tracing::info!(target: LOG_TARGET, "mole server 探针失败: {}", server_report.summary);
+        tracing::debug!(target: LOG_TARGET, "mole server 探针失败: {}", server_report.summary);
     }
     if state == "running" {
         tracing::debug!(target: LOG_TARGET, "mole 探针正常: client={:?} tunnels={}", client_version, tunnels.len());

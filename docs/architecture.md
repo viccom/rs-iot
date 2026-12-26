@@ -243,6 +243,7 @@ history 之上；`pipeline` 与 `api` 同为顶层编排者；`model` 在 db/his
 | `integration::vnt2::Vnt2Provider::manifest()`（`MANIFEST`） | vnt2 组网集成清单（不可变，V2B-13） | 不需要（纯静态） |
 | `netop::managed`（`MANAGER`） | mole client 受管子进程监督单例（T3：进程句柄、退避状态、配置指纹；仅 `lua-http` 构建） | 需要（集成测试以 `managed::shutdown_all()` 复位运行态；纯静态无状态时不涉及） |
 | `netop::lifecycle`（`AUTO_START_CANCEL`） | auto_start 退避重试的取消信号（手动 `disable` / 关闭配置时取消；仅 `lua-http` 构建） | 不需要（单进程单次启动；重复调用会覆盖槽位） |
+| `netop::mutation_guard()`（`LOCK`） | 集成写路径（`PUT config` / `actions` / `auto_start`）进程内串行锁（覆盖层 RMW 与动作不交错） | 不需要（纯锁无运行态） |
 
 > 完整优化评估（含 9 项议题的实施顺序、成本与"不建议做"清单）见
 > [2026-10-27-architecture-optimization-review.md](designs/2026-10-27-architecture-optimization-review.md)；

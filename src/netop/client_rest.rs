@@ -5,7 +5,9 @@
 //! `/api/self-update`（更新由 client 自己执行，rs-iot 只触发，RPX R1 动作「自更新」）。
 //! 需 `lua-http`（reqwest）。
 
-use super::{normalize_base, ProbeError, ProbeReport, ProbeState};
+use super::{
+    normalize_base, read_body_limited, ProbeError, ProbeReport, ProbeState, MAX_UPSTREAM_BODY,
+};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -38,10 +40,9 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value, ProbeErr
             format!("GET {url}"),
         ));
     }
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_limited(resp, MAX_UPSTREAM_BODY)
         .await
-        .map_err(|e| ProbeError::Invalid(format!("{url} 读响应体: {e}")))?;
+        .map_err(|e| ProbeError::Invalid(format!("{url} {e}")))?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
@@ -71,10 +72,9 @@ pub(crate) async fn self_update(client_rest: &str) -> Result<Value, ProbeError> 
             format!("POST {url}"),
         ));
     }
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_limited(resp, MAX_UPSTREAM_BODY)
         .await
-        .map_err(|e| ProbeError::Invalid(format!("{url} 读响应体: {e}")))?;
+        .map_err(|e| ProbeError::Invalid(format!("{url} {e}")))?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }

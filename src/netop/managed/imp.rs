@@ -77,6 +77,15 @@ fn manager() -> &'static Mutex<ManagerState> {
     MANAGER.get_or_init(|| Mutex::new(ManagerState::default()))
 }
 
+/// 串行化 ensure/restart/stop 的操作锁：`manager()` 只保护状态读写、**绝不跨 await
+/// 持有**（此前 `stop_active` 最长 5s 的等待就在 manager 锁内，期间 status 轮询全被
+/// 阻塞）；耗时操作在 op 锁内、manager 锁外完成。
+static OP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn op_lock() -> &'static Mutex<()> {
+    OP_LOCK.get_or_init(|| Mutex::new(()))
+}
+
 struct PreparedClient {
     config_path: PathBuf,
     config_json: Vec<u8>,
@@ -128,30 +137,46 @@ pub(crate) async fn ensure_running(
     data_dir: &Path,
     hwid: &str,
 ) -> Result<ManagedStatus, ManagedError> {
+    let _operation = op_lock().lock().await;
+    ensure_running_inner(cfg, lux, data_dir, hwid).await
+}
+
+/// [`ensure_running`] 的实现（调用方须已持 op 锁）。manager 锁只在同步段持有。
+async fn ensure_running_inner(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    data_dir: &Path,
+    hwid: &str,
+) -> Result<ManagedStatus, ManagedError> {
     let prepared = prepare(cfg, lux, data_dir, hwid).await?;
-    let mut mgr = manager().lock().await;
-    match mgr.active.as_ref() {
-        Some(active)
-            if !active.handle.is_finished() && active.fingerprint == prepared.fingerprint =>
-        {
+    // 快路径：同指纹且监督任务存活 → 复用（锁内只读）。
+    let reusable = {
+        let mgr = manager().lock().await;
+        mgr.active.as_ref().is_some_and(|active| {
+            !active.handle.is_finished() && active.fingerprint == prepared.fingerprint
+        })
+    };
+    if reusable {
+        let mgr = manager().lock().await;
+        if let Some(active) = &mgr.active {
             return Ok(snapshot_clone(&active.snapshot));
         }
-        Some(_) => {
-            if let Some(active) = mgr.active.take() {
-                if active.handle.is_finished() {
-                    // 监督任务已异常结束（如 panic）：不阻塞等待，按已停止收尾后重新拉起。
-                    let mut status = snapshot_clone(&active.snapshot);
-                    status.supervising = false;
-                    status.running = false;
-                    status.pid = None;
-                    mgr.last = Some(status);
-                    let _ = std::fs::remove_file(&active.config_path);
-                } else {
-                    mgr.last = Some(stop_active(active).await);
-                }
-            }
-        }
-        None => {}
+    }
+    // 取出旧监督（锁内 take），锁外停止——不阻塞 status 轮询。
+    let previous = { manager().lock().await.active.take() };
+    if let Some(active) = previous {
+        let status = if active.handle.is_finished() {
+            // 监督任务已异常结束（如 panic）：不阻塞等待，按已停止收尾后重新拉起。
+            let mut status = snapshot_clone(&active.snapshot);
+            status.supervising = false;
+            status.running = false;
+            status.pid = None;
+            let _ = std::fs::remove_file(&active.config_path);
+            status
+        } else {
+            stop_active(active).await
+        };
+        manager().lock().await.last = Some(status);
     }
     write_private_file(&prepared.config_path, &prepared.config_json)
         .map_err(ManagedError::Internal)?;
@@ -187,15 +212,18 @@ pub(crate) async fn ensure_running(
         snapshot.clone(),
         cancel.clone(),
     ));
-    mgr.active = Some(ActiveSupervision {
-        fingerprint: prepared.fingerprint,
-        config_path: prepared.config_path.clone(),
-        cancel,
-        handle,
-        snapshot: snapshot.clone(),
-    });
     let status = snapshot_clone(&snapshot);
-    mgr.last = Some(status.clone());
+    {
+        let mut mgr = manager().lock().await;
+        mgr.active = Some(ActiveSupervision {
+            fingerprint: prepared.fingerprint,
+            config_path: prepared.config_path.clone(),
+            cancel,
+            handle,
+            snapshot: snapshot.clone(),
+        });
+        mgr.last = Some(status.clone());
+    }
     Ok(status)
 }
 
@@ -206,17 +234,25 @@ pub(crate) async fn restart(
     data_dir: &Path,
     hwid: &str,
 ) -> Result<ManagedStatus, ManagedError> {
-    let _ = stop_if_owned().await;
-    ensure_running(cfg, lux, data_dir, hwid).await
+    let _operation = op_lock().lock().await;
+    let _ = stop_if_owned_locked().await;
+    ensure_running_inner(cfg, lux, data_dir, hwid).await
 }
 
 /// 停止 rs-iot 自己监督的子进程；返回是否确有受管进程被停止。
 pub(crate) async fn stop_if_owned() -> bool {
-    let mut mgr = manager().lock().await;
-    let Some(active) = mgr.active.take() else {
+    let _operation = op_lock().lock().await;
+    stop_if_owned_locked().await
+}
+
+/// [`stop_if_owned`] 的实现（调用方须已持 op 锁）。
+async fn stop_if_owned_locked() -> bool {
+    let active = { manager().lock().await.active.take() };
+    let Some(active) = active else {
         return false;
     };
-    mgr.last = Some(stop_active(active).await);
+    let status = stop_active(active).await;
+    manager().lock().await.last = Some(status);
     true
 }
 
@@ -296,12 +332,7 @@ async fn prepare(
     });
     let config_json = serde_json::to_vec(&client_cfg)
         .map_err(|e| ManagedError::Internal(format!("序列化 mole client 配置失败：{e}")))?;
-    // 指纹包含可执行文件路径：仅改 `client_binary` 也必须触发重启换进程。
-    let mut fingerprint_input = Vec::with_capacity(binary.len() + 1 + config_json.len());
-    fingerprint_input.extend_from_slice(binary.as_bytes());
-    fingerprint_input.push(0);
-    fingerprint_input.extend_from_slice(&config_json);
-    let fingerprint = hash_hex(&fingerprint_input);
+    let fingerprint = client_fingerprint(&binary, &config_json);
     Ok(PreparedClient {
         config_path: data_dir.join("netop").join("moleagent-client.json"),
         config_json,
@@ -384,20 +415,8 @@ where
         let mut lines = BufReader::new(reader).lines();
         loop {
             match lines.next_line().await {
-                Ok(Some(mut line)) => {
-                    // 先脱敏再截断：反序会在截断边界残留半截 token。
-                    if !token.is_empty() {
-                        line = line.replace(&token, "***");
-                    }
-                    if line.len() > MAX_LOG_LINE {
-                        // String::truncate 要求 UTF-8 字符边界，否则 panic。
-                        let mut end = MAX_LOG_LINE;
-                        while !line.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        line.truncate(end);
-                        line.push('…');
-                    }
+                Ok(Some(line)) => {
+                    let line = sanitize_log_line(line, &token);
                     tracing::info!(target: LOG_TARGET, "[managed:{stream}] {line}");
                 }
                 Ok(None) => break,
@@ -408,6 +427,25 @@ where
             }
         }
     })
+}
+
+/// 子进程日志行脱敏 + 截断（纯函数，便于单测）。
+///
+/// **先脱敏再截断**：反序会在截断边界残留半截 token；截断按 UTF-8 字符边界
+/// 向下取整（`String::truncate` 要求边界，否则 panic）。
+fn sanitize_log_line(mut line: String, token: &str) -> String {
+    if !token.is_empty() {
+        line = line.replace(token, "***");
+    }
+    if line.len() > MAX_LOG_LINE {
+        let mut end = MAX_LOG_LINE;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+        line.push('…');
+    }
+    line
 }
 
 async fn supervise(
@@ -439,9 +477,7 @@ async fn supervise(
                 if cancel.is_cancelled() {
                     break;
                 }
-                // 每次重试后翻倍：子进程稳定运行 ≥30s 才在退出路径重置为 1s，
-                // 否则崩溃循环的退避会被「启动成功」反复清零而永远停在 2s。
-                backoff = (backoff * 2).min(Duration::from_secs(30));
+                backoff = next_backoff(backoff);
                 match spawn_child(&binary, &config_path, &token) {
                     Ok((child, new_logs)) => {
                         logs = new_logs;
@@ -493,9 +529,7 @@ async fn supervise(
         if cancel.is_cancelled() {
             break;
         }
-        if started.elapsed() >= Duration::from_secs(30) {
-            backoff = Duration::from_secs(1);
-        }
+        reset_backoff_if_stable(&mut backoff, started.elapsed());
     }
     for handle in logs.drain(..) {
         handle.abort();
@@ -567,6 +601,29 @@ fn hash_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// 受管配置指纹：可执行文件路径 + client JSON 内容（仅改 `client_binary`
+/// 也必须触发重启换进程）。
+fn client_fingerprint(binary: &str, config_json: &[u8]) -> String {
+    let mut input = Vec::with_capacity(binary.len() + 1 + config_json.len());
+    input.extend_from_slice(binary.as_bytes());
+    input.push(0);
+    input.extend_from_slice(config_json);
+    hash_hex(&input)
+}
+
+/// 崩溃重试退避翻倍（1s → 2s → … → 30s 上限）。
+fn next_backoff(current: Duration) -> Duration {
+    (current * 2).min(Duration::from_secs(30))
+}
+
+/// 子进程稳定运行 ≥30s 才把退避重置回 1s（否则崩溃循环的退避会被「启动成功」
+/// 反复清零而永远停在 2s）。
+fn reset_backoff_if_stable(backoff: &mut Duration, ran_for: Duration) {
+    if ran_for >= Duration::from_secs(30) {
+        *backoff = Duration::from_secs(1);
+    }
+}
+
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -612,4 +669,90 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.sync_all()
         .map_err(|e| format!("同步受管配置 {} 失败：{e}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_redacts_before_truncating_and_respects_utf8_boundary() {
+        // token 跨 4096 截断边界：先脱敏再截断，输出不得残留半截 token。
+        let token = "SECRET-TOKEN-1234567890";
+        let mut line = "x".repeat(MAX_LOG_LINE);
+        line.push_str(token);
+        let out = sanitize_log_line(line, token);
+        assert!(!out.contains("SECRET-TOKEN"), "token 残留：{out}");
+        assert!(out.ends_with('…'), "脱敏后仍超长应截断并加省略号");
+        assert!(out.len() <= MAX_LOG_LINE + '…'.len_utf8());
+
+        // 多字节字符跨边界：不 panic，且仍是合法 UTF-8。
+        let line = "汉".repeat(MAX_LOG_LINE);
+        let out = sanitize_log_line(line, "");
+        assert!(out.ends_with('…'));
+        assert!(out.len() <= MAX_LOG_LINE + '…'.len_utf8());
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn sanitize_keeps_short_lines_and_redacts_all_occurrences() {
+        let out = sanitize_log_line("token=abc token=abc".into(), "abc");
+        assert_eq!(out, "token=*** token=***");
+        assert_eq!(sanitize_log_line("plain".into(), ""), "plain");
+    }
+
+    #[test]
+    fn fingerprint_changes_with_binary_or_config() {
+        let base = client_fingerprint("moleagent-client", br#"{"node_id":"node0001"}"#);
+        assert_eq!(base.len(), 64, "SHA-256 十六进制");
+        assert!(base.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            base,
+            client_fingerprint("moleagent-client", br#"{"node_id":"node0001"}"#),
+            "同输入指纹稳定"
+        );
+        assert_ne!(
+            base,
+            client_fingerprint("other-client", br#"{"node_id":"node0001"}"#),
+            "仅改 client_binary 必须换指纹"
+        );
+        assert_ne!(
+            base,
+            client_fingerprint("moleagent-client", br#"{"node_id":"node0002"}"#),
+            "配置变化必须换指纹"
+        );
+    }
+
+    #[test]
+    fn backoff_doubles_and_resets_only_when_stable() {
+        let mut delay = Duration::from_secs(1);
+        for want in [2, 4, 8, 16, 30, 30] {
+            delay = next_backoff(delay);
+            assert_eq!(delay, Duration::from_secs(want));
+        }
+        // 未满 30s：不重置（崩溃循环保持 30s 上限）。
+        reset_backoff_if_stable(&mut delay, Duration::from_secs(29));
+        assert_eq!(delay, Duration::from_secs(30));
+        // 稳定运行 ≥30s：重置回 1s。
+        reset_backoff_if_stable(&mut delay, Duration::from_secs(30));
+        assert_eq!(delay, Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_file_sets_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "rsiot-managed-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("client.json");
+        write_private_file(&path, br#"{"token":"x"}"#).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "受管 client 配置必须 0600");
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "配置目录必须 0700");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

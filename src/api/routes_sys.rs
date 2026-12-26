@@ -278,7 +278,53 @@ pub fn capabilities_payload() -> serde_json::Value {
 /// 结构保留便于 agent 理解配置形态。
 /// 对标 v1 §六安全边界"遮 jwt_secret/password/mqtt.password"。
 pub async fn config(State(st): State<AppState>) -> Json<serde_json::Value> {
-    Json(redact_config(&st.config))
+    let mut v = redact_config(&st.config);
+    // `/config` 反映**生效配置**：把 lux `integration_config` 覆盖层并入
+    // `[networking]` / `[vnt2]`（否则只在覆盖层里配的 token 会显示成 null，
+    // 与「GET /config 对 token 脱敏为 ***」的文档口径不符）。
+    merge_integration_overlays(&st, &mut v).await;
+    Json(v)
+}
+
+/// 把 `integration_config` 覆盖层并入 `/config` 快照并再次脱敏。
+///
+/// field=`mole-reverse-proxy` → `networking`，field=`vnt2` → `vnt2`；覆盖层里的
+/// secret 是 `secret:<ref>` 字符串，合并后统一掩码为 `***`（未配置保持 null）。
+async fn merge_integration_overlays(st: &AppState, v: &mut serde_json::Value) {
+    let Ok(lux::EmbeddedValue::Array(arr)) = st
+        .lux
+        .execute_value("HGETALL", &[crate::netop::config::HASH])
+        .await
+    else {
+        return;
+    };
+    let mut i = 0;
+    while i + 1 < arr.len() {
+        let field = crate::db::embedded_to_string(arr[i].clone()).unwrap_or_default();
+        let raw = crate::db::embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+        i += 2;
+        let target = match field.as_str() {
+            "mole-reverse-proxy" => "networking",
+            "vnt2" => "vnt2",
+            _ => continue,
+        };
+        let Ok(serde_json::Value::Object(over)) = serde_json::from_str::<serde_json::Value>(&raw)
+        else {
+            continue;
+        };
+        if let Some(serde_json::Value::Object(section)) = v.get_mut(target) {
+            for (key, value) in over {
+                section.insert(key, value);
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(networking)) = v.get_mut("networking") {
+        mask_secret_if_set(networking, "server_token");
+        mask_secret_if_set(networking, "node_token");
+    }
+    if let Some(serde_json::Value::Object(vnt2)) = v.get_mut("vnt2") {
+        mask_secret_if_set(vnt2, "web_token");
+    }
 }
 
 /// 配置脱敏：深拷贝后遮蔽敏感字段（保留键、替换值为 `"***"`）。
