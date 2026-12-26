@@ -32,6 +32,20 @@ pub(crate) use crate::plugin::lua_core::packages::{
     RESERVED_SCRIPT_DIRS,
 };
 
+// ---- 本地脚本编辑器支持面（V2B-7 摘要 / V2B-8 保存前校验）----
+
+pub(crate) use crate::plugin::lua_core::validate::validate_source;
+
+/// 读 main.lua 头部 `-- @role` 原始声明（脚本摘要用；头部解析失败 → None）。
+///
+/// 与 [`validate_source`] 不同：本函数不编译、不校验契约，只取角色徽标；
+/// 未声明返回 None（运行期缺省 collector 由消费方自行标注）。
+pub(crate) fn script_role(source: &str) -> Option<String> {
+    crate::plugin::lua_core::manifest::parse(source)
+        .ok()
+        .and_then(|header| header.role)
+}
+
 /// 目录 URL 归一化：去首尾空白/尾斜杠、去 query/fragment，scheme 与 host 小写，路径保留。
 #[cfg(any(feature = "lua-http", test))]
 pub(crate) fn normalize_catalog_url(url: &str) -> String {

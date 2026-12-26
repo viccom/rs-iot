@@ -430,6 +430,10 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/lua/reload", post(routes_lua::reload))
         .route("/api/v1/lua/stdlib", get(routes_lua::stdlib_list))
         .route(
+            "/api/v1/lua/script/validate",
+            post(routes_lua::validate_script),
+        )
+        .route(
             "/api/v1/lua/capabilities",
             get(routes_lua_packages::capabilities),
         )

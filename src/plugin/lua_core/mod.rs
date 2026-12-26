@@ -23,3 +23,5 @@ pub(crate) mod reload;
 pub(crate) mod script;
 pub(crate) mod stdlib;
 pub(crate) mod stdlib_sync;
+/// 本地脚本保存前校验（V2B-8）：仅编译不执行 + manifest 头静态检查。
+pub(crate) mod validate;

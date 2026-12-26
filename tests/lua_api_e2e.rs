@@ -1,4 +1,5 @@
-//! M7 Lua REST 端点集成测：stats 读 stat / reload 404 / scripts 列表形状 / JWT 保护。
+//! M7 Lua REST 端点集成测：stats 读 stat / reload 404 / scripts 列表形状 / JWT 保护；
+//! V2B-7 脚本摘要（`?detail=1`）/ V2B-8 保存前校验（`/lua/script/validate`）。
 //! spec §13 + §4。仿 api_flow.rs（router oneshot + JWT token）。
 
 mod common;
@@ -15,7 +16,10 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 /// 构造带（可选）预写 stat 的 app。
-async fn app_with_stat(stat_inst: &str) -> (axum::Router, lux::ServerHandle) {
+async fn app_with(
+    stat_inst: &str,
+    config: rs_iot::config::AppConfig,
+) -> (axum::Router, lux::ServerHandle) {
     let data_dir = common::unique_test_data_dir("lua-api");
     let (handle, client) = common::start_lux(data_dir.to_str().expect("utf8")).await;
     rs_iot::db::identity::bootstrap(&client)
@@ -67,7 +71,7 @@ async fn app_with_stat(stat_inst: &str) -> (axum::Router, lux::ServerHandle) {
         trace_registry: rs_iot::io_trace::TraceRegistry::new(),
         log_ringbuffer: std::sync::Arc::new(rs_iot::log_ringbuffer::LogRingBuffer::new(2000)),
         event_bus: rs_iot::event_bus::EventBus::dummy(),
-        config: std::sync::Arc::new(rs_iot::config::AppConfig::default()),
+        config: std::sync::Arc::new(config),
         history_stats: None,
         history_engine_state: std::sync::Arc::from("disabled"),
         history_reader: None,
@@ -75,6 +79,10 @@ async fn app_with_stat(stat_inst: &str) -> (axum::Router, lux::ServerHandle) {
         rtdata_watch: std::sync::Arc::new(rs_iot::rtdata_watch::RtdataWatchService::new()),
     };
     (build_router(state), handle)
+}
+
+async fn app_with_stat(stat_inst: &str) -> (axum::Router, lux::ServerHandle) {
+    app_with(stat_inst, rs_iot::config::AppConfig::default()).await
 }
 
 async fn login_token(app: &axum::Router) -> String {
@@ -210,4 +218,257 @@ async fn scripts_returns_list_shape() {
     let json = body_json(resp).await;
     assert!(json["scripts"].is_array(), "返回 {{ scripts: [...] }}");
     common::stop_lux(handle).await;
+}
+
+/// 唯一临时脚本根（摘要/校验用例各自隔离；返回 (root, handle 保活标记)）。
+fn temp_scripts(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "rsiot-lua-api-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+async fn post_json(
+    app: &axum::Router,
+    token: &str,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("call");
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// V2B-7：`?detail=1` 一次返回角色 / 版本数 / 最新版本 ts / 引用实例 / 托管标记；
+/// 非 detail 列表形状不变（向后兼容）。
+#[tokio::test]
+async fn scripts_detail_summary_without_n_plus_1() {
+    let scripts = temp_scripts("detail");
+    std::fs::create_dir_all(scripts.join("tA/versions")).unwrap();
+    std::fs::write(
+        scripts.join("tA/main.lua"),
+        "-- @role collector\nfunction collect() return {} end",
+    )
+    .unwrap();
+    std::fs::write(scripts.join("tA/versions/1700000001.lua"), "old").unwrap();
+    std::fs::write(scripts.join("tA/versions/1700000000.lua"), "older").unwrap();
+    std::fs::create_dir_all(scripts.join("tB")).unwrap();
+    std::fs::write(scripts.join("tB/main.lua"), "function collect() end").unwrap();
+
+    let config = rs_iot::config::AppConfig {
+        lua_scripts_root: scripts.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let (app, handle) = app_with("", config).await;
+    // 引用 tA 的 luaClient 实例 + 一个无关实例（不计入 tA 的 referenced_by）。
+    for (inst_id, script) in [("inst_summary", "tA"), ("inst_other", "zzz")] {
+        let cfg = serde_json::json!({
+            "inst_id": inst_id,
+            "inst_name": inst_id,
+            "app_code": "luaClient",
+            "app_type": "south",
+            "app_config": {"script": script, "scripts_root": scripts.to_string_lossy()},
+            "devices": []
+        });
+        rs_iot::db::instances::set_raw(&handle.client(), inst_id, &cfg.to_string())
+            .await
+            .unwrap();
+    }
+    let token = login_token(&app).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/lua/scripts?detail=1")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("call");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let items = json["scripts"].as_array().expect("scripts array");
+    let a = items.iter().find(|s| s["name"] == "tA").expect("tA");
+    assert_eq!(a["role"], "collector");
+    assert_eq!(a["version_count"], 2);
+    assert_eq!(a["latest_ts"], 1_700_000_001u64, "最新版本 ts");
+    assert_eq!(a["referenced_by"], serde_json::json!(["inst_summary"]));
+    assert_eq!(a["managed"], false);
+    let b = items.iter().find(|s| s["name"] == "tB").expect("tB");
+    assert!(b["role"].is_null(), "未声明 @role → null");
+    assert_eq!(b["version_count"], 0);
+    assert!(b["latest_ts"].is_null());
+    assert_eq!(b["referenced_by"], serde_json::json!([]));
+
+    // 非 detail 形状零变化：字符串数组。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/lua/scripts")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("call");
+    let json = body_json(resp).await;
+    assert!(json["scripts"][0].is_string(), "{json}");
+
+    common::stop_lux(handle).await;
+    let _ = std::fs::remove_dir_all(&scripts);
+}
+
+/// V2B-8：validate 仅编译不执行——顶层死循环不影响返回；语法错误带行号；
+/// 契约缺失只是 warning；请求非法走统一错误信封。
+#[tokio::test]
+async fn validate_script_compiles_without_executing_and_maps_errors() {
+    let scripts = temp_scripts("validate");
+    std::fs::create_dir_all(scripts.join("saved")).unwrap();
+    std::fs::write(
+        scripts.join("saved/main.lua"),
+        "-- @role collector\nfunction collect() return {} end",
+    )
+    .unwrap();
+    let config = rs_iot::config::AppConfig {
+        lua_scripts_root: scripts.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let (app, handle) = app_with("", config).await;
+    let token = login_token(&app).await;
+
+    // 顶层 while true：若误执行会挂死；只编译则 200 + ok。
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({
+            "content": "-- @role collector\nwhile true do end\nfunction collect() end"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["role"], "collector");
+    assert_eq!(body["errors"], serde_json::json!([]));
+
+    // 语法错误 → ok=false + 行号。
+    let (_, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"content": "-- @role collector\nfunction collect( end"}),
+    )
+    .await;
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["errors"][0]["line"], 2, "{body}");
+
+    // 契约缺失 → warning 不阻断。
+    let (_, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"content": "-- @role transform\nreturn {}"}),
+    )
+    .await;
+    assert_eq!(body["ok"], true, "{body}");
+    assert!(
+        body["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("on_timer"))),
+        "{body}"
+    );
+
+    // name-only：校验磁盘上已保存的脚本。
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"name": "saved"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["role"], "collector");
+
+    // 400：kind 非法 / content 与 name 均缺 / 路径非法；404：文件不存在。
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"content": "x", "kind": "bogus"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"name": "../escape"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/lua/script/validate",
+        serde_json::json!({"name": "missing"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // 无 JWT → 401。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/lua/script/validate")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"content":"x"}"#))
+                .expect("req"),
+        )
+        .await
+        .expect("call");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    common::stop_lux(handle).await;
+    let _ = std::fs::remove_dir_all(&scripts);
 }

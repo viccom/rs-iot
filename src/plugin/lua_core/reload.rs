@@ -1,4 +1,5 @@
-//! luaClient 实例 reload 核心（Q11/Q15，T10 自 `api/routes_lua.rs` 移入）。
+//! Lua 实例（luaClient / luaNorth / luaTransform）reload 核心（Q11/Q15，T10 自
+//! `api/routes_lua.rs` 移入；V2B-9 起手动 reload 覆盖三类 Lua 实例）。
 //!
 //! 落位依据：`_lib/` 全局 watcher（hotload，Q15）与 REST 端点（api）共用本入口；
 //! 若留在 api 层，lua_core → api 反向依赖破坏分层（api → lua_core 已存在）。
@@ -15,8 +16,13 @@
 
 use crate::db::instances;
 use crate::plugin::instance::{InstState, InstanceManager};
-use crate::types::InstConfig;
+use crate::types::{AppType, InstConfig};
 use std::path::Path;
+
+/// 三类 Lua 实例 app_code 判定（手动 reload 与批量 VM 级 reload 共用）。
+pub(crate) fn is_lua_app_code(app_code: &str) -> bool {
+    matches!(app_code, "luaClient" | "luaNorth" | "luaTransform")
+}
 /// 单实例 reload 结果（REST `reload` 端点映射 HTTP 码、批量版映射 JSON，
 /// 两出口共用 [`reload_lua_inst`] 的分类语义）。
 pub(crate) enum ReloadOutcome {
@@ -24,14 +30,15 @@ pub(crate) enum ReloadOutcome {
     Ok,
     /// 实例不在 lux `instances` 表。
     NotFound,
-    /// 配置不可解析 / 非 luaClient 实例（消息随原因）。
+    /// 配置不可解析 / 非 Lua 实例（消息随原因）。
     BadRequest(String),
     /// stop+start 启动失败（旧实例已停）。
     StartFail(String),
 }
 
-/// reload 核心：读 lux `instances` 配置 → 校验 luaClient → stop + start（复用
-/// `InstanceManager`，与单实例端点/热加载同机制，spec §5.3）。
+/// reload 核心：读 lux `instances` 配置 → 校验三类 Lua 实例 → stop + start
+///（South→`start_source`、North→`start_sink`，与 `startinst` 同分发；复用
+/// `InstanceManager`，spec §5.3）。非 Lua 实例拒绝（V2B-9 前仅接受 luaClient）。
 pub(crate) async fn reload_lua_inst(
     lux: &lux::EmbeddedClient,
     mgr: &InstanceManager,
@@ -44,19 +51,27 @@ pub(crate) async fn reload_lua_inst(
         Ok(c) => c,
         Err(e) => return ReloadOutcome::BadRequest(format!("invalid config: {e}")),
     };
-    if cfg.app_code.as_ref() != "luaClient" {
-        return ReloadOutcome::BadRequest("not a luaClient instance".into());
+    if !is_lua_app_code(cfg.app_code.as_ref()) {
+        return ReloadOutcome::BadRequest(format!(
+            "not a lua instance (app_code={}；支持 luaClient/luaNorth/luaTransform)",
+            cfg.app_code
+        ));
     }
     let _ = mgr.stop(inst_id).await;
-    match mgr.start_source(cfg).await {
+    let started = match cfg.app_type {
+        AppType::South => mgr.start_source(cfg).await,
+        AppType::North => mgr.start_sink(cfg).await,
+    };
+    match started {
         Ok(()) => ReloadOutcome::Ok,
         Err(e) => ReloadOutcome::StartFail(e.to_string()),
     }
 }
 
 /// 全实例 reload（Q11，设计 §3.6 D1「同步后引用实例自动 reload」；Q15 `_lib/`
-/// watcher 同走此入口）：遍历 lux `instances`，**仅当前 Running 的 luaClient 实例**
-/// 经控制通道发 `"reload"` → 实例 task 内 `reload_vm` VM 级替换（require 重执行
+/// watcher 同走此入口）：遍历 lux `instances`，**仅当前 Running 的 Lua 实例**
+///（luaClient / luaNorth / luaTransform，V2B-9 统一）经控制通道发 `"reload"`
+/// → 实例 task 内 `reload_vm` VM 级替换（require 重执行
 /// 天然生效；manifest dry-run 失败或 on_init dry-run 超限 → **回退旧 VM**，Q11）。
 ///
 /// 阶段 A 审查修复（原实现 stop+start 的两个缺陷）：
@@ -83,7 +98,7 @@ pub(crate) async fn reload_all_lua_instances(
             .unwrap_or_default();
         if !batch_reload_target(&app_code, states.get(&inst_id).copied()) {
             // 非 lua 实例静默跳过（批量语义只管 lua）；lua 但非 Running 记 skipped。
-            if app_code == "luaClient" {
+            if is_lua_app_code(&app_code) {
                 out.push(serde_json::json!({
                     "inst_id": inst_id,
                     "result": format!("skipped（非运行态 {:?}，不复活；下次启动自然取新库）",
@@ -123,10 +138,8 @@ pub(crate) async fn reload_instances_referencing(
         let Ok(cfg) = serde_json::from_str::<InstConfig>(&raw) else {
             continue;
         };
-        if !matches!(
-            cfg.app_code.as_ref(),
-            "luaClient" | "luaNorth" | "luaTransform"
-        ) || !matches!(states.get(&inst_id), Some(InstState::Running))
+        if !is_lua_app_code(cfg.app_code.as_ref())
+            || !matches!(states.get(&inst_id), Some(InstState::Running))
         {
             continue;
         }
@@ -142,9 +155,9 @@ pub(crate) async fn reload_instances_referencing(
     reloaded
 }
 
-/// 批量 reload 目标判定（纯函数便于单测）：luaClient 且当前 Running 才触发。
+/// 批量 reload 目标判定（纯函数便于单测）：三类 Lua 实例且当前 Running 才触发。
 fn batch_reload_target(app_code: &str, state: Option<InstState>) -> bool {
-    app_code == "luaClient" && matches!(state, Some(InstState::Running))
+    is_lua_app_code(app_code) && matches!(state, Some(InstState::Running))
 }
 
 #[cfg(test)]
@@ -157,14 +170,21 @@ mod tests {
     fn batch_reload_target_only_running_lua() {
         use crate::plugin::instance::InstState;
         assert!(batch_reload_target("luaClient", Some(InstState::Running)));
+        assert!(batch_reload_target("luaNorth", Some(InstState::Running)));
+        assert!(batch_reload_target(
+            "luaTransform",
+            Some(InstState::Running)
+        ));
         // 管理员已停（含从未启动的 None）→ 不复活
         assert!(!batch_reload_target("luaClient", Some(InstState::Stopped)));
         assert!(!batch_reload_target("luaClient", Some(InstState::Failed)));
         assert!(!batch_reload_target("luaClient", None));
+        assert!(!batch_reload_target("luaNorth", None), "北向同口径：不复活");
         // 非 lua 实例不进批量语义
         assert!(!batch_reload_target(
             "modbusClient",
             Some(InstState::Running)
         ));
+        assert!(!batch_reload_target("dataSim", Some(InstState::Running)));
     }
 }
