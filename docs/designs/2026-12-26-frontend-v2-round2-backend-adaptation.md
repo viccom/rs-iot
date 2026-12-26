@@ -1,11 +1,11 @@
 # 前端 v2（二轮原型）后端改造与接口适配清单
 
-> **状态**：in-review（2026-12-26 评估；待评审后排期，未动代码）
+> **状态**：partially-implemented（P0 的 V2B-1/2/3/4/5 已落地；P1–P3 待排期）
 > **日期**：2026-12-26
-> **实施**：未开始
-> **代码**：涉及 `src/api`、`src/model`、`src/plugin/lua_core/packages`、`src/config.rs`；拟新增集成注册表（`src/integration/`）与 mole provider（按 RPX 落 `src/netop/`）
-> **测试**：待补（每项验收见 §4）
-> **遗留**：全部（按 §4 分期）
+> **实施**：2026-12-26 完成 P0——V2B-1 模型扩展元数据（`name`/`protocol`/`param_specs`，零迁移）；V2B-2 `POST /devmodel/clone`（去 provenance 本地副本，源保留）；V2B-3 `POST /lua/packages/{name}/clone`（整包复制去 sidecar，源保留）；V2B-4 配置 `devmodel_projection`（默认 `rs-iot-edge@3`，catalog/pull 可省 projection）；V2B-5 统一错误信封（`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 业务失败改 4xx + `{error:{code,message,...}}`）
+> **代码**：`src/model/types.rs`、`src/model/validate.rs`、`src/model/store.rs`、`src/error.rs`、`src/api/mod.rs`、`src/api/routes_model.rs`、`src/api/routes_devreg.rs`、`src/api/routes_discovery.rs`、`src/api/routes_inst.rs`、`src/api/routes_sync.rs`、`src/api/routes_lua_packages.rs`、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/packages/ops.rs`、`src/plugin/lua_core/packages/install.rs`、`src/config.rs`、`config.example.toml`、`frontend/src/lib/devmeta.ts`、`frontend/src/stores/devreg.ts`、`frontend/src/stores/monitor.ts`、`frontend/src/views/Collectors.vue`
+> **测试**：`src/model/types.rs` / `src/model/validate.rs` / `src/model/store.rs` / `src/plugin/lua_core/packages/ops.rs` 内单测；`tests/model_registry_e2e.rs`（元数据回显/约束/401/错误信封）、`tests/model_sync_e2e.rs`（clone + 错误信封）、`tests/devmodel_pull_e2e.rs`（projection 缺省/空配置 + 元数据落库）、`tests/lua_packages_e2e.rs`（包 clone 全路径）、`tests/api_flow.rs`（inst/set + purge 信封）；前端 `frontend/src/lib/devmeta.test.ts`、`frontend/src/stores/devreg.test.ts`、`frontend/src/stores/monitor.test.ts`
+> **遗留**：P1（V2B-7 脚本摘要、V2B-8 validate、V2B-9 统一 reload、V2B-11 集成注册表、V2B-12 mole 只读）、P2（V2B-6 batch/复合端点、V2B-10 派生点、V2B-12 写动作、V2B-13 vnt2 provider、V2B-14 安全/审计、可选 V2B-16/17）、P3（V2B-15 发布/导出）均未实施；历史端点（`routes_lua`、`routes_tag`、`routes_trace` 等）纯文本错误未在本期统一范围
 > **任务前缀**：V2B
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§6.3 / §6.5）、[v2 原型](2026-12-24-admin-ui-redesign-prototype.html)、[一轮缺口 TODO](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[mole 反代 RPX 计划](2026-12-25-reverse-proxy-mole-orchestration-plan.md)
 
@@ -38,16 +38,16 @@
 
 | ID | 改造 | 现状与证据 | 建议 | 优先级 |
 |---|---|---|---|---|
-| **V2B-1** | `DeviceModel` 元数据扩展 | `DeviceModel` 无 `name` / `protocol`（`src/model/types.rs:36`）；`params` 只是 `Vec<String>`（`:54`），无说明 / 默认值；`TagTemplate` 已有 `name/data_type/addr/rw/props`（`:77`），可覆盖原型标签模板八列（`props` 见 `src/types.rs:203`）；`CatalogItem` 有 `name`（`src/model/platform.rs:17`）但 pull 落库丢失 | 与 DMP 契约协同，给 `DeviceModel` 增可选 `name`、`protocol`、`param_specs`（按参数名给 `desc/default`），全部 `#[serde(default)]` 零迁移；`devmodel/pull` 写入 `name`。**降级方案**：显示名用 `model_no/desc`、协议从地址前缀推导、参数说明/默认值仅前端提示（不改模型契约） | **P0（先定方案）** |
-| **V2B-2** | 模型「复刻为本地」 | 仅有原地 `POST /sync/detach`（`src/api/routes_sync.rs:115`，清 provenance）；无 clone | 新增 `POST /api/v1/devmodel/clone`（或 `sync/clone`）body `{source_model_id, new_model_id}`：复制模型内容、去 provenance、校验 id 冲突；引用设备切换继续由前端调 `POST /devreg/retarget` | **P0** |
-| **V2B-3** | 脚本「复刻为本地」 | 仅有 `POST /lua/packages/{install_name}/detach`（`src/api/routes_lua_packages.rs:94`）；`save_script` 只写 `main.lua`（`src/api/routes_lua.rs:115`），复制整包会丢 manifest/README | 新增 `POST /api/v1/lua/packages/{install_name}/clone` body `{new_name}`：复制整包目录、去掉 `.package.json`、校验目标名冲突；原托管包保留 | **P0** |
-| **V2B-4** | 消费投影默认值持久化 | `AppConfig` 无 projection 字段（`src/config.rs:49`）；`devmodel/catalog` / `pull` 每次必须传 `projection`（`src/api/routes_sync.rs:156`、`:214`）；原型系统配置与市场源状态条需要一个默认值 | 配置增 `devmodel_projection`（默认如 `rs-iot-edge@3`），catalog/pull 缺省取它；或明确放前端 localStorage 并在文档写死口径 | **P1** |
+| **V2B-1** | `DeviceModel` 元数据扩展 | ✅ 已落地：`DeviceModel` 增可选 `name`/`protocol`/`param_specs`（`src/model/types.rs`），全部 `serde(default)` + `None` 不序列化；`param_specs` 键须 ⊆ `params`（`src/model/validate.rs`）；pull 原样保留 | 与 DMP 契约协同，给 `DeviceModel` 增可选 `name`、`protocol`、`param_specs`（按参数名给 `desc/default`），全部 `#[serde(default)]` 零迁移；`devmodel/pull` 写入 `name` | **P0（已完成）** |
+| **V2B-2** | 模型「复刻为本地」 | ✅ 已落地：`POST /api/v1/devmodel/clone`（`src/api/routes_model.rs`），store 层 `clone_model` 持注册表写锁 | 新增 `POST /api/v1/devmodel/clone` body `{source_model_id, new_model_id}`：复制模型内容、去 provenance、校验 id 冲突；引用设备切换继续由前端调 `POST /devreg/retarget` | **P0（已完成）** |
+| **V2B-3** | 脚本「复刻为本地」 | ✅ 已落地：`POST /api/v1/lua/packages/{install_name}/clone`（`src/api/routes_lua_packages.rs`），整包复制去 sidecar、源保留 | 新增 `POST /api/v1/lua/packages/{install_name}/clone` body `{new_name}`：复制整包目录、去掉 `.package.json`、校验目标名冲突；原托管包保留 | **P0（已完成）** |
+| **V2B-4** | 消费投影默认值持久化 | ✅ 已落地：`AppConfig.devmodel_projection`（默认 `rs-iot-edge@3`，`src/config.rs`）；catalog/pull 缺省取它，配置与请求均空 → 400 `catalog_invalid` | 配置增 `devmodel_projection`（默认如 `rs-iot-edge@3`），catalog/pull 缺省取它；或明确放前端 localStorage 并在文档写死口径 | **P0（已完成）** |
 
 ### 2.2 实例 / 设备注册
 
 | ID | 改造 | 现状与证据 | 建议 | 优先级 |
 |---|---|---|---|---|
-| **V2B-5** | 错误语义统一 | `/inst/set` 校验失败返回 HTTP 200 `{status:"error", msg}`（`src/api/routes_inst.rs:104`）；`devreg/set` 校验失败 400 纯文本（`src/api/routes_devreg.rs:86`）；`devmodel/set` / `update` 混用纯文本与 `error_json` | 统一为 `{error:{code,message,details?}}` + 合理 4xx；旧调用方需兼容的端点可加版本/开关。前端在统一前必须把 `200+status:"error"` 视为失败（否则「前端编排失败回滚」会漏） | **P0** |
+| **V2B-5** | 错误语义统一 | ✅ 已落地：`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 业务失败统一 4xx + `{error:{code,message,...details}}`（`src/api/mod.rs` 的 `error_json`/`model_error_json`/`rsiot_error_json`）；`inst/set` 不再 200+`status:error`；v1 前端同步解析 | 统一为 `{error:{code,message,details?}}` + 合理 4xx；旧调用方需兼容的端点可加版本/开关 | **P0（已完成）** |
 | **V2B-6** | `devreg/batch` 与可选复合端点 | 一期已裁决前端编排（逐台 `devreg/set` → `inst/set`，失败回滚本次新建设备）；后端无批量端点 | 后置：`POST /api/v1/devreg/batch` 复用 `store::set_devices_unlocked`（整批原子）；可选「设备+实例」复合端点。保持现有失败回滚语义 | **P2（已裁决后置）** |
 
 ### 2.3 脚本
@@ -78,8 +78,8 @@
 
 ## 3. 仅前端适配（无需新后端接口）
 
-- **`POST /inst/set`**：body 为 `{inst_id, object}`，`object` 必须是完整 `InstConfig`，含 `app_type: "south"|"north"`（`src/types.rs:259`、`:386`）；二轮原型按角色 Tab 选择，需映射：`north` → `north`，采集 / 加工 / 外部 / 系统 → `south`（luaTransform 是 Source）。校验失败当前可能 HTTP 200 + `{status:"error"}`，先按失败处理。
-- **实例失败回滚**：新建实例前逐台 `devreg/set`；`inst/set` 失败（含 200+error）时对本次新建设备调用 `POST /devreg/delete`，已有设备不动。
+- **`POST /inst/set`**：body 为 `{inst_id, object}`，`object` 必须是完整 `InstConfig`，含 `app_type: "south"|"north"`（`src/types.rs:259`、`:386`）；二轮原型按角色 Tab 选择，需映射：`north` → `north`，采集 / 加工 / 外部 / 系统 → `south`（luaTransform 是 Source）。校验失败自 V2B-5 起返回 **400** 统一错误信封 `validation_failed`（不再 HTTP 200 + `status:error`）；前端按 `!response.ok` 与 `error.message` 处理。
+- **实例失败回滚**：新建实例前逐台 `devreg/set`；`inst/set` 失败（非 2xx，解析 `error.code/message`）时对本次新建设备调用 `POST /devreg/delete`，已有设备不动。
 - **`GET /devmodels` / `GET /devreg`**：返回对象 map（按 `model_id` / `devid`），非数组；`devreg` 每项带 `effective`（可能较大，设备抽屉优先用 `GET /tags?dev_id=`）；模型引用数、设备归属实例需分别 join `devreg` / `inst/roster`。
 - **模型新建 vs 编辑**：新建 `POST /devmodel/set`（create-only，重名 409）；编辑 `POST /devmodel/update`（整包替换 + 引用预检 409 `conflicts`）；更新后引用设备需重启实例生效。
 - **目录 / 同步**：`GET /devmodel/catalog`、`POST /devmodel/pull` 都必须带 `projection`；市场「可升级」用 `sync/status`（`ManagedModelStatus`，`src/model/sync.rs:129`）与 catalog join；`synced` 只表示同 `model_id` 已托管。
@@ -95,7 +95,7 @@
 
 | 阶段 | 内容 | 依赖 / 说明 |
 |---|---|---|
-| **P0** | V2B-1 方案拍板（模型元数据扩展或降级方案）、V2B-2 / V2B-3 clone、V2B-4 projection、V2B-5 错误语义（或前端先适配） | 不阻塞原型定稿；前三项直接决定模型 / 市场页能否真实落地 |
+| **P0** | ✅ 已完成（2026-12-26）：V2B-1 元数据扩展、V2B-2 / V2B-3 clone、V2B-4 projection、V2B-5 错误语义 | 已落地；见头部实施/测试字段 |
 | **P1** | V2B-7 脚本摘要、V2B-8 validate、V2B-9 reload、V2B-11 集成注册表、V2B-12 mole 只读（RPX P0） | mole 读写按 RPX P1 继续；vnt2 需先立 ADR |
 | **P2** | V2B-6 batch/复合端点、V2B-10 派生点视图、V2B-12 写动作、V2B-13 vnt2 provider、V2B-14 安全/审计、可选 V2B-16/17 | 与 RPX P2 安全硬化同步 |
 | **P3** | V2B-15 我的发布 / 本地导出 / 云端账户 | Hub / DMP 云端账户与打包器就绪后 |

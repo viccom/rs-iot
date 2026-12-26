@@ -15,9 +15,13 @@
 | 持久层 | **双 lux 嵌入式 runtime**：**配置 runtime**（Tiered + RESP `:6390`，持久化）承载 Hash `users`/`passwords`/`instances`/`devices`(遗留)/`groups`/`secrets`/`alarms`/`devmodels`/`devreg`/`discoveries`、string `accesskey`/`stat:<inst>`、Hash `ext_tokens`/`luakv:<inst>`；**rtdata runtime**（`Memory + Ephemeral`，**无 RESP/HTTP 监听、不落盘**、`[rtdata].max_memory_mb` 有界预算默认 512 MiB）承载 Hash `rtdata:<devId>`。旧 `tags` 表已退役 M-4——被 devreg.overrides 吸收，遗留数据经 `/api/v1/tags/legacy-export` 导出 |
 | 鉴权中间件 | 全局 `auth::auth_middleware`（`from_fn_with_state`）+ `tower_http::TraceLayer` |
 
-**错误响应格式（当前不统一，调用方需兼容两种）**：
-- 多数错误：HTTP 状态码 + 纯文本 body，如 `(404, "instance not running")`
-- 实例配置错误：JSON `{"status":"error","msg":"invalid instance config: ..."}`
+**错误响应格式**：
+- **统一信封**（V2B-5 起，设备模型 / 设备注册 / 实例配置域）：HTTP 4xx/5xx +
+  `{"error":{"code":"...","message":"...", ...details}}`；`details` 为与该错误相关的
+  平铺字段（如 `model_id` / `conflicts` / `referenced_by`）。`code` 用于程序分支，
+  `message` 为可读文案。
+- 其余历史端点仍可能返回纯文本 body（如 `(404, "instance not running")`）；
+  新接口一律使用统一信封。
 - 成功：JSON `{"status":"ok"}`（少数 `{"status":"deleted"}`）
 
 ## 2. 鉴权
@@ -90,7 +94,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | GET | `/api/v1/insts` | — | `{<inst_id>:<InstConfig>}` |
 | GET | `/api/v1/inst/roster` | — | `[{<InstConfig>, "state":"<running\|stopped\|...>"}, ...]`（配置全集 ∪ 运行态合并） |
 | GET | `/api/v1/inst/get` | `?inst_id=` | `{<inst_id>:<InstConfig>}`，无则 `{}` |
-| POST | `/api/v1/inst/set` | `{"inst_id":"...","object":<InstConfig>}` | `{"status":"ok"}`；外部插件额外 `{"status":"ok","plugin_token":"<hex>"}`；非法配置 **HTTP 200** + `{"status":"error","msg":...}`（全 API 唯一以 200 表达失败的端点） |
+| POST | `/api/v1/inst/set` | `{"inst_id":"...","object":<InstConfig>}` | `{"status":"ok"}`；外部插件额外 `{"status":"ok","plugin_token":"<hex>"}`；非法配置 **400** + 统一错误信封 `validation_failed`（含 `inst_id`） |
 | POST | `/api/v1/inst/delete` | `{"inst_id":"..."}` | `{"status":"deleted"}` |
 | POST | `/api/v1/purge` | `{"scope":"all"\|"rtdata"}` | all：`{"status":"purged","instances":<N>,"rtdata_keys":<M>}`；rtdata：`{"status":"purged","rtdata_keys":<N>}` |
 
@@ -98,15 +102,15 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **外部插件**（`host_kind:"external"`）：每次 `set` 调 `ext_token::issue` **覆盖旧 token**（旧 token 即失效），明文 `plugin_token` 仅此次返回（管理员交付外部进程）。重复 set 同实例 = 轮换 token
 - `inst/delete` 连带清除外插件 token + 该实例全部 Lua kv（`luakv`）
 - **`inst/roster` 是实例名册的单一权威数据源**：`/inststatus`（`mgr.status()`）只含已 start 过的实例，`auto_start=false` 从未启动的配置实例会缺席。roster 合并 lux `instances` 配置全集与运行态——未在运行态的实例标 `state:"stopped"`；运行态中配置没有的实例（config.toml/代码启动）追加仅含 `inst_id`+`state` 的条目。回显经 M3 脱敏（`app_config.password` 字面值遮 `"***"`，`secret:` 引用原样），MCP `rsiot_list_instances` 同源
-- **`purge` 是危险操作**（前端已接二次确认）：`scope=all` 遍历全部实例逐个级联删除（停 task + 清 rtdata/stat/trace/配置/token/luakv），再兜底 `KEYS` 清 `rtdata:*`/`stat:*`/`luakv:*` 孤儿残留；**绝不碰** `users`/`passwords`/`groups`/`accesskey`/`ext_tokens` 系统数据。`scope=rtdata` 只清实时数据缓存（保留实例配置）；**两者都会 `DEL dev2inst`**（归属表随数据清空，D-OWN-2）；未知 scope 返回 `{"status":"error","msg":"unknown scope: '...', expected 'all' or 'rtdata'"}`
+- **`purge` 是危险操作**（前端已接二次确认）：`scope=all` 遍历全部实例逐个级联删除（停 task + 清 rtdata/stat/trace/配置/token/luakv），再兜底 `KEYS` 清 `rtdata:*`/`stat:*`/`luakv:*` 孤儿残留；**绝不碰** `users`/`passwords`/`groups`/`accesskey`/`ext_tokens` 系统数据。`scope=rtdata` 只清实时数据缓存（保留实例配置）；**两者都会 `DEL dev2inst`**（归属表随数据清空，D-OWN-2）；未知 scope 返回 **400** 统一错误信封 `validation_failed`（含 `scope`）
 
 **建普通采集实例示例**（modbus，RS485 多 slave 单实例）：
 
 > **前置（M-2 起强制）**：设备元数据唯一来源是设备模型注册表。建实例**之前**必须先
 > `POST /api/v1/devmodel/set`（模型/点位模板）+ `POST /api/v1/devreg/set`（设备实体）。
 > 实例只持**绑定** `devices:[{devid, bind}]`；内联点表（`label/value/children`）已随
-> `DeviceSpec` 退役——照旧写法得到 `invalid instance config: missing field \`devid\``
-> （**HTTP 200 + status:error**）。
+> `DeviceSpec` 退役——照旧写法得到 **400** `validation_failed`（message 为
+> `invalid instance config: missing field \`devid\``）。
 
 ```bash
 # ① 建模型（一次，可复用）
@@ -220,6 +224,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/lua/packages/import` | 原始 `.luapkg`（`application/vnd.iot.luapkg`）或 `.luabundle`（`application/vnd.iot.luabundle`；query `packages=id@ver,...`/`overwrite_modified`） | 单包：`{trust:"unsigned_import",installed,warnings,reloaded}`；bundle：`{trust:"signed_bundle",installed,failed,warnings,reloaded}` |
 | POST | `/api/v1/lua/packages/{install_name}/rollback` | `{"version"}` | `{status,install_name,version,reloaded,warnings}`；缓存无版本 404 `version_not_cached` |
 | POST | `/api/v1/lua/packages/{install_name}/detach` | — | 删除 `.package.json`，文件保留为本地脚本；`{status,install_name,kind:"local"}` |
+| POST | `/api/v1/lua/packages/{install_name}/clone` | `{"new_name"}`（本地脚本名 `[A-Za-z0-9_-]`） | 复制整包为新本地脚本并去掉 `.package.json`；原托管包保留。`{status:"ok",source_install_name,install_name,kind:"local"}`；目标冲突 409 `local_collision`；源非托管 409 `not_package_managed` |
 | POST | `/api/v1/lua/packages/{install_name}/remove` | `{"purge_cache?":false}` | 被实例引用 409 `referenced`（附 `referenced_by`）；否则删除安装目录 |
 
 - `reload` 仅对 `app_code=="luaClient"` 生效（stop+start，IO 重连）；与文件 notify 自动热加载等价
@@ -434,6 +439,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 | GET | `/api/v1/devmodels` | JWT | `?model_id=`（单查） | `{model_id: DeviceModel}` |
 | POST | `/api/v1/devmodel/set` | JWT | DeviceModel JSON（**create-only**：重名 409；不接受 `provenance` → 400） | `{"status":"ok","model_id"}` |
 | POST | `/api/v1/devmodel/update` | JWT | DeviceModel JSON（整包替换；引用设备预检 409 带明细；平台托管 → 409 `platform_managed`；请求体带 provenance → 400） | `{"status":"ok"}` |
+| POST | `/api/v1/devmodel/clone` | JWT | `{"source_model_id","new_model_id"}`（V2B-2） | 复制模型内容、去 `provenance`、生成新本地模型；`{status:"ok",source_model_id,model_id}`。源不存在 404 `not_found`；目标已存在 409 `local_collision`；新 id 非法 400 `validation_failed` |
 | POST | `/api/v1/devmodel/delete` | JWT | `{"model_id"}`（被 devreg 引用 → 409 带引用列表；平台托管 → 409 `platform_managed`） | `{"status":"ok"}` |
 | GET | `/api/v1/devreg` | JWT | `?devid=` `?model=` | `{devid: {…DeviceEntry, effective}}` |
 | POST | `/api/v1/devreg/set` | JWT | DeviceEntry JSON（upsert；写前三级校验：模型存在/params 齐/覆盖 tag ∈ 模型） | `{"status":"ok","devid"}` |
@@ -443,7 +449,11 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 
 > 平台托管模型（`provenance` 存在）只读；`/api/v1/sync/*` 同步端点与 409/400 矩阵见 §4.20。
 >
-> `devreg/retarget` 用于批量把设备从旧版本指向新版本（或把本地模型迁到平台模型）。整批原子：源/目标模型不存在 → 404；任一设备不存在 / 当前模型既非 `from_model` 也非 `to_model` / 新模型下 params 不齐或覆盖 tag 不在 tags → 409 `{"status":"conflict","conflicts":[{devid,reason}]}`，全部不写；`devids` 缺省 = 所有当前引用 `from_model` 的设备。已在 `to_model` 的设备幂等跳过（`skipped`），重试不会 409。点表在实例启动时展开，仅实际移动设备时 `restart_required=true`（运行中的采集实例需重启后按新模型采集）。
+> `devreg/retarget` 用于批量把设备从旧版本指向新版本（或把本地模型迁到平台模型）。整批原子：源/目标模型不存在 → 404；任一设备不存在 / 当前模型既非 `from_model` 也非 `to_model` / 新模型下 params 不齐或覆盖 tag 不在 tags → 409 统一错误信封 `reference_conflict`（`error.conflicts:[{devid,reason}]`），全部不写；`devids` 缺省 = 所有当前引用 `from_model` 的设备。已在 `to_model` 的设备幂等跳过（`skipped`），重试不会 409。点表在实例启动时展开，仅实际移动设备时 `restart_required=true`（运行中的采集实例需重启后按新模型采集）。
+
+**模型扩展元数据（V2B-1）**：`DeviceModel` 增可选 `name`（显示名）、`protocol`（协议族，仅元数据）、`param_specs`（按参数名索引的 `{desc?,default?}`，键必须 ⊆ `params`）。全部 `serde(default)` 且 `None` 不序列化——存量模型 wire/哈希零变化；`devmodel/pull` 从平台 bundle 原样保留这些字段。
+
+**模型/设备域错误信封（V2B-5）**：`devmodel/*`、`devreg/*`、`discovery/*`、`inst/set`、`purge` 的业务失败统一返回 `{"error":{"code","message",...details}}` + 4xx；`code` ∈ `validation_failed` / `not_found` / `local_collision` / `platform_managed` / `referenced` / `reference_conflict` / `catalog_invalid` / `internal_error`。
 
 **开放扩展槽**（设计 [2026-08-27-model-extension-slot-design.md](../designs/2026-08-27-model-extension-slot-design.md)）：DeviceModel 与每个 tag 均可携带 `x_` 前缀扩展键（wire 上顶层平铺，如 `"x_asset_category":"动力配电"`；tag 级如 `"x_scale":{"k":0.1}`）。
 
@@ -660,8 +670,8 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/sync/detach` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
 | POST | `/api/v1/sync/retire` | JWT | `{"model_id"}` | `{"status":"ok","model_id"}` |
 | GET | `/api/v1/sync/status` | JWT | — | `{"models":[{model_id,source,source_id,source_version,source_revision,projection,synced_at,content_hash,source_url?}]}` |
-| GET | `/api/v1/devmodel/catalog` | JWT | `?catalog_url=&catalog_token=&projection=`（projection 必填 `<name@ver>`） | **主动拉取-目录**（V2G-G7）：`{projection,schema,items:[{model_code,model_id,revision,vendor,vendor_id,category,category_id,model_no,name,desc,points,synced}]}`；平台不可达 502 `catalog_unreachable`（需 `lua-http`） |
-| POST | `/api/v1/devmodel/pull` | JWT | `{"catalog_url?","catalog_token?","projection","models?","include_retired?"}` | 拉平台 bundle 并 `sync/apply` 落库：`{applied,skipped,conflicts}`；平台不可达 502 `catalog_unreachable`（需 `lua-http`） |
+| GET | `/api/v1/devmodel/catalog` | JWT | `?catalog_url=&catalog_token=&projection=`（projection 可省，缺省取配置 `devmodel_projection`） | **主动拉取-目录**（V2G-G7）：`{projection,schema,items:[{model_code,model_id,revision,vendor,vendor_id,category,category_id,model_no,name,desc,points,synced}]}`；平台不可达 502 `catalog_unreachable`；配置与请求均无投影 → 400 `catalog_invalid`（需 `lua-http`） |
+| POST | `/api/v1/devmodel/pull` | JWT | `{"catalog_url?","catalog_token?","projection?","models?","include_retired?"}`（projection 可省，缺省取配置 `devmodel_projection`） | 拉平台 bundle 并 `sync/apply` 落库：`{applied,skipped,conflicts}`；平台不可达 502 `catalog_unreachable`（需 `lua-http`） |
 
 - **hash 口径**：`content_hash = sha256(canonical_json(模型 JSON 去 provenance))`（对象键字典序、数组保序、无空白）。`sync/apply` 与 `sync/adopt` 入口对请求中的**原始模型 JSON** 复核；不基于本地 `DeviceModel` 重序列化重算。
 - **apply 判定**（先全量校验，任一冲突整批拒绝、不落盘）：新 id → `applied`；同 id 同 hash → `skipped`；同 id 不同 hash → 409 `immutability_violation`；同 id 本地记录 → 409 `local_collision`；hash / model_id / 结构校验失败 → 400 `validation_failed`。
@@ -669,7 +679,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **detach / retire**：`detach` 摘掉 provenance、保留 model_id 与内容转本地可编辑；`retire` 仅托管记录，有设备引用 → 409 `referenced`（附 `referenced_by`），无引用删除。
 - **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update` 请求体带 provenance（本地记录）→ 400、目标为托管记录 → 409 `platform_managed`；`devmodel/delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
 - **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
-- **主动拉取（V2G-G7 方案 A）**：网关侧市场页自助选型——`devmodel/catalog` 代理平台 `GET /sync/catalog`（只读投影 + 标本地 `synced`）；`devmodel/pull` 拉平台 `GET /sync/bundle` 交给 `sync/apply`（复用全部校验）。配置 `devmodel_catalog_url`/`devmodel_catalog_token`（缺省可用 query/body 覆盖）；平台被动推送 `sync/apply` 通道**原样保留**，两者不排斥。出站复用 `lua-http` 的 reqwest 栈。
+- **主动拉取（V2G-G7 方案 A）**：网关侧市场页自助选型——`devmodel/catalog` 代理平台 `GET /sync/catalog`（只读投影 + 标本地 `synced`）；`devmodel/pull` 拉平台 `GET /sync/bundle` 交给 `sync/apply`（复用全部校验）。配置 `devmodel_catalog_url`/`devmodel_catalog_token`/`devmodel_projection`（缺省 `rs-iot-edge@3`；请求显式传入优先）；平台被动推送 `sync/apply` 通道**原样保留**，两者不排斥。出站复用 `lua-http` 的 reqwest 栈。
 
 ### 4.21 插件 app_config schema（`routes_sys::plugins`，V2G-G5）
 
@@ -707,7 +717,7 @@ InstConfig {
   host_kind: "builtin"|"external"  // 缺省 builtin
 }
 DeviceBinding { devid, bind:{slave_id?…} }          // 引用 devreg（M-2，旧 DeviceSpec/ChildSpec 已退役）
-DeviceModel  { model_id, vendor?, model_no?, category?, desc?, params:[..], tags:[TagTemplate], provenance?, comm_profiles?, business_fields? }  // lux `devmodels`；provenance=平台托管只读
+DeviceModel  { model_id, name?, vendor?, model_no?, category?, protocol?, desc?, params:[..], param_specs?:{param→{desc?,default?}}, tags:[TagTemplate], provenance?, comm_profiles?, business_fields? }  // lux `devmodels`；provenance=平台托管只读；name/protocol/param_specs 为 V2B-1 可选元数据
 TagTemplate  { name, data_type, desc?, unit?, addr?(参数化), rw:"r"|"rw", props:TagProps, semantic? }         // addr 语法 {name} 占位 + +N 偏移
 DeviceEntry  { devid, model, params:{..}, overrides:{tag→TagOverride}, desc? }                      // lux `devreg`
 TagOverride  { history?, deadband?(双层), desc?, unit? }  // 三态：缺省=继承模板（deadband null=显式关）
