@@ -70,7 +70,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | Method | Path | Body/Query | 成功响应 |
 |---|---|---|---|
 | GET | `/api/v1/sysinfo` | — | `{"hwid":"...","version":"..."}` |
-| GET | `/api/v1/sysstatus` | — | `{"status":"ok","dbsize":<int>,"instances":{<inst>:<state>},"history":{...}}`（history 块见下方 bullet） |
+| GET | `/api/v1/sysstatus` | — | `{"status":"ok","dbsize":<int>,"instances":{<inst>:<state>},"netop":{...},"history":{...}}`（history 块见下方 bullet；`netop` 为反代编排配置态摘要，不做网络探测，见 §4.22） |
 | GET | `/api/v1/plugins` | — | `{"sources":[...],"sinks":[...],"schema_version":1,"schemas":[{"app_code","fields":[…]}]}`（`sources`/`sinks` 是**当前编译面**——随 feature 裁剪变化；`schemas` 是各插件 `app_config` 字段表，见 §4.20） |
 | GET | `/api/v1/inststatus` | — | `{<inst>:<state>}` |
 | POST | `/api/v1/startinst` | `{"inst_id":"..."}` | `{"status":"ok"}`；不存在 404；配置非法 400；绑定展开失败 404；**已运行 409**（幂等拒绝）。南向走 `start_source`、北向走 `start_sink`（R4 起均支持） |
@@ -705,6 +705,26 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **默认值单一事实源**：`default` 引用各插件 config 常量（`DEFAULT_*`），改一处即跟随；后端 `plugin::schema::tests` 对拍锁防漂移。
 - **覆盖范围**：仅登记**编入当前编译面**的插件（feature 门控——与 `sources` 同源）。未登记 `app_code` → 前端回退 JSON 文本框（与旧行为一致）。
 - **`schema_version`**：形状版本（当前 `1`）。前端遇不识别版本整体回退本地镜像/JSON 文本框（灰度期两套并存）。
+
+### 4.22 外部集成注册表（`routes_integration.rs`，V2B-11 / V2B-12 P0）
+
+控制面外部程序（mole 反代 client / 未来 vnt2 等）的统一**只读**注册表；与数据面插件、`InstConfig`、采样管道无关。P0 只读：`GET` 可用，写端点校验集成 id 后返回 **501 `not_implemented`**（写路径随 RPX P1 / vnt2 ADR 落地）。`[networking].enabled=false`（默认）时**不发任何出站请求、不 spawn**；裁剪构建无 `lua-http`（reqwest）时探针返回 `unavailable`，配置面仍可读。
+
+| Method | Path | Body/Query | 成功响应 |
+|---|---|---|---|
+| GET | `/api/v1/integrations` | — | `{integrations:[IntegrationStatus]}` |
+| GET | `/api/v1/integrations/{id}` | — | `{manifest, status, config}`（`config` 脱敏：`server_token` 替换为 `server_token_configured` 布尔） |
+| PUT | `/api/v1/integrations/{id}/config` | 任意 | **501** `not_implemented`（未知 id → 404 `not_found`） |
+| POST | `/api/v1/integrations/{id}/actions/{action}` | — | **501** `not_implemented`（`error.action` 回显动作 id；未知 id → 404） |
+| GET | `/api/v1/integrations/{id}/logs` | `?level=&q=&limit=`（默认 200 / 上限 1000） | `{logs:[LogEntry]}`——按 `integration:<id>` 精确 target 过滤日志环，`q` 大小写不敏感匹配 message |
+| GET | `/api/v1/integrations/{id}/view/{panel}` | — | 面板数据；mole `tunnels` → `{tunnels:[{name,domain,state,enabled,node_id,target,mine}],state,client_id,mapping_name}`；未知面板 404 |
+
+- **IntegrationStatus**：`{id,name,mark,category,description,state,summary,version,latest,runtime_mode,configured,capabilities,probes:[{id,state,summary,version,detail}],security:{all_passed,blocking,items:[{id,label,passed,detail}]},actions,panels,logs_target}`；`state` ∈ `running` / `degraded` / `offline` / `auth_failed` / `not_configured` / `disabled` / `unavailable`。
+- **manifest**（前端设计标准 §6.5.2）：`schema_version / id / name / mark / category / description / runtime{mode,binary,detect} / capabilities / config_schema[{section,fields[{key,label,type,required,default,help,options}]}] / secrets / probes / actions / panels / logs`；P0 `actions[].available=false` 且带 `reason`。
+- **mole 探针**（RPX P0）：client `GET http://{client_rest}/api/status` + `/api/version`（本机无鉴权，仅回读）；server `GET {server_url}/api/v1/nodes` + `/api/v1/tunnels`（Bearer；`server_token` 经 `db/secrets` 解析 `secret:<ref>`，字面值仅开发用，绝不回显/落日志）。401/403 → `auth_failed`；双端不可达 → `offline`；单侧失败 → `degraded`；隧道 `mine` 由节点 `client_id` 匹配推断。
+- **安全门禁**（P0 仅展示，`blocking=false`）：`tls`（server_url 为 https）/ `token`（已配置）/ `client_id`（显式配置，回退 hwid 有撞号风险）/ `runtime`（delegated）。
+- **配置**：`[networking]`（`enabled / server_url / client_id / server_token / mapping_name / client_rest / target / runtime_mode / probe_secs / auto_start`，见 `config.example.toml`）；`GET /config` 对 `networking.server_token` 脱敏为 `***`。
+- **`sysstatus.netop`**：配置态摘要 `{enabled,configured,state,runtime_mode,client_id,mapping_name,target}`（`state` 仅 `disabled`/`not_configured`/`configured`）——**热路径不做网络探测**，实时探针走 `/integrations/{id}`。
 
 ## 5. 数据模型（`src/types.rs`）
 
