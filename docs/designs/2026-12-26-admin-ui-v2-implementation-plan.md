@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：partially-implemented（2026-12-26 T1–T11 完成；T12–T14 待实施；用户已授权本任务全程无人确认实施）
+> **状态**：partially-implemented（2026-12-26 T1–T12 完成；T13–T14 待实施；用户已授权本任务全程无人确认实施）
 > **日期**：2026-12-26
 > **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）、`51ec8e4` T3（16 个 UI 基元 + 组件样式）、`efb40c2` T4（壳层/登录/主题/守卫）、`e9709a5` T5（总览视图）、`07e4e95` T6（实例页）
 > **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
-> **测试**：T1：Vitest 15（router 4 + http 11）；T11：Vitest 117（+marketModel 3）；Playwright 36（+market 3）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
-> **遗留**：AUV2-T12–T14（T0–T11 已完成；逐项状态见 §7 任务表）
+> **测试**：T1：Vitest 15（router 4 + http 11）；T12：Vitest 121（+integrationsModel 4）；Playwright 38（+integrations 2）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
+> **遗留**：AUV2-T13–T14（T0–T12 已完成；逐项状态见 §7 任务表）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -310,7 +310,7 @@ frontend/
 | **T9** | 设备模型 + 设备注册：双 Tab/同步状态/模型表/新建编辑抽屉/clone/detach/发布占位/设备表/批量升级 | T4 | `src/v2/views/ModelsView.vue`、`src/v2/components/domain/models/*`（拟新增）、`src/v2/api/models.ts`（拟新增）、`src/v2/stores/models.ts`（拟新增） | `models.test.ts`：平台托管只读/参数与标签模板校验/clone 去 provenance/retarget 冲突明细；`models.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T10** | 脚本 + 已安装包：双 Tab/脚本表/编辑器（CodeMirror）/版本回滚/validate/运行反馈/包表/包详情/clone/detach | T4 | `src/v2/views/ScriptsView.vue`、`src/v2/components/domain/scripts/*`（拟新增）、`src/v2/api/scripts.ts`（拟新增）、`src/v2/stores/scripts.ts`（拟新增） | `scripts.test.ts`：`-- @role` 解析/模板骨架/validate 错误行号/版本 ts 排序/包 clone/detach；`scripts.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T11** | 云端市场：双 Tab/源状态条/子类型/状态/排序/卡片列表/搜索/安装预检/模型抽屉/clone/detach/我的发布占位 | T4 | `src/v2/views/MarketView.vue`、`src/v2/components/domain/market/*`（拟新增）、`src/v2/api/market.ts`（拟新增）、`src/v2/stores/market.ts`（拟新增） | `market.test.ts`：两市场数据不混排/子类型切 Tab 复位/状态计数联动/未授权禁用/安装走 sync/pull；`market.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
-| **T12** | 外部集成：卡片/详情五 Tab/配置 schema/secret/动作/日志/清单/安全门禁/确认 | T4 | `src/v2/views/IntegrationsView.vue`、`src/v2/components/domain/integrations/*`（拟新增）、`src/v2/api/integrations.ts`（拟新增）、`src/v2/stores/integrations.ts`（拟新增） | `integrations.test.ts`：manifest 驱动渲染/secret 只写不回显/动作可用性/409-502 映射/危险确认；`integrations.e2e.spec.ts` | todo |
+| **T12** | 外部集成：卡片/详情五 Tab/配置 schema/secret/动作/日志/清单/安全门禁/确认 | T4 | `src/v2/views/IntegrationsView.vue`、`src/v2/components/domain/integrations/*`（拟新增）、`src/v2/api/integrations.ts`（拟新增）、`src/v2/stores/integrations.ts`（拟新增） | `integrations.test.ts`：manifest 驱动渲染/secret 只写不回显/动作可用性/409-502 映射/危险确认；`integrations.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T13** | 系统配置 + 设计规范：五组只读脱敏/导出/令牌/组件样例/对比度 | T4 | `src/v2/views/{Config,Design}View.vue`、`src/v2/components/domain/{config,design}/*`（拟新增）、`src/v2/api/config.ts`（拟新增） | `config.test.ts`：脱敏/覆盖层/导出；`design.test.ts`：令牌样例与设计标准一致 | todo |
 | **T14** | 阶段 B 切换 + 收尾：`frontend/index.html`/`frontend/src/main.ts`/`frontend/src/router.ts` 切 v2、删除 v1 视图/组件、拟新增 `frontend/README.md`、旧路由重定向复核、全量门禁、视觉/a11y/包体、文档回写 | T5–T13 | `frontend/index.html`、`frontend/src/main.ts`、`frontend/src/router.ts`、删除 `frontend/src/views/*.vue` 与 `frontend/src/components/{layout,monitor,devmeta,lua,chat}/`、拟新增 `frontend/README.md`、`docs/README.md`、本文档 | `cutover.e2e.spec.ts`：默认入口即 v2、旧路由重定向、v1 视图不再被打包；`npm run build` + 全量 e2e + `just check` | todo |
 
