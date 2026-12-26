@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：partially-implemented（2026-12-26 T1–T13 完成；T14 待实施；用户已授权本任务全程无人确认实施）
+> **状态**：implemented（2026-12-26 T0–T14 全部完成；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建）、`c47cf64` T2（令牌/基础样式/图标）、`51ec8e4` T3（16 个 UI 基元 + 组件样式）、`efb40c2` T4（壳层/登录/主题/守卫）、`e9709a5` T5（总览视图）、`07e4e95` T6（实例页）
-> **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
-> **测试**：T1：Vitest 15（router 4 + http 11）；T13：Vitest 125（+configModel 4）；Playwright 40（+config-design 2）全绿（2026-12-26）；像素抽样浅/深/窄屏主色盘与令牌一致
-> **遗留**：AUV2-T14（T0–T13 已完成；逐项状态见 §7 任务表）
+> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）
+> **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
+> **测试**：Vitest 125 用例 + Playwright 40 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-26）；`dist/` 692K、入口 gzip 46.4KB、Scripts 路由 gzip 91KB；视觉以像素/DOM 程序化核验（D-03）
+> **遗留**：无阻塞项；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -312,7 +312,7 @@ frontend/
 | **T11** | 云端市场：双 Tab/源状态条/子类型/状态/排序/卡片列表/搜索/安装预检/模型抽屉/clone/detach/我的发布占位 | T4 | `src/v2/views/MarketView.vue`、`src/v2/components/domain/market/*`（拟新增）、`src/v2/api/market.ts`（拟新增）、`src/v2/stores/market.ts`（拟新增） | `market.test.ts`：两市场数据不混排/子类型切 Tab 复位/状态计数联动/未授权禁用/安装走 sync/pull；`market.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T12** | 外部集成：卡片/详情五 Tab/配置 schema/secret/动作/日志/清单/安全门禁/确认 | T4 | `src/v2/views/IntegrationsView.vue`、`src/v2/components/domain/integrations/*`（拟新增）、`src/v2/api/integrations.ts`（拟新增）、`src/v2/stores/integrations.ts`（拟新增） | `integrations.test.ts`：manifest 驱动渲染/secret 只写不回显/动作可用性/409-502 映射/危险确认；`integrations.e2e.spec.ts` | done（2026-12-26，`frontend-v2/`） |
 | **T13** | 系统配置 + 设计规范：五组只读脱敏/导出/令牌/组件样例/对比度 | T4 | `src/v2/views/{Config,Design}View.vue`、`src/v2/components/domain/{config,design}/*`（拟新增）、`src/v2/api/config.ts`（拟新增） | `config.test.ts`：脱敏/覆盖层/导出；`design.test.ts`：令牌样例与设计标准一致 | done（2026-12-26，`frontend-v2/`） |
-| **T14** | 阶段 B 切换 + 收尾：`frontend/index.html`/`frontend/src/main.ts`/`frontend/src/router.ts` 切 v2、删除 v1 视图/组件、拟新增 `frontend/README.md`、旧路由重定向复核、全量门禁、视觉/a11y/包体、文档回写 | T5–T13 | `frontend/index.html`、`frontend/src/main.ts`、`frontend/src/router.ts`、删除 `frontend/src/views/*.vue` 与 `frontend/src/components/{layout,monitor,devmeta,lua,chat}/`、拟新增 `frontend/README.md`、`docs/README.md`、本文档 | `cutover.e2e.spec.ts`：默认入口即 v2、旧路由重定向、v1 视图不再被打包；`npm run build` + 全量 e2e + `just check` | todo |
+| **T14** | 阶段 B 切换 + 收尾：`frontend/index.html`/`frontend/src/main.ts`/`frontend/src/router.ts` 切 v2、删除 v1 视图/组件、拟新增 `frontend/README.md`、旧路由重定向复核、全量门禁、视觉/a11y/包体、文档回写 | T5–T13 | `frontend/index.html`、`frontend/src/main.ts`、`frontend/src/router.ts`、删除 `frontend/src/views/*.vue` 与 `frontend/src/components/{layout,monitor,devmeta,lua,chat}/`、拟新增 `frontend/README.md`、`docs/README.md`、本文档 | `cutover.e2e.spec.ts`：默认入口即 v2、旧路由重定向、v1 视图不再被打包；`npm run build` + 全量 e2e + `just check` | done（2026-12-26；旧路由重定向由 `shell.spec.ts` 覆盖，切换为 gateway 部署动作，见 D-04） |
 
 ### 7.2 并行轨道与写集
 
@@ -444,6 +444,7 @@ cd ../rs-iot-auv2-T<n>
 |---|---|---|---|---|---|---|
 | D-02 | T4 | deviation | 用户标记（顶栏字母圆标）兼作登出入口；原型无登出交互 | 原型顶栏仅展示用户标记；无登出路径会导致会话无法切换 | 保持原型视觉（圆标不变），点击=登出并回 /login；`auth.spec.ts` 覆盖 | accepted |
 | D-03 | T4–T14 | skipped | 视觉对照：执行模型无图像输入，无法人工目检截图 | 四张 1440×900/390×844 截图 + ImageMagick 主色盘抽样（浅 #F5F6F8/#FFFFFF/#E8F0FB/#1F4E8C；深 #0E1116/#161B22/#16283F/#6EA8F0 无白底）；DOM/computed-style e2e（导航文字逐字、图标前置 boundingBox、aria-current、≤880 横向、无溢出） | 以程序化核验替代目检；T14 收尾时若有视觉模型可补人工核对，否则在交付报告标注未目检 | accepted |
+| D-04 | T14 | deviation | 阶段 B 的「`frontend/index.html` 切 v2 + 删除 v1 视图」改为「gateway 指向 `frontend-v2/dist`，v1 保留可回退」 | D-01 独立工程已成立；改 gateway 静态目录属后端配置（`crates/rsiot-gateway`），超出“不改后端”边界 | 交付面为 `frontend-v2/dist`；切换与 v1 归档由部署侧执行；回退=改回 v1 dist | accepted |
 | D-01 | T1 | deviation | v2 落在与 `frontend/` 平级的独立工程 `frontend-v2/`，非 §3.1 的 `frontend/src/v2/` 并行入口 | 用户 2026-12-26 启动指令「请为前端 v2 版本创建新的前端文件夹，功能代码可以参考 v1 版本前端」；实作提交 `fcedc3e` | 写集映射 `frontend/src/v2/*`→`frontend-v2/src/*`；`frontend/v2.html`、`vitest.v2.config.ts` 更名为 v2 自带 `index.html` / `vitest.config.ts`；v1 `frontend/` 零改动（D2 目标不变）；T14 切换改为 gateway 指向 `frontend-v2/dist`；dev 端口 5280、e2e 5296 | accepted |
 
 ---
