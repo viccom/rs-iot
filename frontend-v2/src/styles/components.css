@@ -1419,3 +1419,18 @@ th .sort-btn {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.ver-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--iot-border);
+  font-size: 12px;
+}
+.ver-row:last-child {
+  border-bottom: 0;
+}
+.ver-row .spacer {
+  flex: 1;
+}
