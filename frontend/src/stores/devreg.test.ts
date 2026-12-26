@@ -85,7 +85,7 @@ describe('devreg store', () => {
     stubFetch({
       '/api/rsiot/api/v1/devmodel/update': {
         ok: false, status: 409,
-        body: { status: 'conflict', conflicts: [{ devid: 'd1', reason: '缺参数 {extra}' }] },
+        body: { error: { code: 'reference_conflict', message: 'conflict', conflicts: [{ devid: 'd1', reason: '缺参数 {extra}' }] } },
       },
     })
     const s = useDevregStore()
@@ -98,7 +98,7 @@ describe('devreg store', () => {
     stubFetch({
       '/api/rsiot/api/v1/devmodel/delete': {
         ok: false, status: 409,
-        body: { status: 'conflict', referenced_by: ['dA', 'dB'] },
+        body: { error: { code: 'referenced', message: 'referenced', referenced_by: ['dA', 'dB'] } },
       },
     })
     const s = useDevregStore()
@@ -110,7 +110,7 @@ describe('devreg store', () => {
     stubFetch({
       '/api/rsiot/api/v1/devreg/set': {
         ok: false, status: 400,
-        body: 'model error: 设备 d1 引用的模型 "m1" 不存在',
+        body: { error: { code: 'validation_failed', message: '设备 d1 引用的模型 "m1" 不存在', model_id: 'm1' } },
       },
     })
     const s = useDevregStore()
@@ -302,7 +302,7 @@ describe('devreg store 批量升级（P2 retarget）', () => {
     stubFetch({
       '/api/rsiot/api/v1/devreg/retarget': {
         ok: false, status: 409,
-        body: { status: 'conflict', conflicts: [{ devid: 'd2', reason: '覆盖的 tag "ghost" 不在模型 tags' }] },
+        body: { error: { code: 'reference_conflict', message: 'conflict', conflicts: [{ devid: 'd2', reason: '覆盖的 tag "ghost" 不在模型 tags' }] } },
       },
     })
     const s = useDevregStore()

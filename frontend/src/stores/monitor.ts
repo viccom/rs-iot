@@ -452,6 +452,26 @@ export const useMonitorStore = defineStore('monitor', () => {
     return true
   }
 
+  /** 保存实例并返回后端统一错误信封（V2B-5）：`{error:{code,message}}`。
+   *  成功返回 null；失败返回可读文案（网络/HTTP/业务校验）。供表单直接展示。 */
+  async function saveInstanceWithError(cfg: InstConfig): Promise<string | null> {
+    const r = await postJson('/api/rsiot/api/v1/inst/set', { inst_id: cfg.inst_id, object: cfg })
+    if (!r) return '网络错误'
+    if (!r.ok) {
+      let message = ''
+      try {
+        const body = await r.json() as { error?: { message?: string } }
+        message = body?.error?.message ?? ''
+      } catch {
+        try { message = await r.text() } catch { message = '' }
+      }
+      return message || `保存失败 (${r.status})`
+    }
+    await loadInstanceConfigs()
+    await loadInstances()
+    return null
+  }
+
   /** 删除实例（POST /inst/delete，后端级联清 rtdata/stat/trace/运行 task）。删后重拉。 */
   async function deleteInstance(id: string): Promise<boolean> {
     const r = await postJson('/api/rsiot/api/v1/inst/delete', { inst_id: id })
@@ -732,6 +752,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     loadAlarms,
     clearAlarm,
     saveInstance,
+    saveInstanceWithError,
     deleteInstance,
     purge,
     startInstance,

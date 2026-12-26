@@ -88,6 +88,13 @@ describe('validateModel（提交前镜像后端校验）', () => {
     expect(errs.some(e => e.includes('重复'))).toBe(true)
     expect(errs.some(e => e.includes('未声明参数 {other}'))).toBe(true)
   })
+  it('param_specs 键必须属于 params（V2B-1 镜像后端校验）', () => {
+    const m = model()
+    m.param_specs = { base: { desc: '起始寄存器', default: '0' } }
+    expect(validateModel(m)).toEqual([])
+    m.param_specs.ghost = { desc: '未声明' }
+    expect(validateModel(m).some(e => e.includes('param_specs') && e.includes('{ghost}'))).toBe(true)
+  })
 })
 
 describe('mergeTagProps（三态合并镜像后端）', () => {

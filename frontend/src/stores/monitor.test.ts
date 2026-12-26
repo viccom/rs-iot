@@ -536,6 +536,25 @@ describe('monitor store', () => {
     fetchSpy.mockRestore()
   })
 
+  it('saveInstanceWithError 400 解析统一错误信封（V2B-5）', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('tok', 'admin')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({ error: { code: 'validation_failed', message: 'invalid instance config: 缺 app_type' } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    const s = useMonitorStore()
+    const err = await s.saveInstanceWithError({
+      inst_id: 'bad-1', inst_name: '', app_code: 'dataSim', app_type: 'south',
+      auto_start: false, app_config: {}, devices: [], host_kind: 'builtin',
+    })
+    expect(err).toContain('invalid instance config')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    fetchSpy.mockRestore()
+  })
+
   it('deleteInstance POST /inst/delete + 重拉', async () => {
     const auth = useAuthStore()
     auth.setAuth('tok', 'admin')
