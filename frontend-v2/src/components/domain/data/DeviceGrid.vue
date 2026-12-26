@@ -1,17 +1,36 @@
 <script setup lang="ts">
-// 设备宫格（AUV2-T7）：ID/模型来源/在线/2 关键值/点数/最近更新/告警数；点击开抽屉。
+// 设备宫格（AUV2-T7；FIX3）：ID/模型来源/在线/关键值（描述+单位）/点数/最近更新/归属实例/告警数；点击开抽屉。
 import Tag from '../../ui/Tag.vue'
 import Badge from '../../ui/Badge.vue'
 import { fmtAgo, fmtInt } from '../../../lib/format'
 import type { SummaryDevice } from '../../../api/overview'
+import type { TagMap } from '../../../lib/dataModel'
 
-defineProps<{ devices: SummaryDevice[]; alarmCounts: Record<string, number> }>()
+interface DeviceMeta {
+  inst: string
+  modelId: string
+  modelName: string
+  protocol: string
+  managed: boolean
+}
+
+const props = defineProps<{
+  devices: SummaryDevice[]
+  alarmCounts: Record<string, number>
+  meta?: Record<string, DeviceMeta>
+  tags?: TagMap
+}>()
 const emit = defineEmits<{ open: [devid: string] }>()
 
-function keyValues(d: SummaryDevice): { k: string; v: string }[] {
+function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
   return Object.entries(d.values)
     .slice(0, 2)
-    .map(([k, v]) => ({ k, v: typeof v === 'number' ? v.toFixed(2) : String(v) }))
+    .map(([k, v]) => {
+      const t = props.tags?.[`${d.devid}.${k}`]
+      const desc = typeof t?.desc === 'string' && t.desc ? t.desc : k
+      const unit = typeof t?.unit === 'string' ? t.unit : ''
+      return { k: desc, v: typeof v === 'number' ? v.toFixed(2) : String(v), unit }
+    })
 }
 </script>
 
@@ -27,17 +46,21 @@ function keyValues(d: SummaryDevice): { k: string; v: string }[] {
     >
       <div class="dev-top">
         <span class="dev-id">{{ d.devid }}</span>
-        <Badge :tone="d.online ? 'ok' : 'off'">{{ d.online ? '在线' : '离线' }}</Badge>
+        <Tag v-if="meta?.[d.devid]?.managed" variant="managed">平台托管</Tag>
+        <Tag v-else>本地</Tag>
+        <span style="margin-left: auto"><Badge :tone="d.online ? 'ok' : 'off'">{{ d.online ? '在线' : '无数据' }}</Badge></span>
       </div>
+      <div class="dev-name">{{ meta?.[d.devid]?.modelName || '—' }} · {{ meta?.[d.devid]?.modelId || '—' }} · {{ meta?.[d.devid]?.protocol || '—' }}</div>
       <div class="dev-kv">
         <template v-for="kv in keyValues(d)" :key="kv.k">
-          <div><div class="k">{{ kv.k }}</div><div class="v">{{ kv.v }}</div></div>
+          <div><div class="k">{{ kv.k }}</div><div class="v">{{ kv.v }} <span style="font-weight: 400; color: var(--iot-muted); font-size: 11px">{{ kv.unit }}</span></div></div>
         </template>
+        <div><div class="k">点位</div><div class="v">{{ fmtInt(d.points) }}</div></div>
+        <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(d.last_ts) }}</div></div>
       </div>
       <div class="dev-foot">
-        <Tag>{{ fmtInt(d.points) }} 点</Tag>
-        <span>{{ fmtAgo(d.last_ts) }}</span>
-        <span v-if="alarmCounts[d.devid]" class="alarm-n">{{ alarmCounts[d.devid] }} 告警</span>
+        <span class="mono">{{ meta?.[d.devid]?.inst || '—' }}</span>
+        <span v-if="alarmCounts[d.devid]" class="alarm-n">告警 {{ alarmCounts[d.devid] }}</span>
       </div>
     </button>
   </div>

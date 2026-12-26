@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 系统日志（AUV2-T8）：订阅开关 + 级别(level_exact) + 实例 + 关键字 + 跟随最新 + 导出。
+// 系统日志（AUV2-T8；FIX3）：订阅开关（开始订阅）+ 级别 chips（带计数）+ 实例 + 关键字 + 跟随最新 + 导出；行内 target 粗体前置。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
@@ -44,10 +44,12 @@ onBeforeUnmount(() => {
 
 function start() {
   if (unsub) return
-  // 共享事件总线（FIX2）：仅订阅 log 帧；最后一个订阅者退订时自动断开连接
+  // 共享事件总线（FIX2）：仅订阅 log 帧；最后一个订阅者退订时自动断开连接。
+  // 选了实例过滤时，其他实例的 log 帧丢弃（FIX3）。
   unsub = rt.subscribe('log', (data) => {
     const entry = data as LogEntry
     if (!entry || typeof entry !== 'object') return
+    if (store.instId && (entry.fields as Record<string, unknown> | undefined)?.inst_id !== store.instId) return
     store.push([entry])
     scrollBottom()
   })
@@ -92,16 +94,25 @@ function exportCsv() {
 }
 
 const countText = computed(() => `${store.filtered.length} / ${store.lines.length} 条`)
+/** 级别 chips 计数（基于当前实例过滤后的日志集）。 */
+const levelCounts = computed(() => {
+  const out: Record<string, number> = { all: store.lines.length, info: 0, warn: 0, error: 0 }
+  for (const l of store.lines) {
+    const lv = (l.level ?? '').toLowerCase()
+    if (lv in out) out[lv] += 1
+  }
+  return out
+})
 </script>
 
 <template>
-  <PageHead title="系统日志" sub="全进程日志（内存 ring buffer 快照 + SSE 增量） · 级别用 level_exact 精确匹配，实例过滤匹配 fields.inst_id" />
+  <PageHead title="系统日志" sub="全进程日志流 · 默认不推送，按需订阅；可按实例与级别过滤" />
 
   <div class="toolbar">
-    <Button :variant="subscribed ? 'danger' : 'default'" :icon="subscribed ? 'pause' : 'play'" @click="toggleSub()">
-      {{ subscribed ? '停止订阅' : '订阅' }}
+    <Button :variant="subscribed ? 'danger' : 'default'" :icon="subscribed ? 'pause' : 'radio'" @click="toggleSub()">
+      {{ subscribed ? '停止订阅' : '开始订阅' }}
     </Button>
-    <Chip v-for="l in LEVELS" :key="l.value" :pressed="store.level === l.value" @click="store.level = l.value">{{ l.label }}</Chip>
+    <Chip v-for="l in LEVELS" :key="l.value" :pressed="store.level === l.value" :count="levelCounts[l.value] ?? 0" @click="store.level = l.value">{{ l.label }}</Chip>
     <select v-model="store.instId" class="mini-select" aria-label="实例">
       <option value="">全部实例</option>
       <option v-for="id in instanceIds" :key="id" :value="id">{{ id }}</option>
@@ -117,7 +128,7 @@ const countText = computed(() => `${store.filtered.length} / ${store.lines.lengt
     <div v-for="(l, i) in store.filtered" :key="i" class="log-row">
       <span class="ts">{{ fmtTime(l.ts) }}</span>
       <span :class="levelClass(l.level)">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
-      <span class="msg">{{ l.message }}<span v-if="l.target" class="cell-sub"> · {{ l.target }}</span></span>
+      <span class="msg"><b v-if="l.target" style="color: var(--iot-text-2); font-weight: 600">{{ l.target }}</b>  {{ l.message }}</span>
     </div>
     <div v-if="store.filtered.length === 0" class="muted-box" style="margin: 10px">当前筛选下没有日志；点「订阅」接收实时日志，或放宽级别/关键字</div>
   </div>

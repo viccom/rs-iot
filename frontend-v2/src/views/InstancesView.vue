@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 实例（AUV2-T6）：角色 Tab + 协议族 + 状态 + 搜索 + 表格 + 详情/新建编辑/删除级联/token。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Tabs from '../components/ui/Tabs.vue'
@@ -12,16 +13,19 @@ import Icon from '../components/ui/Icon.vue'
 import InstancesTable from '../components/domain/instances/InstancesTable.vue'
 import InstanceDetailDrawer from '../components/domain/instances/InstanceDetailDrawer.vue'
 import InstanceFormDrawer from '../components/domain/instances/InstanceFormDrawer.vue'
+import ModelFormDrawer from '../components/domain/models/ModelFormDrawer.vue'
 import DeleteCascadeModal from '../components/domain/instances/DeleteCascadeModal.vue'
 import TokenOnceModal from '../components/domain/instances/TokenOnceModal.vue'
 import { useInstancesStore } from '../stores/instances'
 import { useRealtimeStore } from '../stores/realtime'
 import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
-import { FAMILIES, ROLE_NOTES, ROLE_TABS, filterRows, type Family, type InstRow, type Role } from '../lib/instancesModel'
-import type { DeviceEntry } from '../lib/devmeta'
+import { createModel } from '../api/models'
+import { FAMILIES, ROLE_NOTES, ROLE_TABS, familyCounts, filterRows, type Family, type InstRow, type Role } from '../lib/instancesModel'
+import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
 const store = useInstancesStore()
 const rt = useRealtimeStore()
+const router = useRouter()
 let unsubState: (() => void) | null = null
 
 const role = ref<Role>('collect')
@@ -33,10 +37,15 @@ const tabItems = computed(() => ROLE_TABS.map((t) => ({ ...t, count: store.roleC
 const rows = computed(() =>
   filterRows(store.rows, { role: role.value, family: family.value, state: stateFilter.value, q: q.value }),
 )
+const famCounts = computed(() => familyCounts(store.rows))
 
 const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editing = ref<InstRow | null>(null)
+/** 表单内「新建本地模型」成功后回传的新模型 id（自动选中）。 */
+const pickModelId = ref('')
+/** 表单内「新建本地模型」的内联 ModelFormDrawer。 */
+const modelFormOpen = ref(false)
 const detailOpen = ref(false)
 const detailEntry = ref<import('../api/overview').RosterEntry | null>(null)
 const delOpen = ref(false)
@@ -89,7 +98,7 @@ async function toggle(row: InstRow) {
   try {
     if (row.state === 'running') await store.stop(row.inst_id)
     else await store.start(row.inst_id)
-    showToast(row.state === 'running' ? '已停止' : '已启动')
+    showToast(`${row.state === 'running' ? '已停止' : '已启动'} ${row.inst_id}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '操作失败', 'bad')
   }
@@ -100,7 +109,7 @@ async function confirmDelete() {
   try {
     await store.remove(delId.value)
     delOpen.value = false
-    showToast(`已删除 ${delId.value}`)
+    showToast(`已删除 ${delId.value}（级联清理完成）`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '删除失败', 'bad')
   } finally {
@@ -116,6 +125,7 @@ async function onFormSubmit(payload: {
 }) {
   busy.value = true
   const created: string[] = []
+  const isCreate = formMode.value === 'create'
   try {
     for (const d of payload.newDevices) {
       await saveDevice(d)
@@ -139,7 +149,10 @@ async function onFormSubmit(payload: {
       tokenInfo.value = { instId: payload.instId, token }
       tokenOpen.value = true
     }
-    showToast(`已保存 ${payload.instId}${created.length ? `，并新建设备 ${created.length} 台并绑定` : ''}${reloadNote}`, reloadFailed ? 'bad' : 'info')
+    showToast(
+      `${isCreate ? '已创建' : '已保存'} ${payload.instId}${created.length ? `，并新建设备 ${created.length} 台并绑定` : ''}${reloadNote}`,
+      reloadFailed ? 'bad' : 'info',
+    )
   } catch (e) {
     // 实例保存失败：只回滚本次新建设备
     for (const id of created) await deleteDevice(id).catch(() => undefined)
@@ -160,7 +173,18 @@ function exportJson() {
   showToast('已导出实例配置 JSON')
 }
 
-const activeRoleLabel = computed(() => ROLE_TABS.find((t) => t.value === role.value)?.label ?? '')
+// 表单内「新建本地模型」：内联 ModelFormDrawer → createModel → 刷新模型列表 → 回传 id 自动选中
+async function createModelFromForm(m: DeviceModel) {
+  try {
+    await createModel(m)
+    modelFormOpen.value = false
+    await store.load()
+    pickModelId.value = m.model_id
+    showToast(`已新建本地模型 ${m.model_id}，已选为当前设备模型`)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '新建模型失败', 'bad')
+  }
+}
 </script>
 
 <template>
@@ -176,7 +200,7 @@ const activeRoleLabel = computed(() => ROLE_TABS.find((t) => t.value === role.va
 
   <div v-if="role === 'collect'" class="toolbar" style="margin-bottom: 10px">
     <span class="cell-sub">协议族</span>
-    <Chip v-for="f in FAMILIES" :key="f.value" :pressed="family === f.value" @click="family = f.value">{{ f.label }}</Chip>
+    <Chip v-for="f in FAMILIES" :key="f.value" :pressed="family === f.value" :count="famCounts[f.value]" @click="family = f.value">{{ f.label }}</Chip>
   </div>
 
   <div class="toolbar">
@@ -185,7 +209,7 @@ const activeRoleLabel = computed(() => ROLE_TABS.find((t) => t.value === role.va
     <Chip :pressed="stateFilter === 'stopped'" @click="stateFilter = 'stopped'">已停止</Chip>
     <span class="spacer" />
     <Search v-model="q" placeholder="搜索实例 / 插件 / 目标" label="搜索实例" />
-    <span class="cell-sub">{{ rows.length }} / {{ store.roleCounts[role] }} 个{{ activeRoleLabel }}实例</span>
+    <span class="cell-sub">显示 {{ rows.length }} 个实例</span>
   </div>
 
   <div v-if="store.error" class="note warn" role="alert">
@@ -205,9 +229,13 @@ const activeRoleLabel = computed(() => ROLE_TABS.find((t) => t.value === role.va
     :remote-schemas="store.schemas"
     :models="store.models"
     :devreg="store.devreg"
+    :pick-model-id="pickModelId"
     @close="formOpen = false"
     @submit="onFormSubmit"
+    @request-new-model="modelFormOpen = true"
+    @goto-market="router.push({ name: 'market', query: { tab: 'models' } })"
   />
+  <ModelFormDrawer :open="modelFormOpen" mode="create" :model="null" @close="modelFormOpen = false" @submit="createModelFromForm" />
   <DeleteCascadeModal :open="delOpen" :inst-id="delId" :busy="busy" @cancel="delOpen = false" @confirm="confirmDelete" />
   <TokenOnceModal :open="tokenOpen" :inst-id="tokenInfo.instId" :token="tokenInfo.token" @close="tokenOpen = false" />
   <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />

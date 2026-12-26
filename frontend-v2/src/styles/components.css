@@ -1719,3 +1719,37 @@ th .sort-btn {
   margin-right: 16px;
   vertical-align: baseline;
 }
+
+/* FIX3：实例表单绑定行标签 / 设备卡模型行 / 数据抽屉派生行与写后闪烁（取自原型） */
+.if-bind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--iot-muted);
+  white-space: nowrap;
+}
+.if-bind .input {
+  width: 80px;
+}
+.dev-name {
+  font-size: 12px;
+  color: var(--iot-muted);
+  margin-top: 2px;
+}
+.rt-derived-row td {
+  background: color-mix(in srgb, var(--iot-primary-soft) 45%, transparent);
+}
+.rt-flash {
+  animation: rtFlash 1.4s ease-out;
+}
+@keyframes rtFlash {
+  0%,
+  40% {
+    background: var(--iot-success-soft);
+    color: var(--iot-success);
+  }
+  100% {
+    background: transparent;
+  }
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 控制（AUV2-T8）：目标实例→设备；写点位（仅 rw=rw）/下发指令；请求预览；二次确认；会话内最近操作。
+// 控制（AUV2-T8；FIX3）：目标实例→设备；写点位（仅 rw=rw，只读点在下拉中禁用并给原因）/下发指令（JSON 实时校验）；请求预览；二次确认；会话内最近操作。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
@@ -10,7 +10,7 @@ import Badge from '../components/ui/Badge.vue'
 import { fetchDevices, fetchDevreg, fetchModels, fetchTags, sendCommand } from '../api/data'
 import { fetchRoster } from '../api/instances'
 import { ApiError } from '../api/http'
-import { buildWriteCommand, buildRawCommand, outcomeText, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
+import { allTags, buildWriteCommand, buildRawCommand, outcomeText, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
 import { numericValue, parseCell, type TagMap } from '../lib/dataModel'
 import { stripDevPrefix, type RtdataFrame } from '../lib/realtimeModel'
 import { useRealtimeStore } from '../stores/realtime'
@@ -30,9 +30,9 @@ const mode = ref('write')
 const tag = ref('')
 const value = ref('')
 const ack = ref(true)
-const template = ref('watchdog')
+const template = ref('write')
 const cmd = ref('write')
-const payload = ref(TEMPLATES[0].payload)
+const payload = ref(TEMPLATES.find((t) => t.id === 'write')?.payload ?? TEMPLATES[0].payload)
 const payloadError = ref('')
 const confirmOpen = ref(false)
 const busy = ref(false)
@@ -45,6 +45,9 @@ const running = computed(() => roster.value.filter((r) => r.state === 'running')
 const current = computed(() => running.value.find((r) => r.inst_id === instanceId.value) ?? null)
 const devices = computed(() => current.value?.devices?.map((d) => d.devid) ?? [])
 const writable = computed(() => (devid.value ? writableTags(tags.value, devid.value) : []))
+/** 变量下拉全部点位（只读点禁用并标「只读 r」，FIX3）。 */
+const allTagRows = computed(() => (devid.value ? allTags(tags.value, devid.value) : []))
+const jsonOk = computed(() => validatePayload(payload.value).ok)
 
 function addrOf(field: string): string {
   const entry = devreg.value[devid.value]
@@ -199,7 +202,9 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
 </script>
 
 <template>
-  <PageHead title="控制" sub="写操作有物理副作用 · 写点位与下发指令同一 command/send 通道；ack=true 时最长等 12s 写回执" />
+  <PageHead title="控制" sub="向设备写入数据或下发指令 · 写操作有物理副作用，需二次确认；操作记录仅本次会话前端暂存（审计持久化待后端）">
+    <template #actions><Badge tone="warn">仅管理员（角色分级待后端）</Badge></template>
+  </PageHead>
 
   <div class="note warn" style="margin-bottom: 12px">
     审计持久化 / 角色分级 / 双人复核 / 写保护白名单为后端后续能力；本页「最近操作」为本次会话前端暂存。只读点（模型 rw=r）不可写，插件写路径还会独立拒绝。
@@ -216,9 +221,10 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
           <select id="ctl-inst" v-model="instanceId" class="input">
             <option v-for="r in running" :key="r.inst_id" :value="r.inst_id">{{ r.inst_id }}（{{ r.app_code }}）</option>
           </select>
+          <span class="help">只列运行中的实例（未运行实例后端返回 404）</span>
         </div>
         <div class="field">
-          <label for="ctl-dev">设备</label>
+          <label for="ctl-dev">目标设备</label>
           <select id="ctl-dev" v-model="devid" class="input">
             <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
           </select>
@@ -228,20 +234,23 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
 
         <template v-if="mode === 'write'">
           <div class="field">
-            <label for="ctl-tag">变量（仅可写）</label>
+            <label for="ctl-tag">变量</label>
             <select id="ctl-tag" v-model="tag" class="input">
-              <option v-for="t in writable" :key="t" :value="t">{{ t }}</option>
+              <option v-for="t in allTagRows" :key="t.field" :value="t.field" :disabled="!t.writable">{{ t.field }} · {{ t.writable ? '可写 rw' : '只读 r' }}</option>
             </select>
+            <span class="help">可写性来自模型 <code>TagTemplate.rw</code>（GET /api/v1/tags effective 视图已暴露 rw）；插件写门禁（WriteAcl / target.rw）仍独立拒绝</span>
           </div>
-          <div class="field"><label>协议地址</label><span class="mono">{{ addrOf(tag) || '未声明' }}</span></div>
+          <div class="field"><label>协议地址</label><span class="mono cell-sub">{{ addrOf(tag) || '未声明' }}</span></div>
           <div class="field">
             <label for="ctl-value">写入值</label>
             <select v-if="selectedBool" id="ctl-value" v-model="value" class="input"><option value="true">true</option><option value="false">false</option></select>
             <input v-else id="ctl-value" v-model="value" class="input" />
+            <span class="help">值类型与范围按点表校验，越界在提交前拦截</span>
           </div>
           <div class="field">
-            <label>回执</label>
-            <label class="rt-opt"><input v-model="ack" type="checkbox" />等待写回执（最长 12s）</label>
+            <label>选项</label>
+            <label class="rt-opt"><input v-model="ack" type="checkbox" />等待写回执（ack=true；最长 12s，超时 504 / 失败 422）</label>
+            <span class="help">写后回读校验由插件 app_config.verify_write 决定，不是请求参数</span>
           </div>
           <p v-if="writable.length === 0" class="note warn">该设备没有可写点：只读点（rw=r）或模型未声明可写。</p>
         </template>
@@ -258,8 +267,9 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
             <input id="ctl-cmd" v-model="cmd" class="input" />
           </div>
           <div class="field">
-            <label for="ctl-payload">JSON 载荷</label>
+            <label for="ctl-payload">载荷（JSON）</label>
             <textarea id="ctl-payload" v-model="payload" class="payload" spellcheck="false" />
+            <span class="cell-sub" :class="{ 'text-danger': !jsonOk }">{{ jsonOk ? 'JSON 合法' : 'JSON 非法：请检查语法' }}</span>
           </div>
           <p v-if="payloadError" class="note warn" role="alert">{{ payloadError }}</p>
         </template>
@@ -271,8 +281,13 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
     </div>
 
     <div class="card">
-      <div class="card-h">请求预览 <span class="sub">将发送的 command/send 内容</span></div>
-      <div class="card-b"><pre class="preview">{{ payloadText }}</pre></div>
+      <div class="card-h">请求预览 <span class="sub">实际发送内容（data 为 JSON 文本字符串）</span></div>
+      <div class="card-b">
+        <pre class="preview">{{ payloadText }}</pre>
+        <div class="cell-sub" style="margin-top: 8px">
+          <span class="mono">POST /api/v1/command/send</span> · <span class="mono">ack=true</span> 最长等 12s 写回执（200 成功 / 422 明确失败 / 504 超时 / 404 实例未运行）· <span class="mono">data</span> 由插件 <span class="mono">handle_write</span> 解析
+        </div>
+      </div>
     </div>
   </div>
 
@@ -280,7 +295,7 @@ const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'bo
     <div class="card-h">最近操作 <span class="sub">本次会话暂存</span></div>
     <div class="card-b">
       <table v-if="recent.length">
-        <thead><tr><th>时间</th><th>目标</th><th>内容</th><th>结果</th></tr></thead>
+        <thead><tr><th>时间</th><th>目标</th><th>命令</th><th>状态</th></tr></thead>
         <tbody>
           <tr v-for="(op, i) in recent" :key="i">
             <td class="mono">{{ op.at }}</td><td class="mono">{{ op.target }}</td><td class="cell-sub">{{ op.detail }}</td>

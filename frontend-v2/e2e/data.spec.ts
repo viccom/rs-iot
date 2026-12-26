@@ -200,3 +200,60 @@ test('@FIX2 历史页门禁：能力位 history=false → 未编译标签 + 查�
   await expect(page.locator('.tag', { hasText: '历史存储未编译' })).toBeVisible()
   await expect(page.getByRole('button', { name: '查询' })).toBeDisabled()
 })
+
+test('@FIX3 设备卡元信息 + 归属实例筛选 + 抽屉描述/单位/派生标记', async ({ page }) => {
+  // 覆盖 tags：把 dev_wm1.derived 从 effective 里去掉（不在 /tags 里的点 = 脚本派生点）
+  await page.route('**/api/v1/tags*', (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        'dev_wm1.flow': { rw: 'rw', unit: 'm³/h' },
+        'dev_wm1.total': { rw: 'r', unit: 'm³' },
+        'dev_em1.power': { rw: 'r', unit: 'kW' },
+      }),
+    }),
+  )
+  await page.goto('/data')
+  const card = page.locator('.dev-card', { hasText: 'dev_wm1' })
+  await expect(card).toContainText('本地')
+  await expect(card).toContainText('mb_gateway')
+  await expect(card.locator('.dev-name')).toContainText('m1')
+  // 归属实例筛选 chips：mb_gateway 2 台
+  await expect(page.getByRole('button', { name: 'mb_gateway 2' })).toBeVisible()
+  await page.getByRole('button', { name: 'mb_gateway 2' }).click()
+  await expect(page.locator('.dev-card')).toHaveCount(2)
+  await page.getByRole('button', { name: '全部设备 2' }).click()
+
+  await card.click()
+  const drawer = page.getByRole('dialog', { name: /设备 · dev_wm1/ })
+  await expect(drawer.locator('thead')).toContainText('描述')
+  const flowRow = drawer.locator('tbody tr', { hasText: 'flow' }).first()
+  await expect(flowRow).toContainText('m³/h')
+  const derivedRow = drawer.locator('tbody tr', { hasText: 'derived' }).first()
+  await expect(derivedRow).toContainText('派生')
+  await expect(derivedRow).toHaveClass(/rt-derived-row/)
+})
+
+test('@FIX3 历史自定义时间：手动时间触发 custom 区间并带进 /history/batch', async ({ page }) => {
+  let body: { queries?: { start?: number; end?: number; dev_id?: string; tag?: string }[] } = {}
+  await page.route('**/api/v1/history/batch', async (r) => {
+    body = r.request().postDataJSON()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results: [{ dev_id: 'dev_wm1', tag: 'flow', points: [{ ts: 1, value: 1 }], count: 1 }] }) })
+  })
+  await page.goto('/data')
+  await page.getByRole('tab', { name: '历史数据' }).click()
+  await page.locator('.chips .chip', { hasText: 'flow' }).click()
+  // 初始 1h 预设已回填起止输入
+  await expect(page.getByLabel('开始时间')).not.toHaveValue('')
+  await page.getByLabel('开始时间').fill('2026-12-25T21:00')
+  await page.getByLabel('结束时间').fill('2026-12-25T22:00')
+  await page.getByRole('button', { name: '查询' }).click()
+  await expect.poll(() => body.queries?.length).toBe(1)
+  const expectStart = Math.floor(new Date(2026, 11, 25, 21, 0, 0).getTime() / 1000)
+  const expectEnd = Math.floor(new Date(2026, 11, 25, 22, 0, 0).getTime() / 1000)
+  expect(body.queries![0].start).toBe(expectStart)
+  expect(body.queries![0].end).toBe(expectEnd)
+  await expect(page.locator('.card-h .sub')).toContainText('21:00 → 22:00')
+  await expect(page.locator('.card-h .sub')).toContainText('个序列')
+})

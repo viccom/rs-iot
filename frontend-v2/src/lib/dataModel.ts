@@ -26,6 +26,44 @@ export function parseCell(cell: unknown): CellInfo | null {
   return { ts, localTime: String(localTime ?? ''), value, quality, reason }
 }
 
+/** 设备全部点位（tags effective）：可写性 + 描述/单位（数据页抽屉/卡片与控制页共用；按 field 排序）。 */
+export function deviceTags(
+  tags: TagMap,
+  devid: string,
+): { field: string; rw: string; desc: string; unit: string; writable: boolean }[] {
+  const prefix = `${devid}.`
+  return Object.keys(tags)
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => {
+      const t = tags[k] ?? {}
+      const rw = String(t.rw ?? 'r')
+      return {
+        field: k.slice(prefix.length),
+        rw,
+        desc: typeof t.desc === 'string' ? t.desc : '',
+        unit: typeof t.unit === 'string' ? t.unit : '',
+        writable: rw === 'rw',
+      }
+    })
+    .sort((a, b) => a.field.localeCompare(b.field))
+}
+
+/** datetime-local（`YYYY-MM-DDTHH:mm[:ss]`，本地时区）→ Unix 秒；空/非法返回 null。 */
+export function parseDateTimeLocal(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec((text ?? '').trim())
+  if (!m) return null
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0))
+  if (Number.isNaN(d.getTime())) return null
+  return Math.floor(d.getTime() / 1000)
+}
+
+/** Unix 秒 → datetime-local 文本（分钟精度，本地时区；历史自定义时间输入回填）。 */
+export function toDateTimeLocal(secs: number): string {
+  const d = new Date(secs * 1000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 export function qualityView(q: Quality, reason?: string): string {
   if (q === 'good') return ''
   return `⚠ ${reason || q}`

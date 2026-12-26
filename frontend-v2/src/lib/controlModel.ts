@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/controlModel.ts
 // 控制页纯逻辑（AUV2-T8）：可写点、命令预览、载荷校验、回执口径、命令模板。
-import type { TagMap } from './dataModel'
+import { deviceTags, type TagMap } from './dataModel'
 
 export function writableTags(tags: TagMap, devid: string): string[] {
   const prefix = `${devid}.`
@@ -59,10 +59,17 @@ export function outcomeText(status: number, acked = false): string {
   return `失败（HTTP ${status}）`
 }
 
+/** 控制页变量下拉：全部点位（含只读，只读项禁用并给原因）。 */
+export function allTags(tags: TagMap, devid: string): { field: string; rw: string; writable: boolean }[] {
+  return deviceTags(tags, devid).map(({ field, rw, writable }) => ({ field, rw, writable }))
+}
+
+/** 命令模板（对齐原型：自定义… / write · 写单点 / reset · 复位 / setpoint · 设定值）。 */
 export const TEMPLATES = [
-  { id: 'watchdog', label: '自监控 watchdog', cmd: 'write', payload: '{"watchdog": 7}' },
-  { id: 'note', label: '自监控备注', cmd: 'write', payload: '{"note": "机房A-1号网关"}' },
-  { id: 'custom', label: '自定义命令', cmd: 'raw', payload: '{}' },
+  { id: 'custom', label: '自定义…', cmd: 'write', payload: '{"address":"holding:10:u16","value":1}' },
+  { id: 'write', label: 'write · 写单点', cmd: 'write', payload: '{"address":"holding:10:u16","value":1}' },
+  { id: 'reset', label: 'reset · 复位', cmd: 'reset', payload: '{"device":"dev_wm1"}' },
+  { id: 'setpoint', label: 'setpoint · 设定值', cmd: 'setpoint', payload: '{"address":"holding:12:f32","value":23.5}' },
 ]
 
 export interface RecentOp {

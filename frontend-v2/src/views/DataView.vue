@@ -16,6 +16,9 @@ import { fetchAlarms } from '../api/alarms'
 import { fetchSysStatus, type HistoryStatus } from '../api/overview'
 import { useCapsStore } from '../stores/caps'
 import { historyGate } from '../lib/capsModel'
+import { ownerInstOf } from '../lib/dataModel'
+import { isPlatformManaged } from '../lib/devmeta'
+import type { SummaryDevice } from '../api/overview'
 
 const store = useDataStore()
 const caps = useCapsStore()
@@ -24,7 +27,8 @@ const sysHist = ref<HistoryStatus | null>(null)
 const histGate = computed(() => historyGate(caps.allow('history'), sysHist.value))
 const tab = ref('rt')
 const q = ref('')
-const filter = ref<'all' | 'alarm'>('all')
+/** 设备筛选：all | 'alarm'（仅看有告警）| `inst:<instId>`（按归属实例，FIX3）。 */
+const filter = ref('all')
 const alarmCounts = ref<Record<string, number>>({})
 
 const drawerOpen = ref(false)
@@ -32,11 +36,60 @@ const currentDev = ref('')
 const histDev = ref('')
 const histVars = ref<string[]>([])
 
-const devices = computed(() => {
-  const filtered = filter.value === 'alarm' ? store.summary.filter((d) => alarmCounts.value[d.devid]) : store.summary
-  const needle = q.value.trim().toLowerCase()
-  return needle ? filtered.filter((d) => d.devid.toLowerCase().includes(needle)) : filtered
+export interface DevMeta {
+  inst: string
+  modelId: string
+  modelName: string
+  protocol: string
+  managed: boolean
+}
+
+/** 设备卡/抽屉元信息：模型名/协议/平台托管 + 归属实例（从 devreg/models/roster 派生）。 */
+const metaMap = computed<Record<string, DevMeta>>(() => {
+  const out: Record<string, DevMeta> = {}
+  const list = Object.values(store.models ?? {})
+  for (const d of store.summary) {
+    const entry = store.devreg[d.devid]
+    const modelId = entry?.model ?? ''
+    const model = modelId ? (store.models[modelId] ?? list.find((m) => m.model_id === modelId)) : undefined
+    out[d.devid] = {
+      inst: ownerInstOf(store.roster, d.devid) ?? '—',
+      modelId: modelId || '—',
+      modelName: model?.name || modelId || '—',
+      protocol: model?.protocol || '—',
+      managed: !!model && isPlatformManaged(model),
+    }
+  }
+  return out
 })
+
+/** 归属实例筛选 chips（按 summary 中出现过的实例聚合，FIX3）。 */
+const instOptions = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const d of store.summary) {
+    const inst = ownerInstOf(store.roster, d.devid)
+    if (inst) counts[inst] = (counts[inst] ?? 0) + 1
+  }
+  return Object.entries(counts)
+    .map(([inst, count]) => ({ inst, count }))
+    .sort((a, b) => b.count - a.count || a.inst.localeCompare(b.inst))
+})
+
+const alarmDevCount = computed(() => store.summary.filter((d) => alarmCounts.value[d.devid]).length)
+
+const devices = computed(() => {
+  let list = store.summary
+  if (filter.value === 'alarm') list = list.filter((d) => alarmCounts.value[d.devid])
+  else if (filter.value.startsWith('inst:')) list = list.filter((d) => ownerInstOf(store.roster, d.devid) === filter.value.slice(5))
+  const needle = q.value.trim().toLowerCase()
+  if (!needle) return list
+  return list.filter((d) => {
+    const m = metaMap.value[d.devid]
+    return `${d.devid} ${m?.modelId ?? ''} ${m?.modelName ?? ''}`.toLowerCase().includes(needle)
+  })
+})
+
+const currentDevice = computed<SummaryDevice | null>(() => store.summary.find((d) => d.devid === currentDev.value) ?? null)
 
 const tabItems = computed(() => [
   { value: 'rt', label: '实时数据' },
@@ -86,7 +139,14 @@ function toHistory(payload: { devid: string; vars: string[] }) {
   <template v-if="tab === 'rt'">
     <div class="toolbar">
       <Chip :pressed="filter === 'all'" :count="store.summary.length" @click="filter = 'all'">全部设备</Chip>
-      <Chip :pressed="filter === 'alarm'" :count="Object.keys(alarmCounts).length" @click="filter = 'alarm'">仅看有告警</Chip>
+      <Chip
+        v-for="o in instOptions"
+        :key="o.inst"
+        :pressed="filter === `inst:${o.inst}`"
+        :count="o.count"
+        @click="filter = `inst:${o.inst}`"
+      >{{ o.inst }}</Chip>
+      <Chip :pressed="filter === 'alarm'" :count="alarmDevCount" @click="filter = 'alarm'">仅看有告警</Chip>
       <span class="spacer" />
       <Search v-model="q" placeholder="搜索设备 / 模型" label="搜索设备" />
       <span class="cell-sub">{{ store.totalPoints }} 点</span>
@@ -95,7 +155,7 @@ function toHistory(payload: { devid: string; vars: string[] }) {
     <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load()">重试</Button></div>
     <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
     <EmptyState v-else-if="devices.length === 0" title="没有设备" message="先建采集实例并绑定设备；实时数据在本页展示" />
-    <DeviceGrid v-else :devices="devices" :alarm-counts="alarmCounts" @open="openDevice" />
+    <DeviceGrid v-else :devices="devices" :alarm-counts="alarmCounts" :meta="metaMap" :tags="store.tags" @open="openDevice" />
 
     <p class="note" style="margin-top: 12px">
       点击卡片打开设备明细：行内「下置」只对模型声明可写（<code>/tags</code> 的 <code>rw=rw</code>）且非派生的点开放，走控制页同一 <code>command/send</code> 通道；
@@ -109,7 +169,9 @@ function toHistory(payload: { devid: string; vars: string[] }) {
   <DeviceDrawer
     :open="drawerOpen"
     :devid="currentDev"
-    :device-points="store.summary.find((d) => d.devid === currentDev)?.points ?? 0"
+    :device="currentDevice"
+    :meta="metaMap[currentDev] ?? null"
+    :alarm-count="alarmCounts[currentDev] ?? 0"
     @close="drawerOpen = false"
     @view-history="toHistory"
   />

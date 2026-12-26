@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import Card from '../../ui/Card.vue'
+import Icon from '../../ui/Icon.vue'
 import Badge from '../../ui/Badge.vue'
 import Tag from '../../ui/Tag.vue'
 import Table from '../../ui/Table.vue'
@@ -27,7 +28,7 @@ const columns = [
 <template>
   <Card title="实例状态" sub="按状态排序" icon="box">
     <template #actions>
-      <RouterLink class="btn sm" :to="{ name: 'instances' }">管理实例</RouterLink>
+      <RouterLink class="btn sm" :to="{ name: 'instances' }"><Icon name="arrow-right" size="sm" />管理实例</RouterLink>
     </template>
     <Table
       :columns="columns"

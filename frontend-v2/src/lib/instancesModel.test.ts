@@ -2,13 +2,17 @@
 // T6 红→绿起点：角色/协议族/筛选、批量生成、schema 回退、InstConfig 组装。
 import { describe, expect, it } from 'vitest'
 import {
+  appsForRole,
   bindDefaults,
   buildRows,
   expandBatch,
+  familyCounts,
   familyOf,
+  findDuplicateDevids,
   filterRows,
   resolveFields,
   roleOf,
+  roleOfApp,
   toInstConfig,
 } from './instancesModel'
 import type { RosterEntry } from '../api/overview'
@@ -167,5 +171,53 @@ describe('FIX1/A2 bindDefaults：按模型新建设备的绑定默认值（原�
   it('非 Modbus 族不带 slave_id；period 非法时按 1s', () => {
     expect(bindDefaults('opcuaClient', { period: 1 })).toEqual({ collect_group: 'group1', interval_ms: '1000' })
     expect(bindDefaults('luaClient', { period: 'x' })).toEqual({ collect_group: 'group1', interval_ms: '1000' })
+  })
+})
+
+describe('FIX3 实例列表/表单纯逻辑', () => {
+  it('roleOfApp：按 app_code 归角色（新建设备表单插件下拉按角色过滤）', () => {
+    expect(roleOfApp('modbusClient')).toBe('collect')
+    expect(roleOfApp('luaClient')).toBe('collect')
+    expect(roleOfApp('luaTransform')).toBe('transform')
+    expect(roleOfApp('luaNorth')).toBe('north')
+    expect(roleOfApp('sidecarClient')).toBe('external')
+    expect(roleOfApp('selfMonitor')).toBe('system')
+  })
+
+  it('appsForRole：采集取 sources 里 collect 类；北向取 sinks；外部为空（自由填 app_code）', () => {
+    const sources = ['modbusClient', 'luaTransform', 'selfMonitor', 'opcuaClient', 'dataSim']
+    const sinks = ['luaNorth', 'mqttSink']
+    expect(appsForRole('collect', sources, sinks)).toEqual(['dataSim', 'luaClient', 'modbusClient', 'opcuaClient', 's7Client'].filter((x) => sources.includes(x)))
+    expect(appsForRole('collect', sources, sinks)).toEqual(['dataSim', 'modbusClient', 'opcuaClient'])
+    expect(appsForRole('transform', sources, sinks)).toEqual(['luaTransform'])
+    expect(appsForRole('system', sources, sinks)).toEqual(['selfMonitor'])
+    expect(appsForRole('north', sources, sinks)).toEqual(['luaNorth', 'mqttSink'])
+    expect(appsForRole('external', sources, sinks)).toEqual([])
+  })
+
+  it('familyCounts：采集协议族 chips 计数（含 all）', () => {
+    const rows = buildRows([
+      { inst_id: 'a', app_code: 'modbusClient', app_type: 'south', state: 'running', devices: [] },
+      { inst_id: 'b', app_code: 'opcuaClient', app_type: 'south', state: 'running', devices: [] },
+      { inst_id: 'c', app_code: 'luaTransform', app_type: 'south', state: 'running', devices: [] },
+    ])
+    const c = familyCounts(rows)
+    expect(c.all).toBe(2)
+    expect(c.modbus).toBe(1)
+    expect(c.opcua).toBe(1)
+    expect(c.siemens).toBe(0)
+  })
+
+  it('findDuplicateDevids：重复 ID 去重列出', () => {
+    expect(findDuplicateDevids(['a', 'b', 'a', 'c', 'b', 'b'])).toEqual(['a', 'b'])
+    expect(findDuplicateDevids(['a', 'b'])).toEqual([])
+  })
+
+  it('buildRows 带 inst_name 与 host_kind（列表副行/外部徽标）', () => {
+    const rows = buildRows([
+      { inst_id: 'ext1', inst_name: 'Python 桥接', app_code: 'sidecarClient', app_type: 'south', host_kind: 'external', state: 'stopped', devices: [] },
+    ])
+    expect(rows[0].inst_name).toBe('Python 桥接')
+    expect(rows[0].host_kind).toBe('external')
   })
 })

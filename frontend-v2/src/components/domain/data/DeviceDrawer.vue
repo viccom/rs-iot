@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设备抽屉（AUV2-T7）：实时表 + 行内下置 + 行内单点历史 + 多选带入历史页。
+// 设备抽屉（AUV2-T7；FIX3）：头部元信息（模型/归属/点位/最近更新/告警）+ 实时表（描述/单位/派生标记/写后闪烁）+ 行内下置 + 单点历史 + 多选带入历史页。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
@@ -10,9 +10,24 @@ import { useDataStore } from '../../../stores/data'
 import { isWritable, qualityView, numericValue, type HistoryPoint } from '../../../lib/dataModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import type { RtdataFrame } from '../../../lib/realtimeModel'
-import { fmtInt } from '../../../lib/format'
+import { fmtAgo, fmtInt } from '../../../lib/format'
 
-const props = defineProps<{ open: boolean; devid: string; devicePoints: number }>()
+interface DrawerMeta {
+  inst: string
+  modelId: string
+  modelName: string
+  protocol: string
+  managed: boolean
+}
+
+const props = defineProps<{
+  open: boolean
+  devid: string
+  device?: { points: number; last_ts?: number; online: boolean } | null
+  meta?: DrawerMeta | null
+  alarmCount?: number
+}>()
+const devicePoints = computed(() => props.device?.points ?? 0)
 const emit = defineEmits<{ close: []; viewHistory: [payload: { devid: string; vars: string[] }] }>()
 
 const store = useDataStore()
@@ -37,23 +52,38 @@ const writeValue = ref('')
 const ack = ref(true)
 const writeBusy = ref(false)
 const writeResult = ref<{ ok: boolean; text: string } | null>(null)
+const flash = ref<string | null>(null)
 const histBusy = ref(false)
 const histPoints = ref<HistoryPoint[]>([])
 const histMeta = ref('')
 
 const rows = computed(() => {
-  const out: { field: string; value: string; ts: string; quality: string; writable: boolean; bool: boolean }[] = []
+  const out: {
+    field: string
+    desc: string
+    unit: string
+    value: string
+    ts: string
+    quality: string
+    writable: boolean
+    bool: boolean
+    derived: boolean
+  }[] = []
   for (const [field, c] of Object.entries(store.cells)) {
-    const derived = !store.tags[`${props.devid}.${field}`]
+    const t = store.tags[`${props.devid}.${field}`]
+    const derived = !t
     if (derivedOnly.value && !derived) continue
     if (q.value && !field.toLowerCase().includes(q.value.toLowerCase())) continue
     out.push({
       field,
-      value: typeof c.value === 'number' ? String(c.value) : String(c.value),
+      desc: typeof t?.desc === 'string' ? t.desc : '',
+      unit: typeof t?.unit === 'string' ? t.unit : '',
+      value: String(c.value),
       ts: c.localTime,
       quality: qualityView(c.quality, c.reason),
       writable: isWritable(store.tags, props.devid, field),
       bool: typeof c.value === 'boolean',
+      derived,
     })
   }
   return out.sort((a, b) => a.field.localeCompare(b.field))
@@ -86,6 +116,7 @@ watch(
 
 function openWrite(field: string) {
   panel.value = { kind: 'write', field }
+  flash.value = null
   const cur = store.cells[field]?.value
   writeValue.value = typeof cur === 'boolean' ? String(cur) : cur === null || cur === undefined ? '' : String(cur)
   writeResult.value = null
@@ -101,6 +132,11 @@ async function doWrite(field: string) {
     const r = await store.write(props.devid, field, value, ack.value)
     writeResult.value = { ok: true, text: `已投递${r?.acked ? '并收到回执' : ''}${r?.request_id ? ` · request_id=${r.request_id}` : ''}` }
     await store.loadDevice(props.devid)
+    // 写后数值闪烁 1.5s（原型 rtFlash）
+    flash.value = field
+    setTimeout(() => {
+      if (flash.value === field) flash.value = null
+    }, 1500)
   } catch (e) {
     writeResult.value = { ok: false, text: e instanceof Error ? e.message : '写入失败' }
   } finally {
@@ -138,11 +174,27 @@ function viewHistory() {
 </script>
 
 <template>
-  <Drawer :open="open" :title="`设备 · ${devid}`" :sub="`${devicePoints} 点 · 实时数据`" icon="cpu" width="wider" @close="emit('close')">
-    <div class="toolbar">
-      <Search v-model="q" placeholder="搜索变量" label="搜索变量" size="sm" />
+  <Drawer
+    :open="open"
+    :title="`设备 · ${devid}`"
+    :sub="meta ? `${meta.modelName} · ${meta.modelId} · 归属 ${meta.inst} · ${meta.protocol}` : `${devicePoints} 点 · 实时数据`"
+    icon="cpu"
+    width="wider"
+    @close="emit('close')"
+  >
+    <div class="stat-list">
+      <div><div class="k">设备 ID</div><div class="v mono">{{ devid }}</div></div>
+      <div><div class="k">模型</div><div class="v mono">{{ meta?.modelId || '—' }}</div></div>
+      <div><div class="k">归属实例</div><div class="v mono">{{ meta?.inst || '—' }}</div></div>
+      <div><div class="k">点位数</div><div class="v">{{ devicePoints }}</div></div>
+      <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(device?.last_ts) }}</div></div>
+      <div><div class="k">告警</div><div class="v"><span v-if="alarmCount" class="badge bad">{{ alarmCount }} 条</span><span v-else>无</span></div></div>
+    </div>
+    <div class="toolbar" style="margin-top: 12px">
+      <Search v-model="q" placeholder="搜索变量名 / 描述" label="搜索变量" size="sm" />
       <label class="rt-opt"><input v-model="derivedOnly" type="checkbox" />仅看派生点</label>
       <span class="spacer" />
+      <span class="cell-sub">{{ rows.length }} / {{ Object.keys(store.cells).length }} 点</span>
       <Button size="sm" icon="refresh" @click="store.loadDevice(devid)">刷新</Button>
     </div>
 
@@ -151,8 +203,9 @@ function viewHistory() {
         <thead>
           <tr>
             <th class="rt-checkcell"><input type="checkbox" aria-label="全选" :checked="allSelected" @change="toggleAll" /></th>
-            <th>变量</th>
-            <th>数值</th>
+            <th>变量名</th>
+            <th>描述</th>
+            <th class="num">数值</th>
             <th>时间戳</th>
             <th>质量</th>
             <th style="text-align: right">操作</th>
@@ -160,21 +213,22 @@ function viewHistory() {
         </thead>
         <tbody>
           <template v-for="r in rows" :key="r.field">
-            <tr>
+            <tr :class="{ 'rt-derived-row': r.derived }">
               <td class="rt-checkcell"><input type="checkbox" class="rt-check" :checked="selected.has(r.field)" :aria-label="`选择 ${r.field}`" @change="toggle(r.field)" /></td>
               <td><span class="mono">{{ r.field }}</span></td>
-              <td class="num">{{ r.value }}</td>
+              <td>{{ r.desc }}<span v-if="r.derived" class="tag managed" style="margin-left: 6px">派生</span></td>
+              <td class="num" :class="{ 'rt-flash': flash === r.field }">{{ r.value }} <span class="cell-sub">{{ r.unit }}</span></td>
               <td class="cell-sub">{{ r.ts }}</td>
               <td><span :class="r.quality ? 'q-bad' : 'q-good'">{{ r.quality || 'good' }}</span></td>
               <td>
                 <div class="rt-act">
-                  <button type="button" class="btn" :disabled="!r.writable" :title="r.writable ? '' : '只读点（模型 rw=r）不可下置'" @click="openWrite(r.field)">下置</button>
-                  <button type="button" class="btn" @click="openHist(r.field, 60)">历史</button>
+                  <Button size="sm" icon="send" :disabled="!r.writable" :title="r.writable ? '' : '只读点：模型未声明可写，或为脚本派生点'" @click="openWrite(r.field)">下置</Button>
+                  <Button size="sm" icon="line-chart" @click="openHist(r.field, 60)">历史</Button>
                 </div>
               </td>
             </tr>
             <tr v-if="panel && panel.field === r.field" class="rt-panel-row">
-              <td colspan="6">
+              <td colspan="7">
                 <div v-if="panel.kind === 'write'" class="rt-panel write">
                   <div class="rt-panel-h"><b>下置 · {{ r.field }}</b><span class="spacer" /><button type="button" class="btn sm" @click="panel = null">收起</button></div>
                   <div class="rt-panel-b rt-write">
@@ -214,7 +268,7 @@ function viewHistory() {
               </td>
             </tr>
           </template>
-          <tr v-if="rows.length === 0"><td colspan="6"><EmptyState title="没有匹配变量" message="清空搜索或取消「仅看派生点」" /></td></tr>
+          <tr v-if="rows.length === 0"><td colspan="7"><EmptyState title="没有匹配变量" message="清空搜索或取消「仅看派生点」" /></td></tr>
         </tbody>
       </table>
     </div>

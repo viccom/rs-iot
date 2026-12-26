@@ -1,11 +1,25 @@
 <script setup lang="ts">
-// 实例新建/编辑抽屉（AUV2-T6；FIX1 A1/A2）：基本信息 → 分段参数（后端 schema 优先；string[] 逗号输入拆数组）→ 设备绑定双模式/按模型批量生成（绑定默认值对齐原型）。
+// 实例新建/编辑抽屉（AUV2-T6；FIX1 A1/A2；FIX3）：基本信息（角色过滤插件/宿主形态/外部自由 app_code）→
+// 分段参数（后端 schema 优先；string[] 逗号输入拆数组）→ 设备绑定双模式（已有绑定含 interval_ms；
+// 按模型新建：批量生成/单台 + 可编辑待新建行 + 绑定默认值对齐原型）。
 import { computed, reactive, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
-import { bindDefaults, defaultParams, expandBatch, isStepParam, resolveFields, roleOf, type Role } from '../../../lib/instancesModel'
+import Segmented from '../../ui/Segmented.vue'
+import {
+  appsForRole,
+  bindDefaults,
+  defaultParams,
+  expandBatch,
+  findDuplicateDevids,
+  isStepParam,
+  resolveFields,
+  roleOf,
+  roleOfApp,
+  type Role,
+} from '../../../lib/instancesModel'
 import { PLUGIN_SCHEMAS } from '../../../lib/pluginSchemas'
-import type { DeviceEntry, DeviceModel } from '../../../lib/devmeta'
+import { isPlatformManaged, type DeviceEntry, type DeviceModel } from '../../../lib/devmeta'
 import type { RosterEntry } from '../../../api/overview'
 import type { PluginField } from '../../../lib/pluginSchemas'
 
@@ -18,17 +32,31 @@ const props = defineProps<{
   remoteSchemas: Record<string, PluginField[]> | null
   models: Record<string, DeviceModel>
   devreg: Record<string, DeviceEntry>
+  /** 实例表单内「新建本地模型」成功后回传的新模型 id（自动选中）。 */
+  pickModelId?: string
 }>()
 const emit = defineEmits<{
   close: []
   submit: [payload: { instId: string; config: Record<string, unknown>; newDevices: DeviceEntry[]; reload: boolean }]
+  'request-new-model': []
+  'goto-market': []
 }>()
+
+interface NewDeviceRow {
+  devid: string
+  model: string
+  params: Record<string, number>
+  slave_id: string
+  collect_group: string
+  interval_ms: string
+}
 
 const form = reactive({
   inst_id: '',
   inst_name: '',
   app_code: 'modbusClient',
   role: 'collect' as Role,
+  host_kind: 'builtin' as 'builtin' | 'external',
   auto_start: true,
   config: {} as Record<string, unknown>,
   advanced: '',
@@ -44,6 +72,7 @@ const bind = reactive({
   start: 1,
   step: 100,
   params: {} as Record<string, number>,
+  newDevices: [] as NewDeviceRow[],
 })
 
 const invalid = ref('')
@@ -58,7 +87,6 @@ function joinArr(v: unknown): string {
 function splitArr(raw: string): string[] {
   return raw.split(',').map((x) => x.trim()).filter(Boolean)
 }
-/** 字段集变化 / 表单重置后，用当前 config 回填 string[] 输入框。 */
 function syncArrInputs() {
   for (const k of Object.keys(arrInputs)) delete arrInputs[k]
   for (const f of fields.value ?? []) if (f.type === 'string[]') arrInputs[f.key] = joinArr(form.config[f.key])
@@ -83,27 +111,29 @@ function normalizeFieldTypes(config: Record<string, unknown>) {
   }
 }
 
-const appCodeOptions = computed(() => {
+const allApps = computed(() => {
   const all = new Set([...(props.sources ?? []), ...(props.sinks ?? [])])
   return [...all].sort()
 })
+const isExternal = computed(() => form.role === 'external' || form.host_kind === 'external')
+/** 插件下拉按角色过滤（FIX3）：北向取 sinks、其余取 sources 中同角色插件；外部为自由填写。 */
+const pluginOptions = computed(() => {
+  const list = appsForRole(form.role, props.sources ?? [], props.sinks ?? [])
+  return list.length ? list : allApps.value
+})
+
 const fields = computed(() => resolveFields(form.app_code, props.remoteSchemas))
 const isCollectLike = computed(() => form.role === 'collect' || form.role === 'transform')
 const models = computed(() => Object.values(props.models ?? {}))
 const devices = computed(() => Object.values(props.devreg ?? {}))
 // 按 model_id 在值里找（/devmodels 的 map 键不保证等于 model_id，例如旧测试/别名键）。
-const selectedModel = computed<DeviceModel | null>(
-  () => models.value.find((m) => m.model_id === bind.modelId) ?? null,
-)
+const selectedModel = computed<DeviceModel | null>(() => models.value.find((m) => m.model_id === bind.modelId) ?? null)
 const stepParams = computed(() => (selectedModel.value?.params ?? []).filter(isStepParam))
-const preview = computed(() =>
-  expandBatch({ pattern: bind.pattern, count: bind.count, start: bind.start, params: bind.params, stepParams: stepParams.value, step: bind.step }),
-)
 
-/** 新建时的默认插件：北向取 sinks，其余取 sources（sources∪sinks 混排会让默认落到 luaNorth 这类北向插件）。 */
+/** 新建时的默认插件：按角色取（北向 sinks / 其余 sources）；外部为空（自由填 app_code）。 */
 function defaultAppFor(role: Role): string {
-  const pool = [...(role === 'north' ? (props.sinks ?? []) : (props.sources ?? []))].sort()
-  return pool[0] ?? appCodeOptions.value[0] ?? 'modbusClient'
+  const pool = appsForRole(role, props.sources ?? [], props.sinks ?? [])
+  return pool[0] ?? allApps.value[0] ?? 'modbusClient'
 }
 
 function defaultsFor(appCode: string): Record<string, unknown> {
@@ -118,20 +148,25 @@ function reset() {
   form.inst_id = e?.inst_id ?? ''
   form.inst_name = e?.inst_name ?? ''
   form.role = e ? roleOf(e) : 'collect'
-  form.app_code = e?.app_code ?? defaultAppFor(form.role)
+  form.host_kind = e?.host_kind === 'external' ? 'external' : 'builtin'
+  form.app_code = e?.app_code ?? (form.role === 'external' ? '' : defaultAppFor(form.role))
   form.auto_start = e?.auto_start ?? true
   form.config = (e?.app_config as Record<string, unknown>) ?? defaultsFor(form.app_code)
   form.advancedMode = fields.value === null
   form.advanced = JSON.stringify(form.config, null, 2)
   bind.mode = 'existing'
-  bind.rows = (e?.devices ?? []).map((d) => ({
-    devid: d.devid,
-    slave_id: String((d.bind as Record<string, string> | undefined)?.slave_id ?? ''),
-    collect_group: String((d.bind as Record<string, string> | undefined)?.collect_group ?? ''),
-    interval_ms: String((d.bind as Record<string, string> | undefined)?.interval_ms ?? ''),
-  }))
+  bind.rows = (e?.devices ?? []).map((d) => {
+    const b = (d.bind ?? {}) as Record<string, string>
+    return {
+      devid: d.devid,
+      slave_id: String(b.slave_id ?? ''),
+      collect_group: String(b.collect_group ?? ''),
+      interval_ms: String(b.interval_ms ?? ''),
+    }
+  })
   bind.modelId = models.value[0]?.model_id ?? ''
   bind.params = defaultParams(models.value[0])
+  bind.newDevices = []
   bind.pattern = 'dev_{n}'
   bind.count = 1
   bind.start = 1
@@ -151,11 +186,19 @@ watch(
 watch(
   () => form.app_code,
   (code, old) => {
-    if (!props.open || props.mode === 'edit' || !old) return
+    if (!props.open || props.mode === 'edit' || code === old) return
     form.config = defaultsFor(code)
     form.advancedMode = fields.value === null
     form.advanced = JSON.stringify(form.config, null, 2)
     syncArrInputs()
+  },
+)
+
+watch(
+  () => form.role,
+  (role, old) => {
+    if (!props.open || props.mode === 'edit' || role === old) return
+    form.app_code = role === 'external' ? '' : defaultAppFor(role)
   },
 )
 
@@ -171,53 +214,109 @@ watch(models, (list) => {
   }
 })
 
+// 实例表单内「新建本地模型」完成后回传的新模型 id → 自动选中。
+watch(
+  () => props.pickModelId,
+  (id) => {
+    if (!id) return
+    const m = models.value.find((x) => x.model_id === id)
+    if (m) {
+      bind.modelId = id
+      bind.params = defaultParams(m)
+    }
+  },
+)
+
 function addRow() {
   bind.rows.push({ devid: devices.value[0]?.devid ?? '', slave_id: '', collect_group: '', interval_ms: '' })
 }
 
-function buildDevices(config: Record<string, unknown>): { devices: { devid: string; bind: Record<string, string> }[]; newDevices: DeviceEntry[] } {
+function paramsOfModel(modelId: string): string[] {
+  return models.value.find((m) => m.model_id === modelId)?.params ?? []
+}
+
+function newDeviceRow(devid: string, modelId: string, params: Record<string, number>): NewDeviceRow {
+  const def = bindDefaults(form.app_code, form.config)
+  return {
+    devid,
+    model: modelId,
+    params: { ...params },
+    slave_id: def.slave_id ?? '',
+    collect_group: def.collect_group ?? '',
+    interval_ms: def.interval_ms ?? '',
+  }
+}
+
+function genBatch() {
+  const m = selectedModel.value
+  if (!m) {
+    invalid.value = '请先选择设备模型'
+    return
+  }
+  invalid.value = ''
+  const rows = expandBatch({
+    pattern: bind.pattern || 'dev_{n}',
+    count: Math.max(1, Math.min(Number(bind.count) || 1, 50)),
+    start: Number(bind.start) || 1,
+    params: bind.params,
+    stepParams: stepParams.value,
+    step: Number(bind.step) || 0,
+  })
+  for (const r of rows) bind.newDevices.push(newDeviceRow(r.devid, m.model_id, r.params))
+}
+
+function addOne() {
+  const m = selectedModel.value
+  if (!m) {
+    invalid.value = '请先选择设备模型'
+    return
+  }
+  invalid.value = ''
+  const used = new Set([...bind.newDevices.map((d) => d.devid), ...Object.keys(props.devreg ?? {})])
+  let n = bind.newDevices.length + 1
+  while (used.has(`dev_new${n}`)) n += 1
+  bind.newDevices.push(newDeviceRow(`dev_new${n}`, m.model_id, { ...bind.params }))
+}
+
+function bindObjOf(row: { slave_id: string; collect_group: string; interval_ms: string }): Record<string, string> {
+  const b: Record<string, string> = {}
+  if (row.slave_id) b.slave_id = row.slave_id
+  if (row.collect_group) b.collect_group = row.collect_group
+  if (row.interval_ms) b.interval_ms = row.interval_ms
+  return b
+}
+
+function buildDevices(): { devices: { devid: string; bind: Record<string, string> }[]; newDevices: DeviceEntry[] } {
   if (!isCollectLike.value) return { devices: [], newDevices: [] }
   if (bind.mode === 'existing') {
     return {
-      devices: bind.rows
-        .filter((r) => r.devid)
-        .map((r) => {
-          const b: Record<string, string> = {}
-          if (r.slave_id) b.slave_id = r.slave_id
-          if (r.collect_group) b.collect_group = r.collect_group
-          if (r.interval_ms) b.interval_ms = r.interval_ms
-          return { devid: r.devid, bind: b }
-        }),
+      devices: bind.rows.filter((r) => r.devid.trim()).map((r) => ({ devid: r.devid.trim(), bind: bindObjOf(r) })),
       newDevices: [],
     }
   }
-  const model = selectedModel.value
-  if (!model) return { devices: [], newDevices: [] }
-  const rows = preview.value
-  const newDevices: DeviceEntry[] = rows.map((d) => ({
-    devid: d.devid,
-    model: model.model_id,
-    params: Object.fromEntries(Object.entries(d.params).map(([k, v]) => [k, String(v)])),
+  const rows = bind.newDevices.filter((r) => r.devid.trim())
+  const newDevices: DeviceEntry[] = rows.map((r) => ({
+    devid: r.devid.trim(),
+    model: r.model,
+    params: Object.fromEntries(Object.entries(r.params).map(([k, v]) => [k, String(v)])),
     overrides: {},
     desc: null,
   }))
-  // 绑定默认值来自实例 app_config（collect_group / interval_ms / Modbus 族 slave_id），与原型 bindDefaults 一致；
-  // 不再从「已有绑定」行抄值（那是另一台设备的参数）。
-  const bindObj = bindDefaults(form.app_code, config)
   return {
-    devices: rows.map((d) => ({ devid: d.devid, bind: { ...bindObj } })),
+    devices: rows.map((r) => ({ devid: r.devid.trim(), bind: bindObjOf(r) })),
     newDevices,
   }
 }
 
 function submit() {
   invalid.value = ''
-  if (!form.inst_id.trim()) {
-    invalid.value = '实例 ID 不能为空'
+  const id = form.inst_id.trim()
+  if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(id)) {
+    invalid.value = '实例 ID 非法：仅小写字母、数字、下划线、连字符，2–64 位'
     return
   }
-  if (!/^[A-Za-z0-9_-]+$/.test(form.inst_id)) {
-    invalid.value = '实例 ID 只允许字母/数字/_/-'
+  if (isExternal.value && !form.app_code.trim()) {
+    invalid.value = '外部插件名不能为空'
     return
   }
   let config: Record<string, unknown> = form.config
@@ -230,18 +329,43 @@ function submit() {
     }
   }
   normalizeFieldTypes(config)
-  const { devices: devs, newDevices } = buildDevices(config)
+
+  const devids = [
+    ...bind.rows.map((r) => r.devid.trim()).filter(Boolean),
+    ...bind.newDevices.map((d) => d.devid.trim()).filter(Boolean),
+  ]
+  const dup = findDuplicateDevids(devids)
+  if (dup.length) {
+    invalid.value = `重复绑定设备：${dup.join('、')}`
+    return
+  }
+  if (isCollectLike.value && bind.mode === 'model') {
+    const bad = bind.newDevices.map((d) => d.devid.trim()).filter((d) => d && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(d))
+    if (bad.length) {
+      invalid.value = `新建设备 ID 非法：${bad[0]}`
+      return
+    }
+    const existing = new Set(Object.keys(props.devreg ?? {}))
+    const clash = devids.filter((d) => existing.has(d))
+    if (clash.length) {
+      invalid.value = `设备 ID 已存在：${clash.join('、')}`
+      return
+    }
+  }
+
+  const appCode = isExternal.value ? form.app_code.trim() : form.app_code
+  const { devices: devs, newDevices } = buildDevices()
   emit('submit', {
-    instId: form.inst_id.trim(),
+    instId: id,
     config: {
-      inst_id: form.inst_id.trim(),
+      inst_id: id,
       inst_name: form.inst_name,
-      app_code: form.app_code,
+      app_code: appCode,
       app_type: form.role === 'north' ? 'north' : 'south',
       auto_start: form.auto_start,
       app_config: config,
       devices: devs,
-      ...(form.role === 'external' ? { host_kind: 'external' } : {}),
+      ...(isExternal.value ? { host_kind: 'external' } : {}),
     },
     newDevices,
     reload: props.mode === 'edit',
@@ -261,13 +385,19 @@ function submit() {
     <div v-if="invalid" class="note warn" role="alert">{{ invalid }}</div>
 
     <div class="sec-title">基本信息</div>
-    <div class="field"><label for="if-id">实例 ID</label><input id="if-id" v-model="form.inst_id" class="input" :readonly="mode === 'edit'" /></div>
+    <div class="field"><label for="if-id">实例 ID</label><input id="if-id" v-model="form.inst_id" class="input" :readonly="mode === 'edit'" placeholder="小写字母 / 数字 / 下划线" /></div>
     <div class="field"><label for="if-name">显示名</label><input id="if-name" v-model="form.inst_name" class="input" placeholder="可选" /></div>
-    <div class="field">
+    <div v-if="isExternal" class="field">
+      <label for="if-plugin">插件名（外部）</label>
+      <input id="if-plugin" v-model="form.app_code" class="input" :readonly="mode === 'edit'" placeholder="外部进程声明的 app_code" />
+      <span class="help">外部插件经 bridge 报到，任意语言</span>
+    </div>
+    <div v-else class="field">
       <label for="if-plugin">插件</label>
       <select id="if-plugin" v-model="form.app_code" class="input" :disabled="mode === 'edit'">
-        <option v-for="c in appCodeOptions" :key="c" :value="c">{{ c }}</option>
+        <option v-for="c in pluginOptions" :key="c" :value="c">{{ c }} · {{ roleOfApp(c) }}</option>
       </select>
+      <span class="help">决定 app_config 表单：后端 /plugins schemas 优先，缺失或不识别版本时回落本地镜像；均无则 JSON 文本框</span>
     </div>
     <div class="field">
       <label for="if-role">角色</label>
@@ -280,8 +410,15 @@ function submit() {
       </select>
     </div>
     <div class="field">
+      <label for="if-host">宿主形态</label>
+      <select id="if-host" v-model="form.host_kind" class="input" :disabled="mode === 'edit'">
+        <option value="builtin">内置（进程内 Rust）</option>
+        <option value="external">外部（bridge 接入）</option>
+      </select>
+    </div>
+    <div class="field">
       <label for="if-auto">自动启动</label>
-      <label class="rt-opt"><input id="if-auto" v-model="form.auto_start" type="checkbox" />进程启动时拉起该实例</label>
+      <label class="rt-opt"><input id="if-auto" v-model="form.auto_start" type="checkbox" />进程启动时自动拉起该实例</label>
     </div>
 
     <div class="sec-title">分段参数<span class="cell-sub"> · 后端 schema 优先，取不到回落本地镜像</span></div>
@@ -319,46 +456,76 @@ function submit() {
     </template>
 
     <template v-if="isCollectLike">
-      <div class="sec-title">设备绑定<span class="cell-sub"> · 点表始终来自设备模型</span></div>
-      <div class="toolbar">
-        <button type="button" class="chip" :aria-pressed="bind.mode === 'existing' ? 'true' : 'false'" @click="bind.mode = 'existing'">绑定已有设备</button>
-        <button type="button" class="chip" :aria-pressed="bind.mode === 'model' ? 'true' : 'false'" @click="bind.mode = 'model'">按模型新建并绑定</button>
-      </div>
+      <div class="sec-title">设备绑定<span class="cell-sub"> · 点表始终来自设备模型；可绑定已有设备，也可按模型一次新建并绑定多台</span></div>
+      <Segmented
+        v-model="bind.mode"
+        :options="[{ value: 'existing', label: '绑定已有设备' }, { value: 'model', label: '按模型新建并绑定' }]"
+        label="绑定方式"
+      />
 
       <template v-if="bind.mode === 'existing'">
-        <div v-if="bind.rows.length === 0" class="note">尚未绑定设备；从设备注册表选择，或改用「按模型新建并绑定」。</div>
+        <p v-if="bind.rows.length === 0" class="muted-box">暂无绑定。设备与点表在「模型与脚本 / 设备模型」管理；也可切到「按模型新建并绑定」。</p>
         <div v-for="(row, i) in bind.rows" :key="i" class="if-dev">
           <select v-model="row.devid" class="mini-select" aria-label="设备">
             <option value="">选择设备…</option>
             <option v-for="d in devices" :key="d.devid" :value="d.devid">{{ d.devid }}</option>
           </select>
-          <input v-model="row.slave_id" class="input" placeholder="slave_id" aria-label="从站 ID" />
-          <input v-model="row.collect_group" class="input" placeholder="collect_group" aria-label="采集组" />
-          <button type="button" class="btn sm" @click="bind.rows.splice(i, 1)">移除</button>
+          <label class="if-bind"><span>slave_id</span><input v-model="row.slave_id" class="input" aria-label="slave_id" /></label>
+          <label class="if-bind"><span>collect_group</span><input v-model="row.collect_group" class="input" aria-label="collect_group" placeholder="group1" /></label>
+          <label class="if-bind"><span>interval_ms</span><input v-model="row.interval_ms" class="input" type="number" aria-label="interval_ms" /></label>
+          <Button size="sm" variant="danger" icon="unlink" @click="bind.rows.splice(i, 1)">解绑</Button>
         </div>
-        <Button size="sm" icon="plus" @click="addRow()">添加绑定</Button>
+        <Button size="sm" icon="plus" @click="addRow()">绑定已有设备</Button>
+        <p class="help" style="margin-top: 6px">采集组 <span class="mono">collect_group</span> / <span class="mono">interval_ms</span> 属启动期配置：同组设备共享到期计划，同组多设备声明必须一致，改后需重载实例。</p>
       </template>
 
       <template v-else>
-        <div class="field">
-          <label for="if-model">设备模型</label>
-          <select id="if-model" v-model="bind.modelId" class="input">
-            <option v-for="m in models" :key="m.model_id" :value="m.model_id">{{ m.model_id }}</option>
+        <div class="toolbar">
+          <label for="if-model" class="cell-sub">设备模型</label>
+          <select id="if-model" v-model="bind.modelId" class="mini-select">
+            <option v-for="m in models" :key="m.model_id" :value="m.model_id">
+              {{ m.model_id }} · {{ m.name || m.model_id }} · {{ isPlatformManaged(m) ? '平台托管' : '本地' }}
+            </option>
           </select>
+          <Button size="sm" icon="plus" @click="emit('request-new-model')">新建本地模型</Button>
+          <Button size="sm" icon="cloud-download" @click="emit('goto-market')">去云端市场下载</Button>
         </div>
-        <div v-if="selectedModel" class="if-grid">
-          <div v-for="p in selectedModel.params" :key="p" class="if-field">
-            <label :for="`if-p-${p}`">{{ p }}<span v-if="isStepParam(p)" class="cell-sub">（按步长递增）</span></label>
-            <input :id="`if-p-${p}`" v-model.number="bind.params[p]" class="input" type="number" />
+        <p v-if="!selectedModel" class="cell-sub">选择模型后填写实例化参数（如 hbase / io / dev），可一次生成多台设备并同时绑定到本实例。</p>
+        <template v-else>
+          <div v-if="selectedModel.params.length" class="if-grid">
+            <div v-for="p in selectedModel.params" :key="p" class="if-field">
+              <label :for="`if-p-${p}`">{{ selectedModel.param_specs?.[p]?.desc || p }} <span class="mono cell-sub">{{ p }}</span></label>
+              <input :id="`if-p-${p}`" v-model.number="bind.params[p]" class="input" type="number" />
+            </div>
           </div>
+          <p v-else class="cell-sub">该模型无实例化参数</p>
+          <div class="if-grid">
+            <div class="if-field"><label for="if-pattern">设备 ID 模板</label><input id="if-pattern" v-model="bind.pattern" class="input" /></div>
+            <div class="if-field"><label for="if-start">起始</label><input id="if-start" v-model.number="bind.start" class="input" type="number" /></div>
+            <div class="if-field"><label for="if-count">数量</label><input id="if-count" v-model.number="bind.count" class="input" type="number" min="1" /></div>
+            <div class="if-field"><label for="if-step">参数步长</label><input id="if-step" v-model.number="bind.step" class="input" type="number" /></div>
+          </div>
+          <div class="toolbar">
+            <Button size="sm" icon="plus" @click="genBatch()">批量生成</Button>
+            <Button size="sm" icon="plus" @click="addOne()">单台</Button>
+          </div>
+          <p class="cell-sub">模板里的 <span class="mono">{n}</span> 替换为起始值递增；地址块类数值参数按「参数步长」递增（如 hbase 0 / 100 / 200）。</p>
+        </template>
+
+        <div v-if="bind.newDevices.length === 0" class="muted-box">还没有待新建设备。选择模型后批量生成或添加单台。</div>
+        <div v-for="(nd, i) in bind.newDevices" :key="i" class="if-dev">
+          <span class="tag managed">将新建</span>
+          <input v-model="nd.devid" class="input dev" :aria-label="`新建设备 ID ${i + 1}`" placeholder="devid" />
+          <label v-for="p in paramsOfModel(nd.model)" :key="p" class="if-bind">
+            <span>{{ p }}</span><input v-model.number="nd.params[p]" class="input" type="number" :aria-label="`新设备 ${i + 1} 参数 ${p}`" />
+          </label>
+          <label class="if-bind"><span>slave_id</span><input v-model="nd.slave_id" class="input" :aria-label="`新设备 ${i + 1} slave_id`" /></label>
+          <label class="if-bind"><span>collect_group</span><input v-model="nd.collect_group" class="input" :aria-label="`新设备 ${i + 1} collect_group`" /></label>
+          <label class="if-bind"><span>interval_ms</span><input v-model="nd.interval_ms" class="input" type="number" :aria-label="`新设备 ${i + 1} interval_ms`" /></label>
+          <Button size="sm" variant="danger" icon="trash" @click="bind.newDevices.splice(i, 1)">移除</Button>
         </div>
-        <div class="if-grid">
-          <div class="if-field"><label for="if-pattern">设备 ID 模板</label><input id="if-pattern" v-model="bind.pattern" class="input" /></div>
-          <div class="if-field"><label for="if-count">数量</label><input id="if-count" v-model.number="bind.count" class="input" type="number" min="0" /></div>
-          <div class="if-field"><label for="if-start">起始 {n}</label><input id="if-start" v-model.number="bind.start" class="input" type="number" /></div>
-          <div class="if-field"><label for="if-step">地址步长</label><input id="if-step" v-model.number="bind.step" class="input" type="number" /></div>
-        </div>
-        <div class="note">将新建 {{ preview.length }} 台设备并绑定：<span class="mono">{{ preview.map((p) => p.devid).join(', ') || '—' }}</span>（保存时先 devreg/set 再 inst/set，实例失败只回滚本次新建设备）</div>
+        <p v-if="bind.newDevices.length" class="note" style="margin-top: 8px">将新建 {{ bind.newDevices.length }} 台设备并绑定：<span class="mono">{{ bind.newDevices.map((d) => d.devid).join(', ') }}</span></p>
+        <p class="help" style="margin-top: 6px">保存时一次提交：前端编排先逐台 <span class="mono">POST /api/v1/devreg/set</span> 新建设备，再 <span class="mono">POST /api/v1/inst/set</span> 保存实例并绑定。若实例保存失败，<b>仅回滚本次新建的设备</b>，已有设备与绑定不动。新建设备同时进入全局设备注册表，后续其他实例可复用。</p>
       </template>
     </template>
 

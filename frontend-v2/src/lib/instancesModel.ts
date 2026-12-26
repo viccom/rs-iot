@@ -44,6 +44,22 @@ export function roleOf(r: RosterEntry): Role {
   return 'collect'
 }
 
+/** app_code → 角色（新建表单按角色过滤插件下拉；roster 的 roleOf 仍以 app_type/host_kind 为准）。 */
+export function roleOfApp(appCode: string): Role {
+  if (appCode === 'selfMonitor') return 'system'
+  if (appCode === 'luaTransform') return 'transform'
+  if (appCode === 'luaNorth') return 'north'
+  if (appCode === 'sidecarClient') return 'external'
+  return 'collect'
+}
+
+/** 某角色可选的插件清单：北向取 sinks（全部）；其余从 sources 里按 roleOfApp 过滤；外部返回空（自由填 app_code）。 */
+export function appsForRole(role: Role, sources: string[], sinks: string[]): string[] {
+  if (role === 'external') return []
+  if (role === 'north') return [...(sinks ?? [])].sort()
+  return [...(sources ?? [])].filter((a) => roleOfApp(a) === role).sort()
+}
+
 /** 无对应 chip 的插件（fins/melsec/eip/ethercat/pmu…）返回 null，只在「全部」可见。 */
 export function familyOf(appCode: string): Family | null {
   const c = appCode.toLowerCase()
@@ -58,7 +74,9 @@ export function familyOf(appCode: string): Family | null {
 
 export interface InstRow {
   inst_id: string
+  inst_name: string
   app_code: string
+  host_kind?: string
   role: Role
   target: string
   period: string
@@ -90,7 +108,9 @@ export function buildRows(roster: RosterEntry[]): InstRow[] {
     const period = Number((r.app_config as Record<string, unknown> | undefined)?.period)
     return {
       inst_id: r.inst_id,
+      inst_name: r.inst_name ?? '',
       app_code: r.app_code,
+      host_kind: r.host_kind,
       role: roleOf(r),
       target: targetOf(r.app_config as Record<string, unknown> | undefined),
       period: Number.isFinite(period) && period > 0 ? `${period}s` : '—',
@@ -99,6 +119,31 @@ export function buildRows(roster: RosterEntry[]): InstRow[] {
       tone: sv.tone,
     }
   })
+}
+
+/** 采集协议族 chips 计数（含 all；仅统计 collect 角色）。 */
+export function familyCounts(rows: InstRow[]): Record<Family, number> {
+  const out: Record<Family, number> = { all: 0, modbus: 0, opcua: 0, siemens: 0, iec: 0, meter: 0, script: 0 }
+  for (const r of rows) {
+    if (r.role !== 'collect') continue
+    out.all += 1
+    const f = familyOf(r.app_code)
+    if (f) out[f] += 1
+  }
+  return out
+}
+
+/** 重复的 devid 列表（提交前校验：已有绑定 + 待新建）。 */
+export function findDuplicateDevids(ids: string[]): string[] {
+  const seen = new Set<string>()
+  const dup: string[] = []
+  for (const id of ids) {
+    if (!id) continue
+    if (seen.has(id)) {
+      if (!dup.includes(id)) dup.push(id)
+    } else seen.add(id)
+  }
+  return dup
 }
 
 export interface FilterOpts {

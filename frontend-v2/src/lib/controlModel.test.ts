@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   TEMPLATES,
+  allTags,
   buildWriteCommand,
   outcomeText,
   validatePayload,
@@ -46,8 +47,21 @@ describe('outcomeText：command/send 回执口径', () => {
     expect(outcomeText(404)).toBe('实例未运行（404）')
   })
 
-  it('模板包含自监控写点示例', () => {
-    expect(TEMPLATES.map((t) => t.id)).toContain('watchdog')
-    expect(JSON.parse(TEMPLATES[0].payload)).toHaveProperty('watchdog')
+  it('FIX3 模板对齐原型：自定义… / write · 写单点 / reset · 复位 / setpoint · 设定值', () => {
+    expect(TEMPLATES.map((t) => t.label)).toEqual(['自定义…', 'write · 写单点', 'reset · 复位', 'setpoint · 设定值'])
+    const write = TEMPLATES.find((t) => t.id === 'write')!
+    expect(JSON.parse(write.payload)).toEqual({ address: 'holding:10:u16', value: 1 })
+    expect(TEMPLATES.find((t) => t.id === 'reset')!.cmd).toBe('reset')
+    expect(TEMPLATES.find((t) => t.id === 'setpoint')!.cmd).toBe('setpoint')
+  })
+})
+
+describe('FIX3 allTags：控制页变量下拉列全部点位，只读点禁用并给原因', () => {
+  it('按 devid 过滤，标注 rw 与可写性', () => {
+    const tags = { 'dev1.sp': { rw: 'rw' }, 'dev1.flow': { rw: 'r' }, 'dev2.x': { rw: 'rw' } }
+    expect(allTags(tags, 'dev1')).toEqual([
+      { field: 'flow', rw: 'r', writable: false },
+      { field: 'sp', rw: 'rw', writable: true },
+    ])
   })
 })

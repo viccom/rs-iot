@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildHistoryQueries,
+  deviceTags,
+  parseDateTimeLocal,
   clampInterval,
   isWritable,
   ownerInstOf,
@@ -9,6 +11,7 @@ import {
   qualityView,
   resolveWindow,
   splitByUnits,
+  toDateTimeLocal,
 } from './dataModel'
 
 describe('parseCell：实时 cell 三/四元组 + 质量', () => {
@@ -113,5 +116,33 @@ describe('FIX1/A4 splitByUnits：多单位序列按前两个单位分左右轴�
   it('单单位 / 空输入', () => {
     expect(splitByUnits([{ name: 'a', unit: 'V', points: [] }]).skipped).toEqual([])
     expect(splitByUnits([]).plotted).toEqual([])
+  })
+})
+
+describe('FIX3 deviceTags：设备全部点位（可写/只读 + 描述/单位）与控制页/数据页共用', () => {
+  it('按 devid 前缀过滤并剥离前缀，保持 rw/desc/unit', () => {
+    const tags = {
+      'dev1.flow': { rw: 'r', desc: '瞬时流量', unit: 'm³/h' },
+      'dev1.sp': { rw: 'rw' },
+      'dev2.flow': { rw: 'r' },
+    }
+    expect(deviceTags(tags, 'dev1')).toEqual([
+      { field: 'flow', rw: 'r', desc: '瞬时流量', unit: 'm³/h', writable: false },
+      { field: 'sp', rw: 'rw', desc: '', unit: '', writable: true },
+    ])
+  })
+})
+
+describe('FIX3 历史自定义时间：datetime-local ↔ Unix 秒', () => {
+  it('parseDateTimeLocal 解析本地时间；空/非法返回 null', () => {
+    const ts = parseDateTimeLocal('2026-12-25T21:00')
+    expect(ts).toBe(Math.floor(new Date(2026, 11, 25, 21, 0, 0).getTime() / 1000))
+    expect(parseDateTimeLocal('')).toBeNull()
+    expect(parseDateTimeLocal('bad')).toBeNull()
+  })
+
+  it('toDateTimeLocal 反向格式化（分钟精度，本地时区）', () => {
+    const ts = Math.floor(new Date(2026, 11, 25, 22, 0, 0).getTime() / 1000)
+    expect(toDateTimeLocal(ts)).toBe('2026-12-25T22:00')
   })
 })

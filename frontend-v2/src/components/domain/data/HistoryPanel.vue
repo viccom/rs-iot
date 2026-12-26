@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 历史数据面板（AUV2-T7）：设备+多变量+范围+聚合+间隔 → /history/batch → 趋势图/表格 + 质量标记。
+// 历史数据面板（AUV2-T7；FIX3）：设备+多变量+范围（预设/自定义起止）+聚合+间隔 → /history/batch → 趋势图/表格 + 质量标记。
 import { computed, ref, watch } from 'vue'
 import Button from '../../ui/Button.vue'
 import Chip from '../../ui/Chip.vue'
@@ -14,13 +14,15 @@ import {
   buildHistoryQueries,
   clampInterval,
   numericValue,
+  parseDateTimeLocal,
   resolveWindow,
   splitByUnits,
   splitQuality,
+  toDateTimeLocal,
   type Agg,
   type RangePreset,
 } from '../../../lib/dataModel'
-import { fmtTime } from '../../../lib/format'
+import { fmtInt, fmtTime } from '../../../lib/format'
 
 export interface HistoryGateProp {
   available: boolean
@@ -34,12 +36,31 @@ const store = useDataStore()
 
 const devid = ref(props.initialDev || '')
 const vars = ref<string[]>(props.initialVars ?? [])
-const range = ref<RangePreset>('1h')
+const range = ref<RangePreset | 'custom'>('1h')
+const customStart = ref('')
+const customEnd = ref('')
 const agg = ref<Agg>('raw')
 const interval = ref(300)
 const mode = ref('chart')
 const hidden = ref<string[]>([])
 const note = ref('')
+const resultSub = ref('')
+
+// 预设范围 → 回填自定义起止输入；手动改时间 → range 切 'custom'
+watch(
+  range,
+  (r) => {
+    if (r === 'custom') return
+    const w = resolveWindow(r)
+    customStart.value = toDateTimeLocal(w.start)
+    customEnd.value = toDateTimeLocal(w.end)
+  },
+  { immediate: true },
+)
+
+function onCustomTime() {
+  range.value = 'custom'
+}
 
 watch(
   () => [props.initialDev, props.initialVars] as const,
@@ -65,6 +86,20 @@ const availableVars = computed(() => {
     .map((k) => k.slice(prefix.length))
     .sort()
 })
+
+/** 变量 chip 显示描述（无描述退回字段名）；标题提示字段名。 */
+function varLabel(v: string): string {
+  const t = store.tags[`${devid.value}.${v}`]
+  return typeof t?.desc === 'string' && t.desc ? t.desc : v
+}
+
+/** 设备下拉：devid · 模型名（从 devreg/models 派生）。 */
+function devLabel(d: string): string {
+  const entry = store.devreg[d]
+  const modelId = entry?.model ?? ''
+  const m = modelId ? store.models[modelId] ?? Object.values(store.models).find((x) => x.model_id === modelId) : undefined
+  return m?.name ? `${d} · ${m.name}` : d
+}
 
 function toggleVar(v: string) {
   vars.value = vars.value.includes(v) ? vars.value.filter((x) => x !== v) : [...vars.value, v]
@@ -104,13 +139,28 @@ async function run() {
     note.value = '先选择设备与至少一个变量'
     return
   }
-  const w = resolveWindow(range.value)
+  let w: { start: number; end: number }
+  if (range.value === 'custom') {
+    const s = parseDateTimeLocal(customStart.value)
+    const e = parseDateTimeLocal(customEnd.value)
+    if (s === null || e === null || e <= s) {
+      note.value = '自定义时间非法：需填写开始与结束时间，且结束晚于开始'
+      return
+    }
+    w = { start: s, end: e }
+  } else {
+    w = resolveWindow(range.value)
+  }
   const c = clampInterval(w.start, w.end, interval.value)
   if (c.clamped) note.value = `间隔已按后端护栏放大到 ${c.interval}s（桶数上限 100000）`
   else note.value = ''
   await store.runHistory(buildHistoryQueries(devid.value, vars.value, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
   const total = store.historyResults.reduce((n, r) => n + (r.points?.length ?? 0), 0)
   note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
+  const aggLabel = AGGS_LIST.find((a) => a.value === agg.value)?.label ?? agg.value
+  const intLabel = agg.value === 'raw' ? '原始点' : INTERVALS.find((i) => i.value === c.interval)?.label ?? `${c.interval}s`
+  const hm = (t: string) => t.slice(11)
+  resultSub.value = `${devid.value} · ${hm(toDateTimeLocal(w.start))} → ${hm(toDateTimeLocal(w.end))} · ${aggLabel} / ${intLabel} · ${fmtInt(total)} 桶 · ${store.historyResults.length} 个序列`
 }
 
 /** 单位超出 2 种的序列不绘出：图例半透明 + 说明列名（原型 hist-chart-note）。 */
@@ -156,11 +206,11 @@ function exportCsv() {
     <div class="card-b">
       <div class="toolbar" style="margin-bottom: 10px">
         <select v-model="devid" class="mini-select" aria-label="设备">
-          <option v-for="d in store.summary" :key="d.devid" :value="d.devid">{{ d.devid }}</option>
+          <option v-for="d in store.summary" :key="d.devid" :value="d.devid">{{ devLabel(d.devid) }}</option>
         </select>
         <span class="cell-sub">变量</span>
         <span class="chips">
-          <Chip v-for="v in availableVars" :key="v" :pressed="vars.includes(v)" @click="toggleVar(v)">{{ v }}</Chip>
+          <Chip v-for="v in availableVars" :key="v" :pressed="vars.includes(v)" :title="v" @click="toggleVar(v)">{{ varLabel(v) }}</Chip>
         </span>
         <span class="spacer" />
         <span class="tag" :class="{ managed: gate.available }">{{ gate.label }}</span>
@@ -168,6 +218,23 @@ function exportCsv() {
       <p v-if="!gate.available" class="note warn" role="alert">{{ gate.note }}（历史查询已禁用）</p>
       <div class="toolbar" style="margin: 0">
         <Chip v-for="r in RANGES" :key="r.value" :pressed="range === r.value" @click="range = r.value">{{ r.label }}</Chip>
+        <input
+          v-model="customStart"
+          class="input"
+          type="datetime-local"
+          style="width: 190px"
+          aria-label="开始时间"
+          @change="onCustomTime"
+        />
+        <span class="cell-sub">→</span>
+        <input
+          v-model="customEnd"
+          class="input"
+          type="datetime-local"
+          style="width: 190px"
+          aria-label="结束时间"
+          @change="onCustomTime"
+        />
         <select v-model="agg" class="mini-select" aria-label="聚合">
           <option v-for="a in AGGS_LIST" :key="a.value" :value="a.value">{{ a.label }}</option>
         </select>
@@ -183,7 +250,7 @@ function exportCsv() {
   <div class="card" style="margin-top: 12px">
     <div class="card-h">
       结果
-      <span class="sub">{{ store.historyResults.length }} 个序列</span>
+      <span class="sub">{{ resultSub || `${store.historyResults.length} 个序列` }}</span>
       <span class="right">
         <Segmented v-model="mode" :options="[{ value: 'chart', label: '趋势图' }, { value: 'table', label: '表格' }]" label="结果视图" />
         <Button size="sm" icon="download" @click="exportCsv()">导出</Button>

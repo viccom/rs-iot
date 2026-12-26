@@ -14,7 +14,7 @@ const roster = [
 async function mockAll(page: Page) {
   const bodies: [string, unknown][] = [
     ['**/api/v1/inst/roster', roster],
-    ['**/api/v1/plugins', { sources: ['modbusClient', 'opcuaClient', 's7Client', 'sidecarClient'], sinks: ['luaNorth'], schema_version: 1, schemas: [{ app_code: 'modbusClient', fields: [{ key: 'endpoint', label: 'TCP 端点', type: 'string' }, { key: 'period', label: '采集周期(秒)', type: 'number', default: 2 }] }] }],
+    ['**/api/v1/plugins', { sources: ['modbusClient', 'opcuaClient', 's7Client', 'sidecarClient', 'luaTransform'], sinks: ['luaNorth'], schema_version: 1, schemas: [{ app_code: 'modbusClient', fields: [{ key: 'endpoint', label: 'TCP 端点', type: 'string' }, { key: 'period', label: '采集周期(秒)', type: 'number', default: 2 }] }] }],
     ['**/api/v1/devmodels', { m1: { model_id: 'wm-basic@1', vendor: 'viccom', params: ['hbase'], param_specs: { hbase: { default: '0' } }, tags: [] } }],
     ['**/api/v1/devreg', { dev_wm1: { devid: 'dev_wm1', model: 'wm-basic@1', params: { hbase: '0' }, overrides: {}, desc: null } }],
     ['**/api/v1/logs/recent*', [{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tick ok', fields: { inst_id: 'mb_gateway' } }]],
@@ -65,7 +65,11 @@ test('@T6 角色 Tab 计数 + 协议族/状态/搜索过滤', async ({ page }) =
 
   // 采集 Tab 默认：3 条
   await expect(page.locator('tbody tr')).toHaveCount(3)
-  await expect(page.locator('.cell-sub', { hasText: '个采集实例' })).toContainText('3 / 3')
+  await expect(page.locator('.toolbar .cell-sub', { hasText: '显示' })).toHaveText('显示 3 个实例')
+  // FIX3：协议族 chips 带计数（全部 3 / Modbus 1 / OPC UA 1 / 西门子 1）
+  await expect(page.getByRole('button', { name: '全部 3' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Modbus 1' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'OPC UA 1' })).toBeVisible()
 
   // 协议族：西门子 → 只剩 s7_line1
   await page.getByRole('button', { name: '西门子' }).click()
@@ -76,9 +80,9 @@ test('@T6 角色 Tab 计数 + 协议族/状态/搜索过滤', async ({ page }) =
   await page.getByRole('button', { name: '已停止' }).click()
   await expect(page.locator('tbody tr')).toHaveCount(1)
 
-  // 搜索：清家族+状态后按 opc.tcp
-  await page.getByRole('button', { name: '全部', exact: true }).first().click()
-  await page.getByRole('button', { name: '全部', exact: true }).last().click()
+  // 搜索：清家族（全部 N）+ 清状态（全部）后按 opc.tcp
+  await page.getByRole('button', { name: /^全部 \d+$/ }).first().click()
+  await page.getByRole('button', { name: '全部', exact: true }).click()
   await page.getByLabel('搜索实例').fill('opc.tcp')
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await expect(page.locator('tbody')).toContainText('ua_meters')
@@ -89,8 +93,9 @@ test('@T6 新建外部实例：保存后 token 只显示一次', async ({ page }
   await page.getByRole('button', { name: '新建实例' }).click()
   await expect(page.getByRole('dialog', { name: '新建实例' })).toBeVisible()
   await page.getByLabel('实例 ID').fill('ext_new')
-  await page.getByLabel('插件', { exact: true }).selectOption('sidecarClient')
   await page.getByLabel('角色', { exact: true }).selectOption('external')
+  // FIX3：外部角色 → 插件为自由文本（外部插件名）
+  await page.getByLabel('插件名（外部）').fill('sidecarClient')
   await page.getByRole('button', { name: '保存' }).click()
   const modal = page.getByRole('dialog', { name: '外部插件一次性 token' })
   await expect(modal).toBeVisible()
@@ -261,6 +266,9 @@ test('@FIX1/A2 按模型新建并绑定：新设备 bind 带 collect_group / int
   await dlg.getByRole('button', { name: '按模型新建并绑定' }).click()
   await expect(dlg.getByLabel('设备模型')).toHaveValue('wm-basic@1')
   await dlg.getByLabel('数量').fill('2')
+  // FIX3：批量生成 → 待新建行（可编辑）再保存
+  await dlg.getByRole('button', { name: '批量生成' }).click()
+  await expect(dlg.locator('.if-dev')).toHaveCount(2)
   await expect(dlg.locator('.note', { hasText: '将新建' })).toContainText('将新建 2 台设备并绑定')
   await dlg.getByRole('button', { name: '保存' }).click()
   await expect.poll(() => devBodies.length).toBe(2)
@@ -282,4 +290,17 @@ test('@FIX1/A6 编辑「保存并重载」：/lua/reload 400（非 Lua 实例）
   await expect(toast).toContainText('已保存 mb_gateway')
   await expect(toast).toContainText('重载未执行')
   await expect(toast).toContainText('非 Lua 实例')
+})
+
+test('@FIX3 新建实例表单：插件按角色过滤 + 宿主形态 + 外部自由 app_code', async ({ page }) => {
+  await page.goto('/instances')
+  await page.getByRole('button', { name: '新建实例' }).click()
+  const dlg = page.getByRole('dialog', { name: '新建实例' })
+  const plugin = dlg.getByLabel('插件', { exact: true })
+  await expect(plugin.locator('option')).toHaveText(['modbusClient · collect', 'opcuaClient · collect', 's7Client · collect'])
+  await dlg.getByLabel('角色', { exact: true }).selectOption('transform')
+  await expect(plugin.locator('option')).toHaveText(['luaTransform · transform'])
+  await dlg.getByLabel('角色', { exact: true }).selectOption('north')
+  await expect(plugin.locator('option')).toHaveText(['luaNorth · north'])
+  await expect(dlg.getByLabel('宿主形态')).toHaveValue('builtin')
 })

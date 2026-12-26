@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设计规范（AUV2-T13）：颜色令牌/字号与间距/对比度实算/组件样例；值从当前主题实时读取。
+// 设计规范（AUV2-T13；FIX3）：颜色令牌/字号与间距（含间距条）/对比度实算/组件样例（含表单行）+ 查看标准文档；值从当前主题实时读取。
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Card from '../components/ui/Card.vue'
@@ -7,6 +7,7 @@ import Button from '../components/ui/Button.vue'
 import Badge from '../components/ui/Badge.vue'
 import Tag from '../components/ui/Tag.vue'
 import Chip from '../components/ui/Chip.vue'
+import Toast from '../components/ui/Toast.vue'
 import { CONTRAST_PAIRS, contrastRatio } from '../lib/configModel'
 import { useTheme } from '../lib/theme'
 
@@ -54,11 +55,19 @@ const contrasts = computed(() =>
 )
 
 const TYPE_SCALE = [11, 12, 13, 14, 15, 16, 20, 24]
-const SPACING = [4, 8, 12, 16, 24, 32]
+const SPACING = [4, 8, 16, 24, 32]
+
+const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+function showDoc() {
+  toast.value = { show: true, message: '标准文档：docs/designs/2026-12-24-frontend-design-system.md', tone: 'info' }
+  setTimeout(() => (toast.value.show = false), 3200)
+}
 </script>
 
 <template>
-  <PageHead title="设计规范" sub="rs-iot 体系前端设计标准 v1（Console 变体）· 令牌实时取当前主题；与 DMP/Hub 同一套令牌基线" />
+  <PageHead title="设计规范" sub="标准 v1 令牌与组件样例 · 与 device-model-platform、iot-script-hub 同一套取值">
+    <template #actions><Button icon="book" @click="showDoc()">查看标准文档</Button></template>
+  </PageHead>
 
   <Card title="颜色令牌" icon="palette" sub="--iot-*（作用域 .app；深色由 data-theme=dark 覆盖）">
     <div class="swatches">
@@ -74,10 +83,16 @@ const SPACING = [4, 8, 12, 16, 24, 32]
       <div class="type-scale">
         <span v-for="n in TYPE_SCALE" :key="n" :style="{ fontSize: `${n}px` }">{{ n }}px</span>
       </div>
-      <div class="chips" style="margin-top: 12px">
-        <span v-for="n in SPACING" :key="n" class="tag">间距 {{ n }}</span>
+      <div style="display: flex; gap: 4px; align-items: flex-end; margin-top: 12px; height: 32px">
+        <span
+          v-for="n in SPACING"
+          :key="n"
+          :style="{ width: `${n}px`, height: `${Math.max(8, Math.round(n * 0.75))}px`, background: 'var(--iot-primary)' }"
+          :title="`间距 ${n}`"
+        />
+        <span class="cell-sub" style="margin-left: 10px">4 · 8 · 16 · 24 · 32</span>
       </div>
-      <p class="cell-sub" style="margin-top: 10px">表格行 36px（紧凑 32）· 按钮 32/28 · 抽屉 480/880/980 · 圆角 8/6</p>
+      <p class="cell-sub" style="margin-top: 10px">基准 13px · 行高 1.5 · 表格行高 36px · 间距取 4 的倍数 · 圆角 8/6 · 侧栏 232px</p>
     </Card>
 
     <Card title="对比度（实算）" icon="contrast" sub="WCAG 相对亮度公式 · 正文目标 ≥ 4.5，主色目标 ≥ 7">
@@ -114,8 +129,15 @@ const SPACING = [4, 8, 12, 16, 24, 32]
       <Tag>本地</Tag><Tag variant="managed">平台托管</Tag><Tag variant="env">开发环境</Tag>
       <Chip :pressed="true" :count="3">采集</Chip><Chip :pressed="false">加工</Chip>
     </div>
+    <div class="demo-row">
+      <span class="lbl">表单</span>
+      <input class="input" value="15" style="width: 96px" aria-label="示例数值" readonly />
+      <span class="cell-sub">帮助文字标注来源与优先级</span>
+      <input class="input" value="只读值" style="width: 96px" aria-label="示例只读" readonly />
+    </div>
     <p class="cell-sub" style="margin-top: 10px">
       标准文档：仓库 <span class="mono">docs/designs/2026-12-24-frontend-design-system.md</span>（§3–§6 视觉/信息架构基线）；原型 <span class="mono">2026-12-24-admin-ui-redesign-prototype.html</span>。
     </p>
   </Card>
+  <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />
 </template>
