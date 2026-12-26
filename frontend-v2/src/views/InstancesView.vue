@@ -113,15 +113,24 @@ async function onFormSubmit(payload: {
       created.push(d.devid)
     }
     const token = await store.save(payload.instId, payload.config)
+    // 保存与重载分开汇报（FIX1/A6）：/lua/reload 对非 Lua 实例返回 400，不能吞掉让用户误以为已重载。
+    let reloadNote = ''
+    let reloadFailed = false
     if (payload.reload) {
-      await reloadInstance(payload.instId).catch(() => undefined)
+      try {
+        await reloadInstance(payload.instId)
+        reloadNote = '，并已重载实例'
+      } catch (e) {
+        reloadFailed = true
+        reloadNote = `；重载未执行：${e instanceof Error ? e.message : '实例重载失败'}（非 Lua 实例需先停止再启动）`
+      }
     }
     formOpen.value = false
     if (token) {
       tokenInfo.value = { instId: payload.instId, token }
       tokenOpen.value = true
     }
-    showToast('已保存')
+    showToast(`已保存 ${payload.instId}${created.length ? `，并新建设备 ${created.length} 台并绑定` : ''}${reloadNote}`, reloadFailed ? 'bad' : 'info')
   } catch (e) {
     // 实例保存失败：只回滚本次新建设备
     for (const id of created) await deleteDevice(id).catch(() => undefined)

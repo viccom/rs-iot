@@ -30,7 +30,12 @@ const detail = {
     id: 'mole',
     name: 'mole 反代',
     config_schema: [
-      { section: '连接', fields: [{ key: 'server', label: '服务端', type: 'string', required: true, help: 'wss://…' }] },
+      { section: '连接', fields: [
+        { key: 'server', label: '服务端', type: 'string', required: true, help: 'wss://…' },
+        // FIX1/A3：后端字段词汇含 select / textarea（src/integration/mod.rs），须按类型渲染
+        { key: 'runtime_mode', label: '运行方式', type: 'select', options: ['delegated', 'managed'], default: 'delegated' },
+        { key: 'note', label: '备注', type: 'textarea' },
+      ] },
       { section: '隧道', fields: [{ key: 'subdomain', label: '子域名', type: 'string' }] },
     ],
     secrets: ['server_token'],
@@ -39,7 +44,7 @@ const detail = {
     logs: { target: 'integration:mole' },
   },
   status: mole,
-  config: { server: 'wss://mole.example', subdomain: 'edge', server_token_configured: true },
+  config: { server: 'wss://mole.example', subdomain: 'edge', runtime_mode: 'delegated', note: 'n1', server_token_configured: true },
 }
 
 async function mockAll(page: Page) {
@@ -89,9 +94,18 @@ test('@T12 详情抽屉五页签：配置 secret 只写、动作可用性、日�
   await drawer.getByRole('tab', { name: '配置' }).click()
   await expect(drawer.getByLabel('server_token（secret）')).toHaveValue('')
   await drawer.getByLabel('子域名').fill('new')
+  // FIX1/A3：select 渲染为下拉（不是自由文本），textarea 渲染为多行
+  const mode = drawer.getByLabel('运行方式')
+  await expect(mode).toHaveJSProperty('tagName', 'SELECT')
+  await expect(mode.locator('option')).toHaveText(['delegated', 'managed'])
+  await mode.selectOption('managed')
+  await expect(drawer.getByLabel('备注')).toHaveJSProperty('tagName', 'TEXTAREA')
+  await drawer.getByLabel('备注').fill('n2')
   await drawer.getByRole('button', { name: '保存配置' }).click()
   await expect.poll(() => put.subdomain).toBe('new')
   expect('server_token' in put).toBe(false)
+  expect(put.runtime_mode).toBe('managed')
+  expect(put.note).toBe('n2')
 
   // 运行页：不可用动作显示原因；危险动作需确认
   await drawer.getByRole('tab', { name: '运行' }).click()

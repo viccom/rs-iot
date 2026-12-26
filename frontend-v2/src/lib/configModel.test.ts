@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/configModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { contrastRatio, groupConfig, maskSecrets, relativeLuminance, weakJwt } from './configModel'
+import { contrastRatio, gatewayIdOf, groupConfig, maskSecrets, relativeLuminance, weakJwt } from './configModel'
 
 describe('maskSecrets：敏感键脱敏', () => {
   it('token/password/secret/jwt_secret 一律 ***，嵌套保持结构', () => {
@@ -64,5 +64,15 @@ describe('contrast：WCAG 对比度实算', () => {
     expect(c).toBeGreaterThan(8.2)
     expect(c).toBeLessThan(8.4)
     expect(contrastRatio('#ffffff', '#ffffff')).toBe(1)
+  })
+})
+
+describe('FIX1/A5 gatewayIdOf：顶栏网关 ID 取 /config 的 api.hwid（缺省回退 cfg.hwid，再缺省空串）', () => {
+  it('优先 api.hwid；其次顶层 hwid；数字也转字符串；缺失返回空串', () => {
+    expect(gatewayIdOf({ api: { hwid: 'eiot1653181e' }, hwid: 'top' })).toBe('eiot1653181e')
+    expect(gatewayIdOf({ hwid: 'top-only' })).toBe('top-only')
+    expect(gatewayIdOf({ api: { hwid: 12345 } })).toBe('12345')
+    expect(gatewayIdOf({ api: {} })).toBe('')
+    expect(gatewayIdOf(null)).toBe('')
   })
 })

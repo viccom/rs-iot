@@ -117,3 +117,31 @@ test('@T7 历史查询：图表/表格切换与坏质量标记', async ({ page }
   await page.getByRole('button', { name: '表格' }).click()
   await expect(page.locator('table')).toContainText('⚠ BadTimeout')
 })
+
+test('@FIX1/A4 历史图：单位超出 2 种的序列不绘出，图例半透明并在说明里列名', async ({ page }) => {
+  await page.route('**/api/v1/tags*', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...tags, 'dev_wm1.temp': { rw: 'r', unit: '°C' } }) }),
+  )
+  await page.route('**/api/v1/history/batch', (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ results: [
+        { dev_id: 'dev_wm1', tag: 'flow', points: [{ ts: 1700000000, value: 1 }, { ts: 1700000060, value: 2 }], count: 2 },
+        { dev_id: 'dev_wm1', tag: 'total', points: [{ ts: 1700000000, value: 30 }, { ts: 1700000060, value: 31 }], count: 2 },
+        { dev_id: 'dev_wm1', tag: 'temp', points: [{ ts: 1700000000, value: 20 }, { ts: 1700000060, value: 21 }], count: 2 },
+      ] }),
+    }),
+  )
+  await page.goto('/data')
+  await page.getByRole('tab', { name: '历史数据' }).click()
+  for (const v of ['flow', 'total', 'temp']) await page.locator('.chips .chip', { hasText: v }).click()
+  await page.getByRole('button', { name: '查询' }).click()
+  await expect(page.locator('.legend-chip')).toHaveCount(3)
+  // 三种单位（m³/h · m³ · °C）：只画前两种，temp 不进图
+  await expect(page.locator('svg[role="img"] path')).toHaveCount(2)
+  await expect(page.getByTestId('hist-chart-note')).toContainText('左轴 m³/h · 右轴 m³')
+  await expect(page.getByTestId('hist-chart-note')).toContainText('1 个变量单位超出 2 种，未绘出：temp')
+  await expect(page.locator('.legend-chip', { hasText: 'temp' })).toHaveCSS('opacity', '0.45')
+  await expect(page.locator('.legend-chip', { hasText: 'flow' })).toHaveCSS('opacity', '1')
+})

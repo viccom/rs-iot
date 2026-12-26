@@ -8,6 +8,7 @@ import {
   parseCell,
   qualityView,
   resolveWindow,
+  splitByUnits,
 } from './dataModel'
 
 describe('parseCell：实时 cell 三/四元组 + 质量', () => {
@@ -85,5 +86,32 @@ describe('buildHistoryQueries：多变量一请求批', () => {
     ])
     const q2 = buildHistoryQueries('devA', ['t1'], { start: 1, end: 3601, agg: 'avg', interval: 300, limit: 10000 })
     expect(q2[0]).toMatchObject({ agg: 'avg', interval: 300 })
+  })
+})
+
+describe('FIX1/A4 splitByUnits：多单位序列按前两个单位分左右轴，其余跳过', () => {
+  const series = [
+    { name: 'flow', unit: 'm³/h', points: [] },
+    { name: 'power', unit: 'kW', points: [] },
+    { name: 'temp', unit: '°C', points: [] },
+    { name: 'pf', points: [] },
+  ]
+  it('前两种单位入图（含同单位多序列），第三种起进 skipped；无单位按空串计一种', () => {
+    const r = splitByUnits(series)
+    expect(r.units).toEqual(['m³/h', 'kW'])
+    expect(r.plotted.map((s) => s.name)).toEqual(['flow', 'power'])
+    expect(r.skipped.map((s) => s.name)).toEqual(['temp', 'pf'])
+  })
+
+  it('显式 hidden 的序列不参与单位统计也不入图', () => {
+    const r = splitByUnits(series, ['flow'])
+    expect(r.units).toEqual(['kW', '°C'])
+    expect(r.plotted.map((s) => s.name)).toEqual(['power', 'temp'])
+    expect(r.skipped.map((s) => s.name)).toEqual(['pf'])
+  })
+
+  it('单单位 / 空输入', () => {
+    expect(splitByUnits([{ name: 'a', unit: 'V', points: [] }]).skipped).toEqual([])
+    expect(splitByUnits([]).plotted).toEqual([])
   })
 })

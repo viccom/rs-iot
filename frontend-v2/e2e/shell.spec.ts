@@ -93,3 +93,13 @@ test('@T4 旧路由重定向到 v2 路径', async ({ page }) => {
     await expect(page).toHaveURL(new RegExp(`${to}$`))
   }
 })
+
+test('@FIX1/A5 顶栏网关 ID 取 /config 的 api.hwid（取不到显示「—」）', async ({ page }) => {
+  await withSession(page)
+  await page.route('**/api/v1/config', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ api: { hwid: 'eiot1653181e' } }) }),
+  )
+  await page.goto('/overview')
+  await expect(page.locator('.gw-id')).toHaveText('eiot1653181e')
+  await expect(page.locator('.gw-id')).toHaveAttribute('title', '网关 ID')
+})

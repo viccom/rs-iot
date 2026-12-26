@@ -138,12 +138,40 @@ export function expandBatch(opts: BatchOpts): { devid: string; params: Record<st
   })
 }
 
-/** 表单字段：后端 schema 优先 → 本地镜像 → null（JSON 文本框）。 */
+/**
+ * 表单字段：后端 schema 优先 → 本地镜像 → null（JSON 文本框）。
+ * 后端 `FieldType` 以 `rename_all = "lowercase"` 序列化（`src/plugin/schema.rs`），`StringArray`
+ * 到线上是 `stringarray`；本地镜像写作 `string[]`。这里统一归一化为前端 `FieldType`，
+ * 否则 string[] 字段会被当纯文本渲染、整串写回（后端 `lua_transform/config.rs` 要求数组，否则 Err）。
+ */
+const TYPE_ALIASES: Record<string, PluginField['type']> = { stringarray: 'string[]' }
+
 export function resolveFields(
   appCode: string,
   remote: Record<string, PluginField[]> | null,
 ): PluginField[] | null {
-  return remote?.[appCode] ?? PLUGIN_SCHEMAS[appCode] ?? null
+  const fields = remote?.[appCode] ?? PLUGIN_SCHEMAS[appCode]
+  if (!fields) return null
+  return fields.map((f) => {
+    const type = TYPE_ALIASES[String(f.type).toLowerCase()]
+    return type ? { ...f, type } : f
+  })
+}
+
+/**
+ * 按模型新建设备时的绑定默认值（对齐原型 bindDefaults）：
+ * `collect_group=group1`、`interval_ms = period × 1000`；Modbus / DL-T645 族再带 `slave_id`
+ *（取实例 `app_config.slave_id`，缺省 1——与后端 modbus config 缺省一致）。
+ * 其余插件不写 slave_id（OPC UA / S7 / Lua 等不读该键）。
+ */
+export function bindDefaults(appCode: string, config: Record<string, unknown>): Record<string, string> {
+  const period = Number(config.period)
+  const out: Record<string, string> = {
+    collect_group: 'group1',
+    interval_ms: String((Number.isFinite(period) && period > 0 ? period : 1) * 1000),
+  }
+  if (/^(modbus|dlt645)/i.test(appCode)) out.slave_id = String(config.slave_id ?? 1)
+  return out
 }
 
 export interface InstForm {

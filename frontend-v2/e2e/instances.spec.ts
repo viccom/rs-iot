@@ -108,3 +108,81 @@ test('@T6 详情抽屉运行日志 Tab 显示实例过滤日志', async ({ page 
   await drawer.getByRole('tab', { name: '运行日志' }).click()
   await expect(drawer.locator('tbody')).toContainText('tick ok')
 })
+
+test('@FIX1/A1 新建加工实例：subscribe（string[]）逗号输入 → inst/set 收到字符串数组', async ({ page }) => {
+  // 后端 FieldType rename_all=lowercase → 线上是 stringarray；表单须归一化为 string[] 再拆数组
+  await page.route('**/api/v1/plugins', (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        sources: ['luaTransform'],
+        sinks: [],
+        schema_version: 1,
+        schemas: [{ app_code: 'luaTransform', fields: [
+          { key: 'script', label: '脚本目录名', type: 'string' },
+          { key: 'period', label: 'on_timer 周期(秒)', type: 'number', default: 3 },
+          { key: 'subscribe', label: '订阅模式', type: 'stringarray' },
+        ] }],
+      }),
+    }),
+  )
+  let body: { object?: { app_config?: Record<string, unknown> } } | null = null
+  await page.route('**/api/v1/inst/set', async (r) => {
+    body = r.request().postDataJSON()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.goto('/instances')
+  await page.getByRole('button', { name: '新建实例' }).click()
+  const dlg = page.getByRole('dialog', { name: '新建实例' })
+  await dlg.getByLabel('实例 ID').fill('cx_fix')
+  await dlg.getByLabel('角色', { exact: true }).selectOption('transform')
+  await dlg.getByLabel('订阅模式').fill('dev_em1, dev_em2.*')
+  await dlg.getByRole('button', { name: '保存' }).click()
+  await expect.poll(() => body?.object?.app_config?.subscribe).toEqual(['dev_em1', 'dev_em2.*'])
+  expect(body!.object!.app_config!.period).toBe(3)
+})
+
+test('@FIX1/A2 按模型新建并绑定：新设备 bind 带 collect_group / interval_ms / slave_id 默认值', async ({ page }) => {
+  const devBodies: { devid: string; model: string }[] = []
+  let instBody: { object?: { devices?: { devid: string; bind: Record<string, string> }[] } } | null = null
+  await page.route('**/api/v1/devreg/set', async (r) => {
+    devBodies.push(r.request().postDataJSON())
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.route('**/api/v1/inst/set', async (r) => {
+    instBody = r.request().postDataJSON()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.goto('/instances')
+  await page.getByRole('button', { name: '新建实例' }).click()
+  const dlg = page.getByRole('dialog', { name: '新建实例' })
+  await dlg.getByLabel('实例 ID').fill('mb_fix')
+  // 采集默认插件是 sources 首个（modbusClient），不是混排后的 luaNorth；显式把 period 设为 2 → interval_ms 2000
+  await expect(dlg.getByLabel('插件', { exact: true })).toHaveValue('modbusClient')
+  await dlg.getByLabel('采集周期(秒)').fill('2')
+  await dlg.getByRole('button', { name: '按模型新建并绑定' }).click()
+  await expect(dlg.getByLabel('设备模型')).toHaveValue('wm-basic@1')
+  await dlg.getByLabel('数量').fill('2')
+  await expect(dlg.locator('.note', { hasText: '将新建' })).toContainText('将新建 2 台设备并绑定')
+  await dlg.getByRole('button', { name: '保存' }).click()
+  await expect.poll(() => devBodies.length).toBe(2)
+  expect(devBodies.map((d) => d.devid)).toEqual(['dev_1', 'dev_2'])
+  expect(devBodies[0].model).toBe('wm-basic@1')
+  await expect.poll(() => instBody?.object?.devices?.length).toBe(2)
+  expect(instBody!.object!.devices![0].bind).toEqual({ slave_id: '1', collect_group: 'group1', interval_ms: '2000' })
+})
+
+test('@FIX1/A6 编辑「保存并重载」：/lua/reload 400（非 Lua 实例）时 toast 明示重载未执行，不静默', async ({ page }) => {
+  await page.route('**/api/v1/lua/reload*', (r) =>
+    r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'bad_request', message: '非 Lua 实例，不支持 reload' } }) }),
+  )
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'mb_gateway' }).getByRole('button', { name: '编辑' }).click()
+  const dlg = page.getByRole('dialog', { name: /编辑实例/ })
+  await dlg.getByRole('button', { name: '保存并重载' }).click()
+  const toast = page.locator('.toast.show')
+  await expect(toast).toContainText('已保存 mb_gateway')
+  await expect(toast).toContainText('重载未执行')
+  await expect(toast).toContainText('非 Lua 实例')
+})

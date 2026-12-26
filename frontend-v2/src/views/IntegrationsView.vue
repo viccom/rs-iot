@@ -98,8 +98,10 @@ async function openDetail(id: string) {
     detail.value = await fetchIntegration(id)
     configValues.value = { ...(detail.value.config ?? {}) }
     clears.value = {}
-    // secret 不回显：清空输入
-    for (const s of detail.value.manifest.secrets ?? []) if (s in configValues.value) configValues.value[s] = ''
+    // secret 不回显：清空输入（secrets 列表 + schema 里 type=secret 的字段都算）
+    const secretKeys = new Set<string>(detail.value.manifest.secrets ?? [])
+    for (const sec of detail.value.manifest.config_schema ?? []) for (const f of sec.fields ?? []) if (f.type === 'secret') secretKeys.add(f.key)
+    for (const s of secretKeys) if (s in configValues.value) configValues.value[s] = ''
   } catch (e) {
     showToast(e instanceof Error ? e.message : '集成详情加载失败', 'bad')
   } finally {
@@ -162,6 +164,11 @@ async function doAction(id: string) {
     actionBusy.value = false
     actionConfirm.value = ''
   }
+}
+
+/** select / textarea 字段写入（configValues 是 unknown 值域，模板直接 v-model 过不了类型检查）。 */
+function setConfigField(key: string, e: Event) {
+  configValues.value[key] = (e.target as HTMLSelectElement | HTMLTextAreaElement).value
 }
 
 function tunnels(): { name: string; domain: string; state: string; target: string }[] {
@@ -247,11 +254,34 @@ function tunnels(): { name: string; domain: string; state: string; target: strin
       </section>
 
       <section v-else-if="tab === 'config'">
+        <!-- 字段类型按后端词汇渲染（FIX1/A3）：string/number/bool/select/textarea/secret；
+             secret 与 schema 里重复声明的键统一走下方 secrets 区（只写不回显），这里跳过避免渲染两次。 -->
         <div v-for="f in fields" :key="f.key" class="field">
-          <label :for="`int-${f.key}`">{{ f.label }}<span v-if="f.required" class="cell-sub"> *</span></label>
-          <input v-if="f.type !== 'bool'" :id="`int-${f.key}`" v-model="configValues[f.key]" class="input" :type="f.type === 'number' ? 'number' : 'text'" :placeholder="f.help || ''" />
-          <label v-else class="rt-opt"><input :id="`int-${f.key}`" v-model="configValues[f.key]" type="checkbox" />{{ f.help || '启用' }}</label>
-          <span v-if="f.help" class="help">{{ f.help }}</span>
+          <template v-if="!(detail.manifest.secrets ?? []).includes(f.key)">
+            <label :for="`int-${f.key}`">{{ f.label }}<span v-if="f.required" class="cell-sub"> *</span></label>
+            <select
+              v-if="f.type === 'select'"
+              :id="`int-${f.key}`"
+              class="input"
+              :value="String(configValues[f.key] ?? '')"
+              @change="setConfigField(f.key, $event)"
+            >
+              <option v-for="o in f.options ?? []" :key="o" :value="o">{{ o }}</option>
+            </select>
+            <textarea
+              v-else-if="f.type === 'textarea'"
+              :id="`int-${f.key}`"
+              class="payload"
+              rows="3"
+              :placeholder="f.help || ''"
+              :value="String(configValues[f.key] ?? '')"
+              @input="setConfigField(f.key, $event)"
+            />
+            <input v-else-if="f.type === 'secret'" :id="`int-${f.key}`" v-model="configValues[f.key]" class="input" type="password" placeholder="留空=保持原值" autocomplete="new-password" />
+            <input v-else-if="f.type !== 'bool'" :id="`int-${f.key}`" v-model="configValues[f.key]" class="input" :type="f.type === 'number' ? 'number' : 'text'" :placeholder="f.help || ''" />
+            <label v-else class="rt-opt"><input :id="`int-${f.key}`" v-model="configValues[f.key]" type="checkbox" />{{ f.help || '启用' }}</label>
+            <span v-if="f.help" class="help">{{ f.help }}</span>
+          </template>
         </div>
         <template v-for="s in detail.manifest.secrets ?? []" :key="s">
           <div class="field">

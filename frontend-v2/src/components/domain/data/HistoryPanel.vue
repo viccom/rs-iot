@@ -15,6 +15,7 @@ import {
   clampInterval,
   numericValue,
   resolveWindow,
+  splitByUnits,
   splitQuality,
   type Agg,
   type RangePreset,
@@ -101,6 +102,18 @@ async function run() {
   note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
 }
 
+/** 单位超出 2 种的序列不绘出：图例半透明 + 说明列名（原型 hist-chart-note）。 */
+const split = computed(() => splitByUnits(series.value, hidden.value))
+const skippedNames = computed(() => split.value.skipped.map((s) => s.name))
+function isSkipped(name: string): boolean {
+  return skippedNames.value.includes(name)
+}
+const axisNote = computed(() => {
+  const [l, r] = split.value.units
+  const name = (u: string | undefined) => (u === undefined || u === '' ? '无量纲' : u)
+  return r === undefined ? `单轴 ${name(l)}` : `左轴 ${name(l)} · 右轴 ${name(r)}`
+})
+
 function toggleLegend(name: string) {
   hidden.value = hidden.value.includes(name) ? hidden.value.filter((x) => x !== name) : [...hidden.value, name]
 }
@@ -176,13 +189,18 @@ function exportCsv() {
           type="button"
           class="legend-chip"
           :aria-pressed="hidden.includes(s.name) ? 'false' : 'true'"
+          :style="{ opacity: isSkipped(s.name) && !hidden.includes(s.name) ? 0.45 : 1 }"
+          :title="isSkipped(s.name) ? '单位超出 2 种，本图未绘出' : ''"
           @click="toggleLegend(s.name)"
         >
-          <span class="dot" :style="{ background: `var(--iot-chart-${(i % 5) + 1})` }" />{{ s.name }}
+          <span class="dot" :style="{ background: `var(--iot-chart-${(i % 5) + 1})` }" />{{ s.name }}<span v-if="s.unit" class="cell-sub"> · {{ s.unit }}</span>
         </button>
       </div>
       <TrendChart :series="series" :hidden="hidden" :height="280" />
-      <p class="cell-sub" style="margin-top: 6px">多单位序列按前两个单位分左/右轴 · 点击图例显隐 · 坏质量点以红圈标注</p>
+      <p class="cell-sub" style="margin-top: 6px" data-testid="hist-chart-note">
+        {{ axisNote }} · 点击图例显隐 · 坏质量点以红圈标注
+        <b v-if="skippedNames.length">· {{ skippedNames.length }} 个变量单位超出 2 种，未绘出：{{ skippedNames.join('、') }}</b>
+      </p>
     </div>
     <div v-else class="card-b">
       <div class="table-wrap">

@@ -2,6 +2,7 @@
 // T6 红→绿起点：角色/协议族/筛选、批量生成、schema 回退、InstConfig 组装。
 import { describe, expect, it } from 'vitest'
 import {
+  bindDefaults,
   buildRows,
   expandBatch,
   familyOf,
@@ -11,6 +12,7 @@ import {
   toInstConfig,
 } from './instancesModel'
 import type { RosterEntry } from '../api/overview'
+import type { PluginField } from './pluginSchemas'
 
 const inst = (over: Partial<RosterEntry>): RosterEntry => ({
   inst_id: 'i',
@@ -130,5 +132,40 @@ describe('toInstConfig：表单 → InstConfig（app_type 由角色决定）', (
     })
     expect(south.app_type).toBe('south')
     expect(south.devices).toHaveLength(1)
+  })
+})
+
+describe('FIX1/A1 resolveFields：后端 schema 字段类型归一化', () => {
+  it('stringarray → string[]（后端 FieldType rename_all=lowercase），其余原样，不改原对象', () => {
+    const remote: Record<string, PluginField[]> = {
+      luaTransform: [
+        { key: 'subscribe', label: '订阅模式', type: 'stringarray' as unknown as PluginField['type'] },
+        { key: 'period', label: '周期', type: 'number' },
+      ],
+    }
+    const fields = resolveFields('luaTransform', remote)!
+    expect(fields.map((f) => f.type)).toEqual(['string[]', 'number'])
+    expect(remote.luaTransform[0].type as unknown as string).toBe('stringarray')
+  })
+
+  it('无后端 schema 时回落本地镜像（本地镜像本身即 string[]）', () => {
+    const local = resolveFields('luaTransform', null)!
+    expect(local.find((f) => f.key === 'subscribe')?.type).toBe('string[]')
+  })
+})
+
+describe('FIX1/A2 bindDefaults：按模型新建设备的绑定默认值（原型 bindDefaults）', () => {
+  it('collect_group=group1、interval_ms=period×1000；Modbus/645 族带 slave_id（取 app_config，缺省 1）', () => {
+    expect(bindDefaults('modbusClient', { period: 2, slave_id: 3 })).toEqual({
+      slave_id: '3',
+      collect_group: 'group1',
+      interval_ms: '2000',
+    })
+    expect(bindDefaults('dlt645Client', {})).toEqual({ slave_id: '1', collect_group: 'group1', interval_ms: '1000' })
+  })
+
+  it('非 Modbus 族不带 slave_id；period 非法时按 1s', () => {
+    expect(bindDefaults('opcuaClient', { period: 1 })).toEqual({ collect_group: 'group1', interval_ms: '1000' })
+    expect(bindDefaults('luaClient', { period: 'x' })).toEqual({ collect_group: 'group1', interval_ms: '1000' })
   })
 })

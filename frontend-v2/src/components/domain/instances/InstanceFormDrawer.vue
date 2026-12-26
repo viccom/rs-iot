@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// 实例新建/编辑抽屉（AUV2-T6）：基本信息 → 分段参数（后端 schema 优先）→ 设备绑定双模式/按模型批量生成。
+// 实例新建/编辑抽屉（AUV2-T6；FIX1 A1/A2）：基本信息 → 分段参数（后端 schema 优先；string[] 逗号输入拆数组）→ 设备绑定双模式/按模型批量生成（绑定默认值对齐原型）。
 import { computed, reactive, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
-import { defaultParams, expandBatch, isStepParam, resolveFields, roleOf, type Role } from '../../../lib/instancesModel'
+import { bindDefaults, defaultParams, expandBatch, isStepParam, resolveFields, roleOf, type Role } from '../../../lib/instancesModel'
 import { PLUGIN_SCHEMAS } from '../../../lib/pluginSchemas'
 import type { DeviceEntry, DeviceModel } from '../../../lib/devmeta'
 import type { RosterEntry } from '../../../api/overview'
@@ -48,6 +48,41 @@ const bind = reactive({
 
 const invalid = ref('')
 
+/** string[] 字段的原始输入文本（逗号分隔）；避免 :value 回写打断输入中的逗号。 */
+const arrInputs = reactive<Record<string, string>>({})
+
+function joinArr(v: unknown): string {
+  if (Array.isArray(v)) return v.join(',')
+  return v === undefined || v === null ? '' : String(v)
+}
+function splitArr(raw: string): string[] {
+  return raw.split(',').map((x) => x.trim()).filter(Boolean)
+}
+/** 字段集变化 / 表单重置后，用当前 config 回填 string[] 输入框。 */
+function syncArrInputs() {
+  for (const k of Object.keys(arrInputs)) delete arrInputs[k]
+  for (const f of fields.value ?? []) if (f.type === 'string[]') arrInputs[f.key] = joinArr(form.config[f.key])
+}
+function onArrInput(f: PluginField, e: Event) {
+  const raw = (e.target as HTMLInputElement).value
+  arrInputs[f.key] = raw
+  const arr = splitArr(raw)
+  if (arr.length) form.config[f.key] = arr
+  else delete form.config[f.key]
+}
+/** 提交前按字段类型归一：string[] 字符串 → 数组（历史数据可能是整串）；number 空串 → 删键。 */
+function normalizeFieldTypes(config: Record<string, unknown>) {
+  for (const f of fields.value ?? []) {
+    if (!(f.key in config)) continue
+    const v = config[f.key]
+    if (f.type === 'string[]' && typeof v === 'string') {
+      const arr = splitArr(v)
+      if (arr.length) config[f.key] = arr
+      else delete config[f.key]
+    } else if (f.type === 'number' && (v === '' || v === null)) delete config[f.key]
+  }
+}
+
 const appCodeOptions = computed(() => {
   const all = new Set([...(props.sources ?? []), ...(props.sinks ?? [])])
   return [...all].sort()
@@ -56,11 +91,20 @@ const fields = computed(() => resolveFields(form.app_code, props.remoteSchemas))
 const isCollectLike = computed(() => form.role === 'collect' || form.role === 'transform')
 const models = computed(() => Object.values(props.models ?? {}))
 const devices = computed(() => Object.values(props.devreg ?? {}))
-const selectedModel = computed<DeviceModel | null>(() => props.models?.[bind.modelId] ?? null)
+// 按 model_id 在值里找（/devmodels 的 map 键不保证等于 model_id，例如旧测试/别名键）。
+const selectedModel = computed<DeviceModel | null>(
+  () => models.value.find((m) => m.model_id === bind.modelId) ?? null,
+)
 const stepParams = computed(() => (selectedModel.value?.params ?? []).filter(isStepParam))
 const preview = computed(() =>
   expandBatch({ pattern: bind.pattern, count: bind.count, start: bind.start, params: bind.params, stepParams: stepParams.value, step: bind.step }),
 )
+
+/** 新建时的默认插件：北向取 sinks，其余取 sources（sources∪sinks 混排会让默认落到 luaNorth 这类北向插件）。 */
+function defaultAppFor(role: Role): string {
+  const pool = [...(role === 'north' ? (props.sinks ?? []) : (props.sources ?? []))].sort()
+  return pool[0] ?? appCodeOptions.value[0] ?? 'modbusClient'
+}
 
 function defaultsFor(appCode: string): Record<string, unknown> {
   const fs = resolveFields(appCode, props.remoteSchemas) ?? PLUGIN_SCHEMAS[appCode] ?? []
@@ -73,8 +117,8 @@ function reset() {
   const e = props.entry
   form.inst_id = e?.inst_id ?? ''
   form.inst_name = e?.inst_name ?? ''
-  form.app_code = e?.app_code ?? appCodeOptions.value[0] ?? 'modbusClient'
   form.role = e ? roleOf(e) : 'collect'
+  form.app_code = e?.app_code ?? defaultAppFor(form.role)
   form.auto_start = e?.auto_start ?? true
   form.config = (e?.app_config as Record<string, unknown>) ?? defaultsFor(form.app_code)
   form.advancedMode = fields.value === null
@@ -93,6 +137,7 @@ function reset() {
   bind.start = 1
   bind.step = 100
   invalid.value = ''
+  syncArrInputs()
 }
 
 watch(
@@ -110,6 +155,7 @@ watch(
     form.config = defaultsFor(code)
     form.advancedMode = fields.value === null
     form.advanced = JSON.stringify(form.config, null, 2)
+    syncArrInputs()
   },
 )
 
@@ -117,11 +163,19 @@ watch(selectedModel, (m) => {
   if (m) bind.params = defaultParams(m)
 })
 
+// 表单可能在 devmodels 还在路上时打开：模型列表到达后补默认选中，避免「按模型新建」下拉空白。
+watch(models, (list) => {
+  if (!bind.modelId && list.length) {
+    bind.modelId = list[0].model_id
+    bind.params = defaultParams(list[0])
+  }
+})
+
 function addRow() {
   bind.rows.push({ devid: devices.value[0]?.devid ?? '', slave_id: '', collect_group: '', interval_ms: '' })
 }
 
-function buildDevices(): { devices: { devid: string; bind: Record<string, string> }[]; newDevices: DeviceEntry[] } {
+function buildDevices(config: Record<string, unknown>): { devices: { devid: string; bind: Record<string, string> }[]; newDevices: DeviceEntry[] } {
   if (!isCollectLike.value) return { devices: [], newDevices: [] }
   if (bind.mode === 'existing') {
     return {
@@ -147,9 +201,9 @@ function buildDevices(): { devices: { devid: string; bind: Record<string, string
     overrides: {},
     desc: null,
   }))
-  const bindObj: Record<string, string> = {}
-  const sid = bind.rows[0]?.slave_id
-  if (sid) bindObj.slave_id = sid
+  // 绑定默认值来自实例 app_config（collect_group / interval_ms / Modbus 族 slave_id），与原型 bindDefaults 一致；
+  // 不再从「已有绑定」行抄值（那是另一台设备的参数）。
+  const bindObj = bindDefaults(form.app_code, config)
   return {
     devices: rows.map((d) => ({ devid: d.devid, bind: { ...bindObj } })),
     newDevices,
@@ -175,7 +229,8 @@ function submit() {
       return
     }
   }
-  const { devices: devs, newDevices } = buildDevices()
+  normalizeFieldTypes(config)
+  const { devices: devs, newDevices } = buildDevices(config)
   emit('submit', {
     instId: form.inst_id.trim(),
     config: {
@@ -239,6 +294,14 @@ function submit() {
         <label v-else-if="f.type === 'bool'" class="rt-opt">
           <input :id="`if-${f.key}`" v-model="form.config[f.key]" type="checkbox" />{{ f.hint || '启用' }}
         </label>
+        <input
+          v-else-if="f.type === 'string[]'"
+          :id="`if-${f.key}`"
+          class="input"
+          :value="arrInputs[f.key] ?? ''"
+          placeholder="逗号分隔"
+          @input="onArrInput(f, $event)"
+        />
         <input
           v-else
           :id="`if-${f.key}`"

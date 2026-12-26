@@ -35,6 +35,18 @@ function s(v: unknown, fallback = '—'): string {
   return String(v)
 }
 
+/**
+ * 顶栏网关 ID（FIX1/A5）：取 `GET /config` 的 `api.hwid`，缺省回退顶层 `hwid`；都没有返回空串，
+ * 顶栏显示「—」并提示「待接入」，不再把「—」当成固定占位。
+ */
+export function gatewayIdOf(cfg: unknown): string {
+  if (!cfg || typeof cfg !== 'object') return ''
+  const c = cfg as Record<string, unknown>
+  const api = (c.api ?? {}) as Record<string, unknown>
+  const v = api.hwid ?? c.hwid
+  return v === undefined || v === null || v === '' ? '' : String(v)
+}
+
 export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
   const api = (cfg.api ?? cfg) as Record<string, unknown>
   const lux = (cfg.lux ?? {}) as Record<string, unknown>
@@ -55,7 +67,7 @@ export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
       items: [
         { key: 'API 端口', value: s(api.api_port), mono: true },
         { key: '绑定地址', value: s(api.api_bind_host, '0.0.0.0'), mono: true },
-        { key: '网关 ID', value: s(api.hwid ?? cfg.hwid), mono: true },
+        { key: '网关 ID', value: s(gatewayIdOf(cfg)), mono: true },
         { key: 'JWT 密钥', value: s(cfg.jwt_secret ?? api.jwt_secret), mono: true, warn: weakJwt(String(cfg.jwt_secret ?? api.jwt_secret ?? '')) },
       ],
     },

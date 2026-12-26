@@ -130,6 +130,28 @@ export function splitQuality(q?: string): { quality: Quality; reason?: string } 
   return { quality, reason }
 }
 
+/**
+ * 多单位序列分轴（原型：左/右轴只承载前两种单位）：按出现顺序取前两种单位（无单位按 '' 计一种），
+ * 其余单位的序列不绘出而是进 `skipped`，由调用方在图例/说明里提示——不能静默画到左轴误导读数。
+ */
+export function splitByUnits<T extends { name: string; unit?: string }>(
+  series: T[],
+  hidden: readonly string[] = [],
+): { units: string[]; plotted: T[]; skipped: T[] } {
+  const visible = series.filter((s) => !hidden.includes(s.name))
+  const order: string[] = []
+  for (const s of visible) {
+    const u = s.unit || ''
+    if (!order.includes(u)) order.push(u)
+  }
+  const units = order.slice(0, 2)
+  return {
+    units,
+    plotted: visible.filter((s) => units.includes(s.unit || '')),
+    skipped: visible.filter((s) => !units.includes(s.unit || '')),
+  }
+}
+
 export function numericValue(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'boolean') return v ? 1 : 0

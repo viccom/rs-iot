@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 趋势图（AUV2-T7）：纯内联 SVG，多序列按单位分左右轴；坏质量点红圈；零图表库。
+// 趋势图（AUV2-T7；FIX1/A4）：纯内联 SVG，多序列按单位分左右轴（仅前两种单位入图，其余跳过由父级提示）；坏质量点红圈；零图表库。
 import { computed } from 'vue'
-import { numericValue, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
+import { numericValue, splitByUnits, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
 
 export interface Series {
   name: string
@@ -17,16 +17,10 @@ const props = withDefaults(
 const W = 820
 const PAD = { l: 46, r: 46, t: 14, b: 26 }
 
-const visible = computed(() => props.series.filter((s) => !props.hidden.includes(s.name)))
-
-const units = computed(() => {
-  const list: string[] = []
-  for (const s of visible.value) {
-    const u = s.unit || ''
-    if (!list.includes(u)) list.push(u)
-  }
-  return list.slice(0, 2)
-})
+const split = computed(() => splitByUnits(props.series, props.hidden))
+/** 入图序列：仅前两种单位；其余进 split.skipped（父级在图例/说明中标注「未绘出」）。 */
+const visible = computed(() => split.value.plotted)
+const units = computed(() => split.value.units)
 
 const tsRange = computed(() => {
   let min = Infinity
@@ -42,6 +36,7 @@ const tsRange = computed(() => {
 function axisFor(unit: string) {
   const vals: number[] = []
   for (const s of visible.value) {
+    if (!units.value.includes(unit)) return { min: 0, max: 1, empty: true }
     if ((s.unit || '') !== unit) continue
     for (const p of s.points) {
       const v = numericValue(p.value)
@@ -61,7 +56,8 @@ const x = (ts: number) => {
   return PAD.l + ((ts - r.min) / (r.max - r.min)) * (W - PAD.l - PAD.r)
 }
 const y = (v: number, unit: string) => {
-  const idx = Math.max(0, units.value.indexOf(unit))
+  // visible 只含前两种单位的序列，indexOf 必命中；不再把未知单位静默映射到左轴。
+  const idx = units.value.indexOf(unit)
   const a = axes.value[idx] ?? { min: 0, max: 1 }
   const h = props.height - PAD.t - PAD.b
   return PAD.t + (1 - (v - a.min) / (a.max - a.min)) * h
