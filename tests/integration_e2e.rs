@@ -1,17 +1,20 @@
-//! V2B-11/V2B-12 REST e2e：集成注册表 + mole 只读探针（mock mole client/server）。
+//! V2B-11/V2B-12/V2B-13 REST e2e：集成注册表 + mole/vnt2 provider（mock 真实提取器）。
 //!
 //! 覆盖：running（client/server 双探针 + 隧道投影 + 脱敏）、disabled（**零出网**：
 //! mock 命中计数不变）、auth_failed（401）、offline（连接拒绝）、写路径委托（PUT 空补丁 /
-//! 缺 token 409）、404（未知集成/动作/面板）、401（未鉴权）、`sysstatus.netop` 配置态摘要。
+//! 缺 token 409）、404（未知集成/动作/面板）、401（未鉴权）、`sysstatus.netop` 配置态摘要；
+//! vnt2 动作（start/stop/restart 用 JSON body、remove 用 query）与面板/日志（`file_name`
+//! query）按 `vnt-web` 真实提取器 mock；另有 opt-in 真机契约冒烟
+//! `RS_IOT_VNT2_WEB_ADDR=127.0.0.1:59880 cargo test -j 2 --test integration_e2e vnt2_real_web_contract_smoke`。
 #![cfg(feature = "lua-http")]
 
 mod common;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{header, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Json;
 use rs_iot::api::{build_router, AppState};
 use rs_iot::config::AppConfig;
@@ -688,8 +691,19 @@ async fn write_endpoints_dispatch_unknown_404_and_auth_401() {
 
 // ---------- V2B-13：vnt2 provider（mock vnt2_web） ----------
 
+/// mock vnt2_web 的 `FileReq`——与真实 `vnt-web/src/service_http.rs` 同形：
+/// start/stop/restart 用 `Json<FileReq>`（缺 body / Content-Type 即 415），
+/// peers/routes/logs/config/remove 用 `Query<FileReq>`（缺 `file_name` 即 400）。
+/// 提取器不匹配时的拒绝码正是本 e2e 要守卫的契约点（2026-12-26 真机实测）。
+#[derive(serde::Deserialize)]
+struct Vnt2FileReq {
+    file_name: String,
+}
+
 /// mock vnt2_web（envelope `{code:0,msg,data}`；Bearer 鉴权 `vnt-token` 放行，
-/// 其余 401；记录命中次数证明关闭态零出网）。
+/// 其余 401；记录命中次数证明关闭态零出网）。**提取器与真实实现同形**——
+/// 不能再用「query 可有可无 + POST 无 body 也放行」的宽松 mock，否则契约
+/// 回归（start/stop/restart 传 query、面板缺 file_name）测不出来。
 async fn spawn_vnt2_web(hits: Arc<AtomicUsize>, status: &'static str) -> String {
     async fn guard(hits: Arc<AtomicUsize>, auth: Option<String>) -> Result<Response, StatusCode> {
         match auth {
@@ -708,12 +722,19 @@ async fn spawn_vnt2_web(hits: Arc<AtomicUsize>, status: &'static str) -> String 
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     };
+    let unauthorized = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"code":401,"msg":"Unauthorized"})),
+        )
+            .into_response()
+    };
     let app = axum::Router::new()
         .route(
             "/api/version",
             get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
                 if guard(hits, auth(headers)).await.is_err() {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                    return unauthorized();
                 }
                 Json(json!({"code":0,"msg":"success","data":"2.0.9"})).into_response()
             }),
@@ -722,7 +743,7 @@ async fn spawn_vnt2_web(hits: Arc<AtomicUsize>, status: &'static str) -> String 
             "/api/instances",
             get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
                 if guard(hits, auth(headers)).await.is_err() {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                    return unauthorized();
                 }
                 Json(json!({"code":0,"msg":"success","data":[
                     {"file_name":"default.toml","config_name":"默认","status":status},
@@ -732,18 +753,77 @@ async fn spawn_vnt2_web(hits: Arc<AtomicUsize>, status: &'static str) -> String 
         )
         .route(
             "/api/start",
-            post(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+            post(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Json(req): Json<Vnt2FileReq>| async move {
                 if guard(hits, auth(headers)).await.is_err() {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                    return unauthorized();
                 }
-                Json(json!({"code":0,"msg":"success","data":null})).into_response()
+                Json(json!({"code":0,"msg":"success","data":{"file_name":req.file_name}})).into_response()
+            }),
+        )
+        .route(
+            "/api/stop",
+            post(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Json(req): Json<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                Json(json!({"code":0,"msg":"success","data":{"file_name":req.file_name}})).into_response()
+            }),
+        )
+        .route(
+            "/api/restart",
+            post(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Json(req): Json<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                Json(json!({"code":0,"msg":"success","data":{"file_name":req.file_name}})).into_response()
+            }),
+        )
+        .route(
+            "/api/peers",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Query(req): Query<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                Json(json!({"code":0,"msg":"success","data":[
+                    {"ip":"10.88.0.9","name":"mock-peer","online":true,"version":"2.0.9","file_name":req.file_name}
+                ]})).into_response()
+            }),
+        )
+        .route(
+            "/api/routes",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Query(_req): Query<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                Json(json!({"code":0,"msg":"success","data":[
+                    {"ip":"10.88.0.9","routes":[{"addr":"udp://1.2.3.4:1","protocol":"udp","metric":1,"rtt":1,"loss_rate":0,"mode":"udp-v4"}]}
+                ]})).into_response()
+            }),
+        )
+        .route(
+            "/api/instance/config",
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Query(req): Query<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                // 真实契约：data 是 envelope 内的 JSON 字符串（TOML 文本）。
+                Json(json!({"code":0,"msg":"success","data":format!("# mock config for {}\n", req.file_name)})).into_response()
+            }),
+        )
+        .route(
+            "/api/instance",
+            delete(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Query(req): Query<Vnt2FileReq>| async move {
+                if guard(hits, auth(headers)).await.is_err() {
+                    return unauthorized();
+                }
+                Json(json!({"code":0,"msg":"success","data":{"file_name":req.file_name}})).into_response()
             }),
         )
         .route(
             "/api/instance/logs",
-            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap| async move {
+            get(move |State(hits): State<Arc<AtomicUsize>>, headers: axum::http::HeaderMap, Query(_req): Query<Vnt2FileReq>| async move {
                 if guard(hits, auth(headers)).await.is_err() {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"code":401,"msg":"Unauthorized"}))).into_response();
+                    return unauthorized();
                 }
                 Json(json!({"code":0,"msg":"success","data":[
                     {"level":"info","message":"server connected","time":"10:00:01"},
@@ -815,6 +895,64 @@ async fn vnt2_running_state_actions_and_redaction() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["action"], "start");
     assert!(v["summary"].as_str().unwrap().contains("start 完成"));
+    // start 必须以 JSON body 传 file_name（真实 vnt2_web 用 `Json<FileReq>`；
+    // query-only 会被 415 拒）——mock 原样回显，据此锁定请求形态。
+    assert_eq!(
+        v["result"]["file_name"], "default.toml",
+        "start 动作应以 JSON body 携带 file_name：{v}"
+    );
+
+    // 面板：peers/routes/config 必须带 `?file_name=`（真实 vnt2_web 用
+    // `Query<FileReq>`，缺参即 400）；config 面板须解 envelope 取 data 字符串。
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/view/peers",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["peers"][0]["name"], "mock-peer");
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/view/routes",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["routes"].is_array(), "{v}");
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/view/config",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["config_toml"], "# mock config for default.toml\n");
+
+    // 日志归一化（V2B-14）：探针按 file_name 拉 `/api/instance/logs` 入日志环。
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/logs?limit=50",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let logs = v["logs"].as_array().expect("logs array");
+    // 列表 + 详情两次 status 都会拉同一批日志；去重后日志环应恰好 2 条
+    // （修复前每次轮询都会重复灌入，很快挤掉真实日志）。
+    assert_eq!(logs.len(), 2, "探针日志须按 (time,level,message) 去重：{v}");
+    assert!(
+        logs.iter().all(|l| l["target"] == "integration:vnt2"),
+        "{v}"
+    );
 
     // 未鉴权（401 → auth_failed）。
     let mut cfg = vnt2_config(web_addr.clone(), true);
@@ -847,12 +985,27 @@ async fn vnt2_disabled_zero_outbound() {
         .find(|i| i["id"] == "vnt2")
         .unwrap();
     assert_eq!(it["state"], "disabled", "{it}");
-    assert_eq!(it["configured"], false);
+    // configured = 必填配置齐套（loopback web_addr + 合法 instance），与 enabled 无关。
+    assert_eq!(
+        it["configured"], true,
+        "关闭态但配置齐套应为 configured=true：{it}"
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 0, "关闭态零出网");
 
-    // 关闭态动作仍透传（vnt2 动作门禁只看 loopback/实例名，不看 enabled）：
-    // 用 mock 已注册的 start 路由验证出网发生。
-    let (status, _) = call(
+    // 关闭态零出网（ADR §3）：面板回空态、动作 409，mock 命中数必须仍为 0。
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/view/peers",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["unavailable"].is_string(), "关闭态面板应为空态：{v}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "关闭态面板不得出网");
+
+    let (status, v) = call(
         &app,
         "POST",
         "/api/v1/integrations/vnt2/actions/start",
@@ -860,8 +1013,9 @@ async fn vnt2_disabled_zero_outbound() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "关闭态动作应照常透传");
-    assert!(hits.load(Ordering::SeqCst) >= 1, "动作应透传到 vnt2_web");
+    assert_eq!(status, StatusCode::CONFLICT, "关闭态动作应 409：{v}");
+    assert_eq!(v["error"]["code"], "action_rejected", "{v}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "关闭态动作不得出网");
 
     // 未鉴权 401（纯文本 body，直接断言状态码）。
     let resp = app
@@ -880,28 +1034,84 @@ async fn vnt2_disabled_zero_outbound() {
     common::stop_lux(handle).await;
 }
 
-/// vnt2 PUT config：写 secret ref + 覆盖层生效 + 未知键拒绝 + web_token 不回显。
+/// vnt2 PUT config：写 secret ref + 覆盖层生效 + 未知键拒绝 + web_token 不回显；
+/// **校验先于写盘**——非法 PUT（非 loopback / `clear_enabled`）必须 400 且
+/// overlay 与 secret 均零副作用。
 #[tokio::test]
 async fn vnt2_config_write_and_redaction() {
     let (app, handle) = test_app("vnt2-config", vnt2_config("127.0.0.1:9".into(), false)).await;
     let token = login(&app).await;
 
-    // 写配置（loopback web_addr + secret ref）。
+    // ① 先写合法基础配置（无 token）。
     let (status, v) = call(
         &app,
         "PUT",
         "/api/v1/integrations/vnt2/config",
         Some(&token),
-        Some(json!({"enabled": true, "web_addr": "127.0.0.1:19199", "web_token": "plain-vnt-secret"})),
+        Some(json!({"enabled": true, "web_addr": "127.0.0.1:19199"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["config"]["enabled"], true);
+    assert_eq!(v["config"]["web_addr"], "127.0.0.1:19199");
+    assert_eq!(v["config"]["web_token_configured"], false);
+
+    // ② 非法 PUT（非 loopback + 带明文 token）→ 400，且**零副作用**：
+    //    overlay 未被污染、secret 未写入（此前先写后校验会两处都落盘）。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"web_addr": "10.1.2.3:19099", "web_token": "should-not-persist"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["config"]["web_addr"], "127.0.0.1:19199",
+        "非法 PUT 不得覆盖 web_addr：{v}"
+    );
+    assert_eq!(
+        v["config"]["web_token_configured"], false,
+        "非法 PUT 不得写入 secret：{v}"
+    );
+    assert!(
+        !v.to_string().contains("should-not-persist"),
+        "凭据泄漏：{v}"
+    );
+
+    // ③ `clear_enabled`（不存在的清空形态）→ 400，不得静默写入覆盖层。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"clear_enabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["config"]["enabled"], true, "clear_enabled 不得生效：{v}");
+
+    // ④ 合法 PUT（带 token）→ 200，明文不回显。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"web_token": "plain-vnt-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["config"]["web_token_configured"], true);
     assert!(v["config"].get("web_token").is_none(), "明文不回显");
     assert!(!v.to_string().contains("plain-vnt-secret"), "凭据泄漏：{v}");
 
-    // 未知键 400。
+    // ⑤ 未知键 400。
     let (status, v) = call(
         &app,
         "PUT",
@@ -913,7 +1123,7 @@ async fn vnt2_config_write_and_redaction() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["error"]["code"], "validation_failed");
 
-    // 非 loopback 400。
+    // ⑥ 非 loopback 400（单独，仍须零副作用）。
     let (status, v) = call(
         &app,
         "PUT",
@@ -924,11 +1134,123 @@ async fn vnt2_config_write_and_redaction() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
 
-    // 读回：web_token_configured=true、明文/ref 不出现。
+    // ⑦ 读回：web_token_configured=true、明文/ref 不出现、web_addr 未被改写。
     let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["config"]["web_token_configured"], true);
+    assert_eq!(v["config"]["web_addr"], "127.0.0.1:19199");
     assert!(!v.to_string().contains("plain-vnt-secret"));
+
+    // ⑧ GET /config 反映生效配置（覆盖层）且 secret 掩码为 ***（非 null）。
+    let (status, v) = call(&app, "GET", "/api/v1/config", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["vnt2"]["web_addr"], "127.0.0.1:19199");
+    assert_eq!(v["vnt2"]["web_token"], "***", "{v}");
+    assert!(!v.to_string().contains("plain-vnt-secret"));
+
+    // ⑨ clear_web_token=true 清除 secret（显式白名单形态），configured 回 false。
+    let (status, v) = call(
+        &app,
+        "PUT",
+        "/api/v1/integrations/vnt2/config",
+        Some(&token),
+        Some(json!({"clear_web_token": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["config"]["web_token_configured"], false, "{v}");
+    let (status, v) = call(&app, "GET", "/api/v1/config", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["vnt2"]["web_token"].is_null(), "{v}");
+
+    common::stop_lux(handle).await;
+}
+
+/// 真实 vnt2_web 契约冒烟（opt-in：`RS_IOT_VNT2_WEB_ADDR=127.0.0.1:59880`）。
+///
+/// 只读探针 + 对**不存在**的实例名做 start/stop/restart（真实 handler 在文件
+/// 存在性校验阶段返回 code=-1，无状态变更），验证 rs-iot 的 HTTP 形态与真实
+/// 提取器一致：start/stop/restart 必须 JSON body，面板/日志必须 query
+/// `file_name`。未设环境变量时直接跳过（不依赖本机服务）。
+#[tokio::test]
+async fn vnt2_real_web_contract_smoke() {
+    let Ok(web_addr) = std::env::var("RS_IOT_VNT2_WEB_ADDR") else {
+        eprintln!("skip: RS_IOT_VNT2_WEB_ADDR 未设置（真实 vnt2_web 契约冒烟为 opt-in）");
+        return;
+    };
+    let cfg = AppConfig {
+        vnt2: rs_iot::config::Vnt2Config {
+            enabled: true,
+            web_addr,
+            web_token: None,
+            instance: format!("contract-nonexistent-{}.toml", std::process::id()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (app, handle) = test_app("vnt2-real-contract", cfg).await;
+    let token = login(&app).await;
+
+    // 探针：version/instances 可达；目标实例不在列表 → degraded（不是 unavailable）。
+    let (status, v) = call(&app, "GET", "/api/v1/integrations/vnt2", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let state = v["status"]["state"].as_str().unwrap_or("");
+    if state == "auth_failed" {
+        eprintln!("skip: vnt2_web 开启了 --auth-strict，需配置 web_token 后重试");
+        common::stop_lux(handle).await;
+        return;
+    }
+    assert_ne!(state, "unavailable", "loopback 配置应通过校验：{v}");
+
+    // 面板：真实 vnt2_web 对不存在实例返回 code=-1「VNT not running」→ 空态 200。
+    for panel in ["peers", "routes"] {
+        let (status, v) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/integrations/vnt2/view/{panel}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{panel}: {v}");
+        assert!(
+            v[panel].is_array() || v["unavailable"].is_string(),
+            "{panel}: {v}"
+        );
+    }
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/api/v1/integrations/vnt2/view/config",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(
+        v["config_toml"].is_string() || v["unavailable"].is_string(),
+        "{v}"
+    );
+
+    // 动作：JSON body 应到达真实 handler（文件存在性校验 → code=-1 业务错误），
+    // 而不是提取器层的 415；对不存在实例操作无副作用。
+    for action in ["start", "stop", "restart"] {
+        let (status, v) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/integrations/vnt2/actions/{action}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{action}: {v}");
+        assert_eq!(v["error"]["code"], "upstream_error", "{action}: {v}");
+        let message = v["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            !message.contains("415") && !message.contains("400"),
+            "{action} 请求形态仍未被真实 vnt2_web 接受：{message}"
+        );
+    }
 
     common::stop_lux(handle).await;
 }

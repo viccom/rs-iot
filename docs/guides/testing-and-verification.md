@@ -137,6 +137,14 @@ cd frontend && npm ci && npm run test -- --run && npm run build
 `tests/common/mod.rs` 提供 `start_lux`（端口 0 + 独立临时 data_dir）/ `test_data_dir` /
 `register_devices_as_models`，避免测试间端口与数据冲突。
 
+- **真实 vnt2_web 契约冒烟（opt-in）**：
+  `RS_IOT_VNT2_WEB_ADDR=127.0.0.1:59880 cargo test -j 2 --test integration_e2e vnt2_real_web_contract_smoke`
+  ——对本机 `vnt2_web` 做只读探针 + 对**不存在**实例名的 start/stop/restart（真实 handler 在
+  文件存在性校验阶段返回 code=-1，无状态变更），锁定 `start/stop/restart` 用 `Json<FileReq>`、
+  `peers/routes/logs/config` 用 `Query<FileReq>` 的提取器口径；未设环境变量时该用例直接跳过。
+  `integration_e2e` 内的 mock vnt2_web 与真实提取器同形（缺 body/缺 `file_name` 即 415/400），
+  契约回归会在默认 e2e 里失败，而不是被宽松 mock 放过。
+
 ## 三、已知失败与豁免
 
 - Windows Service `sc stop` 退出码 1066（ERROR_EXCEPTION_IN_SERVICE）是已知平台限制，日志可见完整关闭序列即视为通过。

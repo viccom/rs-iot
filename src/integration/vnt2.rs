@@ -7,7 +7,11 @@
 //! 不复制配置编辑器（D3/D5）。
 //!
 //! 契约事实源：`networking/vnt2/docs/web-api.md`（跨仓文字引用；envelope
-//! `{code:0,msg,data}`、HTTP 恒 200、401 除外）。需 `lua-http`（reqwest）。
+//! `{code:0,msg,data}`、HTTP 恒 200、401 除外）。提取器口径（`vnt-web/src/
+//! service_http.rs`，2026-12-26 对真机 2.0.12 实测）：`start/stop/restart` 是
+//! `Json<FileReq>`（必须 JSON body，query-only 会被 415 拒），`peers/routes/
+//! logs/config` 与 `remove` 是 `Query<FileReq>`（缺 `file_name` 即 400）。
+//! 需 `lua-http`（reqwest）。
 
 use super::{
     ActionSpec, ConfigField, ConfigSection, Ctx, IntegrationError, IntegrationManifest,
@@ -17,6 +21,10 @@ use super::{
 use crate::config::Vnt2Config;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+#[cfg(feature = "lua-http")]
+use std::collections::{HashSet, VecDeque};
+#[cfg(feature = "lua-http")]
+use std::sync::Mutex;
 use std::sync::OnceLock;
 
 /// vnt2 provider 单例（无状态；注册表以 `&'static dyn Provider` 持有）。
@@ -50,6 +58,27 @@ impl Provider for Vnt2Provider {
 
     async fn view(&self, ctx: &Ctx<'_>, panel: &str) -> Result<Value, IntegrationError> {
         let cfg = effective(ctx).await;
+        // 默认关零出网（ADR §3）：enabled=false 时面板只回空态，不访问 vnt2_web。
+        if !cfg.enabled {
+            return match panel {
+                "peers" | "routes" | "config" => Ok(json!({
+                    "unavailable": "未启用（[vnt2].enabled=false；默认关零出网）",
+                    "instance": cfg.instance,
+                })),
+                other => Err(IntegrationError::NotFound(format!("vnt2/view/{other}"))),
+            };
+        }
+        // 门禁与探针/动作同口径：非法配置（非 loopback / 非法 instance）不访问上游，
+        // 避免带 Bearer 凭据打到非本机地址。
+        if let Err(message) = validate(&cfg) {
+            return match panel {
+                "peers" | "routes" | "config" => Ok(json!({
+                    "unavailable": message,
+                    "instance": cfg.instance,
+                })),
+                other => Err(IntegrationError::NotFound(format!("vnt2/view/{other}"))),
+            };
+        }
         // 无 lua-http（reqwest）时网络面板统一 unavailable（探针/动作同样）。
         #[cfg(not(feature = "lua-http"))]
         {
@@ -65,7 +94,7 @@ impl Provider for Vnt2Provider {
         #[cfg(feature = "lua-http")]
         match panel {
             // 对端列表（实例非 running → 空态而非报错，D3）。
-            "peers" => match api_get(&cfg, ctx, "/api/peers").await {
+            "peers" => match api_get_instance(&cfg, ctx, "/api/peers").await {
                 Ok(v) => Ok(json!({ "peers": v, "instance": cfg.instance })),
                 Err(IntegrationError::Rejected {
                     status: 502,
@@ -77,7 +106,7 @@ impl Provider for Vnt2Provider {
                 }
                 Err(error) => Err(error),
             },
-            "routes" => match api_get(&cfg, ctx, "/api/routes").await {
+            "routes" => match api_get_instance(&cfg, ctx, "/api/routes").await {
                 Ok(v) => Ok(json!({ "routes": v, "instance": cfg.instance })),
                 Err(IntegrationError::Rejected {
                     status: 502,
@@ -90,8 +119,21 @@ impl Provider for Vnt2Provider {
                 Err(error) => Err(error),
             },
             // 生效配置 TOML 快照（只读展示；改配置走 vnt2_web UI，D3/D5）。
-            "config" => match api_get_text(&cfg, ctx, "/api/instance/config").await {
-                Ok(toml_text) => Ok(json!({ "instance": cfg.instance, "config_toml": toml_text })),
+            "config" => match api_get_instance(&cfg, ctx, "/api/instance/config").await {
+                // 真实契约：`{"code":0,"msg":"success","data":"<TOML 文本>"}`——data 是
+                // envelope 内的 JSON 字符串，解包后才是 TOML 文本（不能把整段 envelope
+                // 当 TOML 返回）。
+                Ok(value) => match value.as_str() {
+                    Some(toml_text) => Ok(json!({
+                        "instance": cfg.instance,
+                        "config_toml": toml_text,
+                    })),
+                    None => Err(reject(
+                        502,
+                        "upstream_error",
+                        "vnt2_web /api/instance/config 的 data 非字符串",
+                    )),
+                },
                 Err(IntegrationError::Rejected {
                     status: 502,
                     code,
@@ -111,26 +153,40 @@ impl Provider for Vnt2Provider {
     }
 
     async fn write_config(&self, ctx: &Ctx<'_>, body: &Value) -> Result<Value, IntegrationError> {
-        let cfg = super::write_override(ctx, "vnt2", body, |key| {
-            matches!(
-                key,
-                "enabled" | "web_addr" | "web_token" | "instance" | "probe_secs"
-            )
-        })
-        .await?;
-        let vnt2: Vnt2Config =
-            serde_json::from_value(cfg).map_err(|e| IntegrationError::Rejected {
-                status: 400,
-                code: "validation_failed".into(),
-                message: format!("配置合并后非法：{e}"),
-                details: json!({}),
-            })?;
-        validate(&vnt2).map_err(|message| IntegrationError::Rejected {
+        let bad_request = |message: String| IntegrationError::Rejected {
             status: 400,
             code: "validation_failed".into(),
             message,
             details: json!({}),
-        })?;
+        };
+        let cfg = super::write_override(
+            ctx,
+            "vnt2",
+            body,
+            // 白名单看原始键：`clear_web_token` 显式列入；`clear_enabled` 这类
+            // 不存在的清空形态拒绝（不靠剥前缀放行）。
+            |key| {
+                matches!(
+                    key,
+                    "enabled"
+                        | "web_addr"
+                        | "web_token"
+                        | "clear_web_token"
+                        | "instance"
+                        | "probe_secs"
+                )
+            },
+            // 校验在 write_override 内**先于写盘**：400 请求零副作用。
+            |effective| {
+                let vnt2: Vnt2Config = serde_json::from_value(effective.clone())
+                    .map_err(|e| bad_request(format!("配置合并后非法：{e}")))?;
+                validate(&vnt2).map_err(bad_request)
+            },
+        )
+        .await?;
+        // write_override 已校验合并结果；保留错误映射以防未来放宽校验。
+        let vnt2: Vnt2Config =
+            serde_json::from_value(cfg).map_err(|e| bad_request(format!("配置合并后非法：{e}")))?;
         Ok(json!({
             "status": "ok",
             "config": redacted_config(&vnt2),
@@ -148,13 +204,17 @@ impl Provider for Vnt2Provider {
         })?;
         // 未知动作恒 404（manifest 校验；两种构建一致——路由层已按 manifest
         // 404，这里 provider 内再拦一次防直调）。已知动作但无 lua-http → 501。
-        if !self
-            .manifest()
-            .actions
-            .iter()
-            .any(|a| a.id == action)
-        {
+        if !self.manifest().actions.iter().any(|a| a.id == action) {
             return Err(IntegrationError::NotFound(format!("vnt2/actions/{action}")));
+        }
+        // 默认关零出网（ADR §3）：关闭态不执行任何动作（含 start/stop/restart/remove）。
+        if !cfg.enabled {
+            return Err(IntegrationError::Rejected {
+                status: 409,
+                code: "action_rejected".into(),
+                message: "功能未启用（[vnt2].enabled=false）；先保存配置启用".into(),
+                details: json!({ "action": action }),
+            });
         }
         #[cfg(not(feature = "lua-http"))]
         {
@@ -177,15 +237,30 @@ async fn run_action_inner(
     ctx: &Ctx<'_>,
     action: &str,
 ) -> Result<Value, IntegrationError> {
-    let (method, path) = match action {
-        "start" => ("POST", "/api/start"),
-        "stop" => ("POST", "/api/stop"),
-        "restart" => ("POST", "/api/restart"),
-        "remove" => ("DELETE", "/api/instance"),
+    // vnt2_web 契约（vnt-web/src/service_http.rs）：start/stop/restart 用
+    // `Json<FileReq>`（必须 JSON body，缺 Content-Type 即 415）；remove 用
+    // `Query<FileReq>`。按真实提取器分别组装请求，query-only 的 POST 会被拒。
+    let (method, path, json_body) = match action {
+        "start" => ("POST", "/api/start", true),
+        "stop" => ("POST", "/api/stop", true),
+        "restart" => ("POST", "/api/restart", true),
+        "remove" => ("DELETE", "/api/instance", false),
         other => return Err(IntegrationError::NotFound(format!("vnt2/actions/{other}"))),
     };
-    let query = Some(("file_name", cfg.instance.as_str()));
-    let value = api_request(cfg, ctx, method, path, query).await?;
+    let value = if json_body {
+        let body = json!({ "file_name": cfg.instance });
+        api_request(cfg, ctx, method, path, None, Some(&body)).await?
+    } else {
+        api_request(
+            cfg,
+            ctx,
+            method,
+            path,
+            Some(("file_name", cfg.instance.as_str())),
+            None,
+        )
+        .await?
+    };
     tracing::info!(
         target: LOG_TARGET,
         "[audit] vnt2 动作 {action}（instance {}）成功",
@@ -199,9 +274,36 @@ async fn run_action_inner(
     }))
 }
 
+/// 规范化 `web_addr` 为本机 HTTP 基址（`host:port` 或 `http://host:port`）。
+///
+/// vnt2_web 本地管理面只提供明文 HTTP 且地址只到 host:port：接受可选的
+/// `http://` 前缀（与 `netop::builtin_http_addr` 同习惯），拒绝 `https://` 与
+/// 路径/查询——否则 `api_request` 会拼出 `http://http://…` 或把路径叠进 API 前缀。
+fn normalize_web_addr(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err("web_addr 不能为空且不含空白（vnt2_web 管理面 host:port）".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Err("web_addr 仅支持 http:// 或 host:port（vnt2_web 本地管理面无 TLS）".into());
+    }
+    let without_scheme = if lower.starts_with("http://") {
+        &trimmed["http://".len()..]
+    } else {
+        trimmed
+    };
+    let addr = without_scheme.trim_end_matches('/');
+    if addr.is_empty() || addr.contains(['/', '?', '#']) {
+        return Err("web_addr 须为 host:port（不能带路径、查询或片段）".into());
+    }
+    Ok(addr.to_string())
+}
+
 /// 配置校验（loopback 门禁 + 实例名合法；可行动文案）。
 fn validate(cfg: &Vnt2Config) -> Result<(), String> {
-    if !super::is_loopback_addr(&cfg.web_addr) {
+    let web_addr = normalize_web_addr(&cfg.web_addr)?;
+    if !super::is_loopback_addr(&web_addr) {
         return Err(format!(
             "安全门禁：web_addr 非 loopback（{}）；vnt2_web Bearer 是本机管理面凭据，远程组网管理属 vnts2 平台职责",
             cfg.web_addr
@@ -216,60 +318,29 @@ fn validate(cfg: &Vnt2Config) -> Result<(), String> {
 /// vnt2_web GET（JSON envelope 解包；`/api/*` 语义见 web-api.md）。
 #[cfg(feature = "lua-http")]
 async fn api_get(cfg: &Vnt2Config, ctx: &Ctx<'_>, path: &str) -> Result<Value, IntegrationError> {
-    api_request(cfg, ctx, "GET", path, None).await
+    api_request(cfg, ctx, "GET", path, None, None).await
 }
 
-/// vnt2_web GET 纯文本（`/api/instance/config` TOML 快照）。
+/// vnt2_web GET（按 `file_name` 定位实例；peers/routes/config/logs 契约要求 query）。
 #[cfg(feature = "lua-http")]
-async fn api_get_text(
+async fn api_get_instance(
     cfg: &Vnt2Config,
     ctx: &Ctx<'_>,
     path: &str,
-) -> Result<String, IntegrationError> {
-    let token = resolve_token(cfg, ctx).await?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| IntegrationError::Rejected {
-            status: 500,
-            code: "internal_error".into(),
-            message: format!("构建 HTTP client 失败: {e}"),
-            details: json!({}),
-        })?;
-    let url = format!("http://{}{path}", cfg.web_addr.trim_end_matches('/'));
-    let mut req = client.get(&url);
-    if let Some(token) = &token {
-        req = req.bearer_auth(token);
-    }
-    let resp = req.send().await.map_err(|e| IntegrationError::Rejected {
-        status: 502,
-        code: "upstream_unreachable".into(),
-        message: format!("请求 {url}: {e}"),
-        details: json!({}),
-    })?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err(reject(
-            502,
-            "upstream_auth_failed",
-            "vnt2_web 鉴权失败（web_token 无效）",
-        ));
-    }
-    if !resp.status().is_success() {
-        return Err(reject(
-            502,
-            "upstream_error",
-            &format!("请求 {url}: HTTP {status}"),
-        ));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| reject(502, "upstream_error", &format!("{url} 读响应体: {e}")))?;
-    Ok(String::from_utf8_lossy(&bytes).to_string())
+) -> Result<Value, IntegrationError> {
+    api_request(
+        cfg,
+        ctx,
+        "GET",
+        path,
+        Some(("file_name", cfg.instance.as_str())),
+        None,
+    )
+    .await
 }
 
-/// 统一 vnt2_web 请求：envelope 解包 + 状态码映射（query 携带 file_name）。
+/// 统一 vnt2_web 请求：envelope 解包 + 状态码映射（query 携带 file_name；
+/// `body` 供 `Json<FileReq>` 契约的 POST 动作使用）。
 #[cfg(feature = "lua-http")]
 async fn api_request(
     cfg: &Vnt2Config,
@@ -277,6 +348,7 @@ async fn api_request(
     method: &str,
     path: &str,
     query: Option<(&str, &str)>,
+    body: Option<&Value>,
 ) -> Result<Value, IntegrationError> {
     let token = resolve_token(cfg, ctx).await?;
     let client = reqwest::Client::builder()
@@ -288,7 +360,10 @@ async fn api_request(
             message: format!("构建 HTTP client 失败: {e}"),
             details: json!({}),
         })?;
-    let mut url = format!("http://{}{path}", cfg.web_addr.trim_end_matches('/'));
+    // validate 已规范化；这里再兜底一次（直接调用 api_request 时也不拼出双 scheme）。
+    let web_addr = normalize_web_addr(&cfg.web_addr)
+        .unwrap_or_else(|_| cfg.web_addr.trim().trim_end_matches('/').to_string());
+    let mut url = format!("http://{web_addr}{path}");
     if let Some((key, value)) = query {
         url.push_str(&format!("?{key}={}", urlencode(value)));
     }
@@ -297,6 +372,9 @@ async fn api_request(
         "DELETE" => client.delete(&url),
         _ => client.get(&url),
     };
+    if let Some(body) = body {
+        req = req.json(body);
+    }
     if let Some(token) = &token {
         req = req.bearer_auth(token);
     }
@@ -321,10 +399,10 @@ async fn api_request(
             &format!("请求 {url}: HTTP {status}"),
         ));
     }
-    let bytes = resp
-        .bytes()
+    // 响应体上限 1 MiB（peers/routes/logs/config 都是小 JSON；防异常上游打爆内存）。
+    let bytes = crate::netop::read_body_limited(resp, crate::netop::MAX_UPSTREAM_BODY)
         .await
-        .map_err(|e| reject(502, "upstream_error", &format!("{url} 读响应体: {e}")))?;
+        .map_err(|e| reject(502, "upstream_error", &format!("{url} {e}")))?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
@@ -547,9 +625,12 @@ async fn vnt2_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
     // probes 同款 cfg_attr 豁免覆盖不到 Option 字段，这里用条件编译统一）。
     #[cfg_attr(not(feature = "lua-http"), expect(unused_mut))]
     let mut version: Option<String> = None;
-    let mut configured = cfg.enabled;
+    // configured = 必填配置齐套（loopback web_addr + 合法 instance），与 enabled
+    // 无关：enabled=false 时卡片应显示「已配置但未启用」，而不是伪装成未配置。
+    let validation = validate(&cfg);
+    let configured = validation.is_ok();
     if cfg.enabled {
-        if let Err(message) = validate(&cfg) {
+        if let Err(message) = validation {
             state = "unavailable".into();
             summary = message;
             probes.push(ProbeReport {
@@ -560,14 +641,13 @@ async fn vnt2_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
                 detail: Value::Null,
             });
         } else {
-            configured = true;
             #[cfg(feature = "lua-http")]
             {
                 let (ver, instances) = tokio::join!(
                     api_get(&cfg, ctx, "/api/version"),
                     api_get(&cfg, ctx, "/api/instances"),
                 );
-                match (ver, instances) {
+                let failure = match (ver, instances) {
                     (Ok(v), Ok(list)) => {
                         version = v.as_str().map(str::to_string);
                         let (inst_state, inst_summary) = summarize_instances(&list, &cfg.instance);
@@ -590,30 +670,34 @@ async fn vnt2_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
                             version: None,
                             detail: list,
                         });
+                        None
                     }
-                    (Err(error), _) | (_, Err(error)) => {
-                        let (code, message) = match &error {
-                            IntegrationError::Rejected { code, message, .. } => {
-                                (code.clone(), message.clone())
-                            }
-                            other => ("internal_error".into(), format!("{other:?}")),
-                        };
-                        state = if code == "upstream_auth_failed" {
-                            "auth_failed".into()
-                        } else if code == "upstream_unreachable" {
-                            "offline".into()
-                        } else {
-                            "degraded".into()
-                        };
-                        summary = message.clone();
-                        probes.push(ProbeReport {
-                            id: "version".to_string(),
-                            state: state.clone(),
-                            summary: message,
-                            version: None,
-                            detail: Value::Null,
-                        });
-                    }
+                    // 失败探针按真实来源标注（此前 instances 失败也记成 version）。
+                    (Err(error), _) => Some(("version", error)),
+                    (Ok(_), Err(error)) => Some(("instance", error)),
+                };
+                if let Some((probe_id, error)) = failure {
+                    let (code, message) = match &error {
+                        IntegrationError::Rejected { code, message, .. } => {
+                            (code.clone(), message.clone())
+                        }
+                        other => ("internal_error".into(), format!("{other:?}")),
+                    };
+                    state = if code == "upstream_auth_failed" {
+                        "auth_failed".into()
+                    } else if code == "upstream_unreachable" {
+                        "offline".into()
+                    } else {
+                        "degraded".into()
+                    };
+                    summary = message.clone();
+                    probes.push(ProbeReport {
+                        id: probe_id.to_string(),
+                        state: state.clone(),
+                        summary: message,
+                        version: None,
+                        detail: Value::Null,
+                    });
                 }
                 // 探针顺带归一化实例日志入日志环（V2B-14：vnt2_web 日志是会话级
                 // 内存环，落环后与其他集成日志统一检索口径；失败不阻断探针）。
@@ -680,16 +764,19 @@ fn summarize_instances(list: &Value, target: &str) -> (String, String) {
 ///
 /// vnt2 `{level,message,time}` → rs-iot `LogEntry{ts,target,message}`；`time`
 /// 是 `HH:MM:SS`（当日），ts 垫当日日期前缀（与日志环 ISO8601 口径对齐的近似）。
-/// 失败静默（探针主路径不受影响）。
+/// 失败静默（探针主路径不受影响）。**按 (instance,time,level,message) 去重**：
+/// status 每次轮询都会拉最近 50 条会话日志，不去重会把同一批反复灌入日志环
+/// （容量 2000，很快挤掉真实日志）；保留最近 512 个键，超限逐出最旧。
 #[cfg(feature = "lua-http")]
 async fn ingest_instance_logs(cfg: &Vnt2Config, ctx: &Ctx<'_>) {
-    let Ok(raw) = api_get(cfg, ctx, "/api/instance/logs").await else {
+    let Ok(raw) = api_get_instance(cfg, ctx, "/api/instance/logs").await else {
         return;
     };
     let Some(entries) = raw.as_array() else {
         return;
     };
     let today = chrono::Utc::now().format("%Y-%m-%dT").to_string();
+    let mut seen = seen_log_keys().lock().unwrap_or_else(|e| e.into_inner());
     for entry in entries.iter().rev() {
         let level = entry.get("level").and_then(Value::as_str).unwrap_or("INFO");
         let message = entry.get("message").and_then(Value::as_str).unwrap_or("");
@@ -700,6 +787,9 @@ async fn ingest_instance_logs(cfg: &Vnt2Config, ctx: &Ctx<'_>) {
             .get("time")
             .and_then(Value::as_str)
             .unwrap_or("00:00:00");
+        if !seen.insert(format!("{}/{time}/{level}/{message}", cfg.instance)) {
+            continue;
+        }
         ctx.logs.push(crate::types::LogEntry {
             ts: format!("{today}{time}Z"),
             level: level.to_ascii_uppercase(),
@@ -707,6 +797,43 @@ async fn ingest_instance_logs(cfg: &Vnt2Config, ctx: &Ctx<'_>) {
             message: format!("[{}] {}", cfg.instance, message),
             fields: Default::default(),
         });
+    }
+}
+
+/// 已入日志环的 vnt2 日志键（`instance/time/level/message`）去重表。
+///
+/// 进程级单例（v2 多实例 v0 只编排一个 instance；键含 instance 以防未来复用）。
+/// 无需跨会话复位：进程重启后日志环本身也清空。登记见 `docs/architecture.md`。
+#[cfg(feature = "lua-http")]
+fn seen_log_keys() -> &'static Mutex<LogDedup> {
+    static SEEN: OnceLock<Mutex<LogDedup>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(LogDedup::default()))
+}
+
+/// 有界去重集：`keys` 判重，`order` 按 FIFO 逐出最旧（上限 512）。
+#[cfg(feature = "lua-http")]
+#[derive(Default)]
+struct LogDedup {
+    keys: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+#[cfg(feature = "lua-http")]
+impl LogDedup {
+    fn insert(&mut self, key: String) -> bool {
+        if !self.keys.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.order.len() > 512 {
+            match self.order.pop_front() {
+                Some(old) => {
+                    self.keys.remove(&old);
+                }
+                None => break,
+            }
+        }
+        true
     }
 }
 
@@ -845,11 +972,61 @@ mod tests {
         assert!(!validate(&bad).is_ok(), "非 loopback 拒绝");
     }
 
+    #[test]
+    fn web_addr_normalizes_http_and_rejects_https_or_path() {
+        assert_eq!(
+            normalize_web_addr(&Vnt2Config::default().web_addr).unwrap(),
+            "127.0.0.1:19099"
+        );
+        assert_eq!(
+            normalize_web_addr(" http://127.0.0.1:59880/ ").unwrap(),
+            "127.0.0.1:59880"
+        );
+        assert_eq!(
+            normalize_web_addr("HTTP://LOCALHOST:59880").unwrap(),
+            "LOCALHOST:59880"
+        );
+        let cfg = |addr: &str| Vnt2Config {
+            web_addr: addr.into(),
+            ..Default::default()
+        };
+        assert!(validate(&cfg("http://127.0.0.1:59880")).is_ok());
+        for bad in [
+            "",
+            " ",
+            "https://127.0.0.1:59880",
+            "127.0.0.1:59880/api",
+            "127.0.0.1:59880?x=1",
+            "127.0.0.1:59880#frag",
+            "127.0.0.1:59880 extra",
+        ] {
+            assert!(validate(&cfg(bad)).is_err(), "{bad:?} 应拒绝");
+        }
+    }
+
     #[cfg(feature = "lua-http")]
     #[test]
     fn urlencode_basic() {
         assert_eq!(urlencode("default.toml"), "default.toml");
         assert_eq!(urlencode("a b"), "a%20b");
+    }
+
+    #[cfg(feature = "lua-http")]
+    #[test]
+    fn log_dedup_dedupes_and_evicts_oldest() {
+        let mut dedup = LogDedup::default();
+        assert!(dedup.insert("a".into()), "首次插入");
+        assert!(!dedup.insert("a".into()), "重复键应被去重");
+        for i in 0..600 {
+            assert!(dedup.insert(format!("k{i}")));
+        }
+        // 超过 512 上限后最旧的 "a" 被逐出，可再次插入（有界，不无限增长）。
+        assert!(dedup.insert("a".into()), "逐出后应可重新插入");
+        assert!(
+            dedup.keys.len() <= 512,
+            "去重集必须有界：{}",
+            dedup.keys.len()
+        );
     }
 
     /// 唯一临时 lux（未启用路径不触网，签名需要 client）。
@@ -896,7 +1073,8 @@ mod tests {
         let status = VNT2.status(&ctx).await;
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(status.state, "disabled");
-        assert!(!status.configured);
+        // configured 表示必填配置齐套（loopback + instance），与 enabled 无关。
+        assert!(status.configured);
     }
 
     /// 未知面板 404；启用后视图/动作走 provider（未配置网络时 502 offline）。

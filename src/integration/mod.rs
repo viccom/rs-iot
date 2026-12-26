@@ -396,14 +396,19 @@ pub(crate) async fn read_override_effective<T: serde::de::DeserializeOwned + Ser
 /// 写覆盖层（字段子集 + secret 落 `db/secrets`），返回合并后的生效配置 JSON。
 ///
 /// - `allowed(key)` 判定该 key 是否为 provider 的配置字段（未知键拒绝，防拼写静默失效）；
+///   接收**原始键**（含 `clear_` 前缀）——调用方须显式列出 `clear_<secret>`，
+///   `clear_enabled` 这类不存在的清空形态不会被静默写进覆盖层；
 /// - secret 字段 `web_token`：字面明文只写不回显（固定 ref `secret:<field>_<key>`），
 ///   留空保持，`clear_web_token:true` / `null` 清除；
-/// - 全部校验通过才落 secret 与覆盖层（400 请求零副作用）。
+/// - `validate_effective` 对**合并后的生效配置**做业务校验，**先于任何写盘**：
+///   400 请求不得产生 secret / 覆盖层副作用（此前先写后校验，一次被拒的 PUT
+///   会把集成打进坏配置态且 secret 已落库）。
 pub(crate) async fn write_override(
     ctx: &Ctx<'_>,
     field: &str,
     body: &Value,
     allowed: impl Fn(&str) -> bool,
+    validate_effective: impl FnOnce(&Value) -> Result<(), IntegrationError>,
 ) -> Result<Value, IntegrationError> {
     let Value::Object(patch) = body else {
         return Err(IntegrationError::Rejected {
@@ -413,10 +418,10 @@ pub(crate) async fn write_override(
             details: json!({}),
         });
     };
-    // 未知键先拒（防拼写错误静默失效；clear_ 前缀同批判定）。
+    // 未知键先拒（防拼写错误静默失效）。allowed 看原始键：`clear_` 形态
+    // 必须由调用方显式列入白名单，不能靠剥前缀放行。
     for key in patch.keys() {
-        let bare = key.strip_prefix("clear_").unwrap_or(key);
-        if !allowed(bare) {
+        if !allowed(key) {
             return Err(IntegrationError::Rejected {
                 status: 400,
                 code: "validation_failed".into(),
@@ -490,8 +495,14 @@ pub(crate) async fn write_override(
         }
         merged
     };
-    // 落 secret（先）与覆盖层（后）。
+    // 业务校验先于写盘：合并后的配置非法 → 400 且 secret/overlay 均未动。
+    validate_effective(&effective)?;
+    // 落 secret（先）与覆盖层（后）；覆盖层写失败时回滚 secret（避免 500 副作用）。
     const SECRET_REF: &str = "secret:vnt2_web_token";
+    let old_secret = crate::db::secrets::get(ctx.lux, SECRET_REF)
+        .await
+        .ok()
+        .flatten();
     if secret_clear {
         crate::db::secrets::del(ctx.lux, SECRET_REF)
             .await
@@ -505,14 +516,31 @@ pub(crate) async fn write_override(
     let field_count = over.len();
     let raw = serde_json::to_string(&Value::Object(over))
         .map_err(|e| internal(format!("覆盖层序列化失败：{e}")))?;
-    crate::db::execute_write(ctx.lux, "HSET", &[crate::netop::config::HASH, field, &raw])
-        .await
-        .map_err(|e| internal(format!("integration_config 写入失败：{e}")))?;
+    if let Err(error) =
+        crate::db::execute_write(ctx.lux, "HSET", &[crate::netop::config::HASH, field, &raw]).await
+    {
+        restore_secret(ctx.lux, SECRET_REF, old_secret).await;
+        return Err(internal(format!("integration_config 写入失败：{error}")));
+    }
     tracing::info!(
         target: AUDIT_TARGET,
         "[audit] integration={field} config 写入（覆盖层 {field_count} 字段；secret 不落日志）"
     );
     Ok(effective)
+}
+
+/// 把 secret 恢复到写入前值（`None` = 原先未配置 → 删除）。
+async fn restore_secret(lux: &lux::EmbeddedClient, reference: &str, old: Option<String>) {
+    let result = match old {
+        Some(value) => crate::db::secrets::set(lux, reference, &value).await,
+        None => crate::db::secrets::del(lux, reference).await,
+    };
+    if let Err(error) = result {
+        tracing::warn!(
+            target: AUDIT_TARGET,
+            "secret 回滚 {reference} 失败: {error}"
+        );
+    }
 }
 
 fn validation(message: impl Into<String>) -> IntegrationError {
@@ -533,16 +561,56 @@ fn internal(message: impl Into<String>) -> IntegrationError {
     }
 }
 
-/// `host:port` 是否 loopback（localhost / 127.x / ::1；vnt2 门禁用）。
+/// `host:port` / `http://host:port/...` 是否指向 loopback 管理面（vnt2 门禁用）。
+///
+/// 只认**精确**的 loopback 主机：`localhost`（大小写不敏感）或可解析为
+/// `IpAddr::is_loopback()` 的字面量（`127.0.0.1`、`[::1]`、`::1`）。不做
+/// `127.` 前缀匹配（`127.evil.com` 会被 DNS 解析到任意主机），也拒绝
+/// userinfo（`127.0.0.1@evil.com` 的实际主机是 `evil.com`）——Bearer 是本机
+/// 管理面凭据，误判即凭据外泄。带端口的 IPv6 必须用方括号（与 reqwest 口径
+/// 一致），裸 IPv6 字面量（`::1`）按 loopback 接受。
 pub(crate) fn is_loopback_addr(addr: &str) -> bool {
     let trimmed = addr.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
     let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
-    let host = after_scheme.split(['/', '?']).next().unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    // userinfo 一律拒绝：`127.0.0.1@evil.com` 的主机是 evil.com。
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        // `[::1]` 或 `[::1]:port`；`]` 后只允许空或 `:port`。
+        match bracketed.split_once(']') {
+            Some((host, tail))
+                if tail.is_empty()
+                    || (tail.starts_with(':')
+                        && tail.len() > 1
+                        && tail[1..].bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                host
+            }
+            _ => return false,
+        }
+    } else if authority.matches(':').count() > 1 {
+        // 裸 IPv6 字面量（如 `::1`）；带端口的 IPv6 必须用方括号。
+        authority
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+                host
+            }
+            _ => authority,
+        }
+    };
     host.eq_ignore_ascii_case("localhost")
-        || host == "::1"
-        || host == "[::1]"
-        || host.starts_with("127.")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// 内置 provider 注册表（当前仅 mole；vnt2 另立 ADR 后追加）。
@@ -563,13 +631,10 @@ pub fn manifest(id: &str) -> Option<&'static IntegrationManifest> {
     provider(id).map(Provider::manifest)
 }
 
-/// 列表：逐 provider 聚合状态。
+/// 列表：并发聚合各 provider 状态（避免串行叠加探针超时：mole 最长 ~8s +
+/// vnt2 最长 ~10s；并发后取最大而不是求和，输出顺序保持注册表顺序）。
 pub async fn list(ctx: &Ctx<'_>) -> Vec<IntegrationStatus> {
-    let mut out = Vec::new();
-    for p in providers() {
-        out.push(p.status(ctx).await);
-    }
-    out
+    futures_util::future::join_all(providers().iter().map(|p| p.status(ctx))).await
 }
 
 /// 详情：清单 + 状态 + 脱敏配置。
@@ -651,6 +716,37 @@ mod tests {
         assert!(action_spec("nope", "enable").is_err());
         assert!(action_spec("mole-reverse-proxy", "bogus").is_err());
         assert!(action_spec("mole-reverse-proxy", "enable").is_ok());
+    }
+
+    /// loopback 门禁只认精确主机：`127.` 前缀域名与 userinfo 都不算 loopback
+    /// （Bearer 是本机管理面凭据，误判即外泄）。
+    #[test]
+    fn loopback_addr_exact_match_only() {
+        for ok in [
+            "127.0.0.1:19099",
+            "localhost:19099",
+            "LOCALHOST:19099",
+            "[::1]:19099",
+            "[::1]",
+            "::1",
+            "http://127.0.0.1:59880/api/version",
+            "https://localhost:443/x",
+        ] {
+            assert!(is_loopback_addr(ok), "{ok:?} 应判 loopback");
+        }
+        for bad in [
+            "127.evil.com:80",
+            "127.0.0.1@evil.com:8080",
+            "localhost.evil.com:80",
+            "10.0.0.1:19099",
+            "0.0.0.0:19099",
+            "[::1]evil",
+            "[::1]:",
+            "",
+            "   ",
+        ] {
+            assert!(!is_loopback_addr(bad), "{bad:?} 不应判 loopback");
+        }
     }
 
     #[tokio::test]
