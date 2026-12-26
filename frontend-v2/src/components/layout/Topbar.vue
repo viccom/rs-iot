@@ -1,0 +1,56 @@
+<script setup lang="ts">
+// Topbar（AUV2-T4）：面包屑 + 开发环境标签 + 网关 ID（等宽）+ 主题切换 + 用户标记（点击登出）。
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
+import Icon from '../ui/Icon.vue'
+import Tag from '../ui/Tag.vue'
+import Breadcrumb from './Breadcrumb.vue'
+import { useAuthStore } from '../../stores/auth'
+
+const props = defineProps<{
+  theme: 'light' | 'dark'
+  /** 网关硬件 ID；未接入时隐藏。 */
+  gatewayId?: string
+}>()
+const emit = defineEmits<{ toggleTheme: [] }>()
+
+const auth = useAuthStore()
+const router = useRouter()
+const initial = computed(() => (auth.user ? auth.user.charAt(0).toUpperCase() : 'A'))
+
+async function logout() {
+  await auth.logout()
+  await router.push('/login')
+}
+
+const envTag = (import.meta.env.VITE_ENV_TAG as string | undefined) || '开发环境'
+</script>
+
+<template>
+  <div class="topbar">
+    <Breadcrumb />
+    <div class="topbar-right">
+      <Tag variant="env">{{ envTag }}</Tag>
+      <span v-if="gatewayId" class="mono gw-id">{{ gatewayId }}</span>
+      <button
+        type="button"
+        class="btn icon"
+        :title="props.theme === 'light' ? '切换深色' : '切换浅色'"
+        aria-label="切换主题"
+        @click="emit('toggleTheme')"
+      >
+        <Icon v-if="props.theme === 'light'" name="sun" />
+        <Icon v-else name="moon" />
+      </button>
+      <button
+        type="button"
+        class="brand-mark user-mark"
+        :title="'登出'"
+        :aria-label="`登出（${auth.user || '未登录'}）`"
+        @click="logout"
+      >
+        {{ initial }}
+      </button>
+    </div>
+  </div>
+</template>

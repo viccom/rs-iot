@@ -105,8 +105,7 @@ export const router = createRouter({
   routes: appRoutes,
 })
 
-/** 鉴权守卫（T1 最小版）：受保护路由无会话镜像 token → /login 并带回跳。
- *  T4 换成 auth store + 401 统一处理，语义不变。 */
+/** 鉴权守卫（AUV2-T4）：会话镜像 token 判定；未登录带 redirect 回跳，已登录访问 /login 回首页。 */
 export function hasSession(): boolean {
   try {
     return typeof localStorage !== 'undefined' && !!localStorage.getItem('webhmi_token')
@@ -119,5 +118,6 @@ router.beforeEach((to) => {
   if (to.meta.auth && !hasSession()) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
+  if (to.path === '/login' && hasSession()) return { path: '/overview' }
   return true
 })

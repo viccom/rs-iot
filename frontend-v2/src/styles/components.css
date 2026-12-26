@@ -652,3 +652,262 @@ th .sort-btn {
     width: 100%;
   }
 }
+
+/* ── 壳层（AUV2-T4，原型 .app/.sidebar/.topbar/.body） ── */
+.app {
+  display: grid;
+  grid-template-columns: var(--iot-sidebar-w) minmax(0, 1fr);
+  min-height: 100vh;
+}
+.sidebar {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  background: var(--iot-surface);
+  border-right: 1px solid var(--iot-border);
+  min-width: 0;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--iot-topbar-h);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--iot-border);
+}
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-primary);
+  color: var(--iot-on-primary);
+  font-weight: 700;
+  font-size: 13px;
+}
+.brand-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+.brand-tag {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--iot-muted);
+  border: 1px solid var(--iot-border);
+  border-radius: 999px;
+  padding: 0 8px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.nav {
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-group-title {
+  font-size: 11px;
+  color: var(--iot-muted);
+  letter-spacing: 0.04em;
+  padding: 12px 10px 4px;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--iot-text-2);
+  background: none;
+  border: 0;
+  border-radius: var(--iot-radius-sm);
+  padding: 7px 10px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.nav-item:hover {
+  background: var(--iot-surface-2);
+  text-decoration: none;
+}
+.nav-item.is-active {
+  background: var(--iot-primary-soft);
+  color: var(--iot-primary);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--iot-primary);
+}
+.nav-item .ico {
+  color: var(--iot-muted);
+}
+.nav-item:hover .ico {
+  color: var(--iot-text-2);
+}
+.nav-item.is-active .ico {
+  color: var(--iot-primary);
+}
+.nav-foot {
+  margin-top: auto;
+  padding: 10px 8px;
+  border-top: 1px solid var(--iot-border);
+}
+.main {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--iot-topbar-h);
+  padding: 0 20px;
+  background: var(--iot-surface);
+  border-bottom: 1px solid var(--iot-border);
+  flex: none;
+}
+.crumb {
+  font-size: 13px;
+  color: var(--iot-muted);
+}
+.crumb b {
+  color: var(--iot-text);
+  font-weight: 600;
+}
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.topbar-right > * {
+  flex: none;
+}
+.gw-id {
+  color: var(--iot-muted);
+}
+.user-mark {
+  border: 0;
+  cursor: pointer;
+  width: 26px;
+  height: 26px;
+}
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 28px;
+}
+
+/* ── 登录 / 404 ── */
+.login-page,
+.notfound-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.login-card {
+  width: min(360px, 100%);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.login-brand h1 {
+  font-size: 20px;
+}
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--iot-muted);
+}
+.login-field .input {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--iot-text);
+  background: var(--iot-surface);
+  border: 1px solid var(--iot-border-strong);
+  border-radius: var(--iot-radius-sm);
+}
+.login-err {
+  margin: 0;
+  font-size: 12px;
+  color: var(--iot-danger);
+}
+.notfound-card {
+  width: min(420px, 100%);
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.notfound-card h1 {
+  font-size: 20px;
+}
+
+/* ── ≤880px：侧栏转横向导航 ── */
+@media (max-width: 880px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    grid-row: 1;
+    flex-direction: row;
+    align-items: center;
+    border-right: 0;
+    border-bottom: 1px solid var(--iot-border);
+    overflow-x: auto;
+  }
+  .brand {
+    border-bottom: 0;
+    height: var(--iot-topbar-h);
+    flex: none;
+  }
+  .brand-tag {
+    display: none;
+  }
+  .nav {
+    flex-direction: row;
+    padding: 0 8px;
+    gap: 2px;
+  }
+  .nav-group {
+    display: contents;
+  }
+  .nav-group-title {
+    display: none;
+  }
+  .nav-item {
+    width: auto;
+    white-space: nowrap;
+  }
+  .nav-foot {
+    display: block;
+    margin: 0;
+    padding: 0 8px;
+    border-top: 0;
+    flex: none;
+  }
+  .main {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .body {
+    padding: 16px;
+  }
+}

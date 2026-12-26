@@ -88,6 +88,8 @@ export interface ApiRequestOptions extends Omit<RequestInit, 'body' | 'headers'>
   query?: Record<string, QueryValue>
   /** 超时毫秒，默认 15s（SSE 不走本层）。0 表示不设超时。 */
   timeoutMs?: number
+  /** 跳过全局 401 处理（登录等"401 是业务结果"的调用）。 */
+  skipUnauthorized?: boolean
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000
@@ -139,7 +141,7 @@ export async function apiFetch<T = unknown>(
   path: string,
   opts: ApiRequestOptions = {},
 ): Promise<T> {
-  const { body, headers: rawHeaders, query, timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...rest } = opts
+  const { body, headers: rawHeaders, query, timeoutMs = DEFAULT_TIMEOUT_MS, signal, skipUnauthorized, ...rest } = opts
   const headers: Record<string, string> = {}
   if (rawHeaders) Object.assign(headers, rawHeaders)
   const token = tokenProvider()
@@ -174,11 +176,6 @@ export async function apiFetch<T = unknown>(
     if (timer) clearTimeout(timer)
   }
 
-  if (res.status === 401) {
-    unauthorizedHandler?.(path)
-    throw new ApiError(401, 'unauthorized', STATUS_FALLBACK[401])
-  }
-
   const text = res.status === 204 ? '' : await res.text()
   let parsed: unknown = undefined
   if (text) {
@@ -189,7 +186,15 @@ export async function apiFetch<T = unknown>(
     }
   }
 
-  if (!res.ok) throw normalizeError(res.status, parsed)
+  if (!res.ok) {
+    const err = normalizeError(res.status, parsed)
+    if (res.status === 401) {
+      if (!skipUnauthorized) unauthorizedHandler?.(path)
+      // 401 统一 code=unauthorized（message/details 保留服务端语义，如"密码错误"）
+      throw new ApiError(401, 'unauthorized', err.message, err.details)
+    }
+    throw err
+  }
   // 旧端点 200 + status:error
   if (isRecord(parsed) && parsed.status === 'error') throw normalizeError(200, parsed)
   if (res.status === 204) return undefined as T
