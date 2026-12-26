@@ -214,6 +214,34 @@ async fn inst_set_and_purge_errors_use_unified_envelope() {
     common::stop_lux(handle).await;
 }
 
+/// RPX R0.6 / V2B-12：`sysstatus.netop` 为配置态摘要，缺省关；热路径不出网。
+#[tokio::test]
+async fn sysstatus_has_netop_summary_disabled_by_default() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sysstatus")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["netop"]["enabled"], false, "{json}");
+    assert_eq!(json["netop"]["state"], "disabled");
+    assert_eq!(json["netop"]["runtime_mode"], "delegated");
+    assert_eq!(
+        json["netop"]["client_id"], "it-hwid",
+        "无显式 client_id 时回退 hwid（ADR R2 提示撞号风险）"
+    );
+    common::stop_lux(handle).await;
+}
+
 /// B1（审计：写路径谎报 ok）正向守门：set 正常路径 200 ok + 回读一致
 /// ——锁定修复（失败路径返 5xx）不破坏正常路径。
 /// 失败路径行为红测**不可达**（豁免登记）：EmbeddedClient 进程内直连

@@ -192,6 +192,9 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "dbsize": dbsize,
         "instances": st.mgr.status(),
+        // RPX R0.6：反代编排配置态摘要（**不做网络探测**——热路径不出网；
+        // 实时探针见 GET /api/v1/integrations/mole-reverse-proxy）。
+        "netop": crate::netop::config_summary(&st.config.networking, st.hwid.as_ref()),
         "metrics": {
             "ctl_send_count": m.ctl_send_count.load(std::sync::atomic::Ordering::Relaxed),
             "ctl_dropped_count": m.ctl_dropped_count.load(std::sync::atomic::Ordering::Relaxed),
@@ -277,6 +280,11 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         }
         if obj.contains_key("devmodel_catalog_token") {
             obj.insert("devmodel_catalog_token".into(), serde_json::json!("***"));
+        }
+        if let Some(serde_json::Value::Object(networking)) = obj.get_mut("networking") {
+            if networking.contains_key("server_token") {
+                networking.insert("server_token".into(), serde_json::json!("***"));
+            }
         }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
@@ -454,6 +462,23 @@ port = 1883
         let cfg = AppConfig::default(); // mqtt.username/password 默认 None
         let v = redact_config(&cfg);
         assert_eq!(v["jwt_secret"], "***");
+    }
+
+    /// `[networking].server_token`（`secret:<ref>` 或字面值）必须脱敏——ref 也不回显。
+    #[test]
+    fn redact_masks_networking_server_token() {
+        let cfg = AppConfig {
+            networking: crate::config::NetworkingConfig {
+                server_token: Some("secret:mole_token".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let v = redact_config(&cfg);
+        assert_eq!(v["networking"]["server_token"], "***");
+        assert!(!v.to_string().contains("mole_token"));
+        // 非 token 字段保留（前端只读配置页需要看形态）。
+        assert_eq!(v["networking"]["client_rest"], "127.0.0.1:59870");
     }
 
     // ---- Task 17：history.health 三档判档（累计占比口径，纯函数；

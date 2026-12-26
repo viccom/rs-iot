@@ -24,6 +24,7 @@ pub mod routes_events;
 pub mod routes_group;
 pub mod routes_history;
 pub mod routes_inst;
+pub mod routes_integration;
 pub mod routes_logs;
 pub mod routes_lua;
 #[cfg(feature = "lua")]
@@ -215,7 +216,7 @@ pub(crate) async fn history_telemetry_snapshot(
 pub(crate) use crate::db::hgetall;
 
 pub fn build_router(state: AppState) -> axum::Router {
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, get, post, put};
     let app = axum::Router::new()
         // Prometheus 抓取端点（免 JWT，机器出口；spec §3）
         .route("/metrics", get(routes_metrics::metrics))
@@ -248,6 +249,25 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/inst/delete", post(routes_inst::delete))
         .route("/api/v1/purge", post(routes_inst::purge))
         .route("/api/v1/inst/stats", get(routes_stat::stats))
+        // 外部集成注册表（V2B-11；控制面编排壳层，非数据面插件）
+        .route("/api/v1/integrations", get(routes_integration::list))
+        .route("/api/v1/integrations/{id}", get(routes_integration::detail))
+        .route(
+            "/api/v1/integrations/{id}/config",
+            put(routes_integration::put_config),
+        )
+        .route(
+            "/api/v1/integrations/{id}/actions/{action}",
+            post(routes_integration::action),
+        )
+        .route(
+            "/api/v1/integrations/{id}/logs",
+            get(routes_integration::logs),
+        )
+        .route(
+            "/api/v1/integrations/{id}/view/{panel}",
+            get(routes_integration::view),
+        )
         // device CRUD
         .route("/api/v1/tags", get(routes_tag::list))
         .route("/api/v1/tags/legacy-export", get(routes_tag::legacy_export))

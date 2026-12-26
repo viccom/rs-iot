@@ -1,0 +1,483 @@
+//! mole 反代编排域（RPX P0：只读可见；默认关、无配置零变化）。
+//!
+//! 与 `plugin/`（数据面 Source/Sink）平级但**不是数据面**：本域只做控制面只读探测
+//! ——`client_rest`（mole client 内置 REST，本机无鉴权，仅回读）与 `server_api`
+//! （mole server REST，Bearer token；隧道权威源）。P0 不 spawn 进程、不写隧道；
+//! 写路径与子域名生成随 RPX P1 另期落地。
+//!
+//! 依赖方向：`netop → config/db(secrets)`；`api` 经 `integration`/`routes_*` 调本域
+//! 公开面，本域绝不反向依赖 api（分层门禁 `scripts/check_layers.py`）。
+//! 出站 HTTP 复用 `lua-http` 已引入的 reqwest——无该 feature 时探针返回
+//! `Unavailable`（注册表/配置面仍可用），零新增依赖。
+
+pub(crate) mod client_rest;
+pub(crate) mod server_api;
+
+use crate::config::NetworkingConfig;
+use serde::Serialize;
+use serde_json::Value;
+
+/// 集成日志 target（与 `integration::mole-reverse-proxy` 的 manifest `logs.filter` 一致）。
+pub const LOG_TARGET: &str = "integration:mole-reverse-proxy";
+
+/// 单探针状态（前端徽标映射见前端设计标准 §6.5.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeState {
+    /// 探测成功。
+    Ok,
+    /// 目标不可达 / 超时 / 非 2xx。
+    Offline,
+    /// 401/403 或凭据缺失。
+    AuthFailed,
+    /// 配置缺失（无 server_url / token 未写入）。
+    NotConfigured,
+    /// `[networking].enabled=false`，未探测。
+    Disabled,
+    /// 编译期缺少出站能力（无 `lua-http`）。
+    Unavailable,
+}
+
+/// 单探针报告（REST 直出；`detail` 为上游原始 JSON 的有界子集）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ProbeReport {
+    /// 探针 id（`client` / `server`）。
+    pub id: &'static str,
+    /// 探测状态。
+    pub state: ProbeState,
+    /// 一行可读摘要（脱敏：绝不含 token）。
+    pub summary: String,
+    /// 版本（client `/api/version`；server 探针为 None）。
+    pub version: Option<String>,
+    /// 上游原始响应（调试/面板用；不含凭据）。
+    pub detail: Value,
+}
+
+/// 隧道摘要（server `/api/v1/tunnels` 只读投影）。
+#[derive(Debug, Clone, Serialize)]
+pub struct TunnelSummary {
+    /// 隧道名。
+    pub name: String,
+    /// 派生域名（server 侧返回）。
+    pub domain: Option<String>,
+    /// 运行态（running/stopped/…，原样）。
+    pub state: Option<String>,
+    /// 是否启用。
+    pub enabled: Option<bool>,
+    /// 所属节点 id。
+    pub node_id: Option<String>,
+    /// 反代目标。
+    pub target: Option<String>,
+    /// 是否属于本机 client（无法判定时 None）。
+    pub mine: Option<bool>,
+}
+
+/// netop 只读状态快照（`GET /api/v1/integrations/{id}` 与 `/view/tunnels` 的数据源）。
+#[derive(Debug, Clone, Serialize)]
+pub struct NetopState {
+    /// `[networking].enabled`。
+    pub enabled: bool,
+    /// server_url 已配置。
+    pub configured: bool,
+    /// 聚合状态：`disabled` / `not_configured` / `running` / `degraded` / `offline` /
+    /// `auth_failed` / `unavailable`。
+    pub state: String,
+    /// `delegated` / `managed`（P0 仅委托）。
+    pub runtime_mode: String,
+    /// 生效 client_id（显式配置或 hwid 回退）。
+    pub client_id: Option<String>,
+    /// mappingName（子域名前缀）。
+    pub mapping_name: String,
+    /// 反代目标。
+    pub target: String,
+    /// client 内置 REST 探针。
+    pub client: Option<ProbeReport>,
+    /// server REST 探针。
+    pub server: Option<ProbeReport>,
+    /// client 版本。
+    pub client_version: Option<String>,
+    /// 隧道列表（只读）。
+    pub tunnels: Vec<TunnelSummary>,
+    /// 非阻断提示（如 token 走字面值、client_id 回退 hwid）。
+    pub warnings: Vec<String>,
+}
+
+/// 探针错误（REST 层不暴露 500 裸错，映射为状态徽标）。
+#[derive(Debug)]
+#[cfg(feature = "lua-http")]
+pub(crate) enum ProbeError {
+    /// 不可达 / 超时。
+    Offline(String),
+    /// 401/403。
+    AuthFailed(String),
+    /// 凭据未配置（`secret:<ref>` 未写入）。
+    NotConfigured(String),
+    /// 非 2xx（含状态码）。
+    BadStatus(u16, String),
+    /// 响应体非法。
+    Invalid(String),
+}
+
+#[cfg(feature = "lua-http")]
+impl ProbeError {
+    pub(crate) fn state(&self) -> ProbeState {
+        match self {
+            Self::Offline(_) => ProbeState::Offline,
+            Self::AuthFailed(_) => ProbeState::AuthFailed,
+            Self::NotConfigured(_) => ProbeState::NotConfigured,
+            Self::BadStatus(_, _) | Self::Invalid(_) => ProbeState::Offline,
+        }
+    }
+
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Offline(m) | Self::AuthFailed(m) | Self::NotConfigured(m) | Self::Invalid(m) => {
+                m.clone()
+            }
+            Self::BadStatus(code, m) => format!("HTTP {code}: {m}"),
+        }
+    }
+}
+
+/// 采集只读快照。**未启用直接返回，不做任何网络请求**（默认关零变化）。
+pub async fn snapshot(cfg: &NetworkingConfig, hwid: &str, lux: &lux::EmbeddedClient) -> NetopState {
+    let client_id = effective_client_id(cfg, hwid);
+    if !cfg.enabled {
+        return NetopState {
+            enabled: false,
+            configured: cfg
+                .server_url
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            state: "disabled".into(),
+            runtime_mode: cfg.runtime_mode.clone(),
+            client_id,
+            mapping_name: cfg.mapping_name.clone(),
+            target: cfg.target.clone(),
+            client: Some(ProbeReport {
+                id: "client",
+                state: ProbeState::Disabled,
+                summary: "未启用（[networking].enabled=false）".into(),
+                version: None,
+                detail: Value::Null,
+            }),
+            server: None,
+            client_version: None,
+            tunnels: Vec::new(),
+            warnings: Vec::new(),
+        };
+    }
+    let configured = cfg
+        .server_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if !configured {
+        return NetopState {
+            enabled: true,
+            configured: false,
+            state: "not_configured".into(),
+            runtime_mode: cfg.runtime_mode.clone(),
+            client_id,
+            mapping_name: cfg.mapping_name.clone(),
+            target: cfg.target.clone(),
+            client: None,
+            server: Some(ProbeReport {
+                id: "server",
+                state: ProbeState::NotConfigured,
+                summary: "缺少 server_url（[networking].server_url）".into(),
+                version: None,
+                detail: Value::Null,
+            }),
+            client_version: None,
+            tunnels: Vec::new(),
+            warnings: Vec::new(),
+        };
+    }
+    probe_all(cfg, lux, client_id).await
+}
+
+/// 生效 client_id：显式配置优先，缺省回退 hwid（ADR R2：同型号 CPU 可能撞号）。
+pub fn effective_client_id(cfg: &NetworkingConfig, hwid: &str) -> Option<String> {
+    cfg.client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| (!hwid.trim().is_empty()).then(|| hwid.trim().to_string()))
+}
+
+/// 把 `host:port` / `http(s)://host` 归一为带 scheme、无尾斜杠的基址。
+#[cfg(feature = "lua-http")]
+pub(crate) fn normalize_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// 聚合状态（纯函数便于单测）：disabled → not_configured → auth_failed → offline →
+/// degraded（任一侧非 ok）→ running（双侧 ok）。
+pub fn aggregate_state(
+    enabled: bool,
+    configured: bool,
+    client: Option<ProbeState>,
+    server: Option<ProbeState>,
+) -> &'static str {
+    if !enabled {
+        return "disabled";
+    }
+    if !configured {
+        return "not_configured";
+    }
+    if matches!(server, Some(ProbeState::AuthFailed)) {
+        return "auth_failed";
+    }
+    let offline = |s: Option<ProbeState>| {
+        matches!(
+            s,
+            Some(ProbeState::Offline | ProbeState::Unavailable | ProbeState::NotConfigured)
+        )
+    };
+    if offline(client) && offline(server) {
+        return "offline";
+    }
+    let ok = |s: Option<ProbeState>| matches!(s, Some(ProbeState::Ok) | None);
+    if ok(client) && ok(server) {
+        "running"
+    } else {
+        "degraded"
+    }
+}
+
+/// 配置派生摘要（`sysstatus.netop` 用；**不做网络探测**，避免热路径出网）。
+pub fn config_summary(cfg: &NetworkingConfig, hwid: &str) -> Value {
+    let configured = cfg
+        .server_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    serde_json::json!({
+        "enabled": cfg.enabled,
+        "configured": configured,
+        // 热路径只报配置态；实时探针见 GET /api/v1/integrations/mole-reverse-proxy。
+        "state": if !cfg.enabled { "disabled" } else if !configured { "not_configured" } else { "configured" },
+        "runtime_mode": cfg.runtime_mode,
+        "client_id": effective_client_id(cfg, hwid),
+        "mapping_name": cfg.mapping_name,
+        "target": cfg.target,
+    })
+}
+
+#[cfg(feature = "lua-http")]
+async fn probe_all(
+    cfg: &NetworkingConfig,
+    lux: &lux::EmbeddedClient,
+    client_id: Option<String>,
+) -> NetopState {
+    let (client, server) = tokio::join!(
+        client_rest::probe(&cfg.client_rest),
+        server_api::probe(cfg, lux, client_id.as_deref())
+    );
+    let mut warnings = Vec::new();
+    if cfg
+        .server_token
+        .as_deref()
+        .is_some_and(|t| !t.starts_with(crate::db::secrets::REF_PREFIX))
+    {
+        warnings.push("server_token 为字面值（建议改用 secret:<ref>，避免明文落配置）".into());
+    }
+    if cfg.client_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        warnings.push("client_id 未显式配置，回退 hwid（同型号 CPU 可能撞号）".into());
+    }
+    let client_version = client.as_ref().ok().and_then(|c| c.report.version.clone());
+    let tunnels = server
+        .as_ref()
+        .ok()
+        .map(|s| s.tunnels.clone())
+        .unwrap_or_default();
+    let client_report = client
+        .map(|p| p.report)
+        .unwrap_or_else(|e| error_report("client", &e));
+    let server_report = server
+        .map(|p| p.report)
+        .unwrap_or_else(|e| error_report("server", &e));
+    let state = aggregate_state(
+        true,
+        true,
+        Some(client_report.state),
+        Some(server_report.state),
+    );
+    // 失败落 info（页面轮询时避免 warn 刷屏 / 误触告警），成功落 debug。
+    if client_report.state != ProbeState::Ok {
+        tracing::info!(target: LOG_TARGET, "mole client 探针失败: {}", client_report.summary);
+    }
+    if server_report.state != ProbeState::Ok {
+        tracing::info!(target: LOG_TARGET, "mole server 探针失败: {}", server_report.summary);
+    }
+    if state == "running" {
+        tracing::debug!(target: LOG_TARGET, "mole 探针正常: client={:?} tunnels={}", client_version, tunnels.len());
+    }
+    NetopState {
+        enabled: true,
+        configured: true,
+        state: state.into(),
+        runtime_mode: cfg.runtime_mode.clone(),
+        client_id,
+        mapping_name: cfg.mapping_name.clone(),
+        target: cfg.target.clone(),
+        client: Some(client_report),
+        server: Some(server_report),
+        client_version,
+        tunnels,
+        warnings,
+    }
+}
+
+/// 探针失败 → 报告（状态/文案来自 [`ProbeError`]，detail 为空）。
+#[cfg(feature = "lua-http")]
+fn error_report(id: &'static str, error: &ProbeError) -> ProbeReport {
+    ProbeReport {
+        id,
+        state: error.state(),
+        summary: error.message(),
+        version: None,
+        detail: Value::Null,
+    }
+}
+
+#[cfg(not(feature = "lua-http"))]
+async fn probe_all(
+    _cfg: &NetworkingConfig,
+    _lux: &lux::EmbeddedClient,
+    client_id: Option<String>,
+) -> NetopState {
+    NetopState {
+        enabled: true,
+        configured: true,
+        state: "unavailable".into(),
+        runtime_mode: _cfg.runtime_mode.clone(),
+        client_id,
+        mapping_name: _cfg.mapping_name.clone(),
+        target: _cfg.target.clone(),
+        client: Some(ProbeReport {
+            id: "client",
+            state: ProbeState::Unavailable,
+            summary: "编译未含 lua-http（reqwest），无法探测 mole client".into(),
+            version: None,
+            detail: Value::Null,
+        }),
+        server: Some(ProbeReport {
+            id: "server",
+            state: ProbeState::Unavailable,
+            summary: "编译未含 lua-http（reqwest），无法探测 mole server".into(),
+            version: None,
+            detail: Value::Null,
+        }),
+        client_version: None,
+        tunnels: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_id_explicit_overrides_hwid() {
+        let mut cfg = NetworkingConfig::default();
+        assert_eq!(effective_client_id(&cfg, "hw-1").as_deref(), Some("hw-1"));
+        cfg.client_id = Some("gw-001".into());
+        assert_eq!(effective_client_id(&cfg, "hw-1").as_deref(), Some("gw-001"));
+        cfg.client_id = Some("   ".into());
+        assert_eq!(
+            effective_client_id(&cfg, "hw-1").as_deref(),
+            Some("hw-1"),
+            "空白视为未配置"
+        );
+        assert_eq!(
+            effective_client_id(&cfg, "").as_deref(),
+            None,
+            "hwid 也空 → None"
+        );
+    }
+
+    #[test]
+    fn aggregate_state_matrix() {
+        use ProbeState::{AuthFailed, NotConfigured, Offline, Ok};
+        assert_eq!(aggregate_state(false, true, Some(Ok), Some(Ok)), "disabled");
+        assert_eq!(
+            aggregate_state(true, false, Some(Ok), Some(Ok)),
+            "not_configured"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Ok), Some(AuthFailed)),
+            "auth_failed"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Offline), Some(Offline)),
+            "offline"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Offline), Some(NotConfigured)),
+            "offline"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Ok), Some(Offline)),
+            "degraded"
+        );
+        assert_eq!(
+            aggregate_state(true, true, Some(Offline), Some(Ok)),
+            "degraded"
+        );
+        assert_eq!(aggregate_state(true, true, Some(Ok), Some(Ok)), "running");
+        assert_eq!(
+            aggregate_state(true, true, None, Some(Ok)),
+            "running",
+            "单侧缺席按 ok 聚合"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_snapshot_does_not_probe() {
+        // client_rest 指向黑洞端口：若误探测会等到超时；disabled 必须瞬间返回。
+        let cfg = NetworkingConfig {
+            client_rest: "127.0.0.1:9".into(),
+            server_url: Some("http://127.0.0.1:9".into()),
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let client = test_client("netop-disabled").await;
+        let state = snapshot(&cfg, "hw", &client).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(state.state, "disabled");
+        assert_eq!(
+            state.client.as_ref().map(|c| c.state),
+            Some(ProbeState::Disabled)
+        );
+        assert!(state.tunnels.is_empty());
+    }
+
+    /// 唯一临时 lux（disabled 路径不触网，但签名需要 client）。
+    async fn test_client(tag: &str) -> lux::EmbeddedClient {
+        let cfg = crate::config::AppConfig {
+            lux: crate::config::LuxConfig {
+                port: 0,
+                data_dir: std::env::temp_dir()
+                    .join(format!("netop-{tag}-{}", std::process::id()))
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let handle = lux::run_with_config(crate::db::build_lux_config(&cfg))
+            .await
+            .expect("lux");
+        let client = handle.client();
+        std::mem::forget(handle);
+        client
+    }
+}

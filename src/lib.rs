@@ -32,6 +32,8 @@ pub mod history;
 pub mod host;
 /// 硬件 ID 生成。
 pub mod hwid;
+/// 外部集成注册表（V2B-11）：声明式清单 + 状态聚合（控制面，非数据面）。
+pub mod integration;
 /// 报文 trace：per-instance 运行时开关 + 字节 dump（裸报文调试）。
 pub mod io_trace;
 /// 日志保留期清理（按天/按总大小 + 周期 cleanup task）。
@@ -40,6 +42,8 @@ mod log_cleanup;
 pub mod log_ringbuffer;
 /// 设备模型注册表（物模型）域：地址参数化/属性合并/类型校验/存储/迁移。
 pub mod model;
+/// mole 反代编排域（RPX P0 只读）：client/server 探针，默认关零出网。
+pub mod netop;
 pub mod pipeline;
 /// 插件系统（trait 契约、注册表、实例管理、内置实现）。
 pub mod plugin;

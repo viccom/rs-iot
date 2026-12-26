@@ -18,6 +18,21 @@ jwt_secret = "CHANGE_ME_strong_random_secret"   # 必改：默认弱密钥会在
 # devmodel_catalog_url = "https://models.px.metme.top"
 # devmodel_catalog_token = "<Bearer token，绝不回显>"
 
+# mole 反代编排（RPX P0 只读 / V2B-12）。默认关：不发任何出站请求、不 spawn 进程。
+# 启用后 GET /api/v1/integrations 只读探测 client/server；写动作随 RPX P1 落地。
+# server_token 推荐 secret:<ref>（POST /api/v1/secret/set 写入；绝不回显/落日志）。
+# [networking]
+# enabled = false
+# server_url = "https://mole.example"
+# client_id = "gw-001"                 # 缺省回退 hwid（同型号 CPU 可能撞号，多网关须显式）
+# server_token = "secret:mole_token"
+# mapping_name = "rsiot"               # 子域名前缀 <mapping>-<clientId>.<domain>
+# client_rest = "127.0.0.1:59870"      # mole client 内置 REST（本机无鉴权，仅回读）
+# target = "127.0.0.1:20000"           # 反代回源
+# runtime_mode = "delegated"           # warden/systemd 已管，rs-iot 只探测
+# probe_secs = 30
+# auto_start = false                   # P0 不生效，保留给 RPX P1
+
 [lux]
 port = 6390
 # 非 loopback 绑定必须配 password（启动期校验，缺则拒绝启动）

@@ -109,6 +109,9 @@ pub struct AppConfig {
     pub devmodel_catalog_token: Option<String>,
     /// 设备模型平台消费投影默认值（`catalog`/`pull` 未显式传 `projection` 时使用）。
     pub devmodel_projection: String,
+    /// `[networking]` mole 反代编排配置（RPX P0 只读；默认关，存量配置零变化）。
+    #[serde(default)]
+    pub networking: NetworkingConfig,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -189,6 +192,7 @@ impl Default for AppConfig {
             devmodel_catalog_url: None,
             devmodel_catalog_token: None,
             devmodel_projection: "rs-iot-edge@3".into(),
+            networking: NetworkingConfig::default(),
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }
@@ -215,6 +219,54 @@ impl Default for MqttConfig {
             username: None,
             password: None,
             publish_interval_secs: 5,
+        }
+    }
+}
+
+/// `[networking]` mole 反代编排配置（RPX P0：只读探测 + 前端只读面）。
+///
+/// **默认关**：`enabled=false` 时 `netop` 不发任何出站请求、不 spawn 进程，
+/// `sysstatus`/`/integrations` 只报「未启用」，存量部署逐字段不变。
+/// `server_token` 推荐 `secret:<ref>`（经 `db/secrets` 解析，不入日志/响应）；
+/// 字面值仅开发验证用。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkingConfig {
+    /// 是否启用反代编排（默认 false）。
+    pub enabled: bool,
+    /// mole server 基址（如 `https://mole.example`）；None = 未配置。
+    pub server_url: Option<String>,
+    /// 本机节点 client_id（T4：部署期显式配置；缺省回退 `hwid`，同型号 CPU 有撞号风险）。
+    pub client_id: Option<String>,
+    /// server 访问令牌（`secret:<ref>` 或字面值；绝不回显）。
+    pub server_token: Option<String>,
+    /// 隧道 mappingName（子域名前缀，默认 `rsiot`）。
+    pub mapping_name: String,
+    /// mole client 内置 REST 地址（默认 `127.0.0.1:59870`，无鉴权仅本机，只作回读）。
+    pub client_rest: String,
+    /// 反代目标（默认本机 rs-iot API `127.0.0.1:20000`）。
+    pub target: String,
+    /// 运行方式：`delegated`（warden/systemd 已管，只探测）| `managed`（后续期拉起）。
+    pub runtime_mode: String,
+    /// 探针周期秒（P0 仅供前端轮询参考；服务端不后台定时探测）。
+    pub probe_secs: u64,
+    /// 是否随 rs-iot 启动自动启用（P0 不生效，保留给 RPX P1）。
+    pub auto_start: bool,
+}
+
+impl Default for NetworkingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: None,
+            client_id: None,
+            server_token: None,
+            mapping_name: "rsiot".into(),
+            client_rest: "127.0.0.1:59870".into(),
+            target: "127.0.0.1:20000".into(),
+            runtime_mode: "delegated".into(),
+            probe_secs: 30,
+            auto_start: false,
         }
     }
 }
@@ -967,6 +1019,40 @@ lua_package_cache_versions = 5
 
         let cfg: AppConfig = toml::from_str(r#"devmodel_projection = "rs-iot-edge@4""#).unwrap();
         assert_eq!(cfg.devmodel_projection, "rs-iot-edge@4");
+    }
+
+    /// `[networking]` 默认关 + 缺省值；存量 toml 无该段照常解析（零变化）。
+    #[test]
+    fn networking_default_off_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert!(!cfg.networking.enabled, "默认关");
+        assert_eq!(cfg.networking.server_url, None);
+        assert_eq!(cfg.networking.client_rest, "127.0.0.1:59870");
+        assert_eq!(cfg.networking.target, "127.0.0.1:20000");
+        assert_eq!(cfg.networking.runtime_mode, "delegated");
+
+        let cfg: AppConfig = toml::from_str(
+            r#"[networking]
+enabled = true
+server_url = "https://mole.example"
+client_id = "gw-001"
+server_token = "secret:mole_token"
+mapping_name = "iot"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.networking.enabled);
+        assert_eq!(
+            cfg.networking.server_url.as_deref(),
+            Some("https://mole.example")
+        );
+        assert_eq!(cfg.networking.client_id.as_deref(), Some("gw-001"));
+        assert_eq!(
+            cfg.networking.server_token.as_deref(),
+            Some("secret:mole_token")
+        );
+        assert_eq!(cfg.networking.mapping_name, "iot");
+        assert_eq!(cfg.networking.probe_secs, 30, "未设字段走默认");
     }
 
     /// EventBus 容量配置化（C 阶段 T2 / R6）：缺省 256，显式配置覆盖。
