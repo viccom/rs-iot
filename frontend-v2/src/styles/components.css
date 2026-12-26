@@ -1324,3 +1324,48 @@ th .sort-btn {
     padding: 16px;
   }
 }
+
+/* ── 系统日志流（AUV2-T8，原型） ── */
+.stream {
+  font-family: var(--iot-mono);
+  font-size: 11.5px;
+  line-height: 20px;
+  max-height: 520px;
+  overflow: auto;
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+}
+.log-row {
+  display: grid;
+  grid-template-columns: 88px 46px minmax(0, 1fr);
+  gap: 8px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.log-row:nth-child(even) {
+  background: color-mix(in srgb, var(--iot-surface-3) 45%, transparent);
+}
+.log-row .ts {
+  color: var(--iot-muted);
+}
+.log-row .lv {
+  font-weight: 700;
+  text-align: center;
+}
+.lv.info {
+  color: var(--iot-info);
+}
+.lv.warn {
+  color: var(--iot-warning);
+}
+.lv.error {
+  color: var(--iot-danger);
+}
+.lv.debug {
+  color: var(--iot-muted);
+}
+.log-row .msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
