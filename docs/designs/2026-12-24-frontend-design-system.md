@@ -1,7 +1,8 @@
 # rs-iot 体系前端设计标准 v1（Design System）
 
-> **状态**：in-review（2026-12-24 提案，待评审；评审通过后转 accepted 并分期落地）
+> **状态**：accepted（2026-12-26 实施基线：D1–D10 采纳；§10 待裁决项由 AUV2 计划锁定；原 in-review 评审完成）
 > **日期**：2026-12-24
+> **实施计划**：[AUV2 管理台 v2 前端实现计划](2026-12-26-admin-ui-v2-implementation-plan.md)
 > **关联**：[rs-iot 管理台重构原型](2026-12-24-admin-ui-redesign-prototype.html)、[设备模型平台消费侧决策](../decisions/2026-12-22-device-model-platform-sync.md)、[托管包 P0 决策](../decisions/2026-12-24-lua-package-p0-trust-params.md)、[前端 v2 后端适配缺口 TODO](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）
 
 ## 1. 目的与范围
@@ -325,6 +326,8 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 
 ## 8. 落地与迁移（本标准评审通过后另行排期，本轮不实施）
 
+> 2026-12-26：rs-iot 管理台的 S1（换肤）+ S2（信息架构重组）由 [AUV2 实现计划](2026-12-26-admin-ui-v2-implementation-plan.md) 落地；S3（hmi theme-bridge）与 S4（simulator 壳层）仍另行排期。
+
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | S1 | rs-iot 管理台换肤：令牌文件替换为 §4，不改信息架构 | 现有页面零功能回归；截图对比；对比度抽检 |
@@ -351,6 +354,8 @@ rs-iot 体系现有 5 个带界面的软件，分属两套互不一致的视觉�
 2026-12-26 增补：系统 / 外部集成（集成插件）页面与方案——mole 反代 / vnt2 VPN 两份声明式清单、统一详情抽屉与安全门禁、集成插件规范抽屉（§6.5）。
 
 ## 10. 待裁决
+
+> 2026-12-26 实施基线裁决：第 1–4 项由 [AUV2 计划](2026-12-26-admin-ui-v2-implementation-plan.md) 锁定（主色 `#1f4e8c`、深色必选交付、不引入统一组件库、Runtime 变体不在本次范围）；其余已裁决项保持原结论。
 
 1. 主色：推荐 `#1f4e8c`（§3 D3）；备选保留青蓝 `#146a9a`（需同时改两个已上线平台，且对比度仅 AA）。
 2. Runtime 强调色是否保留工业青，还是完全收敛到 `#6ea8f0`。

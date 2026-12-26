@@ -131,6 +131,21 @@ cd frontend && npm ci && npm run test -- --run && npm run build
 仅 `npm run build` 不会更新二进制——必须重编 gateway；且 rust-embed 不感知 dist 内容变化，
 必要时 `touch crates/rsiot-gateway/src/static_assets.rs` 再编译。
 
+**管理台 v2（AUV2，阶段 A 并行入口）**：计划与任务门禁见
+[admin-ui-v2-implementation-plan.md](../designs/2026-12-26-admin-ui-v2-implementation-plan.md) §6–§7。
+
+```bash
+cd frontend
+npm run test -- --run                 # 单元/组件/store（Vitest + jsdom）
+npx vue-tsc --noEmit                  # 类型检查
+npm run build                         # 生产构建
+npx playwright test                   # e2e + 视觉 + a11y（自动起 Vite :5296）
+RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npx playwright test e2e/real-api.spec.ts
+                                      # 真实 API 只读冒烟（不写数据；无后端时 skip）
+```
+
+阶段 B 切换默认入口后，`/` 即 v2；`v2.html` 可保留一个版本作为回退入口，随后删除。
+
 ## 二、集成测试索引（`tests/`，数量 `ls tests/*.rs | wc -l`，命名规约见下）
 
 命名 `*_e2e.rs` 为端到端，无后缀三篇为早期 M0 遗留（`dataflow` / `api_flow` / `config_load`）。
