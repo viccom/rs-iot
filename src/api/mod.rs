@@ -426,6 +426,8 @@ pub fn build_router(state: AppState) -> axum::Router {
         )
         // 实时数据查询
         .route("/api/v1/rtdatas", get(routes_rtdata::rtdatas))
+        // 总览/设备宫格摘要（V2B-16：每设备点数/last_ts/在线启发/关键值）
+        .route("/api/v1/rtdata/summary", get(routes_rtdata::summary))
         // 实时数据订阅（OPC UA 式：snapshot 全量 + 周期 datachange；
         // 设计 docs/designs/2026-08-23-rtdata-subscribe-plan.md）
         .route(

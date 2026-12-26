@@ -32,6 +32,8 @@ fn level_num(s: &str) -> u8 {
 pub struct LogQuery<'a> {
     /// 级别下限:Some("warn") → 仅 error + warn。
     pub level: Option<&'a str>,
+    /// 精确级别(V2B-17):Some("warn") → 仅 warn;与 `level` 同给时以本字段为准。
+    pub level_exact: Option<&'a str>,
     /// target 精确匹配(如 "io_trace")。
     pub target: Option<&'a str>,
     /// 实例 ID 精确匹配(`fields.inst_id`);系统级日志(无实例)不匹配。
@@ -71,6 +73,7 @@ impl LogRingBuffer {
         self.query(
             LogQuery {
                 level,
+                level_exact: None,
                 target,
                 inst_id: None,
             },
@@ -84,9 +87,14 @@ impl LogRingBuffer {
     pub fn query(&self, q: LogQuery<'_>, limit: usize) -> Vec<LogEntry> {
         let e = self.entries.lock().expect("ring buffer mutex poisoned");
         let threshold = q.level.map(level_num);
+        // V2B-17：精确级别（`level_exact` 优先——同给时忽略 `level` 阈值；未知级别串
+        // 当 INFO(3)，与 level_num 同口径——不给错误响应,避免前端 chips 打错字拿到 500）。
+        let exact = q.level_exact.map(level_num);
+        let threshold = if exact.is_some() { None } else { threshold };
         e.iter()
             .rev()
             .filter(|en| threshold.is_none_or(|t| level_num(&en.level) <= t))
+            .filter(|en| exact.is_none_or(|t| level_num(&en.level) == t))
             .filter(|en| q.target.is_none_or(|tg| en.target == tg))
             .filter(|en| {
                 q.inst_id
@@ -289,6 +297,54 @@ mod tests {
         let r = buf.recent(Some("warn"), None, 100);
         assert_eq!(r.len(), 2);
         assert!(r.iter().all(|e| e.level == "ERROR" || e.level == "WARN"));
+    }
+
+    /// V2B-17：`level_exact` 精确级别——只取该级别,不向下含。
+    #[test]
+    fn query_level_exact_matches_only_that_level() {
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry("ERROR", "a", "e"));
+        buf.push(entry("WARN", "a", "w1"));
+        buf.push(entry("WARN", "b", "w2"));
+        buf.push(entry("INFO", "a", "i"));
+        let r = buf.query(
+            LogQuery {
+                level_exact: Some("warn"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 2, "精确 warn 只含两条 WARN：{r:?}");
+        assert!(r.iter().all(|e| e.level == "WARN"));
+        // 阈值语义不受影响（对照）。
+        let r = buf.query(
+            LogQuery {
+                level: Some("warn"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 3, "阈值 warn = error+warn");
+        // 未知级别串当 INFO(3)（与 level_num 同口径,不报错）。
+        let r = buf.query(
+            LogQuery {
+                level_exact: Some("verbose"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 1, "未知级别按 INFO 匹配：{r:?}");
+        // level 与 level_exact 同给 → exact 优先。
+        let r = buf.query(
+            LogQuery {
+                level: Some("error"),
+                level_exact: Some("info"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].level, "INFO");
     }
 
     #[test]

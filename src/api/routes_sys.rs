@@ -250,6 +250,24 @@ pub fn plugins_payload() -> serde_json::Value {
         "sinks": crate::plugin::registry::sink_names(),
         "schema_version": crate::plugin::schema::SCHEMA_VERSION,
         "schemas": crate::plugin::schema::schemas(),
+        // 能力位（V2B 裁剪构建 404 问题的最小改动解）：feature 缺席时市场类端点
+        // `/devmodel/{catalog,pull}`、`/lua/packages/{catalog,sync}` 随编译缺席（404），
+        // 前端按能力位显示「市场不可用」而不是把 404 当空目录。
+        "capabilities": capabilities_payload(),
+    })
+}
+
+/// 当前编译面能力位（feature 门控端点的稳定探针）。
+///
+/// 纯函数；`lua-http` 缺席时对应能力为 false——前端据此禁用市场/同步入口。
+#[must_use]
+pub fn capabilities_payload() -> serde_json::Value {
+    serde_json::json!({
+        "devmodel_market": cfg!(feature = "lua-http"),
+        "lua_package_market": cfg!(feature = "lua-http"),
+        "lua_stdlib_sync": cfg!(feature = "lua-http"),
+        "history": cfg!(feature = "history"),
+        "integrations_actions": cfg!(feature = "lua-http"),
     })
 }
 
@@ -399,6 +417,16 @@ mod tests {
         );
         assert!(v["sources"].is_array());
         assert!(v["schemas"].is_array(), "schemas 应为数组: {v}");
+        // V2B 能力位：默认构建（lua + lua-http）下市场能力开启；history 出默认面。
+        assert_eq!(
+            v["capabilities"]["devmodel_market"],
+            cfg!(feature = "lua-http")
+        );
+        assert_eq!(
+            v["capabilities"]["lua_package_market"],
+            cfg!(feature = "lua-http")
+        );
+        assert_eq!(v["capabilities"]["history"], cfg!(feature = "history"));
         // 每条 schema 有 app_code 与 fields 数组（前端按 app_code 选表单）。
         for s in v["schemas"].as_array().expect("schemas array") {
             assert!(s["app_code"].is_string(), "{s}");

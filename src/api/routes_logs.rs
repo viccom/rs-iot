@@ -17,6 +17,8 @@ use serde::Deserialize;
 pub struct RecentQuery {
     /// 过滤级别(>= 给定,如 "warn" → error+warn)。
     pub level: Option<String>,
+    /// 精确级别(V2B-17,如 "warn" → 仅 warn;与 `level` 同给时以本字段为准)。
+    pub level_exact: Option<String>,
     /// 过滤 target(精确,如 "io_trace")。
     pub target: Option<String>,
     /// 过滤实例 ID(精确,匹配 `fields.inst_id`;空串视为不过滤)。
@@ -34,6 +36,7 @@ pub async fn recent(
     let entries = st.log_ringbuffer.query(
         crate::log_ringbuffer::LogQuery {
             level: q.level.as_deref(),
+            level_exact: q.level_exact.as_deref(),
             target: q.target.as_deref(),
             inst_id: q.inst_id.as_deref().filter(|s| !s.is_empty()),
         },

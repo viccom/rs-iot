@@ -396,6 +396,7 @@ pub fn logs(
         .query(
             LogQuery {
                 level,
+                level_exact: None,
                 target: Some(&target),
                 inst_id: None,
             },

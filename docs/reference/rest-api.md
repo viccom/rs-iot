@@ -256,10 +256,12 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 |---|---|---|---|
 | GET | `/api/v1/rtdatas` | `?dev_id=`（可选） | 单设备 `{<field>:[ts,localTime,value]}` 或 `[ts,localTime,value,[quality,reason?]]`；不传 `{<devId>:{<field>:...}}` 全量 |
 | GET | `/api/v1/rtdatas/subscribe` | `?dev_id=`（逗号分隔，可选）`&tag=`（可选）`&interval=`（ms，可选，默认 1000，clamp [100,60000]） | SSE：`snapshot`（连接即推，逐设备全量）+ `datachange`（周期，仅值变化/删除）；cell 与 `/rtdatas` 同构（§4.14） |
+| GET | `/api/v1/rtdata/summary` | `?staleness=`（可选，秒，默认 30，clamp [1,86400]） | `{devices:[{devid,points,last_ts,online,values:{<tag>:value}}],staleness_secs}`（V2B-16，总览宫格摘要；`online` 为启发——`now-last_ts ≤ staleness`；`values` 仅标量值、不带 cell 三元组与质量位） |
 
 - 每个 field 值尝试 JSON 解析（失败保留原始字符串）
 - **cell 两形态（QLY）**：无质量 / Good 保持三元组 `[ts, localTime, value]`；非 Good 质量（uncertain/bad）为四元组 `[ts, localTime, value, [quality, reason?]]`——`quality ∈ good|uncertain|bad`，`reason` 可选（如 OPC UA 状态名 `BadTimeout`）。质量与第 1 位 `ts` 同源（采集时刻，无独立质量时间戳，R3 裁决）。坏质量不删值：值沿用上次有效值（RMW），质量单独更新。设计见 `docs/designs/2026-12-26-quality-flag-design.md`
 - **只读最新快照**，无时间范围/分页/聚合——历史查询走 §4.18 `GET /api/v1/history`
+- **`/api/v1/rtdata/summary`（V2B-16）**：每设备轻量摘要（点数 / `last_ts` 取点集最大 / 在线启发 / 每点最新值，tag 为 field 末段去 `<devid>.` 前缀）。在线是**启发**（rtdata 无心跳概念，采集周期大于阈值的慢设备会被误判离线，前端可按模型 period 校正）；非标量值与坏 cell（缺 ts/非数组）跳过；`points` 数 field 数与值解析无关。全量数据仍走 `/rtdatas`
 - **实时值不在配置 runtime 的 RESP 口**：`rtdata:<devId>` 属独立 `Memory + Ephemeral` runtime
   （无 RESP/HTTP 监听）。外部客户端连 `:6390` 执行 `HGETALL rtdata:<dev>` **必然读空**，
   验证实时数据只能走本端点（或 §4.14 SSE）；配置类数据（users/instances/devmodels/devreg…）
@@ -283,7 +285,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | POST | `/api/v1/inst/trace` | JWT | `{"inst_id":"...","duration_secs":60}` | `{"status":"ok","deadline_ms":...}`；实例未运行 404 |
 | GET | `/api/v1/inst/trace` | JWT | — | `{"active":["<inst_id>",...]}`（已惰性过滤超时项） |
 | DELETE | `/api/v1/inst/trace` | JWT | `?inst_id=` | `{"status":"ok"}` |
-| GET | `/api/v1/logs/recent` | JWT | `?level=&target=&inst_id=&limit=`（均可选） | `[LogEntry]`（最近 N 条结构化日志） |
+| GET | `/api/v1/logs/recent` | JWT | `?level=&level_exact=&target=&inst_id=&limit=`（均可选） | `[LogEntry]`（最近 N 条结构化日志） |
 
 **`/metrics`**（机器出口）：进程级 family 含 `rs_iot_info`/uptime/进程 CPU/内存/ctl/pipeline/hub/主链路守恒账/元数据版本管理/per-instance 9 family —— 实例级 5 = `rs_iot_instance_info` + `tick_total`/`fail_total`/`last_activity_duration_ms`/`last_activity_ts`；per-group 4 = `rs_iot_instance_group_{tick_total,fail_total,last_duration_ms,interval_ms}`（带 `group` 标签，数据源 stat `extra.collect_groups`，仅内置轮询插件按组调度时输出组行；实例级 tick 为各组汇总）。**history 28 family（仅引擎 ok 时输出；disabled/init_failed 省略）**：应用层 17 = 12 counter `rs_iot_history_{sent,written,dropped,deadbanded,skipped,lane_mismatch,nonfinite_skipped,dup_ts_skipped,stale_ts_dropped,ts_rejected,len_rejected,errors}_total` + `deadband_evaluated_total` + `write_errors_total{kind="memory_budget|cardinality|wal_disk|closed|other"}` + gauges `archived_tags`/`deadband_reduction_ratio` + `series`；Chronix 11 = `engine_segment_count`/`engine_measurement_count`/`engine_disk_usage_bytes`/`engine_wal_sequence`/`engine_tombstone_count`/`engine_leased_segments`/`engine_memtable_bytes`/`engine_interner_bytes`/`engine_wal_buffer_bytes`/`engine_catalog_bytes`/`engine_compaction_backpressure_active`。旧 tsink 的 memory/seal/catalog/admission family 已删除。
 
@@ -291,7 +293,8 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 **`/api/v1/inst/trace`**（P1 #2，报文 trace 开关）：per-instance 运行时激活收发字节 hex dump（裸报文调试）。激活后该实例收发字节进 tracing target `io_trace`（抓包风格 `[inst_id] TX/RX <hex>`，惰性超时关闭）。**覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ modbus 4 传输（`TraceIo<T>` 包底层 IO——TCP/RTU serial/RTU tcp/RTU udp）**；opcua/s7（非裸报文协议）/sidecar（bridge IPC 帧）后置。
 
-**`/api/v1/logs/recent`**（P1 #3，日志 ring buffer 快照）：内存 ring buffer 截获最近 N 条日志（`[log].ring_buffer_capacity` 默认 2000），结构化 `LogEntry{ts, level, target, message, fields}`。`level=`（>= 给定，如 `warn` → error+warn）/`target=`（精确，如 `io_trace`）/`inst_id=`（按实例过滤，匹配 `fields.inst_id`——实例任务由 `instance.rs` 的 `plugin_instance` span 注入；同插件多实例共用 target，只能靠它精分；空串视为不过滤，未知实例返回 `[]` 而非 404；**过滤先于 `limit`**，避免别的实例占满窗口导致漏条目）/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。
+**`/api/v1/logs/recent`**（P1 #3，日志 ring buffer 快照）：内存 ring buffer 截获最近 N 条日志（`[log].ring_buffer_capacity` 默认 2000），结构化 `LogEntry{ts, level, target, message, fields}`。`level=`（>= 给定，如 `warn` → error+warn）/`target=`（精确，如 `io_trace`）/`inst_id=`（按实例过滤，匹配 `fields.inst_id`——实例任务由 `instance.rs` 的 `plugin_instance` span 注入；同插件多实例共用 target，只能靠它精分；空串视为不过滤，未知实例返回 `[]` 而非 404；**过滤先于 `limit`**，避免别的实例占满窗口导致漏条目）/`level_exact=`（V2B-17，精确级别——如 `warn` → **仅** warn，与阈值 `level` 同给时以 `level_exact` 为准；未知级别串按 INFO 匹配不报错）
+/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。
 
 > **报文 trace 按设计不落盘**：trace 报文（trace level）只进内存 ring buffer（2000 条/实例，按需激活、用完关闭），不写入日志文件——避免 hex 数据撑爆磁盘；常规运行日志（info/warn/error）才 daily 落盘。
 
@@ -705,6 +708,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **默认值单一事实源**：`default` 引用各插件 config 常量（`DEFAULT_*`），改一处即跟随；后端 `plugin::schema::tests` 对拍锁防漂移。
 - **覆盖范围**：仅登记**编入当前编译面**的插件（feature 门控——与 `sources` 同源）。未登记 `app_code` → 前端回退 JSON 文本框（与旧行为一致）。
 - **`schema_version`**：形状版本（当前 `1`）。前端遇不识别版本整体回退本地镜像/JSON 文本框（灰度期两套并存）。
+- **`capabilities` 能力位（V2B，裁剪构建 404 问题最小改动解）**：`{devmodel_market, lua_package_market, lua_stdlib_sync, history, integrations_actions}`（布尔）——feature 缺席时市场/同步类端点随编译缺席（404），前端按能力位显示「市场不可用」而不是把 404 当空目录。`devmodel_market`/`lua_package_market`/`lua_stdlib_sync`/`integrations_actions` 随 `lua-http`、`history` 随 `history` feature。
 
 ### 4.22 外部集成注册表（`routes_integration.rs`，V2B-11 / V2B-12）
 
