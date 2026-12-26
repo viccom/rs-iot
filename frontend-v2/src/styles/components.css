@@ -658,6 +658,56 @@ th .sort-btn {
 
 
 
+
+/* ── 模型/市场共用：来源状态条（AUV2-T9） ── */
+.source-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  background: var(--iot-surface);
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius);
+}
+.src-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.source-bar .url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-bar .grow {
+  flex: 1;
+  min-width: 200px;
+}
+.mf-tags {
+  width: 100%;
+  border-collapse: collapse;
+}
+.mf-tags th,
+.mf-tags td {
+  padding: 4px;
+}
+.mf-tags .input,
+.mf-tags .mini-select {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  font-size: 12px;
+}
+.mf-tags .input.num {
+  width: 64px;
+}
+.mf-tags td.c {
+  text-align: center;
+}
+
 /* ── 数据页（AUV2-T7，原型） ── */
 .dev-grid {
   display: grid;
