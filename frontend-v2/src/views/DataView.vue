@@ -13,8 +13,15 @@ import DeviceDrawer from '../components/domain/data/DeviceDrawer.vue'
 import HistoryPanel from '../components/domain/data/HistoryPanel.vue'
 import { useDataStore } from '../stores/data'
 import { fetchAlarms } from '../api/alarms'
+import { fetchSysStatus, type HistoryStatus } from '../api/overview'
+import { useCapsStore } from '../stores/caps'
+import { historyGate } from '../lib/capsModel'
 
 const store = useDataStore()
+const caps = useCapsStore()
+const sysHist = ref<HistoryStatus | null>(null)
+/** 历史页门禁（FIX2）：能力位 history × /sysstatus.history（enabled/engine）；未取到时默认可用。 */
+const histGate = computed(() => historyGate(caps.allow('history'), sysHist.value))
 const tab = ref('rt')
 const q = ref('')
 const filter = ref<'all' | 'alarm'>('all')
@@ -37,6 +44,12 @@ const tabItems = computed(() => [
 ])
 
 onMounted(async () => {
+  void caps.load()
+  void fetchSysStatus()
+    .then((s) => {
+      sysHist.value = s?.history ?? null
+    })
+    .catch(() => {})
   await store.load()
   try {
     const alarms = await fetchAlarms()
@@ -91,7 +104,7 @@ function toHistory(payload: { devid: string; vars: string[] }) {
     </p>
   </template>
 
-  <HistoryPanel v-else :initial-dev="histDev" :initial-vars="histVars" />
+  <HistoryPanel v-else :initial-dev="histDev" :initial-vars="histVars" :gate="histGate" />
 
   <DeviceDrawer
     :open="drawerOpen"

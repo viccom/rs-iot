@@ -20,7 +20,8 @@ const mole = {
     { id: 'stop', label: '停止', available: true, danger: true },
     { id: 'restart', label: '重启', available: false, reason: '未配置服务端' },
   ],
-  panels: ['tunnels'],
+  // FIX2/C2：后端 manifest/status 的 panels 是 PanelSpec[]（id/label/type/endpoint）
+  panels: [{ id: 'tunnels', label: '隧道', type: 'table', endpoint: '/api/v1/integrations/{id}/view/tunnels' }],
 }
 const vnt = { ...mole, id: 'vnt2', name: 'vnt2 VPN', mark: 'VNT', state: 'not_configured', description: '点对点 VPN', configured: false, summary: '', security: { all_passed: true, items: [] }, panels: [] }
 
@@ -40,7 +41,7 @@ const detail = {
     ],
     secrets: ['server_token'],
     actions: mole.actions,
-    panels: ['tunnels'],
+    panels: [{ id: 'tunnels', label: '隧道', type: 'table', endpoint: '/api/v1/integrations/{id}/view/tunnels' }],
     logs: { target: 'integration:mole' },
   },
   status: mole,
@@ -49,6 +50,7 @@ const detail = {
 
 async function mockAll(page: Page) {
   const routes: [string, unknown][] = [
+    ['**/api/v1/plugins', { sources: [], sinks: [], schema_version: 1, schemas: [], capabilities: { integrations_actions: true } }],
     ['**/api/v1/integrations', { integrations: [mole, vnt] }],
     ['**/api/v1/integrations/mole/logs*', { logs: [{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tunnel up' }] }],
     ['**/api/v1/integrations/mole/view/tunnels', { tunnels: [{ name: 'web', domain: 'iot.example', state: 'online', target: '127.0.0.1:18081' }], state: 'ok' }],
@@ -65,6 +67,19 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('webhmi_token', 'e2e')
     localStorage.setItem('webhmi_user', 'admin')
+    // FakeES：集成页 SSE integration 帧由测试手动注入
+    class FakeES {
+      listeners: Record<string, (e: MessageEvent) => void> = {}
+      onerror: ((e: Event) => void) | null = null
+      constructor(public url: string) {
+        ;(window as unknown as { __es: FakeES }).__es = this
+      }
+      addEventListener(t: string, fn: (e: MessageEvent) => void) {
+        this.listeners[t] = fn
+      }
+      close() {}
+    }
+    ;(window as unknown as { EventSource: unknown }).EventSource = FakeES
   })
   await mockAll(page)
 })
@@ -107,8 +122,11 @@ test('@T12 详情抽屉五页签：配置 secret 只写、动作可用性、日�
   expect(put.runtime_mode).toBe('managed')
   expect(put.note).toBe('n2')
 
-  // 运行页：不可用动作显示原因；危险动作需确认
+  // 运行页：声明式面板（tunnels table）+ 子域名 + 不可用动作原因；危险动作需确认
   await drawer.getByRole('tab', { name: '运行' }).click()
+  await expect(drawer.locator('.int-subdomain')).toContainText('iot.example')
+  await expect(drawer.locator('table')).toContainText('web')
+  await expect(drawer.locator('table')).toContainText('127.0.0.1:18081')
   await expect(drawer.getByRole('button', { name: '重启' })).toBeDisabled()
   await expect(drawer.locator('.note.warn')).toContainText('未配置服务端')
   await drawer.getByRole('button', { name: '停止' }).click()
@@ -124,4 +142,74 @@ test('@T12 详情抽屉五页签：配置 secret 只写、动作可用性、日�
   // 清单页
   await drawer.getByRole('tab', { name: '清单' }).click()
   await expect(drawer.locator('pre.preview')).toContainText('config_schema')
+})
+
+test('@FIX2 vnt2 多面板（peers/routes/config）按声明式类型渲染；集成 SSE 帧刷新详情', async ({ page }) => {
+  const vntDetail = {
+    manifest: {
+      schema_version: 1,
+      id: 'vnt2',
+      name: 'vnt2 VPN',
+      config_schema: [],
+      secrets: [],
+      actions: [{ id: 'start', label: '启动', available: true }],
+      panels: [
+        { id: 'peers', label: '对端', type: 'table', endpoint: '/api/v1/integrations/{id}/view/peers' },
+        { id: 'routes', label: '路由', type: 'table', endpoint: '/api/v1/integrations/{id}/view/routes' },
+        { id: 'config', label: '生效配置', type: 'kv', endpoint: '/api/v1/integrations/{id}/view/config' },
+      ],
+    },
+    status: { ...vnt, probes: [], version: '2.0.11' },
+    config: { web_addr: '127.0.0.1:19099' },
+  }
+  await page.route('**/api/v1/integrations/vnt2', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(vntDetail) }))
+  await page.route('**/api/v1/integrations/vnt2/view/peers', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ instance: 'default.toml', peers: [{ name: 'laptop', ip: '10.26.0.21', online: true, mode: 'relay', rtt: '12 ms', loss: '0%' }] }) }),
+  )
+  await page.route('**/api/v1/integrations/vnt2/view/routes', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ instance: 'default.toml', routes: [{ network: '10.26.0.0/24', dev: 'vnt0' }] }) }),
+  )
+  await page.route('**/api/v1/integrations/vnt2/view/config', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ instance: 'default.toml', config_toml: '[instance]\nname = "demo"' }) }),
+  )
+
+  await page.goto('/integrations')
+  await page.locator('.int-card', { hasText: 'vnt2 VPN' }).click()
+  const drawer = page.getByRole('dialog', { name: /vnt2 VPN/ })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByText('原生控制台')).toBeVisible()
+  await expect(drawer).toContainText('http://127.0.0.1:19099')
+  await drawer.getByRole('tab', { name: '运行' }).click()
+  // 三面板全部拉取并渲染：peers 表 / routes 表 / config kv
+  await expect(drawer.locator('table').nth(0)).toContainText('laptop')
+  await expect(drawer.locator('table').nth(0)).toContainText('relay')
+  await expect(drawer.locator('table').nth(1)).toContainText('10.26.0.0/24')
+  await expect(drawer.locator('.stat-list')).toContainText('[instance]')
+
+  // SSE integration 帧：toast 摘要 + 自动刷新详情
+  let detailCalls = 0
+  await page.route('**/api/v1/integrations/vnt2', (r) => {
+    detailCalls++
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(vntDetail) })
+  })
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.integration({
+      data: JSON.stringify({ kind: 'integration', id: 'vnt2', event: 'action', action: 'start', ok: true, summary: '实例已启动' }),
+    } as MessageEvent)
+  })
+  await expect(page.locator('.toast.show')).toContainText('实例已启动')
+  await expect.poll(() => detailCalls).toBeGreaterThan(0)
+})
+
+test('@FIX2 能力位 integrations_actions=false：动作禁用并给原因', async ({ page }) => {
+  await page.route('**/api/v1/plugins', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sources: [], sinks: [], schema_version: 1, schemas: [], capabilities: { integrations_actions: false } }) }),
+  )
+  await page.goto('/integrations')
+  await page.locator('.int-card', { hasText: 'mole 反代' }).click()
+  const drawer = page.getByRole('dialog', { name: /mole 反代/ })
+  await drawer.getByRole('tab', { name: '运行' }).click()
+  await expect(drawer.locator('.note.warn')).toContainText('integrations_actions=false')
+  await expect(drawer.getByRole('button', { name: '启动' })).toBeDisabled()
 })

@@ -22,6 +22,26 @@ export interface LogEntry {
 
 export const fetchRoster = () => apiFetch<RosterEntry[]>('/inst/roster')
 
+/** `GET /inst/stats?inst_id=` → `{inst_id, app_code, host_kind, state, health}`（缺 inst_id 返回数组）。 */
+export interface InstStats {
+  inst_id: string
+  app_code: string
+  host_kind?: string
+  state: string
+  health?: {
+    status?: string
+    tick_count?: number
+    fail_count?: number
+    last_activity_ts?: number
+    last_activity_duration_ms?: number
+    last_err?: string | null
+    extra?: Record<string, unknown>
+  } | null
+}
+
+export const fetchInstStats = (instId: string) =>
+  apiFetch<InstStats | InstStats[]>('/inst/stats', { query: { inst_id: instId } })
+
 export const fetchPlugins = () => apiFetch<PluginsPayload>('/plugins')
 
 export const fetchModels = () => apiFetch<Record<string, DeviceModel>>('/devmodels')

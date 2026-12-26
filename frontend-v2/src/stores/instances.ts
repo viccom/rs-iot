@@ -95,5 +95,12 @@ export const useInstancesStore = defineStore('instances', () => {
     await load()
   }
 
-  return { loading, error, roster, sources, sinks, schemas, models, devreg, rows, roleCounts, load, schemaFor, save, remove, start, stop }
+  /** SSE state 帧：按 inst_id 更新 roster 运行态（未知实例忽略）。 */
+  function applyState(frame: { inst_id?: string; state?: string }): void {
+    if (!frame?.inst_id || !frame.state) return
+    const hit = roster.value.find((r) => r.inst_id === frame.inst_id)
+    if (hit) hit.state = frame.state
+  }
+
+  return { loading, error, roster, sources, sinks, schemas, models, devreg, rows, roleCounts, load, schemaFor, save, remove, start, stop, applyState }
 })

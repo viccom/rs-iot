@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/modelsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { buildDevregRows, buildModelRows, clonePayload, upgradeCandidates } from './modelsModel'
+import { buildDevregRows, buildModelRows, clonePayload, deriveSyncInfo, upgradeCandidates } from './modelsModel'
 import type { DeviceModel } from './devmeta'
 
 const M = (over: Partial<DeviceModel>): DeviceModel => ({
@@ -51,5 +51,24 @@ describe('buildDevregRows / upgradeCandidates', () => {
     expect(buildDevregRows(devreg)[0].params).toBe('{"hbase":"0"}')
     const models = { 'wm@1': M({ model_id: 'wm@1' }), 'wm@2': M({ model_id: 'wm@2' }) }
     expect(upgradeCandidates(devreg, models)).toBe(1)
+  })
+})
+
+describe('FIX2 deriveSyncInfo：GET /sync/status 的真实形状 {models:[ManagedModelStatus]}', () => {
+  it('connected=请求成功；projection 取条目；lastSync 取最大 synced_at；managed=条目数', () => {
+    const info = deriveSyncInfo(true, [
+      { model_id: 'wm@2', source_revision: 2, projection: 'rs-iot-edge@3', synced_at: 1700000000 },
+      { model_id: 'pm@1', source_revision: 1, projection: 'rs-iot-edge@3', synced_at: 1700000500 },
+    ])
+    expect(info).toEqual({ connected: true, projection: 'rs-iot-edge@3', lastSync: 1700000500, managed: 2 })
+    expect(deriveSyncInfo(false, [])).toEqual({ connected: false, projection: '', lastSync: null, managed: 0 })
+    expect(deriveSyncInfo(true, [])).toEqual({ connected: true, projection: '', lastSync: null, managed: 0 })
+  })
+
+  it('buildModelRows 用 sync 条目的 source_revision 覆盖 rev（托管模型版本/修订）', () => {
+    const models = { 'wm@2': M({ model_id: 'wm@2', provenance: { source: 'dmp' } as unknown as DeviceModel['provenance'] }) }
+    const rows = buildModelRows(models, {}, [{ model_id: 'wm@2', source_revision: 7, projection: 'p' }])
+    expect(rows[0].revision).toBe(7)
+    expect(rows[0].managed).toBe(true)
   })
 })

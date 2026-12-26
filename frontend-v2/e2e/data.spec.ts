@@ -57,6 +57,19 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('webhmi_token', 'e2e')
     localStorage.setItem('webhmi_user', 'admin')
+    // FakeES：设备抽屉打开的 rtdata SSE 帧由测试手动注入
+    class FakeES {
+      listeners: Record<string, (e: MessageEvent) => void> = {}
+      onerror: ((e: Event) => void) | null = null
+      constructor(public url: string) {
+        ;(window as unknown as { __es: FakeES }).__es = this
+      }
+      addEventListener(t: string, fn: (e: MessageEvent) => void) {
+        this.listeners[t] = fn
+      }
+      close() {}
+    }
+    ;(window as unknown as { EventSource: unknown }).EventSource = FakeES
   })
   await mockAll(page)
 })
@@ -144,4 +157,46 @@ test('@FIX1/A4 历史图：单位超出 2 种的序列不绘出，图例半透�
   await expect(page.getByTestId('hist-chart-note')).toContainText('1 个变量单位超出 2 种，未绘出：temp')
   await expect(page.locator('.legend-chip', { hasText: 'temp' })).toHaveCSS('opacity', '0.45')
   await expect(page.locator('.legend-chip', { hasText: 'flow' })).toHaveCSS('opacity', '1')
+})
+
+test('@FIX2 设备抽屉 SSE rtdata 帧：当前设备点位值实时更新（不重拉）', async ({ page }) => {
+  await page.goto('/data')
+  await page.locator('.dev-card', { hasText: 'dev_wm1' }).click()
+  const drawer = page.getByRole('dialog', { name: /设备 · dev_wm1/ })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.locator('tbody')).toContainText('flow')
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.rtdata({
+      data: JSON.stringify({ kind: 'rtdata', dev_ids: ['dev_wm1'], samples: [{ devid: 'dev_wm1', values: { flow: 9.99, 'dev_wm1.total': 123 }, ts: 1700000100 }], ts: '2026-12-26T03:00:00Z' }),
+    } as MessageEvent)
+  })
+  const flowRow = drawer.locator('tbody tr', { hasText: 'flow' }).first()
+  await expect(flowRow).toContainText('9.99')
+  const totalRow = drawer.locator('tbody tr', { hasText: 'total' }).first()
+  await expect(totalRow).toContainText('123')
+})
+
+test('@FIX2 历史页门禁：/sysstatus.history.enabled=false → 未启用标签 + 查询禁用', async ({ page }) => {
+  await page.route('**/api/v1/sysstatus', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', history: { feature: true, enabled: false, engine: 'disabled', series: 0 } }) }),
+  )
+  await page.goto('/data')
+  await page.getByRole('tab', { name: '历史数据' }).click()
+  await expect(page.locator('.tag', { hasText: '历史未启用' })).toBeVisible()
+  await expect(page.locator('.note.warn')).toContainText('[history].enabled')
+  await expect(page.getByRole('button', { name: '查询' })).toBeDisabled()
+})
+
+test('@FIX2 历史页门禁：能力位 history=false → 未编译标签 + 查询禁用', async ({ page }) => {
+  await page.route('**/api/v1/plugins', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sources: [], sinks: [], schema_version: 1, schemas: [], capabilities: { history: false } }) }),
+  )
+  await page.route('**/api/v1/sysstatus', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', history: { feature: true, enabled: true, engine: 'ok', series: 3 } }) }),
+  )
+  await page.goto('/data')
+  await page.getByRole('tab', { name: '历史数据' }).click()
+  await expect(page.locator('.tag', { hasText: '历史存储未编译' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '查询' })).toBeDisabled()
 })

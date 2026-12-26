@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 控制（AUV2-T8）：目标实例→设备；写点位（仅 rw=rw）/下发指令；请求预览；二次确认；会话内最近操作。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Segmented from '../components/ui/Segmented.vue'
@@ -12,6 +12,8 @@ import { fetchRoster } from '../api/instances'
 import { ApiError } from '../api/http'
 import { buildWriteCommand, buildRawCommand, outcomeText, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
 import { numericValue, parseCell, type TagMap } from '../lib/dataModel'
+import { stripDevPrefix, type RtdataFrame } from '../lib/realtimeModel'
+import { useRealtimeStore } from '../stores/realtime'
 import type { RosterEntry } from '../api/overview'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
@@ -34,6 +36,8 @@ const payload = ref(TEMPLATES[0].payload)
 const payloadError = ref('')
 const confirmOpen = ref(false)
 const busy = ref(false)
+const rt = useRealtimeStore()
+let unsubRt: (() => void) | null = null
 const recent = ref<RecentOp[]>([])
 const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
 
@@ -72,6 +76,15 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 }
 
 onMounted(async () => {
+  // SSE rtdata 帧：当前设备最新值实时刷新（FIX2，只更新 cells，不覆盖用户输入）
+  unsubRt = rt.subscribe('rtdata', (raw) => {
+    const f = raw as RtdataFrame
+    const sample = (f.samples ?? []).find((s) => s && s.devid === devid.value)
+    if (!sample?.values) return
+    const next = { ...cells.value }
+    for (const [k, v] of Object.entries(sample.values)) next[stripDevPrefix(k, devid.value)] = { value: v }
+    cells.value = next
+  })
   try {
     const [r, t, m, d] = await Promise.all([fetchRoster(), fetchTags(), fetchModels(), fetchDevreg()])
     roster.value = r ?? []
@@ -82,6 +95,11 @@ onMounted(async () => {
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : '加载目标失败'
   }
+})
+
+onBeforeUnmount(() => {
+  unsubRt?.()
+  unsubRt = null
 })
 
 watch(instanceId, () => {

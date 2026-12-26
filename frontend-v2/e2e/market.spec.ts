@@ -19,6 +19,7 @@ const modelCatalog = {
 
 async function mockAll(page: Page) {
   const routes: [string, unknown][] = [
+    ['**/api/v1/plugins', { sources: [], sinks: [], schema_version: 1, schemas: [], capabilities: {} }],
     ['**/api/v1/lua/packages/catalog*', scriptCatalog],
     ['**/api/v1/devmodel/catalog*', modelCatalog],
     ['**/api/v1/lua/packages/sync', { applied: ['viccom/meter@1.2.0'], warnings: [] }],
@@ -88,4 +89,18 @@ test('@T11 Hub 不可达：显示可行动错误', async ({ page }) => {
   await page.goto('/market')
   await expect(page.locator('.note.warn')).toContainText('Hub 不可达')
   await expect(page.locator('.note.warn')).toContainText('Hub 目录不可达')
+})
+
+test('@FIX2 市场门禁：能力位 lua_package_market=false → 不可用原因 + 刷新禁用', async ({ page }) => {
+  await page.route('**/api/v1/plugins', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sources: [], sinks: [], schema_version: 1, schemas: [], capabilities: { lua_package_market: false, devmodel_market: true } }) }),
+  )
+  await page.goto('/market')
+  await expect(page.locator('.note.warn')).toContainText('lua_package_market=false')
+  await expect(page.locator('.source-bar .badge')).toContainText('不可用')
+  await expect(page.getByRole('button', { name: '刷新' })).toBeDisabled()
+  // 设备模型市场能力位仍为 true（脚本市场不影响模型市场）
+  await page.getByRole('tab', { name: /设备模型市场/ }).click()
+  await expect(page.locator('.note.warn')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '刷新' })).toBeEnabled()
 })

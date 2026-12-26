@@ -8,15 +8,16 @@ import Search from '../components/ui/Search.vue'
 import { useSyslogsStore } from '../stores/syslogs'
 import { fetchRecentLogs, type LogEntry } from '../api/instances'
 import { fetchRoster } from '../api/instances'
-import { createRealtime, type RealtimeHandle } from '../lib/realtime'
+import { useRealtimeStore } from '../stores/realtime'
 import { fmtTime } from '../lib/format'
 
 const store = useSyslogsStore()
+const rt = useRealtimeStore()
 const subscribed = ref(false)
 const follow = ref(true)
 const instanceIds = ref<string[]>([])
 const streamEl = ref<HTMLElement | null>(null)
-let rt: RealtimeHandle | null = null
+let unsub: (() => void) | null = null
 
 const LEVELS = [
   { value: 'all', label: '全部' },
@@ -38,30 +39,24 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  rt?.close()
+  stop()
 })
 
 function start() {
-  if (rt) return
-  rt = createRealtime({
-    url: '/api/v1/events',
-    onFrame: (f) => {
-      if (f.event !== 'log') return
-      try {
-        const entry = JSON.parse(f.data) as LogEntry
-        store.push([entry])
-        scrollBottom()
-      } catch {
-        /* 非 JSON 帧忽略 */
-      }
-    },
+  if (unsub) return
+  // 共享事件总线（FIX2）：仅订阅 log 帧；最后一个订阅者退订时自动断开连接
+  unsub = rt.subscribe('log', (data) => {
+    const entry = data as LogEntry
+    if (!entry || typeof entry !== 'object') return
+    store.push([entry])
+    scrollBottom()
   })
   subscribed.value = true
 }
 
 function stop() {
-  rt?.close()
-  rt = null
+  unsub?.()
+  unsub = null
   subscribed.value = false
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 实例（AUV2-T6）：角色 Tab + 协议族 + 状态 + 搜索 + 表格 + 详情/新建编辑/删除级联/token。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Tabs from '../components/ui/Tabs.vue'
@@ -15,11 +15,14 @@ import InstanceFormDrawer from '../components/domain/instances/InstanceFormDrawe
 import DeleteCascadeModal from '../components/domain/instances/DeleteCascadeModal.vue'
 import TokenOnceModal from '../components/domain/instances/TokenOnceModal.vue'
 import { useInstancesStore } from '../stores/instances'
+import { useRealtimeStore } from '../stores/realtime'
 import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
 import { FAMILIES, ROLE_NOTES, ROLE_TABS, filterRows, type Family, type InstRow, type Role } from '../lib/instancesModel'
 import type { DeviceEntry } from '../lib/devmeta'
 
 const store = useInstancesStore()
+const rt = useRealtimeStore()
+let unsubState: (() => void) | null = null
 
 const role = ref<Role>('collect')
 const family = ref<Family>('all')
@@ -52,7 +55,13 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 
 onMounted(() => {
   void store.load()
+  // SSE state 帧：实例启停/状态迁移实时反映到列表（FIX2）
+  unsubState = rt.subscribe('state', (raw) => {
+    const f = raw as { inst_id?: string; state?: string }
+    if (f?.inst_id && f.state) store.applyState({ inst_id: f.inst_id, state: f.state })
+  })
 })
+onBeforeUnmount(() => unsubState?.())
 
 function openCreate() {
   formMode.value = 'create'

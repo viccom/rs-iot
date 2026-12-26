@@ -1,15 +1,12 @@
 // frontend-v2/src/api/models.ts
 // 设备模型/设备注册/平台同步端点（AUV2-T9，契约见 rest-api §4.16/§4.17）。
 import { apiFetch } from './http'
+import type { ManagedModelStatus } from '../lib/modelsModel'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
+/** `GET /sync/status` 真实响应：`{models:[ManagedModelStatus]}`（FIX2/C1；无顶层 connected/projection）。 */
 export interface SyncStatus {
-  source?: string
-  connected?: boolean
-  projection?: string
-  managed_models?: number
-  last_sync?: number | null
-  [k: string]: unknown
+  models?: ManagedModelStatus[]
 }
 
 export const fetchDevmodels = () => apiFetch<Record<string, DeviceModel>>('/devmodels')

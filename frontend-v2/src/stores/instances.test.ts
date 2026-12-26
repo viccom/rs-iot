@@ -55,3 +55,21 @@ describe('instances store', () => {
     expect(err.message).toBe('实例已在运行')
   })
 })
+
+describe('FIX2 instances store applyState（SSE state 帧）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.unstubAllGlobals()
+  })
+
+  it('按 inst_id 更新 roster 的运行态，rows 随之变化；未知实例不新增', async () => {
+    mockApi(base())
+    const s = useInstancesStore()
+    await s.load()
+    s.applyState({ inst_id: 'mb1', state: 'stopped' })
+    expect(s.roster.find((r) => r.inst_id === 'mb1')!.state).toBe('stopped')
+    expect(s.rows.find((r) => r.inst_id === 'mb1')!.stateLabel).toBe('已停止')
+    s.applyState({ inst_id: 'nope', state: 'running' })
+    expect(s.roster).toHaveLength(2)
+  })
+})

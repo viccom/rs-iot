@@ -68,6 +68,8 @@ export interface OverviewData {
   packages: InstalledPackage[]
 }
 
+export const fetchSysStatus = () => apiFetch<SysStatus>('/sysstatus')
+
 /** 并发拉取总览数据。包清单失败不阻断总览（来源列退化为"本地"）。 */
 export async function fetchOverview(): Promise<OverviewData> {
   const [sys, roster, alarms, summary, pkgs] = await Promise.all([

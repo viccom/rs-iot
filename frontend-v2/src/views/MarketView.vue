@@ -18,8 +18,13 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import { useMarketStore } from '../stores/market'
 import { countBy, modelStatus, modelSubtypes, scriptStatus, scriptSubtypes, type ModelItem, type ScriptItem } from '../lib/marketModel'
 import { fmtInt } from '../lib/format'
+import { useCapsStore } from '../stores/caps'
+import { marketGate } from '../lib/capsModel'
 
 const store = useMarketStore()
+const caps = useCapsStore()
+/** 市场门禁（FIX2）：能力位 lua_package_market / devmodel_market；不可用时给原因并禁用入口，不把 404 当空目录。 */
+const gate = computed(() => marketGate(tab.value === 'scripts' ? 'scripts' : 'models', caps.capabilities))
 const route = useRoute()
 const tab = ref(route.query.tab === 'models' ? 'models' : 'scripts')
 const subtype = ref('all')
@@ -36,8 +41,10 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 }
 
 onMounted(() => {
-  void store.loadScripts()
-  void store.loadModels(projection.value)
+  void caps.load().then(() => {
+    if (caps.allow('lua_package_market')) void store.loadScripts()
+    if (caps.allow('devmodel_market')) void store.loadModels(projection.value)
+  })
 })
 
 // 切市场：子类型/状态/搜索复位
@@ -140,25 +147,26 @@ async function doPullModel(m: ModelItem) {
   <div v-if="tab === 'scripts'" class="source-bar">
     <div class="grow">
       <div class="src-title"><Icon name="store" size="sm" />脚本市场（Hub）
-        <Badge :tone="store.scriptError ? 'bad' : 'ok'">{{ store.scriptError ? '不可达' : '已连接' }}</Badge>
+        <Badge :tone="!gate.ok ? 'warn' : store.scriptError ? 'bad' : 'ok'">{{ !gate.ok ? '不可用' : store.scriptError ? '不可达' : '已连接' }}</Badge>
       </div>
       <div class="url mono cell-sub">GET /api/v1/lua/packages/catalog · channel={{ store.scriptCatalog.channel || 'stable' }} · {{ store.scriptCount }} 个条目</div>
     </div>
-    <Button icon="refresh" @click="store.loadScripts()">刷新</Button>
+    <Button icon="refresh" :disabled="!gate.ok" @click="store.loadScripts()">刷新</Button>
   </div>
   <div v-else class="source-bar">
     <div class="grow">
       <div class="src-title"><Icon name="cloud" size="sm" />设备模型市场（DMP）
-        <Badge :tone="store.modelError ? 'bad' : 'ok'">{{ store.modelError ? '不可达' : '已连接' }}</Badge>
+        <Badge :tone="!gate.ok ? 'warn' : store.modelError ? 'bad' : 'ok'">{{ !gate.ok ? '不可用' : store.modelError ? '不可达' : '已连接' }}</Badge>
       </div>
       <div class="url mono cell-sub">GET /api/v1/devmodel/catalog?projection={{ projection }} · {{ store.modelCount }} 个型号</div>
     </div>
     <label class="cell-sub" for="mk-proj">消费投影</label>
     <input id="mk-proj" v-model="projection" class="input" style="width: 150px" @change="store.loadModels(projection)" />
-    <Button icon="refresh" @click="store.loadModels(projection)">刷新</Button>
+    <Button icon="refresh" :disabled="!gate.ok" @click="store.loadModels(projection)">刷新</Button>
   </div>
 
-  <div v-if="tab === 'scripts' && store.scriptError" class="note warn" role="alert">
+  <div v-if="!gate.ok" class="note warn" role="alert">{{ gate.reason }}</div>
+  <div v-else-if="tab === 'scripts' && store.scriptError" class="note warn" role="alert">
     Hub 不可达：检查 catalog_url / 网络（{{ store.scriptError }}）。<Button size="sm" @click="store.loadScripts()">重试</Button>
   </div>
   <div v-else-if="tab === 'models' && store.modelError" class="note warn" role="alert">
@@ -196,7 +204,7 @@ async function doPullModel(m: ModelItem) {
         <div class="mkt-foot">
           <span class="cell-sub">商店 · {{ s.publisher }}</span>
           <div class="mkt-actions">
-            <Button size="sm" variant="primary" :disabled="!s.allowed || scriptStatus(s) === '已安装'" @click.stop="doInstallScript(s)">{{ scriptStatus(s) === '可升级' ? '升级' : scriptStatus(s) === '已安装' ? '已安装' : '安装' }}</Button>
+            <Button size="sm" variant="primary" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click.stop="doInstallScript(s)">{{ scriptStatus(s) === '可升级' ? '升级' : scriptStatus(s) === '已安装' ? '已安装' : '安装' }}</Button>
           </div>
         </div>
       </article>
@@ -208,7 +216,7 @@ async function doPullModel(m: ModelItem) {
           <td class="mono cell-main">{{ s.id }}</td><td>{{ s.publisher }}</td><td class="mono">{{ s.version }}</td>
           <td class="cell-sub">{{ s.roles.join(' / ') }}</td>
           <td><Badge :tone="scriptStatus(s) === '已安装' ? 'ok' : scriptStatus(s) === '未授权' ? 'bad' : 'info'">{{ scriptStatus(s) }}</Badge></td>
-          <td><div class="row-actions"><Button size="sm" :disabled="!s.allowed || scriptStatus(s) === '已安装'" @click="doInstallScript(s)">安装</Button></div></td>
+          <td><div class="row-actions"><Button size="sm" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click="doInstallScript(s)">安装</Button></div></td>
         </tr>
       </tbody>
     </table></div></div>
@@ -226,7 +234,7 @@ async function doPullModel(m: ModelItem) {
         <div class="mkt-meta"><Tag>{{ m.category }}</Tag><span>rev {{ m.revision }}</span><span>{{ m.vendor }}</span><span>{{ m.points }} 点</span></div>
         <div class="mkt-foot">
           <span class="cell-sub">设备模型平台</span>
-          <div class="mkt-actions"><Button size="sm" variant="primary" :disabled="m.synced" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button></div>
+          <div class="mkt-actions"><Button size="sm" variant="primary" :disabled="!gate.ok || m.synced" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button></div>
         </div>
       </article>
     </div>
@@ -237,7 +245,7 @@ async function doPullModel(m: ModelItem) {
           <td><span class="mono cell-main">{{ m.model_code }}</span><div class="cell-sub">{{ m.model_id }}</div></td>
           <td>{{ m.vendor }}</td><td class="cell-sub">{{ m.category }}</td><td class="num">{{ m.revision }}</td><td class="num">{{ m.points }}</td>
           <td><Badge :tone="m.synced ? 'ok' : 'info'">{{ modelStatus(m) }}</Badge></td>
-          <td><div class="row-actions"><Button size="sm" :disabled="m.synced" @click="doPullModel(m)">拉取</Button></div></td>
+          <td><div class="row-actions"><Button size="sm" :disabled="!gate.ok || m.synced" @click="doPullModel(m)">拉取</Button></div></td>
         </tr>
       </tbody>
     </table></div></div>
@@ -251,7 +259,7 @@ async function doPullModel(m: ModelItem) {
       <div class="field"><label>大小</label><span>{{ fmtInt(detailScript.size) }} B</span></div>
       <div class="field"><label>已安装版本</label><span class="mono">{{ detailScript.installed_version || '—' }}</span></div>
       <p class="note">安装复用 <span class="mono">POST /lua/packages/sync</span>；安装后包目录只读（Hub 托管），可在「脚本 / 已安装托管包」复刻或解除托管。</p>
-      <Button variant="primary" :disabled="!detailScript.allowed || scriptStatus(detailScript) === '已安装'" @click="doInstallScript(detailScript!)">安装</Button>
+      <Button variant="primary" :disabled="!gate.ok || !detailScript.allowed || scriptStatus(detailScript) === '已安装'" @click="doInstallScript(detailScript!)">安装</Button>
     </template>
     <template v-else-if="detailModel">
       <div class="field"><label>型号</label><span class="mono">{{ detailModel.model_code }}</span></div>
@@ -260,7 +268,7 @@ async function doPullModel(m: ModelItem) {
       <div class="field"><label>品类</label><span>{{ detailModel.category }}</span></div>
       <div class="field"><label>点数</label><span>{{ detailModel.points }}</span></div>
       <p class="note">安装走 <span class="mono">POST /devmodel/pull</span>（只新增平台托管只读版本，不改已有设备绑定）；已有设备换版本走「设备注册 / 批量升级」。</p>
-      <Button variant="primary" :disabled="detailModel.synced" @click="doPullModel(detailModel!)">拉取到本网关</Button>
+      <Button variant="primary" :disabled="!gate.ok || detailModel.synced" @click="doPullModel(detailModel!)">拉取到本网关</Button>
     </template>
   </Drawer>
 

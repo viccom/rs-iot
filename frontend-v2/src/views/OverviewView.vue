@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 总览（AUV2-T5）：KPI / 数据链路 / 活跃告警 / 实例状态 + 刷新 + 加载/空/错误三态。
-import { onMounted } from 'vue'
+import { onBeforeUnmount, onMounted } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
@@ -10,11 +10,20 @@ import DataChain from '../components/domain/overview/DataChain.vue'
 import AlarmList from '../components/domain/overview/AlarmList.vue'
 import InstanceStatusTable from '../components/domain/overview/InstanceStatusTable.vue'
 import { useOverviewStore } from '../stores/overview'
+import { useRealtimeStore } from '../stores/realtime'
 
 const store = useOverviewStore()
+const rt = useRealtimeStore()
+let unsubState: (() => void) | null = null
 onMounted(() => {
   void store.load()
+  // SSE state 帧：实例状态变化即时更新 KPI 与实例状态表（FIX2）
+  unsubState = rt.subscribe('state', (raw) => {
+    const f = raw as { inst_id?: string; state?: string }
+    if (f?.inst_id && f.state) store.applyInstanceState(f.inst_id, f.state)
+  })
 })
+onBeforeUnmount(() => unsubState?.())
 </script>
 
 <template>

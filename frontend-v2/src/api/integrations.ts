@@ -1,7 +1,7 @@
 // frontend-v2/src/api/integrations.ts
 // 外部集成端点（AUV2-T12，契约见 rest-api §4.22）。
 import { apiFetch } from './http'
-import type { IntegrationStatus, SchemaSection } from '../lib/integrationsModel'
+import type { IntegrationStatus, PanelSpec, SchemaSection } from '../lib/integrationsModel'
 import type { LogEntry } from './instances'
 
 export interface Manifest {
@@ -17,7 +17,7 @@ export interface Manifest {
   secrets?: string[]
   probes?: IntegrationStatus['probes']
   actions?: IntegrationStatus['actions']
-  panels?: string[]
+  panels?: (PanelSpec | string)[]
   logs?: { target?: string }
 }
 

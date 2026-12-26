@@ -1,24 +1,57 @@
 <script setup lang="ts">
-// 实例详情抽屉（AUV2-T6）：概览 / 绑定设备 / 运行日志 / 通讯报文。
-// 日志走 GET /logs/recent?inst_id=；报文先 POST /inst/trace 激活 60s 再拉 target=io_trace。
-import { ref, watch } from 'vue'
+// 实例详情抽屉（AUV2-T6；FIX2）：概览（配置 + GET /inst/stats 健康）/ 绑定设备 / 运行日志（级别/搜索/订阅实时）/
+// 通讯报文（方向/搜索/长度/ASCII/抓样+实时流）/ 底部重载实例（POST /lua/reload，失败显式提示）。
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Tabs from '../../ui/Tabs.vue'
 import Button from '../../ui/Button.vue'
+import Badge from '../../ui/Badge.vue'
 import Table from '../../ui/Table.vue'
 import EmptyState from '../../ui/EmptyState.vue'
-import { activateTrace, fetchPacketLogs, fetchRecentLogs, type LogEntry } from '../../../api/instances'
+import Toast from '../../ui/Toast.vue'
+import {
+  activateTrace,
+  fetchInstStats,
+  fetchPacketLogs,
+  fetchRecentLogs,
+  reloadInstance,
+  type InstStats,
+  type LogEntry,
+} from '../../../api/instances'
 import type { RosterEntry } from '../../../api/overview'
-import { fmtTime } from '../../../lib/format'
+import { fmtInt, fmtTime } from '../../../lib/format'
+import { packetRow, type PacketRow } from '../../../lib/realtimeModel'
+import { useRealtimeStore } from '../../../stores/realtime'
 
 const props = defineProps<{ open: boolean; entry: RosterEntry | null }>()
 const emit = defineEmits<{ close: [] }>()
 
+const rt = useRealtimeStore()
 const tab = ref('overview')
 const logs = ref<LogEntry[]>([])
-const packets = ref<LogEntry[]>([])
+const packets = ref<PacketRow[]>([])
+const stats = ref<InstStats | null>(null)
+const statsError = ref('')
 const busy = ref(false)
 const error = ref('')
+const logLvl = ref<'all' | 'info' | 'warn' | 'error'>('all')
+const logQ = ref('')
+const logLive = ref(false)
+const pktDir = ref<'all' | 'tx' | 'rx'>('all')
+const pktQ = ref('')
+const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+
+const LEVELS = [
+  { value: 'all', label: '全部' },
+  { value: 'info', label: 'INFO' },
+  { value: 'warn', label: 'WARN' },
+  { value: 'error', label: 'ERROR' },
+] as const
+const DIRS = [
+  { value: 'all', label: '全部' },
+  { value: 'tx', label: 'TX 发' },
+  { value: 'rx', label: 'RX 收' },
+] as const
 
 const TABS = [
   { value: 'overview', label: '概览' },
@@ -26,6 +59,55 @@ const TABS = [
   { value: 'logs', label: '运行日志' },
   { value: 'packets', label: '通讯报文' },
 ]
+
+function showToast(message: string, tone: 'info' | 'bad' = 'info') {
+  toast.value = { show: true, message, tone }
+  setTimeout(() => (toast.value.show = false), 2800)
+}
+
+let unsubLog: (() => void) | null = null
+let unsubPkt: (() => void) | null = null
+
+function startLog() {
+  if (unsubLog || !props.entry) return
+  const id = props.entry.inst_id
+  unsubLog = rt.subscribe('log', (raw) => {
+    const l = raw as LogEntry
+    if ((l.fields as Record<string, unknown> | undefined)?.inst_id !== id) return
+    logs.value = [...logs.value, l].slice(-200)
+  })
+  logLive.value = true
+}
+function stopLog() {
+  unsubLog?.()
+  unsubLog = null
+  logLive.value = false
+}
+function startPkt() {
+  if (unsubPkt || !props.entry) return
+  const id = props.entry.inst_id
+  unsubPkt = rt.subscribe('packet', (raw) => {
+    const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string }
+    if (f.inst_id !== id) return
+    packets.value = [...packets.value, packetRow({ ts: f.ts, dir: f.dir, hex: f.hex })].slice(-200)
+  })
+}
+function stopPkt() {
+  unsubPkt?.()
+  unsubPkt = null
+}
+
+async function loadStats() {
+  if (!props.entry) return
+  statsError.value = ''
+  try {
+    const r = await fetchInstStats(props.entry.inst_id)
+    stats.value = Array.isArray(r) ? r[0] ?? null : r
+  } catch (e) {
+    stats.value = null
+    statsError.value = e instanceof Error ? e.message : '运行指标加载失败'
+  }
+}
 
 async function loadLogs() {
   if (!props.entry) return
@@ -46,9 +128,23 @@ async function loadPackets(activate: boolean) {
   error.value = ''
   try {
     if (activate) await activateTrace(props.entry.inst_id, 60)
-    packets.value = await fetchPacketLogs(props.entry.inst_id)
+    const entries = await fetchPacketLogs(props.entry.inst_id)
+    packets.value = entries.map((e) => packetRow({ ts: e.ts, fields: e.fields, message: e.message }))
   } catch (e) {
     error.value = e instanceof Error ? e.message : '报文加载失败'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reload() {
+  if (!props.entry) return
+  busy.value = true
+  try {
+    await reloadInstance(props.entry.inst_id)
+    showToast(`已重载实例 ${props.entry.inst_id}`)
+  } catch (e) {
+    showToast(`重载失败：${e instanceof Error ? e.message : '未知错误'}（非 Lua 实例需先停止再启动）`, 'bad')
   } finally {
     busy.value = false
   }
@@ -57,34 +153,75 @@ async function loadPackets(activate: boolean) {
 watch(
   () => [props.open, props.entry?.inst_id] as const,
   async ([open]) => {
+    stopLog()
+    stopPkt()
     if (!open) return
     tab.value = 'overview'
     logs.value = []
     packets.value = []
+    stats.value = null
+    statsError.value = ''
     error.value = ''
+    logLvl.value = 'all'
+    logQ.value = ''
+    pktDir.value = 'all'
+    pktQ.value = ''
+    await loadStats()
   },
 )
 
 watch(tab, (t) => {
-  if (t === 'logs') void loadLogs()
-  if (t === 'packets') void loadPackets(false)
+  // 日志：默认不推送（沿用 v1 语义）——只拉快照，用户点「订阅」后才追加 SSE log 帧
+  if (t === 'logs') {
+    if (logs.value.length === 0) void loadLogs()
+  } else stopLog()
+  if (t === 'packets') {
+    startPkt()
+    if (packets.value.length === 0) void loadPackets(false)
+  } else stopPkt()
 })
 
-const logColumns = [
-  { key: 'ts', label: '时间' },
-  { key: 'level', label: '级别' },
-  { key: 'message', label: '消息' },
-]
-const packetColumns = [
-  { key: 'dir', label: '方向' },
-  { key: 'hex', label: '报文' },
-  { key: 'ts', label: '时间' },
-]
+onBeforeUnmount(() => {
+  stopLog()
+  stopPkt()
+})
 
-function packetParts(e: LogEntry) {
-  const f = (e.fields ?? {}) as { dir?: string; hex?: string }
-  return { dir: f.dir ?? '—', hex: f.hex ?? e.message ?? '' }
-}
+const healthRows = computed(() => {
+  const h = stats.value?.health as Record<string, unknown> | null | undefined
+  if (!h) return []
+  const out: { k: string; v: string }[] = [
+    { k: '健康状态', v: String(h.status ?? '—') },
+    { k: '运行 tick', v: fmtInt(Number(h.tick_count ?? 0)) },
+    { k: '连续失败', v: fmtInt(Number(h.fail_count ?? 0)) },
+    { k: '最近活动', v: fmtTime(h.last_activity_ts as number | undefined) },
+    { k: '最近耗时', v: h.last_activity_duration_ms !== undefined ? `${h.last_activity_duration_ms} ms` : '—' },
+    { k: '最近错误', v: h.last_err === null || h.last_err === undefined || h.last_err === '' ? '—' : String(h.last_err) },
+  ]
+  const extra = (h.extra ?? {}) as Record<string, unknown>
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== null && typeof v === 'object') continue
+    out.push({ k: `extra.${k}`, v: String(v) })
+  }
+  return out
+})
+
+const filteredLogs = computed(() => {
+  const q = logQ.value.trim().toLowerCase()
+  return logs.value.filter((l) => {
+    const lv = (l.level ?? 'info').toLowerCase()
+    if (logLvl.value !== 'all' && lv !== logLvl.value) return false
+    return !q || `${l.target ?? ''} ${l.message ?? ''}`.toLowerCase().includes(q)
+  })
+})
+
+const filteredPackets = computed(() => {
+  const q = pktQ.value.trim().toLowerCase()
+  return packets.value.filter((p) => {
+    if (pktDir.value !== 'all' && p.dir.toLowerCase() !== pktDir.value) return false
+    return !q || `${p.hex} ${p.ascii} ${p.ts}`.toLowerCase().includes(q)
+  })
+})
+
 </script>
 
 <template>
@@ -101,12 +238,22 @@ function packetParts(e: LogEntry) {
     <div v-if="error" class="note warn" role="alert">{{ error }}</div>
 
     <section v-if="tab === 'overview' && entry">
-      <div class="field"><label>实例 ID</label><span class="mono">{{ entry.inst_id }}</span></div>
-      <div class="field"><label>插件</label><span>{{ entry.app_code }}</span></div>
-      <div class="field"><label>宿主形态</label><span>{{ entry.host_kind === 'external' ? '外部插件（bridge）' : '内置' }}</span></div>
-      <div class="field"><label>状态</label><span>{{ entry.state }}</span></div>
-      <div class="field"><label>自动启动</label><span>{{ entry.auto_start ? '是' : '否' }}</span></div>
-      <div class="field"><label>绑定设备</label><span>{{ entry.devices?.length ?? 0 }} 台</span></div>
+      <div class="stat-list">
+        <div><div class="k">实例 ID</div><div class="v mono">{{ entry.inst_id }}</div></div>
+        <div><div class="k">插件</div><div class="v mono">{{ entry.app_code }}</div></div>
+        <div><div class="k">宿主形态</div><div class="v">{{ entry.host_kind === 'external' ? '外部插件（bridge）' : '内置' }}</div></div>
+        <div><div class="k">状态</div><div class="v">{{ entry.state }}</div></div>
+        <div><div class="k">自动启动</div><div class="v">{{ entry.auto_start ? '是' : '否' }}</div></div>
+        <div><div class="k">绑定设备</div><div class="v">{{ entry.devices?.length ?? 0 }} 台</div></div>
+      </div>
+      <div class="sec-title">运行指标 <span class="cell-sub">GET /inst/stats · health</span></div>
+      <div v-if="statsError" class="note warn" role="alert">
+        {{ statsError }}<Button size="sm" @click="loadStats()">重试</Button>
+      </div>
+      <div v-else-if="healthRows.length" class="stat-list">
+        <div v-for="r in healthRows" :key="r.k"><div class="k">{{ r.k }}</div><div class="v mono">{{ r.v }}</div></div>
+      </div>
+      <p v-else class="cell-sub">暂无运行指标（实例未运行或 stats 尚未写入）。</p>
     </section>
 
     <section v-else-if="tab === 'devices'">
@@ -126,36 +273,72 @@ function packetParts(e: LogEntry) {
 
     <section v-else-if="tab === 'logs'">
       <div class="toolbar">
-        <span class="cell-sub">最近 200 条（实例过滤）</span>
+        <button
+          v-for="l in LEVELS"
+          :key="l.value"
+          type="button"
+          class="chip"
+          :aria-pressed="logLvl === l.value ? 'true' : 'false'"
+          @click="logLvl = l.value"
+        >
+          {{ l.label }}
+        </button>
+        <input v-model="logQ" class="search" placeholder="搜索日志" aria-label="搜索日志" />
         <span class="spacer" />
+        <Button size="sm" :variant="logLive ? 'danger' : 'default'" :icon="logLive ? 'pause' : 'radio'" @click="logLive ? stopLog() : startLog()">{{ logLive ? '停止订阅' : '订阅' }}</Button>
         <Button size="sm" icon="refresh" :disabled="busy" @click="loadLogs()">刷新</Button>
       </div>
-      <Table
-        :columns="logColumns"
-        :rows="logs.map((l) => ({ ...l, ts: fmtTime(l.ts) }))"
-        empty-title="暂无日志"
-        empty-message="实例运行产生日志后出现在这里"
-      />
+      <div class="stream" style="max-height: 360px">
+        <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
+          <span class="ts">{{ fmtTime(l.ts) }}</span>
+          <span :class="`lv ${(l.level ?? 'info').toLowerCase()}`">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
+          <span class="msg">{{ l.message }}</span>
+        </div>
+        <div v-if="filteredLogs.length === 0" class="muted-box" style="margin: 10px">无匹配日志</div>
+      </div>
+      <p class="cell-sub" style="margin-top: 6px">按实例精确过滤（GET /logs/recent?inst_id=）；订阅后追加 SSE log 帧（沿用 v1 语义）。</p>
     </section>
 
     <section v-else-if="tab === 'packets'">
       <div class="toolbar">
-        <span class="cell-sub">报文不落盘；激活后最多抓 60s</span>
+        <button
+          v-for="d in DIRS"
+          :key="d.value"
+          type="button"
+          class="chip"
+          :aria-pressed="pktDir === d.value ? 'true' : 'false'"
+          @click="pktDir = d.value"
+        >
+          {{ d.label }}
+        </button>
+        <input v-model="pktQ" class="search" placeholder="搜索 hex / ASCII" aria-label="搜索报文" />
         <span class="spacer" />
-        <Button size="sm" icon="radio" :disabled="busy" @click="loadPackets(true)">激活抓样并刷新</Button>
+        <Button size="sm" icon="zap" :disabled="busy" @click="loadPackets(true)">激活抓样</Button>
       </div>
-      <Table
-        :columns="packetColumns"
-        :rows="packets.map((e) => ({ ts: fmtTime(e.ts), ...packetParts(e) }))"
-        empty-title="暂无报文"
-        empty-message="先点「激活抓样并刷新」；OPC UA/S7 非裸报文协议不提供 trace"
-      >
-        <template #cell-hex="{ value }"><span class="mono cell-sub">{{ value }}</span></template>
-      </Table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>向</th><th class="num">长</th><th>报文（hex）</th><th>ASCII</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="(p, i) in filteredPackets" :key="i">
+              <td><Badge :tone="p.dir === 'TX' ? 'info' : 'ok'">{{ p.dir }}</Badge></td>
+              <td class="num">{{ p.len }} B</td>
+              <td class="mono cell-sub" :title="p.hex">{{ p.hex }}</td>
+              <td class="mono cell-sub">{{ p.ascii }}</td>
+              <td class="cell-sub">{{ p.ts }}</td>
+            </tr>
+            <tr v-if="filteredPackets.length === 0">
+              <td colspan="5"><div class="muted-box">暂无报文（点「激活抓样」后 60s 内收发字节进入报文流）</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="cell-sub" style="margin-top: 6px">报文不落盘；激活后最多抓 60s（POST /inst/trace）；实时帧经 SSE packet（按 inst_id 过滤）。</p>
     </section>
 
     <template #footer>
       <Button @click="emit('close')">关闭</Button>
+      <Button icon="refresh" :disabled="busy" @click="reload()">重载实例</Button>
     </template>
   </Drawer>
+  <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />
 </template>

@@ -18,6 +18,8 @@ async function mockAll(page: Page) {
     ['**/api/v1/devmodels', { m1: { model_id: 'wm-basic@1', vendor: 'viccom', params: ['hbase'], param_specs: { hbase: { default: '0' } }, tags: [] } }],
     ['**/api/v1/devreg', { dev_wm1: { devid: 'dev_wm1', model: 'wm-basic@1', params: { hbase: '0' }, overrides: {}, desc: null } }],
     ['**/api/v1/logs/recent*', [{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tick ok', fields: { inst_id: 'mb_gateway' } }]],
+    ['**/api/v1/inst/stats*', { inst_id: 'mb_gateway', app_code: 'modbusClient', host_kind: 'builtin', state: 'running', health: { status: 'running', tick_count: 184223, fail_count: 0, last_activity_ts: 1700000000, last_activity_duration_ms: 12, last_err: null, extra: { reconnect_count: 1 } } }],
+    ['**/api/v1/inst/trace*', { status: 'ok', deadline_ms: 60000 }],
     ['**/api/v1/inst/set', { status: 'ok', plugin_token: 'tok-once-1' }],
     ['**/api/v1/inst/delete', { status: 'deleted' }],
     ['**/api/v1/startinst', { status: 'ok' }],
@@ -36,6 +38,19 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('webhmi_token', 'e2e')
     localStorage.setItem('webhmi_user', 'admin')
+    // FakeES：实例页 state 帧 / 详情日志 log 帧 / 报文 packet 帧由测试手动注入
+    class FakeES {
+      listeners: Record<string, (e: MessageEvent) => void> = {}
+      onerror: ((e: Event) => void) | null = null
+      constructor(public url: string) {
+        ;(window as unknown as { __es: FakeES }).__es = this
+      }
+      addEventListener(t: string, fn: (e: MessageEvent) => void) {
+        this.listeners[t] = fn
+      }
+      close() {}
+    }
+    ;(window as unknown as { EventSource: unknown }).EventSource = FakeES
   })
   await mockAll(page)
 })
@@ -106,7 +121,89 @@ test('@T6 详情抽屉运行日志 Tab 显示实例过滤日志', async ({ page 
   const drawer = page.getByRole('dialog', { name: /实例详情/ })
   await expect(drawer).toBeVisible()
   await drawer.getByRole('tab', { name: '运行日志' }).click()
-  await expect(drawer.locator('tbody')).toContainText('tick ok')
+  await expect(drawer.locator('.stream')).toContainText('tick ok')
+})
+
+test('@FIX2 实例 SSE state 帧：行状态徽标与角色计数随之更新', async ({ page }) => {
+  await page.goto('/instances')
+  await expect(page.locator('tbody tr', { hasText: 'mb_gateway' })).toContainText('运行中')
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.state({ data: JSON.stringify({ kind: 'state', inst_id: 'mb_gateway', state: 'stopped', app_code: 'modbusClient', host_kind: 'builtin', ts: '2026-12-26T03:10:00Z' }) } as MessageEvent)
+  })
+  await expect(page.locator('tbody tr', { hasText: 'mb_gateway' })).toContainText('已停止')
+})
+
+test('@FIX2 实例详情概览：/inst/stats 健康指标 + 底部重载实例', async ({ page }) => {
+  const reloads: string[] = []
+  await page.route('**/api/v1/lua/reload*', async (r) => {
+    reloads.push(r.request().url())
+    await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+  })
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'mb_gateway' }).getByRole('button', { name: '详情' }).click()
+  const drawer = page.getByRole('dialog', { name: /实例详情/ })
+  await expect(drawer.locator('.stat-list').first()).toContainText('modbusClient')
+  await expect(drawer).toContainText('运行 tick')
+  await expect(drawer).toContainText('184,223')
+  await expect(drawer).toContainText('extra.reconnect_count')
+  await drawer.getByRole('button', { name: '重载实例' }).click()
+  await expect(page.locator('.toast.show')).toContainText('已重载实例 mb_gateway')
+  await expect.poll(() => reloads.length).toBe(1)
+})
+
+test('@FIX2 实例详情运行日志：订阅追加 SSE log 帧 + 级别/关键字过滤', async ({ page }) => {
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'mb_gateway' }).getByRole('button', { name: '详情' }).click()
+  const drawer = page.getByRole('dialog', { name: /实例详情/ })
+  await drawer.getByRole('tab', { name: '运行日志' }).click()
+  await expect(drawer.locator('.stream')).toContainText('tick ok')
+  await drawer.getByRole('button', { name: '订阅', exact: true }).click()
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.log({ data: JSON.stringify({ ts: '2026-12-26T03:00:05Z', level: 'WARN', target: 'rs_iot::modbus', message: 'live inst log', fields: { inst_id: 'mb_gateway' } }) } as MessageEvent)
+    es.listeners.log({ data: JSON.stringify({ ts: '2026-12-26T03:00:06Z', level: 'ERROR', target: 'rs_iot::modbus', message: 'other inst log', fields: { inst_id: 'other' } }) } as MessageEvent)
+  })
+  await expect(drawer.locator('.stream')).toContainText('live inst log')
+  await expect(drawer.locator('.stream')).not.toContainText('other inst log')
+  await drawer.getByRole('button', { name: 'WARN' }).click()
+  await expect(drawer.locator('.stream')).not.toContainText('tick ok')
+  await expect(drawer.locator('.stream')).toContainText('live inst log')
+  await drawer.getByLabel('搜索日志').fill('nomatch')
+  await expect(drawer.locator('.muted-box')).toContainText('无匹配日志')
+})
+
+test('@FIX2 实例详情通讯报文：激活抓样、长度/ASCII 列、方向与关键字过滤、SSE packet 追加', async ({ page }) => {
+  await page.route('**/api/v1/logs/recent*', (r) => {
+    const url = r.request().url()
+    if (url.includes('target=io_trace')) {
+      return r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ ts: '2026-12-26T03:00:00Z', level: 'TRACE', target: 'io_trace', message: '', fields: { inst_id: 'mb_gateway', dir: 'Tx', hex: '01 03 00 41' } }]),
+      })
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tick ok', fields: { inst_id: 'mb_gateway' } }]) })
+  })
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'mb_gateway' }).getByRole('button', { name: '详情' }).click()
+  const drawer = page.getByRole('dialog', { name: /实例详情/ })
+  await drawer.getByRole('tab', { name: '通讯报文' }).click()
+  await drawer.getByRole('button', { name: '激活抓样' }).click()
+  await expect(drawer.locator('tbody tr').first()).toContainText('TX')
+  await expect(drawer.locator('tbody tr').first()).toContainText('4 B')
+  await expect(drawer.locator('tbody tr').first()).toContainText('01 03 00 41')
+  await expect(drawer.locator('tbody tr').first()).toContainText('A')
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.packet({ data: JSON.stringify({ kind: 'packet', inst_id: 'mb_gateway', dir: 'rx', hex: '0A 7B', ts: '2026-12-26T03:00:01Z' }) } as MessageEvent)
+  })
+  await expect(drawer.locator('tbody')).toContainText('0A 7B')
+  await drawer.getByRole('button', { name: 'RX 收' }).click()
+  await expect(drawer.locator('tbody tr')).toHaveCount(1)
+  await expect(drawer.locator('tbody')).toContainText('0A 7B')
+  await drawer.getByLabel('搜索报文').fill('zzz')
+  await expect(drawer.locator('tbody')).toContainText('暂无报文')
 })
 
 test('@FIX1/A1 新建加工实例：subscribe（string[]）逗号输入 → inst/set 收到字符串数组', async ({ page }) => {

@@ -59,5 +59,12 @@ export const useOverviewStore = defineStore('overview', () => {
     }
   })
 
-  return { loading, error, data, spark, lastLoadedAt, load, metrics }
+  /** SSE state 帧：更新总览持有的 roster 运行态（metrics 随之重算）。 */
+  function applyInstanceState(instId: string, state: string): void {
+    const d = data.value
+    if (!d || !instId || !state) return
+    data.value = { ...d, roster: d.roster.map((r) => (r.inst_id === instId ? { ...r, state } : r)) }
+  }
+
+  return { loading, error, data, spark, lastLoadedAt, load, metrics, applyInstanceState }
 })

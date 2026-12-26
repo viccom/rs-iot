@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 设备抽屉（AUV2-T7）：实时表 + 行内下置 + 行内单点历史 + 多选带入历史页。
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
 import Search from '../../ui/Search.vue'
@@ -8,12 +8,27 @@ import EmptyState from '../../ui/EmptyState.vue'
 import TrendChart, { type Series } from './TrendChart.vue'
 import { useDataStore } from '../../../stores/data'
 import { isWritable, qualityView, numericValue, type HistoryPoint } from '../../../lib/dataModel'
+import { useRealtimeStore } from '../../../stores/realtime'
+import type { RtdataFrame } from '../../../lib/realtimeModel'
 import { fmtInt } from '../../../lib/format'
 
 const props = defineProps<{ open: boolean; devid: string; devicePoints: number }>()
 const emit = defineEmits<{ close: []; viewHistory: [payload: { devid: string; vars: string[] }] }>()
 
 const store = useDataStore()
+const rt = useRealtimeStore()
+let unsubRt: (() => void) | null = null
+// 抽屉打开期间订阅 SSE rtdata 帧 → 当前设备 cells 实时刷新（FIX2）
+watch(
+  () => props.open,
+  (open) => {
+    unsubRt?.()
+    unsubRt = null
+    if (open) unsubRt = rt.subscribe('rtdata', (raw) => store.applyRtFrame(raw as RtdataFrame))
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => unsubRt?.())
 const q = ref('')
 const derivedOnly = ref(false)
 const selected = ref<Set<string>>(new Set())

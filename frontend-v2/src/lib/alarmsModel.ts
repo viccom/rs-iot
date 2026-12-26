@@ -81,3 +81,83 @@ export function countByPriority(rows: AlarmRow[]): Record<'all' | Priority, numb
     P4: rows.filter((r) => r.priority === 'P4').length,
   }
 }
+
+/** SSE `alarm` 帧（`src/event_bus.rs` EventPayload::Alarm；ack 为 action，非独立 kind）。 */
+export interface AlarmFrame {
+  kind?: string
+  action: 'fire' | 'clear' | 'ack' | string
+  key: string
+  level?: string
+  source?: string
+  devid?: string | null
+  message?: string
+  first_ts?: string
+  ack_by?: string | null
+  ack_ts?: string | null
+  ts?: string
+}
+
+/**
+ * 把 SSE alarm 帧并入行列表（增量，不整表重拉）：
+ * - fire：已存在则更新字段（**保留**已有确认信息与首次时间），不存在则置顶新增；
+ * - ack：更新确认人/时间（告警仍活跃保留在列）；
+ * - clear：移除该 key。
+ */
+export function applyAlarmFrame(rows: AlarmRow[], f: AlarmFrame): AlarmRow[] {
+  if (!f || !f.key) return rows
+  const idx = rows.findIndex((r) => r.key === f.key)
+  if (f.action === 'clear') {
+    return idx < 0 ? rows : rows.filter((r) => r.key !== f.key)
+  }
+  if (f.action === 'ack') {
+    if (idx < 0) return rows
+    const cur = rows[idx]
+    const next: AlarmRow = {
+      ...cur,
+      acked: true,
+      ackBy: f.ack_by ?? cur.ackBy,
+      ackTime: f.ack_ts ? fmtTime(f.ack_ts) : cur.ackTime,
+    }
+    const copy = [...rows]
+    copy[idx] = next
+    return copy
+  }
+  if (idx >= 0) {
+    const cur = rows[idx]
+    const p = priorityOf(f.level ?? cur.level)
+    const next: AlarmRow = {
+      ...cur,
+      level: f.level ?? cur.level,
+      priority: p.level,
+      tone: p.tone,
+      message: f.message ?? cur.message,
+      source: f.source ?? cur.source,
+      devid: f.devid ?? cur.devid,
+    }
+    const copy = [...rows]
+    copy[idx] = next
+    return copy
+  }
+  const p = priorityOf(f.level ?? 'info')
+  const row: AlarmRow = {
+    key: f.key,
+    level: f.level ?? 'info',
+    priority: p.level,
+    tone: p.tone,
+    message: f.message ?? '',
+    source: f.source ?? '',
+    devid: f.devid ?? '—',
+    count: 1,
+    firstTime: fmtTime(f.first_ts ?? f.ts),
+    acked: !!f.ack_by,
+    ackBy: f.ack_by ?? '',
+    ackTime: f.ack_ts ? fmtTime(f.ack_ts) : '',
+  }
+  return [row, ...rows]
+}
+
+/** 确认态计数（确认态 chips 的 .n）。 */
+export function countByAck(rows: AlarmRow[]): { all: number; yes: number; no: number } {
+  const yes = rows.filter((r) => r.acked).length
+  return { all: rows.length, yes, no: rows.length - yes }
+}

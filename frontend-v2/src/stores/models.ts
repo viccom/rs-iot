@@ -13,18 +13,18 @@ import {
   retarget,
   updateModel,
   type RetargetRequest,
-  type SyncStatus,
 } from '../api/models'
 import { ApiError } from '../api/http'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
-import { buildModelRows } from '../lib/modelsModel'
+import { buildModelRows, deriveSyncInfo, type ManagedModelStatus } from '../lib/modelsModel'
 
 export const useModelsStore = defineStore('models', () => {
   const loading = ref(false)
   const error = ref('')
   const models = ref<Record<string, DeviceModel>>({})
   const devreg = ref<Record<string, DeviceEntry>>({})
-  const sync = ref<SyncStatus>({})
+  const syncModels = ref<ManagedModelStatus[]>([])
+  const syncOk = ref(true)
 
   async function load(): Promise<void> {
     loading.value = true
@@ -33,11 +33,14 @@ export const useModelsStore = defineStore('models', () => {
       const [m, d, s] = await Promise.all([
         fetchDevmodels(),
         fetchDevreg(),
-        fetchSyncStatus().catch(() => ({}) as SyncStatus),
+        fetchSyncStatus()
+          .then((r): { ok: boolean; models: ManagedModelStatus[] } => ({ ok: true, models: r?.models ?? [] }))
+          .catch((): { ok: boolean; models: ManagedModelStatus[] } => ({ ok: false, models: [] })),
       ])
       models.value = m ?? {}
       devreg.value = d ?? {}
-      sync.value = s ?? {}
+      syncOk.value = s.ok
+      syncModels.value = s.models
     } catch (e) {
       error.value = e instanceof ApiError || e instanceof Error ? e.message : '加载模型失败'
     } finally {
@@ -45,7 +48,9 @@ export const useModelsStore = defineStore('models', () => {
     }
   }
 
-  const rows = computed(() => buildModelRows(models.value, devreg.value))
+  const rows = computed(() => buildModelRows(models.value, devreg.value, syncModels.value))
+  /** 平台同步状态条（从 `{models}` 派生：connected=请求成功、projection/lastSync 取条目汇总）。 */
+  const syncInfo = computed(() => deriveSyncInfo(syncOk.value, syncModels.value))
 
   async function save(mode: 'create' | 'edit', model: DeviceModel): Promise<void> {
     if (mode === 'create') await createModel(model)
@@ -76,5 +81,5 @@ export const useModelsStore = defineStore('models', () => {
     return r
   }
 
-  return { loading, error, models, devreg, sync, rows, load, save, clone, detach, remove, upgrade }
+  return { loading, error, models, devreg, syncModels, syncInfo, rows, load, save, clone, detach, remove, upgrade }
 })

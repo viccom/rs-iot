@@ -74,3 +74,21 @@ describe('overview store', () => {
     expect(s.spark[0]).toBe(10)
   })
 })
+
+describe('FIX2 overview store applyInstanceState（SSE state 帧）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.unstubAllGlobals()
+  })
+
+  it('更新 data.roster 的 state 后 metrics 实例 KPI/状态行随之更新', async () => {
+    mockApi(base())
+    const s = useOverviewStore()
+    await s.load()
+    s.applyInstanceState('mb1', 'stopped')
+    const byKey = Object.fromEntries(s.metrics.kpis.map((k) => [k.key, k]))
+    expect(byKey.instances.value).toBe('0')
+    expect(byKey.instances.unit).toBe('/ 2 运行')
+    expect(s.metrics.instanceRows.find((r) => r.inst_id === 'mb1')!.stateLabel).toBe('已停止')
+  })
+})

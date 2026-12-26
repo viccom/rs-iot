@@ -69,3 +69,22 @@ describe('data store', () => {
     expect(s.historyError).toBe('')
   })
 })
+
+describe('FIX2 data store applyRtFrame（SSE rtdata 帧 → 当前设备 cells）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.unstubAllGlobals()
+  })
+
+  it('loadDevice 之后 rtdata 帧命中当前设备则更新 cells；未打开设备时忽略', async () => {
+    mockApi(base())
+    const s = useDataStore()
+    await s.load()
+    s.applyRtFrame({ samples: [{ devid: 'devA', values: { temp: 99 }, ts: 1700000100 }] })
+    expect(s.cells).toEqual({})
+    await s.loadDevice('devA')
+    s.applyRtFrame({ samples: [{ devid: 'devA', values: { temp: 99, 'devA.sp': 7 } }], ts: '2026-12-26T03:00:00Z' })
+    expect(s.cells.temp.value).toBe(99)
+    expect(s.cells.sp.value).toBe(7)
+  })
+})

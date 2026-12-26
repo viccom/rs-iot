@@ -19,7 +19,8 @@ async function mockAll(page: Page) {
   const routes: [string, unknown][] = [
     ['**/api/v1/devmodels', models],
     ['**/api/v1/devreg', devreg],
-    ['**/api/v1/sync/status', { source: 'platform', connected: true, projection: 'rs-iot-edge@3', last_sync: 1700000000 }],
+    // FIX2/C1：/sync/status 真实形状 {models:[ManagedModelStatus]}（无顶层 connected/projection）
+    ['**/api/v1/sync/status', { models: [{ model_id: 'wm-basic@2', source: 'dmp', source_id: 'wm-basic', source_version: '2.0.0', source_revision: 2, projection: 'rs-iot-edge@3', synced_at: 1700000000, content_hash: 'h' }] }],
     ['**/api/v1/devmodel/set', { status: 'ok' }],
     ['**/api/v1/devmodel/update', { status: 'ok' }],
     ['**/api/v1/devmodel/clone', { status: 'ok', model_id: 'wm-basic@2-local' }],
@@ -47,6 +48,12 @@ test('@T9 模型表：平台托管只读、复刻/解除托管动作', async ({ 
     await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
   })
   await page.goto('/models')
+  // 同步状态条由 {models} 派生：已连接 / projection / 最近同步（不是恒「未连接 / —」）
+  const bar = page.locator('.source-bar')
+  await expect(bar).toContainText('已连接')
+  await expect(bar).toContainText('projection=rs-iot-edge@3')
+  await expect(bar).toContainText('托管 1')
+  await expect(bar).toContainText(/最近同步\s*\d{2}:\d{2}/)
   const managedRow = page.locator('tbody tr', { hasText: 'wm-basic@2' })
   await expect(managedRow.getByRole('button', { name: '编辑' })).toBeDisabled()
   await expect(managedRow.getByRole('button', { name: '复刻' })).toBeVisible()

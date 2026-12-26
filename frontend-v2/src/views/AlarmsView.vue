@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 告警（AUV2-T8）：等级/确认态/关键字筛选；行确认/清除；批量确认；空态。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Chip from '../components/ui/Chip.vue'
@@ -9,7 +9,8 @@ import Badge from '../components/ui/Badge.vue'
 import Toast from '../components/ui/Toast.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
 import { ackAlarms, clearAlarm, fetchAlarms } from '../api/alarms'
-import { ackSummary, buildAlarmRows, countByPriority, filterRows, type AckFilter, type Priority } from '../lib/alarmsModel'
+import { ackSummary, applyAlarmFrame, buildAlarmRows, countByAck, countByPriority, filterRows, type AckFilter, type AlarmFrame, type Priority } from '../lib/alarmsModel'
+import { useRealtimeStore } from '../stores/realtime'
 
 const loading = ref(true)
 const error = ref('')
@@ -21,8 +22,12 @@ const q = ref('')
 const busy = ref(false)
 const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
 
+const rt = useRealtimeStore()
+let unsubAlarm: (() => void) | null = null
+
 const rows = computed(() => filterRows(rowsAll.value, { levels: levels.value.length ? levels.value : 'all', ack: ackFilter.value, q: q.value }))
 const counts = computed(() => countByPriority(rowsAll.value))
+const ackCounts = computed(() => countByAck(rowsAll.value))
 
 function showToast(message: string, tone: 'info' | 'bad' = 'info') {
   toast.value = { show: true, message, tone }
@@ -43,7 +48,14 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  // SSE alarm 帧（fire/clear/ack）→ 增量合并（FIX2）；无需刷新按钮
+  unsubAlarm = rt.subscribe('alarm', (raw) => {
+    rowsAll.value = applyAlarmFrame(rowsAll.value, raw as AlarmFrame)
+  })
+})
+onBeforeUnmount(() => unsubAlarm?.())
 
 function toggleLevel(p: Priority) {
   levels.value = levels.value.includes(p) ? levels.value.filter((x) => x !== p) : [...levels.value, p]
@@ -108,9 +120,9 @@ async function clear(key: string) {
     <Chip :pressed="levels.includes('P4')" :count="counts.P4" @click="toggleLevel('P4')">P4</Chip>
     <span class="spacer" />
     <span class="cell-sub">确认态</span>
-    <Chip :pressed="ackFilter === 'all'" @click="ackFilter = 'all'">全部</Chip>
-    <Chip :pressed="ackFilter === 'no'" @click="ackFilter = 'no'">未确认</Chip>
-    <Chip :pressed="ackFilter === 'yes'" @click="ackFilter = 'yes'">已确认</Chip>
+    <Chip :pressed="ackFilter === 'all'" :count="ackCounts.all" @click="ackFilter = 'all'">全部</Chip>
+    <Chip :pressed="ackFilter === 'no'" :count="ackCounts.no" @click="ackFilter = 'no'">未确认</Chip>
+    <Chip :pressed="ackFilter === 'yes'" :count="ackCounts.yes" @click="ackFilter = 'yes'">已确认</Chip>
     <Search v-model="q" placeholder="搜索键 / 消息 / 来源" label="搜索告警" />
   </div>
 

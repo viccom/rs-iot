@@ -142,12 +142,12 @@ async function doUpgrade() {
     <div class="source-bar">
       <div class="grow">
         <div class="src-title"><Icon name="cloud" size="sm" />平台同步状态
-          <Badge :tone="store.sync.connected ? 'ok' : 'off'">{{ store.sync.connected ? '已连接' : '未连接' }}</Badge>
+          <Badge :tone="store.syncInfo.connected ? 'ok' : 'off'">{{ store.syncInfo.connected ? '已连接' : '未连接' }}</Badge>
         </div>
-        <div class="url mono cell-sub">GET /api/v1/sync/status · projection={{ store.sync.projection || '—' }}</div>
+        <div class="url mono cell-sub">GET /api/v1/sync/status · projection={{ store.syncInfo.projection || '—' }} · 托管 {{ store.syncInfo.managed }}</div>
       </div>
       <div><div class="cell-sub">托管模型</div><div>{{ managedCount }}</div></div>
-      <div><div class="cell-sub">最近同步</div><div>{{ fmtTime(store.sync.last_sync as number | undefined) }}</div></div>
+      <div><div class="cell-sub">最近同步</div><div>{{ fmtTime(store.syncInfo.lastSync) }}</div></div>
       <Button icon="refresh" @click="store.load()">刷新状态</Button>
     </div>
 

@@ -22,7 +22,14 @@ import {
 } from '../../../lib/dataModel'
 import { fmtTime } from '../../../lib/format'
 
-const props = defineProps<{ initialDev?: string; initialVars?: string[] }>()
+export interface HistoryGateProp {
+  available: boolean
+  label: string
+  note: string
+}
+
+const props = defineProps<{ initialDev?: string; initialVars?: string[]; gate?: HistoryGateProp }>()
+const gate = computed<HistoryGateProp>(() => props.gate ?? { available: true, label: '历史存储已启用', note: '' })
 const store = useDataStore()
 
 const devid = ref(props.initialDev || '')
@@ -89,6 +96,10 @@ const tableColumns = computed<{ key: string; label: string; numeric?: boolean }[
 ])
 
 async function run() {
+  if (!gate.value.available) {
+    note.value = gate.value.note
+    return
+  }
   if (!devid.value || vars.value.length === 0) {
     note.value = '先选择设备与至少一个变量'
     return
@@ -152,8 +163,9 @@ function exportCsv() {
           <Chip v-for="v in availableVars" :key="v" :pressed="vars.includes(v)" @click="toggleVar(v)">{{ v }}</Chip>
         </span>
         <span class="spacer" />
-        <span class="tag managed">历史存储已启用</span>
+        <span class="tag" :class="{ managed: gate.available }">{{ gate.label }}</span>
       </div>
+      <p v-if="!gate.available" class="note warn" role="alert">{{ gate.note }}（历史查询已禁用）</p>
       <div class="toolbar" style="margin: 0">
         <Chip v-for="r in RANGES" :key="r.value" :pressed="range === r.value" @click="range = r.value">{{ r.label }}</Chip>
         <select v-model="agg" class="mini-select" aria-label="聚合">
@@ -162,7 +174,7 @@ function exportCsv() {
         <select v-model.number="interval" class="mini-select" aria-label="间隔" :disabled="agg === 'raw'">
           <option v-for="i in INTERVALS" :key="i.value" :value="i.value">{{ i.label }}</option>
         </select>
-        <Button variant="primary" icon="search" :disabled="store.historyBusy" @click="run()">{{ store.historyBusy ? '查询中…' : '查询' }}</Button>
+        <Button variant="primary" icon="search" :disabled="store.historyBusy || !gate.available" @click="run()">{{ store.historyBusy ? '查询中…' : '查询' }}</Button>
       </div>
       <p v-if="note" class="cell-sub" style="margin-top: 8px">{{ note }}</p>
     </div>

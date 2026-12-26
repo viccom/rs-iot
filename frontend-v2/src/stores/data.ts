@@ -18,12 +18,15 @@ import type { RosterEntry, RtSummary, SummaryDevice } from '../api/overview'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 import type { HistoryQuery, TagMap } from '../lib/dataModel'
 import { ownerInstOf, parseCell, type CellInfo } from '../lib/dataModel'
+import { applyRtdataToCells, type RtdataFrame } from '../lib/realtimeModel'
 
 export const useDataStore = defineStore('data', () => {
   const loading = ref(false)
   const error = ref('')
   const summary = ref<SummaryDevice[]>([])
   const cells = ref<Record<string, CellInfo>>({})
+  /** 最近 loadDevice 的设备（SSE rtdata 帧只作用于此设备）。 */
+  const activeDev = ref('')
   const tags = ref<TagMap>({})
   const roster = ref<RosterEntry[]>([])
   const models = ref<Record<string, DeviceModel>>({})
@@ -57,6 +60,7 @@ export const useDataStore = defineStore('data', () => {
   }
 
   async function loadDevice(devid: string): Promise<void> {
+    activeDev.value = devid
     const raw = await fetchDevices(devid)
     const dev = raw?.[devid] ?? {}
     const out: Record<string, CellInfo> = {}
@@ -101,6 +105,11 @@ export const useDataStore = defineStore('data', () => {
     }
   }
 
+  /** SSE rtdata 帧 → 当前设备 cells（未打开设备/不命中则忽略）。 */
+  function applyRtFrame(frame: RtdataFrame): void {
+    cells.value = applyRtdataToCells(cells.value, activeDev.value, frame ?? {})
+  }
+
   const totalPoints = computed(() => summary.value.reduce((n, d) => n + d.points, 0))
 
   return {
@@ -108,6 +117,7 @@ export const useDataStore = defineStore('data', () => {
     error,
     summary,
     cells,
+    activeDev,
     tags,
     roster,
     models,
@@ -122,6 +132,7 @@ export const useDataStore = defineStore('data', () => {
     ownerOf,
     write,
     runHistory,
+    applyRtFrame,
   }
 })
 
