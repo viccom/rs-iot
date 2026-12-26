@@ -12,11 +12,14 @@ use axum::Json;
 use lux::EmbeddedValue;
 use serde::Deserialize;
 
-/// 查询参数：dev_id/tag 模糊过滤 + 每设备点位裁剪（limit/offset）。
+/// 查询参数：dev_id/tag 模糊过滤 + 每设备点位裁剪（limit/offset）+ 实例归属过滤（V2B-10）。
 ///
 /// - `dev_id`：None 返回全部设备；Some 返回单设备。
 /// - `tag`：模糊匹配 field 末段（`<devid>.<tag>` → 取 `<tag>` 做 `contains`），None 不过滤。
 /// - `limit`/`offset`：每个 dev 的点位（field）内存裁剪，None 不裁剪。
+/// - `inst_id`（V2B-10）：按归属实例过滤——查 `dev2inst` 归属表（SampleSender 发送时
+///   登记，含 luaTransform 派生点与采集设备），返回该实例名下的设备实时数据；与
+///   `dev_id` 同给时交集（通常只给其一）。未知实例返回空对象（与 logs `inst_id` 同口径）。
 ///
 /// **类型过滤不支持**：rtdata cell `[ts, localTime, value]` 无类型信息（lux 不存原始类型），
 /// 类型在 `ChildSpec.type`（InstConfig.devices），devId↔inst_id 反查贵，故推前端处理。
@@ -30,6 +33,8 @@ pub struct DevQuery {
     pub limit: Option<usize>,
     /// 每设备点位裁剪偏移。
     pub offset: Option<usize>,
+    /// 归属实例 ID（V2B-10，按 `dev2inst` 归属表过滤；派生点/采集设备共用此归属）。
+    pub inst_id: Option<String>,
 }
 
 /// 取 field 末段（`<devid>.<tag>` → `<tag>`；devid 不含 `.`，故 split 末段即 tag）。
@@ -73,15 +78,32 @@ fn filter_dev(
     serde_json::Value::Object(entries.into_iter().collect())
 }
 
-/// `GET /api/v1/rtdatas[?dev_id=xxx&tag=&limit=&offset=]`：读取 lux 实时数据。
+/// `GET /api/v1/rtdatas[?dev_id=xxx&tag=&limit=&offset=&inst_id=]`：读取 lux 实时数据。
 pub async fn rtdatas(
     State(st): State<AppState>,
     Query(q): Query<DevQuery>,
 ) -> Json<serde_json::Value> {
     let tag = q.tag.as_deref();
+    // V2B-10：inst_id 归属过滤（dev2inst 归属表 = SampleSender 发送时登记，
+    // 含 transform 派生点与采集设备）。未知实例 → 空设备集（空对象）。
+    let inst_devices: Option<std::collections::HashSet<String>> = match q.inst_id.as_deref() {
+        Some(inst) => match crate::db::dev_registry::devices_of(&st.lux, inst).await {
+            Ok(devs) => Some(devs.into_iter().collect()),
+            Err(e) => {
+                tracing::warn!("[routes_rtdata] dev2inst 反查 {inst} 失败: {e}");
+                Some(std::collections::HashSet::new())
+            }
+        },
+        None => None,
+    };
+    let in_scope = |devid: &str| inst_devices.as_ref().is_none_or(|set| set.contains(devid));
     match q.dev_id.as_deref() {
         Some(dev_id) => {
-            let data = hgetall(&st.rtdata_lux, &format!("rtdata:{dev_id}")).await;
+            let data = if in_scope(dev_id) {
+                hgetall(&st.rtdata_lux, &format!("rtdata:{dev_id}")).await
+            } else {
+                serde_json::Value::Object(Default::default())
+            };
             Json(filter_dev(data, tag, q.limit, q.offset))
         }
         None => {
@@ -96,6 +118,9 @@ pub async fn rtdatas(
                         _ => continue,
                     };
                     let dev = key.strip_prefix("rtdata:").unwrap_or(&key).to_string();
+                    if !in_scope(&dev) {
+                        continue;
+                    }
                     let data = hgetall(&st.rtdata_lux, &key).await;
                     let filtered = filter_dev(data, tag, q.limit, q.offset);
                     map.insert(dev, filtered);

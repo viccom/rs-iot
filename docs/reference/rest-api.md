@@ -254,7 +254,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 | Method | Path | Query | 响应 |
 |---|---|---|---|
-| GET | `/api/v1/rtdatas` | `?dev_id=`（可选） | 单设备 `{<field>:[ts,localTime,value]}` 或 `[ts,localTime,value,[quality,reason?]]`；不传 `{<devId>:{<field>:...}}` 全量 |
+| GET | `/api/v1/rtdatas` | `?dev_id=`（可选）`&inst_id=`（可选，V2B-10） | 单设备 `{<field>:[ts,localTime,value]}` 或 `[ts,localTime,value,[quality,reason?]]`；不传 `{<devId>:{<field>:...}}` 全量；`inst_id=` 按 `dev2inst` 归属表过滤（transform 派生点与采集设备共用此归属；未知实例 → `{}`；与 `dev_id` 交集为空 → `{}`） |
 | GET | `/api/v1/rtdatas/subscribe` | `?dev_id=`（逗号分隔，可选）`&tag=`（可选）`&interval=`（ms，可选，默认 1000，clamp [100,60000]） | SSE：`snapshot`（连接即推，逐设备全量）+ `datachange`（周期，仅值变化/删除）；cell 与 `/rtdatas` 同构（§4.14） |
 | GET | `/api/v1/rtdata/summary` | `?staleness=`（可选，秒，默认 30，clamp [1,86400]） | `{devices:[{devid,points,last_ts,online,values:{<tag>:value}}],staleness_secs}`（V2B-16，总览宫格摘要；`online` 为启发——`now-last_ts ≤ staleness`；`values` 仅标量值、不带 cell 三元组与质量位） |
 
