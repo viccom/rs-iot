@@ -50,6 +50,19 @@ impl Provider for Vnt2Provider {
 
     async fn view(&self, ctx: &Ctx<'_>, panel: &str) -> Result<Value, IntegrationError> {
         let cfg = effective(ctx).await;
+        // 无 lua-http（reqwest）时网络面板统一 unavailable（探针/动作同样）。
+        #[cfg(not(feature = "lua-http"))]
+        {
+            let _ = &cfg;
+            return match panel {
+                "peers" | "routes" | "config" => Ok(json!({
+                    "unavailable": "编译未含 lua-http（reqwest），无法访问 vnt2_web",
+                    "instance": cfg.instance,
+                })),
+                other => Err(IntegrationError::NotFound(format!("vnt2/view/{other}"))),
+            };
+        }
+        #[cfg(feature = "lua-http")]
         match panel {
             // 对端列表（实例非 running → 空态而非报错，D3）。
             "peers" => match api_get(&cfg, ctx, "/api/peers").await {
@@ -133,27 +146,48 @@ impl Provider for Vnt2Provider {
             message,
             details: json!({ "action": action }),
         })?;
-        let (method, path) = match action {
-            "start" => ("POST", "/api/start"),
-            "stop" => ("POST", "/api/stop"),
-            "restart" => ("POST", "/api/restart"),
-            "remove" => ("DELETE", "/api/instance"),
-            other => return Err(IntegrationError::NotFound(format!("vnt2/actions/{other}"))),
-        };
-        let query = Some(("file_name", cfg.instance.as_str()));
-        let value = api_request(&cfg, ctx, method, path, query).await?;
-        tracing::info!(
-            target: LOG_TARGET,
-            "[audit] vnt2 动作 {action}（instance {}）成功",
-            cfg.instance
-        );
-        Ok(json!({
-            "action": action,
-            "instance": cfg.instance,
-            "summary": format!("vnt2 实例 {} {action} 完成", cfg.instance),
-            "result": value,
-        }))
+        // 无 lua-http（reqwest）时动作不可用（配置面仍可读写，与 mole 同语义）。
+        #[cfg(not(feature = "lua-http"))]
+        {
+            let _ = (&cfg, action);
+            return Err(reject(
+                501,
+                "not_implemented",
+                "动作需 lua-http（reqwest）；当前构建未含",
+            ));
+        }
+        #[cfg(feature = "lua-http")]
+        run_action_inner(&cfg, ctx, action).await
     }
+}
+
+/// 动作透传（lua-http 构建）。
+#[cfg(feature = "lua-http")]
+async fn run_action_inner(
+    cfg: &Vnt2Config,
+    ctx: &Ctx<'_>,
+    action: &str,
+) -> Result<Value, IntegrationError> {
+    let (method, path) = match action {
+        "start" => ("POST", "/api/start"),
+        "stop" => ("POST", "/api/stop"),
+        "restart" => ("POST", "/api/restart"),
+        "remove" => ("DELETE", "/api/instance"),
+        other => return Err(IntegrationError::NotFound(format!("vnt2/actions/{other}"))),
+    };
+    let query = Some(("file_name", cfg.instance.as_str()));
+    let value = api_request(cfg, ctx, method, path, query).await?;
+    tracing::info!(
+        target: LOG_TARGET,
+        "[audit] vnt2 动作 {action}（instance {}）成功",
+        cfg.instance
+    );
+    Ok(json!({
+        "action": action,
+        "instance": cfg.instance,
+        "summary": format!("vnt2 实例 {} {action} 完成", cfg.instance),
+        "result": value,
+    }))
 }
 
 /// 配置校验（loopback 门禁 + 实例名合法；可行动文案）。
@@ -171,11 +205,13 @@ fn validate(cfg: &Vnt2Config) -> Result<(), String> {
 }
 
 /// vnt2_web GET（JSON envelope 解包；`/api/*` 语义见 web-api.md）。
+#[cfg(feature = "lua-http")]
 async fn api_get(cfg: &Vnt2Config, ctx: &Ctx<'_>, path: &str) -> Result<Value, IntegrationError> {
     api_request(cfg, ctx, "GET", path, None).await
 }
 
 /// vnt2_web GET 纯文本（`/api/instance/config` TOML 快照）。
+#[cfg(feature = "lua-http")]
 async fn api_get_text(
     cfg: &Vnt2Config,
     ctx: &Ctx<'_>,
@@ -225,6 +261,7 @@ async fn api_get_text(
 }
 
 /// 统一 vnt2_web 请求：envelope 解包 + 状态码映射（query 携带 file_name）。
+#[cfg(feature = "lua-http")]
 async fn api_request(
     cfg: &Vnt2Config,
     ctx: &Ctx<'_>,
@@ -289,6 +326,7 @@ async fn api_request(
 
 /// envelope 解包：`{code:0,...,data}` → data；`code=-1` → 业务错误（vnt2_web
 /// HTTP 恒 200，成败看 code）。「VNT not running」特殊映射（面板空态用）。
+#[cfg(feature = "lua-http")]
 fn unwrap_envelope(value: Value, url: &str) -> Result<Value, IntegrationError> {
     let is_envelope = value
         .as_object()
@@ -328,11 +366,13 @@ fn reject(status: u16, code: &str, message: &str) -> IntegrationError {
     }
 }
 
+#[cfg(feature = "lua-http")]
 fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
 /// 极简 percent-encode（file_name 是受限字符集，只防保留字符）。
+#[cfg(feature = "lua-http")]
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -346,6 +386,7 @@ fn urlencode(s: &str) -> String {
 
 /// 解析 web_token（`secret:<ref>` → lux；字面值原样；未配置且 loopback → None——
 /// 对齐 vnt2_web loopback 免 token 语义）。
+#[cfg(feature = "lua-http")]
 async fn resolve_token(
     cfg: &Vnt2Config,
     ctx: &Ctx<'_>,
@@ -490,11 +531,13 @@ fn vnt2_manifest() -> IntegrationManifest {
 /// 探针 + 状态聚合（enabled=false 不出网）。
 async fn vnt2_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatus {
     let cfg = effective(ctx).await;
-    #[cfg_attr(not(feature = "lua-http"), expect(unused_mut))]
     let mut probes: Vec<ProbeReport> = Vec::new();
     let mut state = "disabled".to_string();
     let mut summary = "未启用（[vnt2].enabled=false；默认关、零出网）".to_string();
-    let mut version = None;
+    // version 仅 lua-http 构建赋值：无该 feature 时赋值路径不存在（mut 由
+    // probes 同款 cfg_attr 豁免覆盖不到 Option 字段，这里用条件编译统一）。
+    #[cfg_attr(not(feature = "lua-http"), expect(unused_mut))]
+    let mut version: Option<String> = None;
     let mut configured = cfg.enabled;
     if cfg.enabled {
         if let Err(message) = validate(&cfg) {
@@ -599,6 +642,7 @@ async fn vnt2_status(ctx: &Ctx<'_>, m: &IntegrationManifest) -> IntegrationStatu
 ///
 /// 编排目标实例（`instance`）决定主状态；running → running，starting → degraded，
 /// stopped/缺席 → degraded。清单里其他实例只计数。
+#[cfg(feature = "lua-http")]
 fn summarize_instances(list: &Value, target: &str) -> (String, String) {
     let items = list.as_array().cloned().unwrap_or_default();
     let total = items.len();
@@ -722,6 +766,7 @@ mod tests {
         assert_eq!(m.panels.len(), 3);
     }
 
+    #[cfg(feature = "lua-http")]
     #[test]
     fn envelope_unwrap_and_error_mapping() {
         assert_eq!(
@@ -745,6 +790,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "lua-http")]
     #[test]
     fn instance_summary_states() {
         let list = json!([
@@ -790,6 +836,7 @@ mod tests {
         assert!(!validate(&bad).is_ok(), "非 loopback 拒绝");
     }
 
+    #[cfg(feature = "lua-http")]
     #[test]
     fn urlencode_basic() {
         assert_eq!(urlencode("default.toml"), "default.toml");
