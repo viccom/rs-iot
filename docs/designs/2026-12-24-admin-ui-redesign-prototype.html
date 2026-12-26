@@ -66,7 +66,9 @@ html.standalone .app{min-height:100vh;border:0;border-radius:0}
 .nav-item:hover{background:var(--iot-surface-2)}
 .nav-item.is-active{background:var(--iot-primary-soft);color:var(--iot-primary);font-weight:600;box-shadow:inset 2px 0 0 var(--iot-primary)}
 .nav-item[disabled]{color:var(--iot-muted);opacity:.6;cursor:not-allowed}
-.nav-item .nav-note{margin-left:auto;font-size:11px;color:var(--iot-muted);font-weight:400}
+.nav-item .ico{color:var(--iot-muted)}
+.nav-item:hover .ico{color:var(--iot-text-2)}
+.nav-item.is-active .ico{color:var(--iot-primary)}
 .nav-foot{margin-top:auto;padding:10px 8px;border-top:1px solid var(--iot-border)}
 .main{grid-column:2;grid-row:1;display:flex;flex-direction:column;min-width:0}
 html.standalone .main{height:100vh}
@@ -77,6 +79,15 @@ html.standalone .main{height:100vh}
 .topbar-right>*{flex:none}
 .mono{font-family:var(--iot-mono);font-size:12px}
 .body{flex:1;min-height:0;overflow:auto;padding:20px 24px 28px}
+
+/* 图标：内联 SVG sprite，stroke/fill 继承 currentColor（无外部请求） */
+.ico{width:16px;height:16px;flex:none;display:inline-block;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ico.sm{width:14px;height:14px;vertical-align:-2px}
+.ico.lg{width:18px;height:18px}
+.btn.sm .ico{width:13px;height:13px}
+.ico-moon{display:none}
+.app[data-theme="dark"] .ico-sun{display:none}
+.app[data-theme="dark"] .ico-moon{display:inline-block}
 
 /* 基础组件 */
 .page-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:16px}
@@ -110,12 +121,14 @@ html.standalone .main{height:100vh}
 .grid{display:grid;gap:16px}
 .kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}
 .kpi{padding:14px 16px}
-.kpi .label{font-size:12px;color:var(--iot-muted)}
+.kpi .label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--iot-muted)}
+.kpi .label .ico{width:14px;height:14px;color:var(--iot-muted)}
+.kpi.alert .label .ico{color:var(--iot-danger)}
 .kpi .value{display:flex;align-items:baseline;gap:6px;margin-top:4px;font-size:24px;line-height:30px;font-weight:600;font-variant-numeric:tabular-nums}
 .kpi .unit{font-size:12px;font-weight:400;color:var(--iot-muted)}
 .kpi .trend{color:var(--iot-success);font-size:12px}
 .kpi.alert .value{color:var(--iot-danger)}
-.kpi svg{margin-top:6px;width:100%;height:28px;color:var(--iot-chart-1)}
+.kpi>svg{margin-top:6px;width:100%;height:28px;color:var(--iot-chart-1)}
 .two{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{padding:8px 12px;text-align:left;font-size:11px;font-weight:600;color:var(--iot-text-2);background:var(--iot-surface-2);border-bottom:1px solid var(--iot-border);white-space:nowrap}
@@ -128,9 +141,10 @@ td.num,th.num{text-align:right}
 .row-actions{display:flex;gap:6px;justify-content:flex-end}
 .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .toolbar .spacer{flex:1}
-.search{height:32px;min-width:180px;padding:0 10px;font:inherit;font-size:13px;color:var(--iot-text);background:var(--iot-surface);border:1px solid var(--iot-border-strong);border-radius:var(--iot-radius-sm)}
+.search{height:32px;min-width:180px;padding:0 10px 0 30px;font:inherit;font-size:13px;color:var(--iot-text);background-color:var(--iot-surface);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b98a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:9px 50%;background-size:14px 14px;border:1px solid var(--iot-border-strong);border-radius:var(--iot-radius-sm)}
 .search::placeholder{color:var(--iot-muted)}
 .source-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;margin-bottom:12px;background:var(--iot-surface);border:1px solid var(--iot-border);border-radius:var(--iot-radius)}
+.src-title{display:flex;align-items:center;gap:6px;font-weight:600}
 .source-bar .url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .source-bar .grow{flex:1;min-width:200px}
 .alarm-row{display:flex;align-items:flex-start;gap:10px;padding:10px 16px;border-bottom:1px solid var(--iot-border)}
@@ -140,7 +154,7 @@ td.num,th.num{text-align:right}
 .alarm-row .msg .m{font-size:12px;color:var(--iot-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chain{display:flex;align-items:center;gap:0;padding:4px 0;overflow-x:auto}
 .node{flex:1;min-width:0;padding:12px;border:1px solid var(--iot-border);border-radius:var(--iot-radius-sm);background:var(--iot-surface-2)}
-.node b{display:block;font-size:13px}
+.node b{display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap}
 .node span{font-size:12px;color:var(--iot-muted)}
 .arrow{flex:none;width:28px;text-align:center;color:var(--iot-muted)}
 .tabs{display:flex;gap:2px;border-bottom:1px solid var(--iot-border);margin-bottom:16px;overflow-x:auto}
@@ -155,8 +169,10 @@ td.num,th.num{text-align:right}
 .field .help{grid-column:2;font-size:12px;color:var(--iot-muted);margin-top:-2px}
 .input{height:30px;padding:0 8px;font:inherit;font-size:13px;color:var(--iot-text);background:var(--iot-surface);border:1px solid var(--iot-border-strong);border-radius:var(--iot-radius-sm);font-variant-numeric:tabular-nums}
 .input[readonly]{background:var(--iot-surface-2);color:var(--iot-text-2)}
-.note{display:block;padding:10px 12px;line-height:1.7;border-radius:var(--iot-radius-sm);background:var(--iot-info-soft);color:var(--iot-info);font-size:12px}
+.note{position:relative;display:block;padding:10px 12px 10px 32px;line-height:1.7;border-radius:var(--iot-radius-sm);background:var(--iot-info-soft);color:var(--iot-info);font-size:12px}
+.note::before{content:"";position:absolute;left:11px;top:12px;width:14px;height:14px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cline x1='12' y1='16' x2='12' y2='12'/%3E%3Cline x1='12' y1='8' x2='12.01' y2='8'/%3E%3C/svg%3E") center/contain no-repeat;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cline x1='12' y1='16' x2='12' y2='12'/%3E%3Cline x1='12' y1='8' x2='12.01' y2='8'/%3E%3C/svg%3E") center/contain no-repeat}
 .note.warn{background:var(--iot-warning-soft);color:var(--iot-warning)}
+.note.warn::before{mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cline x1='12' y1='9' x2='12' y2='13'/%3E%3Cline x1='12' y1='17' x2='12.01' y2='17'/%3E%3C/svg%3E");-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cline x1='12' y1='9' x2='12' y2='13'/%3E%3Cline x1='12' y1='17' x2='12.01' y2='17'/%3E%3C/svg%3E")}
 .hash{font-family:var(--iot-mono);font-size:11px;color:var(--iot-muted);word-break:break-all}
 
 /* 数据：设备宫格 */
@@ -198,6 +214,8 @@ td.num,th.num{text-align:right}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .mini-select{height:28px;font:inherit;font-size:12px;color:var(--iot-text);background:var(--iot-surface);border:1px solid var(--iot-border-strong);border-radius:var(--iot-radius-sm);padding:0 6px}
 .muted-box{padding:14px;text-align:center;font-size:12px;color:var(--iot-muted);border:1px dashed var(--iot-border-strong);border-radius:var(--iot-radius-sm)}
+.muted-box::before{content:"";display:block;width:20px;height:20px;margin:0 auto 6px;background:currentColor;opacity:.55;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='22 12 16 12 14 15 10 15 8 12 2 12'/%3E%3Cpath d='M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'/%3E%3C/svg%3E") center/contain no-repeat;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='22 12 16 12 14 15 10 15 8 12 2 12'/%3E%3Cpath d='M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'/%3E%3C/svg%3E") center/contain no-repeat}
+.tag.env::before{content:"";display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:var(--iot-success);vertical-align:1px}
 .q-good{color:var(--iot-success);font-weight:600}.q-uncertain{color:var(--iot-warning);font-weight:600}.q-stale{color:var(--iot-warning);font-weight:600}.q-bad{color:var(--iot-danger);font-weight:600}
 
 /* 实时明细：行内操作（多选 + 下置 + 单点历史） */
@@ -289,7 +307,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .app.modal-open #ctl-modal,.app.modal-del-open .modal-del,.app.modal-tok-open .modal-tok{opacity:1;pointer-events:auto}
 .app.modal-clone-open .modal-clone,.app.modal-detach-open .modal-detach{opacity:1;pointer-events:auto}
 .modal-box{width:min(480px,92%);padding:20px;background:var(--iot-surface);border-radius:var(--iot-radius);box-shadow:var(--iot-shadow-md)}
-.modal-box h3{margin:0 0 6px;font-size:16px}
+.modal-box h3{margin:0 0 6px;font-size:16px;display:flex;align-items:center;gap:8px}
 .modal-box .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 
 /* 抽屉 / Toast */
@@ -300,6 +318,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .drawer.wide{width:min(720px,100%)}
 .drawer.wider{width:min(860px,100%)}
 .drawer-h{display:flex;align-items:flex-start;gap:10px;padding:16px 20px;border-bottom:1px solid var(--iot-border)}
+.drawer-ic{flex:none;display:grid;place-items:center;width:32px;height:32px;margin-top:2px;border-radius:var(--iot-radius-sm);background:var(--iot-primary-soft);color:var(--iot-primary)}
 .drawer-h h2{margin:0;font-size:16px}
 .drawer-h .sub{font-size:12px;color:var(--iot-muted);margin-top:2px}
 .drawer-b{flex:1;min-height:0;overflow:auto;padding:16px 20px}
@@ -324,7 +343,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .cascade li::marker{color:var(--iot-danger)}
 .sec-title{font-size:12px;font-weight:600;color:var(--iot-text-2);margin:18px 0 8px;letter-spacing:.02em}
 .sec-title:first-child{margin-top:0}
-.toast{position:absolute;right:16px;bottom:16px;max-width:min(420px,90%);padding:10px 14px;background:var(--iot-text);color:var(--iot-bg);border-radius:var(--iot-radius-sm);box-shadow:var(--iot-shadow-md);font-size:13px;opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}
+.toast{position:absolute;right:16px;bottom:16px;max-width:min(420px,90%);display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--iot-text);color:var(--iot-bg);border-radius:var(--iot-radius-sm);box-shadow:var(--iot-shadow-md);font-size:13px;opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}
 .app[data-theme="dark"] .toast{background:var(--iot-surface-3);color:var(--iot-text)}
 .toast.show{opacity:1;transform:none}
 
@@ -436,7 +455,6 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   .nav-group{display:contents}
   .nav-group-title{display:none}
   .nav-item{width:auto;white-space:nowrap}
-  .nav-item .nav-note{display:none}
   .nav-foot{display:block;margin:0;padding:0 8px;border-top:0;flex:none}
   .main{grid-column:1;grid-row:2}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -454,6 +472,60 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 </style>
 </head>
 <body>
+<!-- 内联 SVG 图标 sprite（stroke/fill 由 .ico / currentColor 控制；无外部请求） -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="3"/><line x1="15" y1="1" x2="15" y2="3"/><line x1="9" y1="21" x2="9" y2="23"/><line x1="15" y1="21" x2="15" y2="23"/><line x1="20" y1="9" x2="22" y2="9"/><line x1="20" y1="14" x2="22" y2="14"/><line x1="2" y1="9" x2="4" y2="9"/><line x1="2" y1="14" x2="4" y2="14"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></symbol>
+  <symbol id="i-store" viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></symbol>
+  <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="0.8"/><circle cx="17.5" cy="10.5" r="0.8"/><circle cx="8.5" cy="7.5" r="0.8"/><circle cx="6.5" cy="12.5" r="0.8"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.15-.28-.32-.44-.72-.44-1.16 0-.93.75-1.69 1.68-1.69H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-check-check" viewBox="0 0 24 24"><polyline points="18 6 7 17 2 12"/><polyline points="22 10 13 19 11 17"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></symbol>
+  <symbol id="i-hard-drive" viewBox="0 0 24 24"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></symbol>
+  <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></symbol>
+  <symbol id="i-workflow" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect x="13" y="13" width="8" height="8" rx="2"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-unlink" viewBox="0 0 24 24"><path d="M18.84 12.25l1.72-1.71a4 4 0 0 0-5.66-5.66l-1.71 1.72"/><path d="M5.17 11.75l-1.72 1.71a4 4 0 0 0 5.66 5.66l1.71-1.72"/><line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/><line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></symbol>
+  <symbol id="i-line-chart" viewBox="0 0 24 24"><polyline points="3 17 9 11 13 15 21 7"/><line x1="3" y1="21" x2="21" y2="21"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></symbol>
+  <symbol id="i-type" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></symbol>
+  <symbol id="i-contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></symbol>
+  <symbol id="i-cloud-download" viewBox="0 0 24 24"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></symbol>
+  <symbol id="i-trend-up" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+</svg>
 <div class="mock-frame">
 <div class="app" id="app">
 
@@ -462,35 +534,35 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     <nav class="nav" id="nav">
       <div class="nav-group">
         <div class="nav-group-title">监控</div>
-        <button class="nav-item is-active" data-view="overview">总览</button>
-        <button class="nav-item" data-view="instances">实例</button>
-        <button class="nav-item" data-view="data">数据<span class="nav-note">实时 / 历史</span></button>
-        <button class="nav-item" data-view="alarms">告警<span class="nav-note" id="nav-alarm-count">3</span></button>
-        <button class="nav-item" data-view="control">控制</button>
+        <button class="nav-item is-active" data-view="overview"><svg class="ico" aria-hidden="true"><use href="#i-dashboard"/></svg>总览</button>
+        <button class="nav-item" data-view="instances"><svg class="ico" aria-hidden="true"><use href="#i-box"/></svg>实例</button>
+        <button class="nav-item" data-view="data"><svg class="ico" aria-hidden="true"><use href="#i-database"/></svg>数据</button>
+        <button class="nav-item" data-view="alarms"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg>告警</button>
+        <button class="nav-item" data-view="control"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>控制</button>
       </div>
       <div class="nav-group">
         <div class="nav-group-title">模型与脚本</div>
-        <button class="nav-item" data-view="models">设备模型<span class="nav-note">平台同步</span></button>
-        <button class="nav-item" data-view="scripts">脚本<span class="nav-note">本地 · 托管</span></button>
-        <button class="nav-item" data-view="market">云端市场<span class="nav-note">脚本 · 模型</span></button>
+        <button class="nav-item" data-view="models"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg>设备模型</button>
+        <button class="nav-item" data-view="scripts"><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg>脚本</button>
+        <button class="nav-item" data-view="market"><svg class="ico" aria-hidden="true"><use href="#i-store"/></svg>云端市场</button>
       </div>
       <div class="nav-group">
         <div class="nav-group-title">系统</div>
-        <button class="nav-item" data-view="syslogs">系统日志</button>
-        <button class="nav-item" data-view="integrations">外部集成<span class="nav-note">mole · vnt2</span></button>
-        <button class="nav-item" data-view="config">系统配置</button>
+        <button class="nav-item" data-view="syslogs"><svg class="ico" aria-hidden="true"><use href="#i-file-text"/></svg>系统日志</button>
+        <button class="nav-item" data-view="integrations"><svg class="ico" aria-hidden="true"><use href="#i-plug"/></svg>外部集成</button>
+        <button class="nav-item" data-view="config"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg>系统配置</button>
       </div>
     </nav>
-    <div class="nav-foot"><button class="nav-item" data-view="design">设计规范</button></div>
+    <div class="nav-foot"><button class="nav-item" data-view="design"><svg class="ico" aria-hidden="true"><use href="#i-palette"/></svg>设计规范</button></div>
   </aside>
 
   <div class="main">
     <div class="topbar">
       <div class="crumb" id="crumb"><b>监控</b> / 总览</div>
       <div class="topbar-right">
-        <span class="tag">开发环境</span>
+        <span class="tag env">开发环境</span>
         <span class="mono" style="color:var(--iot-muted)">eiot1653181e</span>
-        <button class="btn icon" id="theme-btn" title="切换浅色 / 深色" aria-label="切换主题">◐</button>
+        <button class="btn icon" id="theme-btn" title="切换浅色 / 深色" aria-label="切换主题"><svg class="ico ico-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="ico ico-moon" aria-hidden="true"><use href="#i-moon"/></svg></button>
         <span class="brand-mark" style="width:26px;height:26px" title="admin">A</span>
       </div>
     </div>
@@ -501,34 +573,34 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-overview">
         <div class="page-head">
           <div><h1>总览</h1><p>网关健康、数据链路与活跃告警 · 示意数据，实例名取自本机环境</p></div>
-          <div class="actions"><button class="btn" data-toast="已刷新（原型示意）">刷新</button></div>
+          <div class="actions"><button class="btn" data-toast="已刷新（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div>
         </div>
         <div class="grid kpis">
-          <div class="card kpi"><div class="label">采集实例</div><div class="value">6<span class="unit">/ 8 运行</span></div><div class="trend">2 个已停止</div></div>
-          <div class="card kpi"><div class="label">实时点位</div><div class="value">1,248<span class="unit">点</span></div>
+          <div class="card kpi"><div class="label"><svg class="ico sm" aria-hidden="true"><use href="#i-box"/></svg>采集实例</div><div class="value">6<span class="unit">/ 8 运行</span></div><div class="trend">2 个已停止</div></div>
+          <div class="card kpi"><div class="label"><svg class="ico sm" aria-hidden="true"><use href="#i-radio"/></svg>实时点位</div><div class="value">1,248<span class="unit">点</span></div>
             <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20 L10 18 L20 19 L30 14 L40 15 L50 11 L60 13 L70 9 L80 10 L90 7 L100 9 L110 6 L120 7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
-          <div class="card kpi alert"><div class="label">活跃告警</div><div class="value">3<span class="unit">条</span></div><div class="trend" style="color:var(--iot-danger)">P1 ×2 · P3 ×1</div></div>
-          <div class="card kpi"><div class="label">采样吞吐</div><div class="value">2.1k<span class="unit">点/秒</span></div>
+          <div class="card kpi alert"><div class="label"><svg class="ico sm" aria-hidden="true"><use href="#i-bell"/></svg>活跃告警</div><div class="value">3<span class="unit">条</span></div><div class="trend" style="color:var(--iot-danger)">P1 ×2 · P3 ×1</div></div>
+          <div class="card kpi"><div class="label"><svg class="ico sm" aria-hidden="true"><use href="#i-zap"/></svg>采样吞吐</div><div class="value">2.1k<span class="unit">点/秒</span></div>
             <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><path d="M0 18 L12 17 L24 19 L36 15 L48 16 L60 12 L72 14 L84 10 L96 12 L108 9 L120 10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
         </div>
 
         <div class="grid two">
           <div class="card">
-            <div class="card-h">数据链路 <span class="sub">现场 → 历史</span></div>
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-workflow"/></svg>数据链路 <span class="sub">现场 → 历史</span></div>
             <div class="card-b">
               <div class="chain">
-                <div class="node"><b>现场设备</b><span>simulator-v2 · 10 台</span><div style="margin-top:6px"><span class="badge ok">在线</span></div></div>
+                <div class="node"><b><svg class="ico sm" aria-hidden="true"><use href="#i-cpu"/></svg>现场设备</b><span>simulator-v2 · 10 台</span><div style="margin-top:6px"><span class="badge ok">在线</span></div></div>
                 <div class="arrow">→</div>
-                <div class="node"><b>采集实例</b><span>Modbus + OPC UA</span><div style="margin-top:6px"><span class="badge ok">运行中</span></div></div>
+                <div class="node"><b><svg class="ico sm" aria-hidden="true"><use href="#i-box"/></svg>采集实例</b><span>Modbus + OPC UA</span><div style="margin-top:6px"><span class="badge ok">运行中</span></div></div>
                 <div class="arrow">→</div>
-                <div class="node"><b>lux 实时库</b><span>1,248 点 · 20001</span><div style="margin-top:6px"><span class="badge ok">正常</span></div></div>
+                <div class="node"><b><svg class="ico sm" aria-hidden="true"><use href="#i-database"/></svg>lux 实时库</b><span>1,248 点 · 20001</span><div style="margin-top:6px"><span class="badge ok">正常</span></div></div>
                 <div class="arrow">→</div>
-                <div class="node"><b>Chronix 历史</b><span>30 天保留</span><div style="margin-top:6px"><span class="badge ok">写入中</span></div></div>
+                <div class="node"><b><svg class="ico sm" aria-hidden="true"><use href="#i-archive"/></svg>Chronix 历史</b><span>30 天保留</span><div style="margin-top:6px"><span class="badge ok">写入中</span></div></div>
               </div>
             </div>
           </div>
           <div class="card">
-            <div class="card-h">活跃告警 <span class="sub">按等级</span><span class="right"><button class="btn sm" data-go="alarms">查看全部</button></span></div>
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg>活跃告警 <span class="sub">按等级</span><span class="right"><button class="btn sm" data-go="alarms"><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg>查看全部</button></span></div>
             <div>
               <div class="alarm-row"><span class="badge bad">P1</span><div class="msg"><div class="k mono">dev_gm1.cx_flow_when_closed</div><div class="m">阀门关闭但流量 26.707 m³/h（关阀仍流，疑似旁通）</div></div><span class="cell-sub">cx_gas</span></div>
               <div class="alarm-row"><span class="badge bad">P1</span><div class="msg"><div class="k mono">dev_gm2.cx_flow_when_closed</div><div class="m">阀门关闭但流量 18.108 m³/h</div></div><span class="cell-sub">cx_gas</span></div>
@@ -538,7 +610,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
 
         <div class="card" style="margin-top:16px">
-          <div class="card-h">实例状态 <span class="sub">按状态排序</span><span class="right"><button class="btn sm" data-go="instances">管理实例</button></span></div>
+          <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-box"/></svg>实例状态 <span class="sub">按状态排序</span><span class="right"><button class="btn sm" data-go="instances"><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg>管理实例</button></span></div>
           <div class="table-wrap"><table>
             <thead><tr><th>实例</th><th>插件</th><th>来源</th><th class="num">绑定设备</th><th>状态</th></tr></thead>
             <tbody>
@@ -556,7 +628,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-instances" hidden>
         <div class="page-head">
           <div><h1>实例</h1><p>运行单元 = 采集（南向）+ 加工（订阅型 Source）+ 北向发布 + 外部插件 + 系统自监控 · 一套配置、一套启停</p></div>
-          <div class="actions"><button class="btn" data-toast="已导出实例配置 JSON（原型示意）">导出</button><button class="btn primary" id="inst-new">新建实例</button></div>
+          <div class="actions"><button class="btn" data-toast="已导出实例配置 JSON（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>导出</button><button class="btn primary" id="inst-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新建实例</button></div>
         </div>
         <div class="tabs" data-tabgroup="inst-role" id="inst-role-tabs">
           <button class="tab" data-tab="i-collect" aria-selected="true">采集 <span class="cell-sub" id="nc-collect">—</span></button>
@@ -608,7 +680,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-models" hidden>
         <div class="page-head">
           <div><h1>设备模型</h1><p>本地模型与设备注册 · 云端型号请到「市场」浏览安装（安装后为平台托管只读）</p></div>
-          <div class="actions"><button class="btn" data-go="market" data-mktab="model">浏览模型市场</button><button class="btn primary" id="model-new">新建模型</button></div>
+          <div class="actions"><button class="btn" data-go="market" data-mktab="model"><svg class="ico" aria-hidden="true"><use href="#i-store"/></svg>浏览模型市场</button><button class="btn primary" id="model-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新建模型</button></div>
         </div>
         <div class="tabs" data-tabgroup="models">
           <button class="tab" data-tab="m-local" aria-selected="true">设备模型</button>
@@ -618,10 +690,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="tabpanel" data-tabpanel="m-local">
           <div class="source-bar">
-            <div class="grow"><div style="font-weight:600">平台同步状态 <span class="badge ok">已连接</span></div><div class="url mono cell-sub">GET /api/v1/sync/status · source=platform · projection=rs-iot-edge@3</div></div>
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-cloud"/></svg>平台同步状态 <span class="badge ok">已连接</span></div><div class="url mono cell-sub">GET /api/v1/sync/status · source=platform · projection=rs-iot-edge@3</div></div>
             <div><div class="cell-sub">托管模型</div><div>2</div></div>
             <div><div class="cell-sub">最近同步</div><div>22:48</div></div>
-            <button class="btn" data-toast="已刷新平台同步状态（原型示意）">刷新状态</button>
+            <button class="btn" data-toast="已刷新平台同步状态（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新状态</button>
           </div>
           <div class="toolbar"><input class="search" placeholder="搜索模型" aria-label="搜索模型"><span class="spacer"></span><span class="tag managed">平台托管 2</span><span class="tag">本地 2</span></div>
           <div class="card"><div class="table-wrap"><table>
@@ -633,9 +705,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="tabpanel" data-tabpanel="m-devices" hidden>
           <div class="source-bar">
-            <div class="grow"><div style="font-weight:600">批量升级设备模型 <span class="badge off">不自动改动已有设备</span></div><div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div></div>
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-trend-up"/></svg>批量升级设备模型 <span class="badge off">不自动改动已有设备</span></div><div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div></div>
             <div><div class="cell-sub">可升级设备</div><div>3</div></div>
-            <button class="btn primary" data-toast="批量升级向导：选择源/目标版本与设备，预览校验冲突后提交 retarget（原型示意）">批量升级向导</button>
+            <button class="btn primary" data-toast="批量升级向导：选择源/目标版本与设备，预览校验冲突后提交 retarget（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-trend-up"/></svg>批量升级向导</button>
           </div>
           <div class="card"><div class="table-wrap"><table>
             <thead><tr><th>设备</th><th>模型</th><th>实例化参数</th><th>归属实例</th><th>最近采到</th></tr></thead>
@@ -650,7 +722,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-scripts" hidden>
         <div class="page-head">
           <div><h1>脚本</h1><p>本地脚本与已安装托管包 · 脱离平台本地脚本照常运行；云端脚本请到「市场」浏览安装</p></div>
-          <div class="actions"><button class="btn" data-go="market" data-mktab="script">浏览脚本市场</button></div>
+          <div class="actions"><button class="btn" data-go="market" data-mktab="script"><svg class="ico" aria-hidden="true"><use href="#i-store"/></svg>浏览脚本市场</button></div>
         </div>
         <div class="tabs" data-tabgroup="scripts">
           <button class="tab" data-tab="s-local" aria-selected="false">本地脚本</button>
@@ -659,7 +731,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
 
         <div class="tabpanel" data-tabpanel="s-local" hidden>
-          <div class="toolbar"><input class="search" id="script-search" placeholder="搜索脚本" aria-label="搜索脚本"><span class="spacer"></span><button class="btn primary" id="script-new">新建脚本</button></div>
+          <div class="toolbar"><input class="search" id="script-search" placeholder="搜索脚本" aria-label="搜索脚本"><span class="spacer"></span><button class="btn primary" id="script-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新建脚本</button></div>
           <div class="card"><div class="table-wrap"><table>
             <thead><tr><th>脚本</th><th>角色</th><th class="num">版本</th><th>引用实例</th><th style="text-align:right">操作</th></tr></thead>
             <tbody id="script-body"></tbody>
@@ -669,9 +741,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="tabpanel" data-tabpanel="s-store">
           <div class="source-bar">
-            <div class="grow"><div style="font-weight:600">已安装的托管包 <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-package"/></svg>已安装的托管包 <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
             <div><div class="cell-sub">上次同步</div><div>22:47</div></div>
-            <button class="btn primary" data-toast="同步完成：3 个包已是最新（原型示意）">同步</button>
+            <button class="btn primary" data-toast="同步完成：3 个包已是最新（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-cloud-download"/></svg>同步</button>
           </div>
           <div class="toolbar" id="pkg-filter">
             <button class="chip" aria-pressed="true" data-filter="all">全部 <span class="n">3</span></button>
@@ -689,7 +761,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <div class="card"><div class="card-b">
             <div style="font-weight:600;margin-bottom:4px">运行实例统一在「监控 / 实例」管理</div>
             <div class="cell-sub">脚本只是代码；启停、绑定设备、参数、重载都发生在实例上。原型中可前往：
-              <button class="btn sm" data-go="instances" style="margin-left:8px">打开采集实例</button></div>
+              <button class="btn sm" data-go="instances" style="margin-left:8px"><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg>打开采集实例</button></div>
           </div></div>
         </div>
       </section>
@@ -698,7 +770,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-market" hidden>
         <div class="page-head">
           <div><h1>云端市场</h1><p>脚本市场与设备模型市场分区浏览 · 各自维护来源、子类型分类与安装流程</p></div>
-          <div class="actions"><button class="btn" id="mk-pub">我的发布</button><button class="btn" data-toast="已刷新当前市场（原型示意）">刷新</button></div>
+          <div class="actions"><button class="btn" id="mk-pub"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>我的发布</button><button class="btn" data-toast="已刷新当前市场（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div>
         </div>
         <div class="tabs" data-tabgroup="market" id="mk-tabs">
           <button class="tab" data-tab="mk-script" aria-selected="true">脚本市场 <span class="tag managed">Hub</span><span class="cell-sub">6</span></button>
@@ -707,11 +779,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="tabpanel" data-tabpanel="mk-script">
           <div class="source-bar">
-            <div class="grow"><div style="font-weight:600">脚本商店 · Hub <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-store"/></svg>脚本商店 · Hub <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
             <div><div class="cell-sub">渠道</div><div class="mono">stable</div></div>
             <div><div class="cell-sub">目录时间戳</div><div class="mono">1798120105</div></div>
             <div><div class="cell-sub">上次刷新</div><div>22:47</div></div>
-            <button class="btn" data-toast="脚本目录已刷新：6 个包（原型示意）">刷新目录</button>
+            <button class="btn" data-toast="脚本目录已刷新：6 个包（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新目录</button>
           </div>
           <div class="toolbar" id="mk-sub-script">
             <span class="cell-sub">角色</span>
@@ -724,11 +796,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="tabpanel" data-tabpanel="mk-model" hidden>
           <div class="source-bar">
-            <div class="grow"><div style="font-weight:600">设备模型平台 · DMP <span class="badge ok">已连接</span></div><div class="url mono cell-sub">https://models.px.metme.top · 型号库（不是设备档案库）</div></div>
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-cpu"/></svg>设备模型平台 · DMP <span class="badge ok">已连接</span></div><div class="url mono cell-sub">https://models.px.metme.top · 型号库（不是设备档案库）</div></div>
             <div><div class="cell-sub">消费投影（必填）</div><select class="mini-select" aria-label="消费投影"><option>rs-iot-edge@3</option></select></div>
             <div><div class="cell-sub">型号 / 已安装</div><div>5 <span class="cell-sub">/</span> 2</div></div>
             <div><div class="cell-sub">上次同步</div><div>22:48</div></div>
-            <button class="btn" data-toast="模型目录已刷新：5 个型号（原型示意）">刷新目录</button>
+            <button class="btn" data-toast="模型目录已刷新：5 个型号（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新目录</button>
           </div>
           <div class="toolbar" id="mk-sub-model">
             <span class="cell-sub">品类</span>
@@ -764,7 +836,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-alarms" hidden>
         <div class="page-head">
           <div><h1>告警</h1><p>脚本判定并写入的活跃告警 · 等级沿用现有口径（error→P1，warn→P3，info→P4）；确认（ack）与清除（clear）分离：确认后仍活跃，重复 fire 不清确认</p></div>
-          <div class="actions"><span class="cell-sub" id="alarm-sel-count">已选 0 条</span><button class="btn primary" id="alarm-batch-ack" disabled>批量确认</button></div>
+          <div class="actions"><span class="cell-sub" id="alarm-sel-count">已选 0 条</span><button class="btn primary" id="alarm-batch-ack" disabled><svg class="ico" aria-hidden="true"><use href="#i-check-check"/></svg>批量确认</button></div>
         </div>
         <div class="toolbar" id="alarm-lvlbar">
           <span class="cell-sub">等级</span>
@@ -782,9 +854,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         <div class="card"><div class="table-wrap"><table id="alarm-table">
           <thead><tr><th class="rt-checkcell"><input type="checkbox" class="rt-check" id="alarm-all" aria-label="全选当前告警"></th><th>等级</th><th>键</th><th>消息</th><th>来源实例</th><th>设备</th><th class="num">次数</th><th>首次触发</th><th>确认态</th><th style="text-align:right">操作</th></tr></thead>
           <tbody id="alarm-body">
-            <tr data-level="error" data-ack="no" data-key="dev_gm1.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm1.cx_flow_when_closed" aria-label="选择 dev_gm1.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm1.cx_flow_when_closed</td><td>阀门关闭但流量 26.707 m³/h（关阀仍流，疑似旁通/阀门内漏）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm1</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm1.cx_flow_when_closed">确认</button><button class="btn sm danger" data-alarm-clear="dev_gm1.cx_flow_when_closed">清除</button></div></td></tr>
-            <tr data-level="error" data-ack="no" data-key="dev_gm2.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm2.cx_flow_when_closed" aria-label="选择 dev_gm2.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm2.cx_flow_when_closed</td><td>阀门关闭但流量 18.108 m³/h（关阀仍流）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm2</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm2.cx_flow_when_closed">确认</button><button class="btn sm danger" data-alarm-clear="dev_gm2.cx_flow_when_closed">清除</button></div></td></tr>
-            <tr data-level="warn" data-ack="yes" data-key="dev_em2.cx_power_mismatch"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_em2.cx_power_mismatch" aria-label="选择 dev_em2.cx_power_mismatch"></td><td><span class="badge warn">P3</span></td><td class="mono">dev_em2.cx_power_mismatch</td><td>功率不一致：U·I·PF 推算 40.32 kW，表上报 54.00 kW（偏差 34.0%）</td><td class="mono cell-sub">cx_power</td><td class="mono cell-sub">dev_em2</td><td class="num">1</td><td class="cell-sub">22:53:40</td><td data-role="ack"><span class="badge ok">已确认</span><div class="cell-sub">admin · 22:54:10</div></td><td data-role="ops"><div class="row-actions"><button class="btn sm" disabled>已确认</button><button class="btn sm danger" data-alarm-clear="dev_em2.cx_power_mismatch">清除</button></div></td></tr>
+            <tr data-level="error" data-ack="no" data-key="dev_gm1.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm1.cx_flow_when_closed" aria-label="选择 dev_gm1.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm1.cx_flow_when_closed</td><td>阀门关闭但流量 26.707 m³/h（关阀仍流，疑似旁通/阀门内漏）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm1</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm1.cx_flow_when_closed"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认</button><button class="btn sm danger" data-alarm-clear="dev_gm1.cx_flow_when_closed"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>清除</button></div></td></tr>
+            <tr data-level="error" data-ack="no" data-key="dev_gm2.cx_flow_when_closed"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_gm2.cx_flow_when_closed" aria-label="选择 dev_gm2.cx_flow_when_closed"></td><td><span class="badge bad">P1</span></td><td class="mono">dev_gm2.cx_flow_when_closed</td><td>阀门关闭但流量 18.108 m³/h（关阀仍流）</td><td class="mono cell-sub">cx_gas</td><td class="mono cell-sub">dev_gm2</td><td class="num">4</td><td class="cell-sub">21:41:08</td><td data-role="ack"><span class="badge warn">未确认</span></td><td data-role="ops"><div class="row-actions"><button class="btn sm" data-alarm-ack="dev_gm2.cx_flow_when_closed"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认</button><button class="btn sm danger" data-alarm-clear="dev_gm2.cx_flow_when_closed"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>清除</button></div></td></tr>
+            <tr data-level="warn" data-ack="yes" data-key="dev_em2.cx_power_mismatch"><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-alarm-sel="dev_em2.cx_power_mismatch" aria-label="选择 dev_em2.cx_power_mismatch"></td><td><span class="badge warn">P3</span></td><td class="mono">dev_em2.cx_power_mismatch</td><td>功率不一致：U·I·PF 推算 40.32 kW，表上报 54.00 kW（偏差 34.0%）</td><td class="mono cell-sub">cx_power</td><td class="mono cell-sub">dev_em2</td><td class="num">1</td><td class="cell-sub">22:53:40</td><td data-role="ack"><span class="badge ok">已确认</span><div class="cell-sub">admin · 22:54:10</div></td><td data-role="ops"><div class="row-actions"><button class="btn sm" disabled><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已确认</button><button class="btn sm danger" data-alarm-clear="dev_em2.cx_power_mismatch"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>清除</button></div></td></tr>
             <tr id="alarm-empty" hidden><td colspan="10"><div class="muted-box">当前无活跃告警</div></td></tr>
           </tbody>
         </table></div></div>
@@ -795,7 +867,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-data" hidden>
         <div class="page-head">
           <div><h1>数据</h1><p>已绑定采集实例的设备 · 宫格总览，点击卡片查看点位明细；历史数据在历史存储启用时可用</p></div>
-          <div class="actions"><button class="btn" data-toast="已刷新实时数据（原型示意）">刷新</button></div>
+          <div class="actions"><button class="btn" data-toast="已刷新实时数据（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div>
         </div>
         <div class="tabs" data-tabgroup="data">
           <button class="tab" data-tab="d-rt" aria-selected="true">实时数据</button>
@@ -832,15 +904,15 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
               <input class="input" value="2026-12-25 22:00" style="width:150px" aria-label="结束时间">
               <select class="mini-select" aria-label="聚合"><option>avg</option><option>原始</option><option>min</option><option>max</option><option>sum</option><option>last</option></select>
               <select class="mini-select" aria-label="间隔"><option>5 分钟</option><option>1 分钟</option><option>15 分钟</option><option>1 小时</option></select>
-              <button class="btn primary" data-toast="查询完成：3 个序列 · 288 桶 · 412 ms（原型示意）">查询</button>
+              <button class="btn primary" data-toast="查询完成：3 个序列 · 288 桶 · 412 ms（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>查询</button>
             </div>
           </div></div>
 
           <div class="card" style="margin-top:12px">
-            <div class="card-h">结果 <span class="sub" id="hist-result-sub">—</span>
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-line-chart"/></svg>结果 <span class="sub" id="hist-result-sub">—</span>
               <span class="right">
                 <div class="seg" id="hist-mode"><button class="seg-btn" data-mode="chart" aria-pressed="true">趋势图</button><button class="seg-btn" data-mode="table" aria-pressed="false">表格</button></div>
-                <button class="btn sm" data-toast="已导出 CSV（原型示意）">导出</button>
+                <button class="btn sm" data-toast="已导出 CSV（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>导出</button>
               </span></div>
             <div class="card-b" id="hist-chart-wrap">
               <div class="chips" id="hist-legend" style="margin-bottom:10px"></div>
@@ -868,7 +940,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
         <div class="grid ctl-grid" style="margin-top:16px">
           <div class="card">
-            <div class="card-h">控制表单</div>
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>控制表单</div>
             <div class="card-b">
               <div class="field"><label>目标实例</label><select class="mini-select" id="ctl-inst" aria-label="目标实例"><option>mb_gateway</option><option>ua_meters</option><option>s7_line_a</option></select><div class="help">只列运行中的实例（未运行实例后端返回 404）</div></div>
               <div class="field"><label>目标设备</label><select class="mini-select" aria-label="目标设备"><option>dev_wm1（在线）</option><option>dev_wm2（在线）</option><option>dev_gm1（在线）</option></select></div>
@@ -882,21 +954,21 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
                 <div class="field"><label>协议地址</label><div class="mono cell-sub" id="ctl-addr">holding:10:u16</div></div>
                 <div class="field"><label>写入值</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input class="input" id="ctl-val" value="1" style="width:110px" aria-label="写入值"><span class="cell-sub">布尔：1 = 开 / 0 = 关 · 范围 0–1</span></div><div class="help">值类型与范围按点表校验，越界在提交前拦截</div></div>
                 <div class="field"><label>选项</label><div class="chips"><label class="cell-sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ctl-ack" checked> 等待写回执（ack=true；最长 12s，超时 504 / 失败 422）</label><span class="cell-sub">写后回读校验由插件 <code>app_config.verify_write</code> 决定，不是请求参数</span></div></div>
-                <div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn primary" id="ctl-submit">下发写命令</button></div>
+                <div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn primary" id="ctl-submit"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg>下发写命令</button></div>
               </div>
 
               <div id="ctl-cmd" hidden>
                 <div class="field"><label>命令模板</label><select class="mini-select" id="ctl-tpl" aria-label="命令模板"><option value="">自定义…</option><option>write · 写单点</option><option>reset · 复位</option><option>setpoint · 设定值</option></select><div class="help">模板来自设备模型 / 插件，后续可做成命令库</div></div>
                 <div class="field"><label>命令</label><input class="input" id="ctl-cmd-name" value="write" style="width:150px" aria-label="命令"></div>
                 <div class="field" style="align-items:start"><label style="padding-top:6px">载荷（JSON）</label><textarea class="payload" id="ctl-payload" aria-label="载荷" spellcheck="false">{"address":"holding:10:u16","value":1}</textarea></div>
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px"><span class="cell-sub" id="ctl-json-state">JSON 合法</span><button class="btn primary" id="ctl-submit-cmd">下发指令</button></div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px"><span class="cell-sub" id="ctl-json-state">JSON 合法</span><button class="btn primary" id="ctl-submit-cmd"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg>下发指令</button></div>
               </div>
             </div>
           </div>
 
           <div>
-            <div class="card"><div class="card-h">请求预览 <span class="sub">实际发送内容（data 为 JSON 文本字符串）</span></div><div class="card-b"><pre class="preview" id="ctl-preview"></pre><div class="cell-sub" style="margin-top:8px"><span class="mono">POST /api/v1/command/send</span> · <span class="mono">ack=true</span> 最长等 12s 写回执（200 成功 / 422 明确失败 / 504 超时 / 404 实例未运行）· <span class="mono">data</span> 由插件 <span class="mono">handle_write</span> 解析</div></div></div>
-            <div class="card" style="margin-top:12px"><div class="card-h">最近操作 <span class="sub">本次会话（前端暂存；审计持久化待后端）</span></div><div class="table-wrap"><table>
+            <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg>请求预览 <span class="sub">实际发送内容（data 为 JSON 文本字符串）</span></div><div class="card-b"><pre class="preview" id="ctl-preview"></pre><div class="cell-sub" style="margin-top:8px"><span class="mono">POST /api/v1/command/send</span> · <span class="mono">ack=true</span> 最长等 12s 写回执（200 成功 / 422 明确失败 / 504 超时 / 404 实例未运行）· <span class="mono">data</span> 由插件 <span class="mono">handle_write</span> 解析</div></div></div>
+            <div class="card" style="margin-top:12px"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg>最近操作 <span class="sub">本次会话（前端暂存；审计持久化待后端）</span></div><div class="table-wrap"><table>
               <thead><tr><th>时间</th><th>目标</th><th>命令</th><th>状态</th></tr></thead>
               <tbody>
                 <tr><td class="cell-sub">22:41:07</td><td class="mono cell-sub">mb_gateway / dev_wm1</td><td class="mono cell-sub">write</td><td><span class="badge ok">成功 · 已回执</span></td></tr>
@@ -914,7 +986,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-syslogs" hidden>
         <div class="page-head">
           <div><h1>系统日志</h1><p>全进程日志流 · 默认不推送，按需订阅；可按实例与级别过滤</p></div>
-          <div class="actions"><button class="btn primary" data-toast="已订阅日志流，补拉最近 200 条（原型示意）">开始订阅</button><button class="btn" data-toast="已导出日志（原型示意）">导出</button></div>
+          <div class="actions"><button class="btn primary" data-toast="已订阅日志流，补拉最近 200 条（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-radio"/></svg>开始订阅</button><button class="btn" data-toast="已导出日志（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>导出</button></div>
         </div>
         <div class="toolbar" id="syslog-bar">
           <button class="chip" aria-pressed="true" data-filter="all">全部 <span class="n">24</span></button>
@@ -934,35 +1006,35 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-config" hidden>
         <div class="page-head">
           <div><h1>系统配置</h1><p>运行时配置只读视图 · 敏感项已脱敏；修改走配置文件并重启（原型示意）</p></div>
-          <div class="actions"><button class="btn" data-toast="已导出脱敏配置（原型示意）">导出</button></div>
+          <div class="actions"><button class="btn" data-toast="已导出脱敏配置（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>导出</button></div>
         </div>
         <div class="grid two">
-          <div class="card"><div class="card-h">服务</div><div class="card-b"><div class="stat-list">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-server"/></svg>服务</div><div class="card-b"><div class="stat-list">
             <div><div class="k">API 端口</div><div class="v mono">20000</div></div>
             <div><div class="k">绑定地址</div><div class="v mono">0.0.0.0</div></div>
             <div><div class="k">网关 ID</div><div class="v mono">eiot1653181e</div></div>
             <div><div class="k">JWT 密钥</div><div class="v">***（开发默认）</div></div>
           </div></div></div>
-          <div class="card"><div class="card-h">存储</div><div class="card-b"><div class="stat-list">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-hard-drive"/></svg>存储</div><div class="card-b"><div class="stat-list">
             <div><div class="k">lux RESP</div><div class="v mono">127.0.0.1:20001</div></div>
             <div><div class="k">数据目录</div><div class="v mono">./data/lux</div></div>
             <div><div class="k">历史存储</div><div class="v">已启用 · 30 天</div></div>
             <div><div class="k">历史内存上限</div><div class="v">256 MB</div></div>
           </div></div></div>
-          <div class="card"><div class="card-h">脚本与包</div><div class="card-b"><div class="stat-list">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-package"/></svg>脚本与包</div><div class="card-b"><div class="stat-list">
             <div><div class="k">脚本根目录</div><div class="v mono">scripts</div></div>
             <div><div class="k">包目录源</div><div class="v mono" style="font-size:12px">luascr.px.metme.top/catalog</div></div>
             <div><div class="k">目录 token</div><div class="v mono">***（脱敏）</div></div>
             <div><div class="k">信任公钥</div><div class="v">已绑定 1 把（专用）</div></div>
             <div><div class="k">publisher 白名单</div><div class="v mono">viccom</div></div>
           </div></div></div>
-          <div class="card"><div class="card-h">设备模型平台</div><div class="card-b"><div class="stat-list">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg>设备模型平台</div><div class="card-b"><div class="stat-list">
             <div><div class="k">平台目录源</div><div class="v mono" style="font-size:12px">https://models.px.metme.top</div></div>
             <div><div class="k">目录 token</div><div class="v mono">***（脱敏）</div></div>
             <div><div class="k">消费投影</div><div class="v mono">rs-iot-edge@3</div></div>
             <div><div class="k">托管模型</div><div class="v">2（平台托管只读）</div></div>
           </div></div></div>
-          <div class="card"><div class="card-h">北向与日志</div><div class="card-b"><div class="stat-list">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg>北向与日志</div><div class="card-b"><div class="stat-list">
             <div><div class="k">MQTT broker</div><div class="v">未配置（默认发布已关闭）</div></div>
             <div><div class="k">日志级别</div><div class="v mono">info</div></div>
             <div><div class="k">日志目录</div><div class="v mono">./logs</div></div>
@@ -976,7 +1048,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <section class="view" id="view-integrations" hidden>
         <div class="page-head">
           <div><h1>外部集成</h1><p>受管外部程序（反代 / VPN / 未来集成）· 同一套集成清单驱动卡片、配置、启停、状态与日志</p></div>
-          <div class="actions"><button class="btn" id="int-spec">集成插件规范</button><button class="btn" data-toast="已刷新集成状态与探测（原型示意）">刷新状态</button></div>
+          <div class="actions"><button class="btn" id="int-spec"><svg class="ico" aria-hidden="true"><use href="#i-book"/></svg>集成插件规范</button><button class="btn" data-toast="已刷新集成状态与探测（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>刷新状态</button></div>
         </div>
         <div class="note">外部集成是<b>控制面编排</b>（外部进程 / 服务的配置、启停与状态面），<b>不是数据面采集 Source</b>（与 <span class="mono">plugin/builtin</span> / bridge 协议无关）。新增程序只需提供集成清单（manifest）并由后端 provider 实现；导航、卡片、配置表单、状态与日志壳层自动复用。未配置 / 未启用时不影响 rs-iot 主链路。</div>
         <div class="toolbar" id="int-bar" style="margin-top:12px">
@@ -991,7 +1063,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
         <div class="int-grid" id="int-grid"></div>
         <div class="card" style="margin-top:16px">
-          <div class="card-h">集成插件机制 <span class="sub">一套壳层 + 声明式清单，后续程序零改导航</span></div>
+          <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-puzzle"/></svg>集成插件机制 <span class="sub">一套壳层 + 声明式清单，后续程序零改导航</span></div>
           <div class="card-b"><div class="int-flow">
             <div class="int-step"><b><span class="n">1</span>集成清单（manifest）</b>声明 <span class="mono">config_schema</span> / secrets / 探针 / 动作 / 面板 / 日志过滤；与数据面插件 schema 同字段词汇。mole 与 vnt2 各是一份清单。</div>
             <div class="int-step"><b><span class="n">2</span>统一壳层渲染</b>卡片网格 + 详情抽屉（概览 / 配置 / 运行 / 日志 / 清单）；配置表单由 schema 自动生成，secret 只写不回显，危险动作二次确认。</div>
@@ -1004,7 +1076,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <!-- ================= 设计规范 ================= -->
       <section class="view" id="view-design" hidden>
         <div class="page-head"><div><h1>设计规范</h1><p>标准 v1 令牌与组件样例 · 与 device-model-platform、iot-script-hub 同一套取值</p></div>
-          <div class="actions"><button class="btn" data-toast="标准文档：docs/designs/2026-12-24-frontend-design-system.md">查看标准文档</button></div></div>
+          <div class="actions"><button class="btn" data-toast="标准文档：docs/designs/2026-12-24-frontend-design-system.md"><svg class="ico" aria-hidden="true"><use href="#i-book"/></svg>查看标准文档</button></div></div>
 
         <div class="sec-title">颜色令牌</div>
         <div class="swatches">
@@ -1017,7 +1089,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
 
         <div class="grid two" style="margin-top:16px">
-          <div class="card"><div class="card-h">字号与间距</div><div class="card-b">
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-type"/></svg>字号与间距</div><div class="card-b">
             <div class="type-scale">
               <span style="font-size:24px;font-weight:600">24</span><span style="font-size:20px;font-weight:600">20</span><span style="font-size:16px;font-weight:600">16</span><span style="font-size:14px">14</span><span style="font-size:13px">13</span><span style="font-size:12px;color:var(--iot-muted)">12</span><span style="font-size:11px;color:var(--iot-muted)">11</span>
             </div>
@@ -1031,7 +1103,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
               <span class="cell-sub" style="margin-left:10px">4 · 8 · 16 · 24 · 32</span>
             </div>
           </div></div>
-          <div class="card"><div class="card-h">对比度实算 <span class="sub">WCAG</span></div><div class="table-wrap"><table>
+          <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-contrast"/></svg>对比度实算 <span class="sub">WCAG</span></div><div class="table-wrap"><table>
             <thead><tr><th>组合</th><th class="num">比值</th><th>等级</th></tr></thead>
             <tbody>
               <tr><td>深蓝主色 / 白面</td><td class="num">8.31</td><td><span class="badge ok">AAA</span></td></tr>
@@ -1042,8 +1114,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           </table></div></div>
         </div>
 
-        <div class="card" style="margin-top:16px"><div class="card-h">组件样例</div><div class="card-b">
-          <div class="demo-row"><span class="lbl">按钮</span><button class="btn primary">主操作</button><button class="btn">次操作</button><button class="btn danger">危险操作</button><button class="btn sm">表格内</button></div>
+        <div class="card" style="margin-top:16px"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>组件样例</div><div class="card-b">
+          <div class="demo-row"><span class="lbl">按钮</span><button class="btn primary"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>主操作</button><button class="btn"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>次操作</button><button class="btn danger"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>危险操作</button><button class="btn sm"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg>表格内</button></div>
           <div class="demo-row"><span class="lbl">状态徽标</span><span class="badge ok">运行中</span><span class="badge warn">降级</span><span class="badge bad">故障</span><span class="badge info">提示</span><span class="badge off">已停止</span></div>
           <div class="demo-row"><span class="lbl">来源标记</span><span class="tag">本地</span><span class="tag managed">平台托管</span><span class="tag managed">Hub 托管</span><span class="chip" aria-pressed="true">筛选 · 选中</span><span class="chip" aria-pressed="false">筛选</span></div>
           <div class="demo-row"><span class="lbl">表单</span><input class="input" value="15" style="width:96px"><span class="cell-sub">帮助文字标注来源与优先级</span><input class="input" readonly value="只读值" style="width:96px"></div>
@@ -1055,7 +1127,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 
   <div class="scrim" id="scrim"></div>
   <aside class="drawer drawer-pkg" id="drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="dw-name">—</h2><div class="sub mono" id="dw-id">—</div></div><button class="btn icon" id="drawer-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-package"/></svg></span><div style="flex:1;min-width:0"><h2 id="dw-name">—</h2><div class="sub mono" id="dw-id">—</div></div><button class="btn icon" id="drawer-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b">
       <div class="sec-title">声明</div><div id="dw-meta"></div>
       <div id="dw-pre-wrap" hidden><div class="sec-title">安装预检 <span class="cell-sub" style="font-weight:400">· 与本网关能力、信任策略核对</span></div><div id="dw-pre"></div></div>
@@ -1067,7 +1139,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   </aside>
 
   <aside class="drawer wide drawer-inst" id="inst-drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="iw-name">—</h2><div class="sub mono" id="iw-id">—</div></div><button class="btn icon" id="inst-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-box"/></svg></span><div style="flex:1;min-width:0"><h2 id="iw-name">—</h2><div class="sub mono" id="iw-id">—</div></div><button class="btn icon" id="inst-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b">
       <div class="sec-title">概览</div><div class="stat-list" id="iw-meta"></div>
       <div class="sec-title">绑定设备</div><div class="chips" id="iw-devices"></div>
@@ -1092,17 +1164,17 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <button class="chip" aria-pressed="false" data-dir="tx">TX 发</button>
           <button class="chip" aria-pressed="false" data-dir="rx">RX 收</button>
           <input class="search" id="ipkt-search" placeholder="搜索 hex / ASCII" aria-label="搜索报文">
-          <span class="spacer"></span><button class="btn sm" data-toast="报文抓样已激活（60s 窗口，原型示意）">激活抓样</button>
+          <span class="spacer"></span><button class="btn sm" data-toast="报文抓样已激活（60s 窗口，原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-zap"/></svg>激活抓样</button>
         </div>
         <div class="stream" id="ipkt-list"></div>
         <div class="cell-sub" style="margin-top:6px">报文抓样按实例激活，60 秒窗口；hex 单行截断，悬停看全文（沿用 v1）。</div>
       </div>
     </div>
-    <div class="drawer-f"><button class="btn" id="inst-cancel">关闭</button><button class="btn" data-toast="已重载实例（原型示意）">重载实例</button></div>
+    <div class="drawer-f"><button class="btn" id="inst-cancel">关闭</button><button class="btn" data-toast="已重载实例（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>重载实例</button></div>
   </aside>
 
   <aside class="drawer wider drawer-dev" id="dev-drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="dw2-name">—</h2><div class="sub mono" id="dw2-id">—</div></div><button class="btn icon" id="dev-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg></span><div style="flex:1;min-width:0"><h2 id="dw2-name">—</h2><div class="sub mono" id="dw2-id">—</div></div><button class="btn icon" id="dev-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b">
       <div class="stat-list" id="dw2-meta"></div>
       <div class="stream-bar" style="margin-top:14px">
@@ -1119,11 +1191,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       </table></div>
       <div class="note" style="margin-top:10px">「下置」只对模型声明为<b>可写</b>（<code>/tags</code> 的 <code>rw=rw</code>）且非派生的点位开放，走控制页同一 <code>command/send</code> 通道；操作记录仅本次会话前端暂存（后端暂无审计查询端点）。「历史」在当前行下方展开该变量最近 60–600 秒的趋势。质量取实时 cell 第 4 位 <code>[quality, reason?]</code>（与采集时刻同源）：good / uncertain / bad（可带原因，如 BadTimeout）。</div>
     </div>
-    <div class="drawer-f"><button class="btn" id="dev-cancel">关闭</button><button class="btn" id="rt-hist-btn" disabled>查看历史</button></div>
+    <div class="drawer-f"><button class="btn" id="dev-cancel">关闭</button><button class="btn" id="rt-hist-btn" disabled><svg class="ico" aria-hidden="true"><use href="#i-line-chart"/></svg>查看历史</button></div>
   </aside>
 
   <aside class="drawer drawer-model" id="model-drawer" aria-hidden="true" style="width:min(640px,100%)">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="mw-name">—</h2><div class="sub mono" id="mw-id">—</div></div><button class="btn icon" id="model-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg></span><div style="flex:1;min-width:0"><h2 id="mw-name">—</h2><div class="sub mono" id="mw-id">—</div></div><button class="btn icon" id="model-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b">
       <div id="mw-meta"></div>
       <div class="sec-title">包含内容</div><div id="mw-body"></div>
@@ -1134,96 +1206,96 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   </aside>
 
   <aside class="drawer wider drawer-form" id="inst-form" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="if-title">新建实例</h2><div class="sub mono" id="if-sub">—</div></div><button class="btn icon" id="if-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-box"/></svg></span><div style="flex:1;min-width:0"><h2 id="if-title">新建实例</h2><div class="sub mono" id="if-sub">—</div></div><button class="btn icon" id="if-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="if-body"></div>
     <div class="drawer-f" id="if-foot"></div>
   </aside>
 
   <aside class="drawer modelform drawer-mform" id="mform-drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="mf-title">新建模型</h2><div class="sub mono" id="mf-sub">—</div></div><button class="btn icon" id="mf-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg></span><div style="flex:1;min-width:0"><h2 id="mf-title">新建模型</h2><div class="sub mono" id="mf-sub">—</div></div><button class="btn icon" id="mf-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="mf-body"></div>
     <div class="drawer-f" id="mf-foot"></div>
   </aside>
 
   <aside class="drawer script drawer-script" id="script-drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="se-title">新建脚本</h2><div class="sub mono" id="se-sub">—</div></div><button class="btn icon" id="se-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg></span><div style="flex:1;min-width:0"><h2 id="se-title">新建脚本</h2><div class="sub mono" id="se-sub">—</div></div><button class="btn icon" id="se-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="se-body"></div>
     <div class="drawer-f" id="se-foot"></div>
   </aside>
 
   <aside class="drawer drawer-pub" id="pub-drawer" aria-hidden="true" style="width:min(560px,100%)">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2 id="pub-title">我的发布</h2><div class="sub" id="pub-sub">云端账户体系待接入</div></div><button class="btn icon" id="pub-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg></span><div style="flex:1;min-width:0"><h2 id="pub-title">我的发布</h2><div class="sub" id="pub-sub">云端账户体系待接入</div></div><button class="btn icon" id="pub-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="pub-body"></div>
-    <div class="drawer-f"><button class="btn" id="pub-cancel">关闭</button><button class="btn" id="pub-export">导出本地副本（原型示意）</button></div>
+    <div class="drawer-f"><button class="btn" id="pub-cancel">关闭</button><button class="btn" id="pub-export"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>导出本地副本（原型示意）</button></div>
   </aside>
 
   <aside class="drawer int drawer-int" id="int-drawer" aria-hidden="true">
-    <div class="drawer-h"><span class="int-mark" id="intw-mark">—</span><div style="flex:1;min-width:0"><h2 id="intw-name">—</h2><div class="sub mono" id="intw-id">—</div></div><button class="btn icon" id="intw-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="int-mark" id="intw-mark">—</span><div style="flex:1;min-width:0"><h2 id="intw-name">—</h2><div class="sub mono" id="intw-id">—</div></div><button class="btn icon" id="intw-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="intw-body"></div>
     <div class="drawer-f" id="intw-foot"></div>
   </aside>
 
   <aside class="drawer intspec drawer-intspec" id="int-spec-drawer" aria-hidden="true">
-    <div class="drawer-h"><div style="flex:1;min-width:0"><h2>集成插件规范</h2><div class="sub">Integration manifest · 前端统一渲染 + 后端 provider 契约（方案）</div></div><button class="btn icon" id="int-spec-close" aria-label="关闭">✕</button></div>
+    <div class="drawer-h"><span class="drawer-ic"><svg class="ico" aria-hidden="true"><use href="#i-book"/></svg></span><div style="flex:1;min-width:0"><h2>集成插件规范</h2><div class="sub">Integration manifest · 前端统一渲染 + 后端 provider 契约（方案）</div></div><button class="btn icon" id="int-spec-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="drawer-b" id="int-spec-body"></div>
-    <div class="drawer-f"><button class="btn" id="int-spec-cancel">关闭</button><button class="btn" id="int-spec-copy">复制示例清单</button></div>
+    <div class="drawer-f"><button class="btn" id="int-spec-cancel">关闭</button><button class="btn" id="int-spec-copy"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>复制示例清单</button></div>
   </aside>
 
   <div class="modal modal-int" id="int-confirm-modal" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="int-confirm-title">
-      <h3 id="int-confirm-title">确认操作</h3>
+      <h3 id="int-confirm-title"><svg class="ico lg" aria-hidden="true"><use href="#i-alert"/></svg>确认操作</h3>
       <div class="cell-sub" id="int-confirm-desc" style="font-size:13px"></div>
-      <div class="actions"><button class="btn" id="int-confirm-cancel">取消</button><button class="btn primary" id="int-confirm-ok">确认</button></div>
+      <div class="actions"><button class="btn" id="int-confirm-cancel">取消</button><button class="btn primary" id="int-confirm-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认</button></div>
     </div>
   </div>
 
   <div class="modal modal-clone" id="clone-modal" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="clone-title">
-      <h3 id="clone-title">复刻为本地</h3>
+      <h3 id="clone-title"><svg class="ico lg" aria-hidden="true"><use href="#i-copy"/></svg>复刻为本地</h3>
       <div class="cell-sub" id="clone-desc" style="font-size:13px"></div>
       <div class="field" style="margin-top:10px"><label id="clone-id-label">新 ID</label><input class="input" id="clone-id" aria-label="新 ID"></div>
       <div id="clone-retarget-wrap" hidden>
         <label class="rt-opt" style="margin-top:8px"><input type="checkbox" id="clone-retarget"> <span id="clone-retarget-label"></span></label>
         <div class="cell-sub" style="margin-top:4px;padding-left:20px">走 <span class="mono">POST /api/v1/devreg/retarget</span>；成功后运行中的采集实例需重启（<span class="mono">restart_required=true</span>）。</div>
       </div>
-      <div class="actions"><button class="btn" id="clone-cancel">取消</button><button class="btn primary" id="clone-ok">确认复刻</button></div>
+      <div class="actions"><button class="btn" id="clone-cancel">取消</button><button class="btn primary" id="clone-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认复刻</button></div>
     </div>
   </div>
 
   <div class="modal modal-detach" id="detach-modal" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="detach-title">
-      <h3 id="detach-title">解除托管（原地）</h3>
+      <h3 id="detach-title"><svg class="ico lg" aria-hidden="true"><use href="#i-unlink"/></svg>解除托管（原地）</h3>
       <div class="cell-sub" id="detach-desc" style="font-size:13px"></div>
       <div class="note warn" style="margin-top:10px">这是高级动作：原托管版本后续升级不再作用于它；保留原 ID 与引用关系，不会生成副本。需要保留托管版本同时修改时，请改用「复刻为本地」。</div>
-      <div class="actions"><button class="btn" id="detach-cancel">取消</button><button class="btn danger" id="detach-ok">确认解除托管</button></div>
+      <div class="actions"><button class="btn" id="detach-cancel">取消</button><button class="btn danger" id="detach-ok"><svg class="ico" aria-hidden="true"><use href="#i-unlink"/></svg>确认解除托管</button></div>
     </div>
   </div>
 
   <div class="modal modal-del" id="inst-del" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="id-title">
-      <h3 id="id-title">删除实例 <span class="mono" id="id-name">—</span></h3>
+      <h3 id="id-title"><svg class="ico lg" aria-hidden="true"><use href="#i-trash"/></svg>删除实例 <span class="mono" id="id-name">—</span></h3>
       <div class="cell-sub" style="font-size:13px">删除会级联执行以下清理（与后端 <span class="mono">cascade_delete</span> 一致，不可撤销）：</div>
       <ul class="cascade" id="id-steps"></ul>
       <label class="rt-opt" style="margin-top:10px"><input type="checkbox" id="id-ack"> 我已知悉上述影响，确认删除</label>
-      <div class="actions"><button class="btn" id="id-cancel">取消</button><button class="btn danger" id="id-ok" disabled>删除</button></div>
+      <div class="actions"><button class="btn" id="id-cancel">取消</button><button class="btn danger" id="id-ok" disabled><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>删除</button></div>
     </div>
   </div>
 
   <div class="modal modal-tok" id="inst-token" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="tok-title">
-      <h3 id="tok-title">外部插件令牌 <span class="badge warn">仅显示一次</span></h3>
+      <h3 id="tok-title"><svg class="ico lg" aria-hidden="true"><use href="#i-key"/></svg>外部插件令牌 <span class="badge warn">仅显示一次</span></h3>
       <div class="cell-sub" style="font-size:13px">请立即复制并交付给外部进程。关闭后不再显示；<b>重新保存该实例会轮换令牌，旧令牌立即失效</b>。</div>
       <pre class="preview" id="tok-val" style="margin-top:10px">—</pre>
-      <div class="actions"><button class="btn" id="tok-close">关闭</button><button class="btn primary" id="tok-copy">复制</button></div>
+      <div class="actions"><button class="btn" id="tok-close">关闭</button><button class="btn primary" id="tok-copy"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>复制</button></div>
     </div>
   </div>
 
   <div class="modal modal-ctl" id="ctl-modal" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ctl-modal-title">
-      <h3 id="ctl-modal-title">确认下发写命令</h3>
+      <h3 id="ctl-modal-title"><svg class="ico lg" aria-hidden="true"><use href="#i-send"/></svg>确认下发写命令</h3>
       <div class="cell-sub" style="font-size:13px">该操作会改变现场设备状态。请核对目标与写入值：</div>
       <pre class="preview" id="ctl-modal-preview" style="margin-top:10px"></pre>
-      <div class="actions"><button class="btn" id="ctl-modal-cancel">取消</button><button class="btn primary" id="ctl-modal-ok">确认下发</button></div>
+      <div class="actions"><button class="btn" id="ctl-modal-cancel">取消</button><button class="btn primary" id="ctl-modal-ok"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg>确认下发</button></div>
     </div>
   </div>
 
@@ -1335,10 +1407,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.getElementById('dw-pre').innerHTML='<div class="preflight">'+p.pre.map(function(x){return '<div class="pf '+(x[0]?'ok':'bad')+'"><span class="ic">'+(x[0]?'✓':'✗')+'</span><span>'+x[1]+'</span><span class="r">'+x[2]+'</span></div>'}).join('')+'</div>';
   }
   function dwFoot(p){
-    if(p.state==='detached')return '<button class="btn" id="drawer-cancel">关闭</button><button class="btn primary" id="dw-edit">编辑本地脚本</button>';
-    if(p.state!=='none')return '<button class="btn" id="drawer-cancel">关闭</button><button class="btn" data-detach="script:'+p.key+'">解除托管</button><button class="btn" id="dw-save">保存并重载实例</button><button class="btn primary" data-clone="script:'+p.key+'">复刻为本地</button>';
-    if(!dwState.checked)return '<button class="btn" id="drawer-cancel">取消</button><button class="btn primary" id="dw-install">安装前预检</button>';
-    return '<button class="btn" id="drawer-cancel">取消</button><button class="btn primary" id="dw-install"'+(p.allowed?'':' disabled title="publisher 不在白名单"')+'>'+(p.allowed?'确认安装':'无法安装')+'</button>';
+    if(p.state==='detached')return '<button class="btn" id="drawer-cancel">关闭</button><button class="btn primary" id="dw-edit">'+ic('edit')+'编辑本地脚本</button>';
+    if(p.state!=='none')return '<button class="btn" id="drawer-cancel">关闭</button><button class="btn" data-detach="script:'+p.key+'">'+ic('unlink')+'解除托管</button><button class="btn" id="dw-save">'+ic('check')+'保存并重载实例</button><button class="btn primary" data-clone="script:'+p.key+'">'+ic('copy')+'复刻为本地</button>';
+    if(!dwState.checked)return '<button class="btn" id="drawer-cancel">取消</button><button class="btn primary" id="dw-install">'+ic('search')+'安装前预检</button>';
+    return '<button class="btn" id="drawer-cancel">取消</button><button class="btn primary" id="dw-install"'+(p.allowed?'':' disabled title="publisher 不在白名单"')+'>'+ic('download')+(p.allowed?'确认安装':'无法安装')+'</button>';
   }
   function openDrawer(key){
     var p=PACKS[key];if(!p)return;
@@ -1397,7 +1469,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   /* Toast */
   var tt;
   function toast(msg){
-    var el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');
+    var el=document.getElementById('toast');el.innerHTML=ic('check')+'<span>'+esc(msg)+'</span>';el.classList.add('show');
     clearTimeout(tt);tt=setTimeout(function(){el.classList.remove('show')},2600);
   }
 
@@ -1634,6 +1706,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     return out;
   }
   function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+  function ic(n,cls){return '<svg class="ico'+(cls?' '+cls:'')+'" aria-hidden="true"><use href="#i-'+n+'"/></svg>'}
   function instRows(){
     return ROSTER.filter(function(r){
       if(r.role!==instState.tab)return false;
@@ -1654,10 +1727,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         '<td><span class="tag">'+r.app+'</span>'+(r.host_kind==='external'?' <span class="badge off">外部</span>':'')+'</td>'+
         '<td class="cell-sub">'+r.target+'</td><td class="num">'+r.period+'</td><td>'+st+'</td>'+
         '<td><div class="row-actions">'+
-          '<button class="btn sm" data-iact="detail" data-id="'+r.id+'">详情</button>'+
-          '<button class="btn sm" data-iact="toggle" data-id="'+r.id+'">'+(r.state==='running'?'停止':'启动')+'</button>'+
-          '<button class="btn sm" data-iact="edit" data-id="'+r.id+'">编辑</button>'+
-          '<button class="btn sm danger" data-iact="del" data-id="'+r.id+'">删除</button>'+
+          '<button class="btn sm" data-iact="detail" data-id="'+r.id+'">'+ic('eye')+'详情</button>'+
+          '<button class="btn sm" data-iact="toggle" data-id="'+r.id+'">'+ic(r.state==='running'?'pause':'play')+(r.state==='running'?'停止':'启动')+'</button>'+
+          '<button class="btn sm" data-iact="edit" data-id="'+r.id+'">'+ic('edit')+'编辑</button>'+
+          '<button class="btn sm danger" data-iact="del" data-id="'+r.id+'">'+ic('trash')+'删除</button>'+
         '</div></td></tr>';
     }).join(''):'<tr><td colspan="6"><div class="muted-box">该类型下还没有实例</div></td></tr>';
     document.getElementById('inst-count').textContent='显示 '+rows.length+' 个实例';
@@ -1789,9 +1862,9 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           (f.devices.length?f.devices.map(function(d,i){
             return '<div class="if-dev" data-di="'+i+'"><select class="mini-select" data-devsel>'+devOptions(d.devid)+'</select>'+
               bf.map(function(k){return '<label class="if-bind"><span>'+k+'</span><input class="input" data-bind="'+k+'" value="'+((d.bind||{})[k]||'')+'"'+(k==='interval_ms'?' type="number"':'')+'></label>'}).join('')+
-              '<button class="btn sm danger" data-unbind>解绑</button></div>';
+              '<button class="btn sm danger" data-unbind>'+ic('unlink')+'解绑</button></div>';
           }).join(''):'<div class="muted-box">暂无绑定。设备与点表在「模型与脚本 / 设备模型」管理；也可切到「按模型新建并绑定」。</div>')+
-          '</div><button class="btn sm" id="if-adddev">+ 绑定已有设备</button>'+
+          '</div><button class="btn sm" id="if-adddev">'+ic('plus')+'绑定已有设备</button>'+
           '<div class="help" style="margin-top:6px">采集组 <span class="mono">collect_group</span> / <span class="mono">interval_ms</span> 属启动期配置：同组设备共享到期计划，同组多设备声明必须一致，改后需重载实例。</div>';
       }else{
         h+=renderNewDeviceSection(f,t,bf);
@@ -1799,13 +1872,13 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }
     document.getElementById('if-body').innerHTML=h;
     document.getElementById('if-foot').innerHTML='<button class="btn" id="if-cancel">取消</button>'+
-      (f._edit?'<button class="btn" id="if-reload">保存并重载</button>':'')+
-      '<button class="btn primary" id="if-save">'+(f._edit?'保存':'创建实例')+'</button>';
+      (f._edit?'<button class="btn" id="if-reload">'+ic('refresh')+'保存并重载</button>':'')+
+      '<button class="btn primary" id="if-save">'+ic('check')+(f._edit?'保存':'创建实例')+'</button>';
   }
   function renderNewDeviceSection(f,t,bf){
     var mls=modelList(),selM=instUI.ndModel,paramDefs=modelParamsOf(selM),nds=f.newDevices||[];
     var h='<div class="nd-box">';
-    h+='<div class="nd-modelbar"><span class="cell-sub">设备模型</span><select class="mini-select" id="if-nd-model"><option value="">选择模型…</option>'+mls.map(function(m){return '<option value="'+esc(m.id)+'"'+(m.id===selM?' selected':'')+'>'+esc(m.id)+' · '+esc(m.name)+' · '+(m.source==='platform'?'平台托管':'本地')+'</option>'}).join('')+'</select><button class="btn sm" id="if-nd-newmodel">＋ 新建本地模型</button><button class="btn sm" id="if-nd-market">去云端市场下载</button></div>';
+    h+='<div class="nd-modelbar"><span class="cell-sub">设备模型</span><select class="mini-select" id="if-nd-model"><option value="">选择模型…</option>'+mls.map(function(m){return '<option value="'+esc(m.id)+'"'+(m.id===selM?' selected':'')+'>'+esc(m.id)+' · '+esc(m.name)+' · '+(m.source==='platform'?'平台托管':'本地')+'</option>'}).join('')+'</select><button class="btn sm" id="if-nd-newmodel">'+ic('plus')+'新建本地模型</button><button class="btn sm" id="if-nd-market">'+ic('cloud-download')+'去云端市场下载</button></div>';
     if(!selM){
       h+='<div class="cell-sub">选择模型后填写实例化参数（如 <span class="mono">hbase</span> / <span class="mono">io</span> / <span class="mono">dev</span>），可一次生成多台设备并同时绑定到本实例。列表里没有所需模型？直接「新建本地模型」或去「云端市场」下载。</div>';
     }else{
@@ -1818,14 +1891,14 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         '<div class="if-field"><label>起始</label><input class="input" id="if-nd-start" type="number" value="'+esc(instUI.ndStart)+'"></div>'+
         '<div class="if-field"><label>数量</label><input class="input" id="if-nd-count" type="number" value="'+esc(instUI.ndCount)+'"></div>'+
         '<div class="if-field"><label>参数步长</label><input class="input" id="if-nd-step" type="number" value="'+esc(instUI.ndStep)+'"></div>'+
-        '<button class="btn sm" id="if-nd-gen">批量生成</button><button class="btn sm" id="if-nd-add">+ 单台</button></div>';
+        '<button class="btn sm" id="if-nd-gen">'+ic('plus')+'批量生成</button><button class="btn sm" id="if-nd-add">'+ic('plus')+'单台</button></div>';
       h+='<div class="cell-sub" style="margin-bottom:6px">模板里的 <span class="mono">{n}</span> 替换为起始值递增；地址块类数值参数按「参数步长」递增（如 hbase 0 / 100 / 200；io / dev 不递增）。</div>';
     }
     h+='<div class="nd-rows">'+(nds.length?nds.map(function(nd,i){
       var mp=modelParamsOf(nd._model);
       var paramInputs=mp.map(function(p){return '<label class="lbl">'+esc(p.k)+'<input class="input" data-nd-param="'+esc(p.k)+'" data-ndi="'+i+'" value="'+esc((nd.params||{})[p.k]!==undefined?(nd.params||{})[p.k]:p.def)+'"></label>'}).join('');
       var bindInputs=bf.map(function(k){return '<label class="lbl">'+esc(k)+'<input class="input" data-nd-bind="'+esc(k)+'" data-ndi="'+i+'"'+(k==='interval_ms'?' type="number"':'')+' value="'+esc((nd.bind||{})[k]||'')+'"></label>'}).join('');
-      return '<div class="nd-row"><span class="tag managed">将新建</span><input class="input dev" data-nd-dev="'+i+'" value="'+esc(nd.devid)+'" placeholder="devid" aria-label="新建设备 ID">'+paramInputs+bindInputs+'<button class="btn sm danger" data-nd-del="'+i+'">移除</button></div>';
+      return '<div class="nd-row"><span class="tag managed">将新建</span><input class="input dev" data-nd-dev="'+i+'" value="'+esc(nd.devid)+'" placeholder="devid" aria-label="新建设备 ID">'+paramInputs+bindInputs+'<button class="btn sm danger" data-nd-del="'+i+'">'+ic('trash')+'移除</button></div>';
     }).join(''):'<div class="muted-box">还没有待新建设备。选择模型后批量生成或添加单台。</div>')+'</div>';
     h+='<label class="rt-opt" style="margin-top:8px"><input type="checkbox" id="if-simfail"'+(instUI.simFail?' checked':'')+'> 模拟实例保存失败（确认仅回滚本次新建设备，已有设备不动）</label>';
     h+='<div class="help" style="margin-top:6px">保存时一次提交：前端编排先逐台 <span class="mono">POST /api/v1/devreg/set</span> 新建设备，再 <span class="mono">POST /api/v1/inst/set</span> 保存实例并绑定。若实例保存失败，<b>仅回滚本次新建的设备</b>，已有设备与绑定不动。新建设备同时进入全局设备注册表，后续其他实例可复用；后端批量注册（<span class="mono">devreg/batch</span>）与复合端点后续再做。</div>';
@@ -2179,8 +2252,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       var originNote=m.origin?' · 复刻自 '+esc(m.origin):(m.detachedFrom?' · 解除托管自 '+esc(m.detachedFrom):'');
       var sync=isP?('<div>source: platform · rev '+m.rev+'</div><div>投影 rs-iot-edge@3</div><div>synced 22:48</div>')
         :('<div>—（本地模型'+originNote+'）</div>'+(m.desc?'<div>'+esc(m.desc)+'</div>':''));
-      var ops=isP?'<button class="btn sm" data-mact="view" data-mid="'+esc(m.id)+'">查看</button>'
-        :'<button class="btn sm" data-mact="edit" data-mid="'+esc(m.id)+'">编辑</button><button class="btn sm" data-mact="pub" data-mid="'+esc(m.id)+'">申请发布</button>';
+      var ops=isP?'<button class="btn sm" data-mact="view" data-mid="'+esc(m.id)+'">'+ic('eye')+'查看</button>'
+        :'<button class="btn sm" data-mact="edit" data-mid="'+esc(m.id)+'">'+ic('edit')+'编辑</button><button class="btn sm" data-mact="pub" data-mid="'+esc(m.id)+'">'+ic('upload')+'申请发布</button>';
       return '<tr><td><div class="cell-main">'+esc(m.name)+'</div><div class="cell-sub mono">'+esc(m.id)+'</div></td>'+
         '<td>'+(isP?'<span class="tag managed">平台托管</span>':'<span class="tag">本地</span>')+'</td>'+
         '<td class="mono">'+(isP?esc(m.id)+'@'+m.rev:'—')+'</td><td class="num">'+m.points+'</td><td class="num">'+(m.refs||0)+'</td>'+
@@ -2236,7 +2309,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     h+='</div>';
     h+='<div class="if-field" style="margin-top:10px"><label>描述</label><textarea class="payload" id="mf-desc" style="min-height:64px" spellcheck="false">'+esc(d.desc)+'</textarea></div>';
     h+='<div class="sec-title">实例化参数 <span class="cell-sub">创建设备时填写；标签地址可用 {param} 占位</span></div><div class="param-rows" id="mf-params">'+
-      (d.params.length?d.params.map(function(p,i){return '<div class="param-row" data-mpi="'+i+'"><input class="input" data-mfp="k" value="'+esc(p.k)+'" placeholder="参数名（如 hbase）"><input class="input" data-mfp="desc" value="'+esc(p.desc)+'" placeholder="说明"><input class="input" data-mfp="def" value="'+esc(p.def)+'" placeholder="默认值"><button class="btn sm danger" data-mf-delp="'+i+'">删除</button></div>'}).join(''):'<div class="cell-sub">暂无实例化参数（如 OPC UA 的 dev 可留空）</div>')+'</div><button class="btn sm" id="mf-addp">+ 添加参数</button>';
+      (d.params.length?d.params.map(function(p,i){return '<div class="param-row" data-mpi="'+i+'"><input class="input" data-mfp="k" value="'+esc(p.k)+'" placeholder="参数名（如 hbase）"><input class="input" data-mfp="desc" value="'+esc(p.desc)+'" placeholder="说明"><input class="input" data-mfp="def" value="'+esc(p.def)+'" placeholder="默认值"><button class="btn sm danger" data-mf-delp="'+i+'">'+ic('trash')+'删除</button></div>'}).join(''):'<div class="cell-sub">暂无实例化参数（如 OPC UA 的 dev 可留空）</div>')+'</div><button class="btn sm" id="mf-addp">'+ic('plus')+'添加参数</button>';
     h+='<div class="sec-title">标签模板 <span class="cell-sub">点表 tag / 类型 / 参数化地址 / rw / 归档 / 死区 / 单位 / 描述</span></div><div class="table-wrap"><table class="mf-tags" id="mf-tags"><thead><tr><th style="min-width:110px">tag</th><th style="width:78px">类型</th><th style="min-width:170px">参数化地址</th><th style="width:58px">rw</th><th style="width:44px">归档</th><th style="width:56px">死区</th><th style="width:70px">单位</th><th style="min-width:120px">描述</th><th></th></tr></thead><tbody>'+
       d.tags.map(function(t,i){return '<tr data-mti="'+i+'"><td><input class="input" data-mft="tag" value="'+esc(t.tag)+'" placeholder="flow_rate"></td>'+
         '<td><select class="mini-select" data-mft="type">'+MFTYPES.map(function(x){return '<option value="'+x+'"'+(t.type===x?' selected':'')+'>'+x+'</option>'}).join('')+'</select></td>'+
@@ -2246,11 +2319,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         '<td><input class="input num" data-mft="deadband" value="'+esc(t.deadband)+'"></td>'+
         '<td><input class="input" data-mft="unit" value="'+esc(t.unit)+'"></td>'+
         '<td><input class="input" data-mft="desc" value="'+esc(t.desc)+'"></td>'+
-        '<td><button class="btn sm danger" data-mf-delt="'+i+'" aria-label="删除标签">✕</button></td></tr>'}).join('')+
-      '</tbody></table></div><button class="btn sm" id="mf-addtag" style="margin-top:8px">+ 添加标签模板</button>';
+        '<td><button class="btn sm danger" data-mf-delt="'+i+'" aria-label="删除标签">'+ic('x')+'</button></td></tr>'}).join('')+
+      '</tbody></table></div><button class="btn sm" id="mf-addtag" style="margin-top:8px">'+ic('plus')+'添加标签模板</button>';
     h+='<div class="note" style="margin-top:12px">新建走 <span class="mono">POST /api/v1/devmodel/set</span>（本地模型，create-only）；编辑走 <span class="mono">POST /api/v1/devmodel/update</span>（整包替换 + 引用完整性预检，引用设备需重启实例生效）。变量地址支持 <span class="mono">{param}</span> 占位（如 <span class="mono">holding:{hbase}:u16</span>）；标签 <span class="mono">rw=rw</span> 决定数据页「下置」是否可用。平台托管模型不可直接编辑，可在模型详情里复刻为本地或解除托管。</div>';
     document.getElementById('mf-body').innerHTML=h;
-    document.getElementById('mf-foot').innerHTML='<button class="btn" id="mf-cancel">取消</button><button class="btn primary" id="mf-save">'+(MF.edit?'保存模型':'创建本地模型')+'</button>';
+    document.getElementById('mf-foot').innerHTML='<button class="btn" id="mf-cancel">取消</button><button class="btn primary" id="mf-save">'+ic('check')+(MF.edit?'保存模型':'创建本地模型')+'</button>';
   }
   function syncMForm(){
     var d=MF.draft;if(!d)return;
@@ -2370,12 +2443,12 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     return '<div class="rt-panel write">'+
       '<div class="rt-panel-h"><span class="mono">'+r.name+'</span><span class="tag">可写</span>'+
         '<span class="cell-sub mono">'+r.addr+'</span><span class="cell-sub">目标 '+d.id+' · '+d.inst+'</span>'+
-        '<span class="spacer"></span><button class="btn sm" data-rt-close>收起</button></div>'+
+        '<span class="spacer"></span><button class="btn sm" data-rt-close>'+ic('x')+'收起</button></div>'+
       '<div class="rt-panel-b"><div class="rt-write">'+
         '<div>'+
           '<div class="rt-wrow"><span class="k">写入值</span>'+input+'<span class="cell-sub">'+typeTxt+(r.unit?' · 单位 '+r.unit:'')+'</span></div>'+
           '<div class="rt-wrow"><span class="k">当前值</span><span class="mono">'+cur+'</span><label class="rt-opt" style="margin-left:10px"><input type="checkbox" id="rt-w-readback" checked> 等待写回执（ack，最长 12s）</label><span class="cell-sub">回读校验由插件 verify_write 决定</span></div>'+
-          '<div class="rt-wrow" style="margin-bottom:0"><button class="btn primary sm" data-rt-do>下置</button><span class="cell-sub">与控制页同一下发通道 command/send · 本次会话前端暂存（审计持久化待后端）</span></div>'+
+          '<div class="rt-wrow" style="margin-bottom:0"><button class="btn primary sm" data-rt-do>'+ic('send')+'下置</button><span class="cell-sub">与控制页同一下发通道 command/send · 本次会话前端暂存（审计持久化待后端）</span></div>'+
         '</div>'+
         '<div class="rt-result '+st.state+'">'+st.msg+'</div>'+
       '</div></div></div>';
@@ -2414,7 +2487,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var rangeBtns=[60,300,600].map(function(s){return '<button class="seg-btn" data-rtrange="'+s+'" aria-pressed="'+(rtHistRange===s)+'">'+(s/60)+' 分钟</button>'}).join('');
     return '<div class="rt-panel hist">'+
       '<div class="rt-panel-h"><span class="mono">'+r.name+'</span><span class="cell-sub">'+r.desc+'</span><span class="tag managed">单点历史</span>'+
-        '<span class="spacer"></span><div class="seg">'+rangeBtns+'</div><button class="btn sm" data-rt-close>收起</button></div>'+
+        '<span class="spacer"></span><div class="seg">'+rangeBtns+'</div><button class="btn sm" data-rt-close>'+ic('x')+'收起</button></div>'+
       '<div class="rt-panel-b"><div class="rt-hist">'+
         '<div class="rt-hist-head"><span class="cell-sub">最近 '+(rtHistRange/60)+' 分钟 · '+n+' 桶'+(r.unit?' · '+r.unit:'')+' · 纵轴 [min, max]</span><span class="spacer"></span><span class="rt-hist-stats">'+stats+'</span></div>'+
         '<div class="rt-hist-chart"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="'+r.name+' 最近 '+(rtHistRange/60)+' 分钟趋势">'+
@@ -2449,8 +2522,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         +'<td class="mono cell-sub">'+tsFor(i)+'</td>'
         +'<td><span class="q-'+r.q+'"'+(r.qReason?' title="'+r.qReason+'"':'')+'>'+r.q+(r.qReason?' · '+r.qReason:'')+'</span></td>'
         +'<td><div class="rt-act">'
-          +'<button class="btn sm" data-rt-act="write" data-rt-tag="'+r.name+'"'+(r.writable?'':' disabled title="只读点：模型未声明可写，或为脚本派生点"')+'>下置</button>'
-          +'<button class="btn sm" data-rt-act="hist" data-rt-tag="'+r.name+'">历史</button>'
+          +'<button class="btn sm" data-rt-act="write" data-rt-tag="'+r.name+'"'+(r.writable?'':' disabled title="只读点：模型未声明可写，或为脚本派生点"')+'>'+ic('send')+'下置</button>'
+          +'<button class="btn sm" data-rt-act="hist" data-rt-tag="'+r.name+'">'+ic('line-chart')+'历史</button>'
         +'</div></td></tr>';
       if(rtPanel.tag===r.name)row+=rtPanelRow(d,r);
       return row;
@@ -2623,7 +2696,6 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       var k=b.getAttribute('data-ack');b.setAttribute('aria-pressed',String(k===ALARM.ack));
       var n=b.querySelector('.n');if(n)n.textContent=String(k==='all'?c.all:(k==='no'?c.no:c.yes));
     });
-    var nav=document.getElementById('nav-alarm-count');if(nav)nav.textContent=String(c.all);
   }
   function applyAlarmFilter(){
     var rows=alarmTableRows(),vis=alarmVisibleRows(),visSet={};
@@ -2643,7 +2715,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var ackCell=tr.querySelector('[data-role="ack"]');
     if(ackCell)ackCell.innerHTML='<span class="badge ok">已确认</span><div class="cell-sub">'+who+' · '+ts+'</div>';
     var ops=tr.querySelector('[data-role="ops"] .row-actions');
-    if(ops){var b=ops.querySelector('[data-alarm-ack]');if(b){b.disabled=true;b.textContent='已确认';b.removeAttribute('data-alarm-ack')}}
+    if(ops){var b=ops.querySelector('[data-alarm-ack]');if(b){b.disabled=true;b.innerHTML=ic('check')+'已确认';b.removeAttribute('data-alarm-ack')}}
     return true;
   }
   function ackAlarms(keys){
@@ -2732,13 +2804,13 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   }
   function mkCard(it){
     var isScript=it.kind==='script';
-    var right=it.status==='installed'?'<span class="mk-ok">✓ 已安装</span>'
-      :it.status==='update'?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">升级</button>'
+    var right=it.status==='installed'?'<span class="mk-ok">'+ic('check')+' 已安装</span>'
+      :it.status==='update'?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">'+ic('trend-up')+'升级</button>'
       :it.status==='detached'?'<span class="badge off">已转本地</span>'
       :!it.allowed?'<span class="badge bad">未授权</span>'
-      :'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">安装</button>';
+      :'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">'+ic('download')+'安装</button>';
     var src=isScript?('脚本商店 · '+it.src):('设备模型平台 · '+it.src);
-    var cloneBtn=(it.status==='installed'||it.status==='update')?'<button class="btn sm" data-clone="'+it.kind+':'+it.key+'">复刻本地</button>':'';
+    var cloneBtn=(it.status==='installed'||it.status==='update')?'<button class="btn sm" data-clone="'+it.kind+':'+it.key+'">'+ic('copy')+'复刻本地</button>':'';
     return '<div class="mk-card'+((it.status==='none'&&!it.allowed)?' blocked':'')+'" role="button" tabindex="0" data-mk="'+it.kind+':'+it.key+'">'+
       '<div class="mk-head"><span class="mk-ico">'+it.mark+'</span><div class="mk-title"><div class="mk-name">'+it.name+'</div><div class="mk-src">'+(it.verified?'<span class="mk-v">✓</span> ':'')+src+'</div></div>'+right+'</div>'+
       '<div class="mk-desc">'+it.desc+'</div>'+
@@ -2748,12 +2820,12 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   function mkRow(it){
     var isScript=it.kind==='script';
     var st=it.status==='installed'?'<span class="badge ok">已安装</span>':it.status==='update'?'<span class="badge warn">可升级</span>':it.status==='detached'?'<span class="badge off">已转本地</span>':it.allowed?'<span class="badge off">未安装</span>':'<span class="badge bad">未授权</span>';
-    var act=it.status==='installed'?'<button class="btn sm" data-mk="'+it.kind+':'+it.key+'">查看</button>'
-      :it.status==='update'?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">升级</button>'
-      :it.status==='detached'?'<button class="btn sm" data-mk="'+it.kind+':'+it.key+'">查看</button>'
-      :it.allowed?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">安装</button>'
+    var act=it.status==='installed'?'<button class="btn sm" data-mk="'+it.kind+':'+it.key+'">'+ic('eye')+'查看</button>'
+      :it.status==='update'?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">'+ic('trend-up')+'升级</button>'
+      :it.status==='detached'?'<button class="btn sm" data-mk="'+it.kind+':'+it.key+'">'+ic('eye')+'查看</button>'
+      :it.allowed?'<button class="btn sm primary" data-mk="'+it.kind+':'+it.key+'">'+ic('download')+'安装</button>'
       :'<button class="btn sm" disabled title="publisher 不在白名单">不在白名单</button>';
-    if(it.status==='installed'||it.status==='update')act+='<button class="btn sm" data-clone="'+it.kind+':'+it.key+'">复刻本地</button>';
+    if(it.status==='installed'||it.status==='update')act+='<button class="btn sm" data-clone="'+it.kind+':'+it.key+'">'+ic('copy')+'复刻本地</button>';
     return '<tr><td><div class="cell-main">'+it.name+'</div><div class="cell-sub mono">'+it.sub+'</div></td><td>'+(isScript?'<span class="tag">脚本</span>':'<span class="tag managed">模型</span>')+'</td><td>'+it.src+'</td><td class="mono">'+it.ver+'</td><td>'+st+'</td><td class="num">'+it.refs+'</td><td><div class="row-actions">'+act+'</div></td></tr>';
   }
   var openModelCur=null;
@@ -2773,7 +2845,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         '<div><div class="k">引用设备</div><div class="v">'+(lm.refs||0)+'</div></div></div>';
       document.getElementById('mw-body').innerHTML='<div class="cell-sub" style="font-size:13px;line-height:1.7">本地模型，含 '+(lm.params||[]).length+' 个实例化参数与 '+lm.points+' 个标签模板；可直接编辑。</div>';
       document.getElementById('mw-vers').innerHTML='<div class="cell-sub">本地模型无云端修订历史。</div>';
-      document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" id="model-edit">编辑</button><button class="btn primary" id="model-pub">申请发布</button>';
+      document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" id="model-edit">'+ic('edit')+'编辑</button><button class="btn primary" id="model-pub">'+ic('upload')+'申请发布</button>';
       app.classList.add('model-open');document.getElementById('model-drawer').setAttribute('aria-hidden','false');
       return;
     }
@@ -2790,10 +2862,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       '<div><div class="k">发布时间</div><div class="v">'+m.when+'</div></div></div>';
     document.getElementById('mw-body').innerHTML='<div class="cell-sub" style="font-size:13px;line-height:1.7">'+m.body+'</div>';
     document.getElementById('mw-vers').innerHTML=m.vers.map(function(v){return '<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--iot-border)"><span class="mono" style="width:52px">@'+v[0]+'</span><span class="cell-sub" style="flex:1">'+v[1]+'</span><span class="cell-sub">'+v[2]+'</span></div>'}).join('');
-    if(st==='none')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">取消</button><button class="btn primary" id="model-install">安装到本网关</button>';
-    else if(st==='detached')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn primary" id="model-pub">申请发布</button>';
-    else if(st==='update')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" data-detach="model:'+m.key+'">解除托管</button><button class="btn" id="model-install">拉取 @'+m.rev+' 到本网关</button><button class="btn primary" data-clone="model:'+m.key+'">复刻为本地</button>';
-    else document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" data-detach="model:'+m.key+'">解除托管</button><button class="btn primary" data-clone="model:'+m.key+'">复刻为本地</button>';
+    if(st==='none')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">取消</button><button class="btn primary" id="model-install">'+ic('download')+'安装到本网关</button>';
+    else if(st==='detached')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn primary" id="model-pub">'+ic('upload')+'申请发布</button>';
+    else if(st==='update')document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" data-detach="model:'+m.key+'">'+ic('unlink')+'解除托管</button><button class="btn" id="model-install">'+ic('download')+'拉取 @'+m.rev+' 到本网关</button><button class="btn primary" data-clone="model:'+m.key+'">'+ic('copy')+'复刻为本地</button>';
+    else document.getElementById('mw-foot').innerHTML='<button class="btn" id="model-cancel">关闭</button><button class="btn" data-detach="model:'+m.key+'">'+ic('unlink')+'解除托管</button><button class="btn primary" data-clone="model:'+m.key+'">'+ic('copy')+'复刻为本地</button>';
     app.classList.add('model-open');document.getElementById('model-drawer').setAttribute('aria-hidden','false');
   }
   document.getElementById('model-drawer').addEventListener('click',function(e){
@@ -3035,7 +3107,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       return '<tr><td><div class="cell-main mono">'+esc(s.name)+'</div><div class="cell-sub">'+(s.origin?(s.origin.indexOf('解除托管')===0?esc(s.origin):'复刻自 '+esc(s.origin)):esc(s.desc||''))+'</div></td>'+
         '<td><span class="tag">'+esc(s.role)+'</span></td><td class="num">'+s.version+'</td>'+
         '<td>'+(insts.length?insts.map(function(i){return '<span class="mono cell-sub">'+esc(i)+'</span>'}).join('、'):'<span class="cell-sub">未引用</span>')+'</td>'+
-        '<td><div class="row-actions"><button class="btn sm" data-sact="edit" data-sname="'+esc(s.name)+'">编辑 / 反馈</button><button class="btn sm" data-sact="pub" data-sname="'+esc(s.name)+'">申请发布</button></div></td></tr>';
+        '<td><div class="row-actions"><button class="btn sm" data-sact="edit" data-sname="'+esc(s.name)+'">'+ic('edit')+'编辑 / 反馈</button><button class="btn sm" data-sact="pub" data-sname="'+esc(s.name)+'">'+ic('upload')+'申请发布</button></div></td></tr>';
     }).join(''):'<tr><td colspan="5"><div class="muted-box">没有匹配的本地脚本</div></td></tr>';
   }
   function renderStorePkgs(){
@@ -3046,7 +3118,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       return '<tr data-role="'+p.role+'" data-drawer-row="'+p.key+'"><td><div class="cell-main">'+esc(p.name)+'</div><div class="cell-sub mono">'+esc(p.id)+'</div></td>'+
         '<td class="mono">'+esc(p.version)+'</td><td><span class="badge ok">签名目录</span></td>'+
         '<td class="mono cell-sub">'+(refs.length?refs.map(esc).join('、'):'—')+'</td><td><span class="badge off">未修改</span></td>'+
-        '<td><div class="row-actions"><button class="btn sm" data-drawer="'+p.key+'">详情与参数</button></div></td></tr>';
+        '<td><div class="row-actions"><button class="btn sm" data-drawer="'+p.key+'">'+ic('eye')+'详情与参数</button></div></td></tr>';
     }).join(''):'<tr><td colspan="6"><div class="muted-box">尚未安装托管包，请到云端市场浏览安装</div></td></tr>';
     var counts={all:list.length,transform:0,collector:0};
     list.forEach(function(p){if(counts[p.role]!=null)counts[p.role]++});
@@ -3067,8 +3139,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   function updateScriptFoot(){
     if(!SCR)return;
     document.getElementById('se-foot').innerHTML='<button class="btn" id="se-cancel">关闭</button>'+
-      (SCR.inst?'<button class="btn" id="se-save-reload">保存并重载</button>':'')+
-      '<button class="btn primary" id="se-save">'+(SCR.mode==='new'?'创建脚本':'保存脚本')+'</button>';
+      (SCR.inst?'<button class="btn" id="se-save-reload">'+ic('refresh')+'保存并重载</button>':'')+
+      '<button class="btn primary" id="se-save">'+ic('check')+(SCR.mode==='new'?'创建脚本':'保存脚本')+'</button>';
   }
   function syncScriptForm(){
     var n=document.getElementById('se-name');if(n)SCR.name=n.value.trim();
@@ -3131,11 +3203,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     if(s.mode==='new')h+='<div class="cell-sub">保存后生成 v1；历史版本与回滚在保存后可用。</div>';
     else{
       var vs=[];for(var i=0;i<Math.min(s.version,4);i++)vs.push(s.version-i);
-      h+='<div>'+vs.map(function(v,i){return '<div class="ver-row"><span class="mono">v'+v+'</span><span class="cell-sub">'+(i===0?'当前':'历史快照（示意）')+'</span><span class="spacer"></span>'+(i===0?'':'<button class="btn sm" data-rollback="'+v+'">回滚</button>')+'</div>'}).join('')+'</div>';
+      h+='<div>'+vs.map(function(v,i){return '<div class="ver-row"><span class="mono">v'+v+'</span><span class="cell-sub">'+(i===0?'当前':'历史快照（示意）')+'</span><span class="spacer"></span>'+(i===0?'':'<button class="btn sm" data-rollback="'+v+'">'+ic('refresh')+'回滚</button>')+'</div>'}).join('')+'</div>';
     }
     h+='<div class="sec-title">实时运行反馈 <span class="cell-sub">关联实例后展示：日志 / 实时数据 / 告警 / 通讯报文</span></div>';
     h+='<div class="toolbar" style="margin-bottom:8px"><span class="cell-sub">关联实例</span><select class="mini-select" id="se-inst"><option value="">（未关联）</option>'+
-      luaInsts.map(function(r){return '<option value="'+esc(r.id)+'"'+(r.id===s.inst?' selected':'')+'>'+esc(r.id)+' · '+esc(r.app)+(r.app_config&&r.app_config.script?' · '+esc(r.app_config.script):'')+'</option>'}).join('')+'</select><button class="btn sm" id="se-gotest">+ 新建测试实例</button></div>';
+      luaInsts.map(function(r){return '<option value="'+esc(r.id)+'"'+(r.id===s.inst?' selected':'')+'>'+esc(r.id)+' · '+esc(r.app)+(r.app_config&&r.app_config.script?' · '+esc(r.app_config.script):'')+'</option>'}).join('')+'</select><button class="btn sm" id="se-gotest">'+ic('plus')+'新建测试实例</button></div>';
     h+='<div class="itabs" id="se-fbtabs" style="margin-top:0">'+fbtabs.map(function(t){return '<button class="tab" data-fbtab="'+t[0]+'" aria-selected="'+(s.fbTab===t[0])+'">'+t[1]+'</button>'}).join('')+'</div>';
     h+='<div id="se-fb"></div>';
     h+='<div class="note" style="margin-top:10px">边界：本地脚本当前没有语法检查 / 试运行 REST 端点（Hub import dry-run 只面向托管包），原型不做浏览器内执行；<span class="mono">/api/v1/lua/reload</span> 文档语义仅 <span class="mono">luaClient</span>，transform / north 重载方式待后端统一。若需保存前校验，另立后端 validate 端点。</div>';
@@ -3509,7 +3581,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       '<div class="int-desc">'+esc(it.desc)+'</div>'+
       '<div class="int-meta">'+it.capabilities.map(function(c){return '<span class="tag">'+esc(c)+'</span>'}).join('')+'<span class="tag managed">'+esc(it.runtimeLabel)+'</span></div>'+
       '<div class="int-summary mono">'+esc(it.summary)+'</div>'+
-      '<div class="int-foot"><span class="cell-sub">'+esc(it.category)+'</span>'+(gate?'':'<span class="badge bad">安全门禁未通过</span>')+'<span class="spacer"></span><button class="btn sm" data-int="'+esc(it.id)+'">配置</button></div></div>';
+      '<div class="int-foot"><span class="cell-sub">'+esc(it.category)+'</span>'+(gate?'':'<span class="badge bad">安全门禁未通过</span>')+'<span class="spacer"></span><button class="btn sm" data-int="'+esc(it.id)+'">'+ic('settings')+'配置</button></div></div>';
   }
   function renderIntegrations(){
     var grid=document.getElementById('int-grid');if(!grid)return;
@@ -3520,7 +3592,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       return true;
     });
     grid.innerHTML=(list.length?list.map(intCard).join(''):'<div class="muted-box">没有匹配的集成</div>')+
-      '<div class="int-card future" role="button" tabindex="0" data-intfuture="1"><span class="int-plus">＋</span><div><div class="int-name" style="color:var(--iot-text)">新增集成插件</div><div class="cell-sub" style="margin-top:4px;max-width:260px">按集成清单注册配置 schema、探针、动作与面板；新增程序不改导航与页面壳</div><div class="tag" style="margin-top:8px">manifest + provider</div></div></div>';
+      '<div class="int-card future" role="button" tabindex="0" data-intfuture="1"><span class="int-plus">'+ic('plus','lg')+'</span><div><div class="int-name" style="color:var(--iot-text)">新增集成插件</div><div class="cell-sub" style="margin-top:4px;max-width:260px">按集成清单注册配置 schema、探针、动作与面板；新增程序不改导航与页面壳</div><div class="tag" style="margin-top:8px">manifest + provider</div></div></div>';
     var counts={all:INTEGRATIONS.length,running:0,stopped:0,'not-configured':0,update:0};
     INTEGRATIONS.forEach(function(it){if(counts[it.state]!=null)counts[it.state]++});
     document.querySelectorAll('#int-bar .chip').forEach(function(c){var n=c.querySelector('.n');if(n)n.textContent=String(counts[c.getAttribute('data-istate')]||0)});
@@ -3560,23 +3632,23 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     else h+='<pre class="preview">'+esc(JSON.stringify(intManifest(it),null,2))+'</pre><div class="note" style="margin-top:10px">清单由集成 provider 提供；前端按此渲染卡片、配置表单、动作与日志。新增程序只加清单与 provider，不改导航/壳层。</div>';
     document.getElementById('intw-body').innerHTML=h;
     document.getElementById('intw-foot').innerHTML=INT_STATE.tab==='config'
-      ?'<button class="btn" id="intw-cancel">关闭</button><button class="btn" id="int-test">测试连接</button><button class="btn primary" id="int-save">保存配置</button>'
+      ?'<button class="btn" id="intw-cancel">关闭</button><button class="btn" id="int-test">'+ic('radio')+'测试连接</button><button class="btn primary" id="int-save">'+ic('check')+'保存配置</button>'
       :'<button class="btn" id="intw-cancel">关闭</button>';
   }
   function intOverviewHtml(it){
     var meta=intStateMeta(it.state),gate=intGateOk(it),btns=[];
     if(it.id==='mole-reverse-proxy'){
-      if(it.state==='running'){btns.push('<button class="btn danger sm" data-intact="disable">停用并撤销隧道</button>');btns.push('<button class="btn sm" data-intact="restart">重启 client</button>')}
-      else btns.push('<button class="btn primary sm" data-intact="enable"'+(gate?'':' disabled title="安全门禁未通过：先配置 server_token / HTTPS"')+'>启用并建隧道</button>');
-      btns.push('<button class="btn sm" data-intact="check-update">检查更新</button>');
-      btns.push('<button class="btn sm" data-intact="self-update">自更新并重启</button>');
+      if(it.state==='running'){btns.push('<button class="btn danger sm" data-intact="disable">'+ic('pause')+'停用并撤销隧道</button>');btns.push('<button class="btn sm" data-intact="restart">'+ic('refresh')+'重启 client</button>')}
+      else btns.push('<button class="btn primary sm" data-intact="enable"'+(gate?'':' disabled title="安全门禁未通过：先配置 server_token / HTTPS"')+'>'+ic('play')+'启用并建隧道</button>');
+      btns.push('<button class="btn sm" data-intact="check-update">'+ic('refresh')+'检查更新</button>');
+      btns.push('<button class="btn sm" data-intact="self-update">'+ic('download')+'自更新并重启</button>');
     }else{
       var i0=it.instances[0];
-      if(i0&&i0.state==='running')btns.push('<button class="btn sm" data-intact="stop-instance" data-vinst="0">停止 default</button>');
-      else if(i0)btns.push('<button class="btn primary sm" data-intact="start-instance" data-vinst="0"'+(gate?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>启动 default</button>');
-      else btns.push('<button class="btn primary sm" data-inttab="run">+ 添加配置</button>');
-      if(i0)btns.push('<button class="btn sm" data-intact="restart-instance" data-vinst="0">重启 default</button>');
-      btns.push('<button class="btn sm" data-intact="check-update">检查更新</button>');
+      if(i0&&i0.state==='running')btns.push('<button class="btn sm" data-intact="stop-instance" data-vinst="0">'+ic('pause')+'停止 default</button>');
+      else if(i0)btns.push('<button class="btn primary sm" data-intact="start-instance" data-vinst="0"'+(gate?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>'+ic('play')+'启动 default</button>');
+      else btns.push('<button class="btn primary sm" data-inttab="run">'+ic('plus')+'添加配置</button>');
+      if(i0)btns.push('<button class="btn sm" data-intact="restart-instance" data-vinst="0">'+ic('refresh')+'重启 default</button>');
+      btns.push('<button class="btn sm" data-intact="check-update">'+ic('refresh')+'检查更新</button>');
     }
     var h='<div class="stat-list">'+
       '<div><div class="k">状态</div><div class="v">'+intStateBadge(it.state)+'</div></div>'+
@@ -3617,30 +3689,30 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
   }
   function intRunHtml(it){
     if(it.id==='mole-reverse-proxy'){
-      var h='<div class="int-subdomain"><span class="cell-sub">派生公网子域名</span><span class="mono">'+esc(intSubdomain(it))+'</span><button class="btn sm" id="int-copy-sub">复制</button><span class="cell-sub" style="margin-left:auto">server hyphen_routing 派生</span></div>';
-      h+='<div class="toolbar" style="margin:10px 0"><button class="btn sm primary" id="int-tun-toggle">+ 新建隧道</button><span class="spacer"></span><span class="cell-sub">权威源：mole server · 写后 client 自动跟随</span></div>';
+      var h='<div class="int-subdomain"><span class="cell-sub">派生公网子域名</span><span class="mono">'+esc(intSubdomain(it))+'</span><button class="btn sm" id="int-copy-sub">'+ic('copy')+'复制</button><span class="cell-sub" style="margin-left:auto">server hyphen_routing 派生</span></div>';
+      h+='<div class="toolbar" style="margin:10px 0"><button class="btn sm primary" id="int-tun-toggle">'+ic('plus')+'新建隧道</button><span class="spacer"></span><span class="cell-sub">权威源：mole server · 写后 client 自动跟随</span></div>';
       if(INT_STATE.showTun)h+='<div class="int-inline"><div class="if-grid">'+
         '<div class="if-field"><label>隧道名</label><input class="input" id="int-tun-name" value="rsiot-admin2" placeholder="mapping name"></div>'+
         '<div class="if-field"><label>类型</label><select class="mini-select" id="int-tun-type"><option value="http">http</option></select></div>'+
         '<div class="if-field"><label>域名</label><input class="input" id="int-tun-domain" value="'+esc('rsiot2-'+(it.config.client_id||'client')+'.px.metme.top')+'"></div>'+
         '<div class="if-field"><label>本地目标</label><input class="input" id="int-tun-target" value="'+esc(it.config.target||'127.0.0.1:20000')+'"></div></div>'+
-        '<div style="display:flex;gap:6px"><button class="btn sm primary" id="int-tun-save">保存并下发</button><button class="btn sm" id="int-tun-cancel">取消</button></div></div>';
+        '<div style="display:flex;gap:6px"><button class="btn sm primary" id="int-tun-save">'+ic('check')+'保存并下发</button><button class="btn sm" id="int-tun-cancel">取消</button></div></div>';
       h+='<div class="card"><div class="table-wrap"><table><thead><tr><th>隧道</th><th>类型</th><th>域名</th><th>目标</th><th>节点</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>'+
-        (it.tunnels.length?it.tunnels.map(function(t,i){return '<tr><td class="cell-main mono">'+esc(t.name)+'</td><td><span class="tag">'+esc(t.type)+'</span></td><td class="mono cell-sub">'+esc(t.domain)+'</td><td class="mono cell-sub">'+esc(t.target)+'</td><td class="mono cell-sub">'+esc(t.node)+'</td><td>'+intStateBadge(t.state==='connected'?'running':'stopped')+'</td><td><div class="row-actions"><button class="btn sm" data-intact="restart">重启</button><button class="btn sm danger" data-intact="remove-tunnel" data-tun="'+i+'">撤销</button></div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有隧道；启用后可自动创建 rsiot-admin，或点「新建隧道」</div></td></tr>')+
+        (it.tunnels.length?it.tunnels.map(function(t,i){return '<tr><td class="cell-main mono">'+esc(t.name)+'</td><td><span class="tag">'+esc(t.type)+'</span></td><td class="mono cell-sub">'+esc(t.domain)+'</td><td class="mono cell-sub">'+esc(t.target)+'</td><td class="mono cell-sub">'+esc(t.node)+'</td><td>'+intStateBadge(t.state==='connected'?'running':'stopped')+'</td><td><div class="row-actions"><button class="btn sm" data-intact="restart">'+ic('refresh')+'重启</button><button class="btn sm danger" data-intact="remove-tunnel" data-tun="'+i+'">'+ic('trash')+'撤销</button></div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有隧道；启用后可自动创建 rsiot-admin，或点「新建隧道」</div></td></tr>')+
         '</tbody></table></div></div>';
       h+='<div class="note" style="margin-top:10px">'+esc(it.tunnelNote)+'</div>';
       return h;
     }
-    var h='<div class="toolbar" style="margin-bottom:8px"><button class="btn sm primary" id="int-cfg-toggle">+ 添加配置</button><span class="spacer"></span><span class="cell-sub">vnt2_web 多实例模型 · file_name 定位</span></div>';
+    var h='<div class="toolbar" style="margin-bottom:8px"><button class="btn sm primary" id="int-cfg-toggle">'+ic('plus')+'添加配置</button><span class="spacer"></span><span class="cell-sub">vnt2_web 多实例模型 · file_name 定位</span></div>';
     if(INT_STATE.showAdd)h+='<div class="int-inline"><div class="if-grid">'+
       '<div class="if-field"><label>添加方式</label><select class="mini-select" id="int-cfg-mode"><option value="sub">订阅码（vnts2 托管）</option><option value="toml">TOML 导入</option></select></div>'+
       '<div class="if-field"><label>配置名</label><input class="input" id="int-cfg-name" value="config-'+esc(it.instances.length+1)+'.toml"></div></div>'+
       '<div class="if-field" id="int-cfg-sub-wrap"><label>订阅码 / 链接</label><input class="input" id="int-cfg-sub" placeholder="preview 打印 server/network_code/device_id/revision 后落盘"></div>'+
       '<div class="if-field" id="int-cfg-toml-wrap" hidden><label>TOML 内容</label><textarea class="payload" id="int-cfg-toml" spellcheck="false" style="min-height:86px" placeholder="[instance]&#10;name = &quot;demo&quot;"></textarea></div>'+
-      '<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" id="int-cfg-preview">预览</button><button class="btn sm primary" id="int-cfg-save">保存并添加</button><button class="btn sm" id="int-cfg-cancel">取消</button></div>'+
+      '<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" id="int-cfg-preview">'+ic('eye')+'预览</button><button class="btn sm primary" id="int-cfg-save">'+ic('check')+'保存并添加</button><button class="btn sm" id="int-cfg-cancel">取消</button></div>'+
       '<div class="int-test" id="int-cfg-preview-box">订阅模式先调用 /api/subscription/preview（只读、不落盘、不启动）</div></div>';
     h+='<div class="card"><div class="table-wrap"><table><thead><tr><th>配置</th><th>状态</th><th>虚拟 IP</th><th>组网</th><th>来源</th><th>对端</th><th style="text-align:right">操作</th></tr></thead><tbody>'+
-      (it.instances.length?it.instances.map(function(x,i){return '<tr><td><div class="cell-main mono">'+esc(x.file)+'</div><div class="cell-sub">'+esc(x.name)+' · '+esc(x.server)+'</div></td><td>'+intStateBadge(x.state==='running'?'running':'stopped')+'</td><td class="mono cell-sub">'+esc(x.ip)+'</td><td class="mono cell-sub">'+esc(x.network)+'</td><td><span class="tag">'+esc(x.source)+'</span></td><td class="num">'+esc(x.peers)+'</td><td><div class="row-actions">'+(x.state==='running'?'<button class="btn sm" data-intact="stop-instance" data-vinst="'+i+'">停止</button><button class="btn sm" data-intact="restart-instance" data-vinst="'+i+'">重启</button>':'<button class="btn sm primary" data-intact="start-instance" data-vinst="'+i+'"'+(intGateOk(it)?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>启动</button><button class="btn sm danger" data-intact="delete-instance" data-vinst="'+i+'">移除</button>')+'</div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有 VPN 配置；可添加订阅码或导入 TOML</div></td></tr>')+
+      (it.instances.length?it.instances.map(function(x,i){return '<tr><td><div class="cell-main mono">'+esc(x.file)+'</div><div class="cell-sub">'+esc(x.name)+' · '+esc(x.server)+'</div></td><td>'+intStateBadge(x.state==='running'?'running':'stopped')+'</td><td class="mono cell-sub">'+esc(x.ip)+'</td><td class="mono cell-sub">'+esc(x.network)+'</td><td><span class="tag">'+esc(x.source)+'</span></td><td class="num">'+esc(x.peers)+'</td><td><div class="row-actions">'+(x.state==='running'?'<button class="btn sm" data-intact="stop-instance" data-vinst="'+i+'">'+ic('pause')+'停止</button><button class="btn sm" data-intact="restart-instance" data-vinst="'+i+'">'+ic('refresh')+'重启</button>':'<button class="btn sm primary" data-intact="start-instance" data-vinst="'+i+'"'+(intGateOk(it)?'':' disabled title="安全门禁未通过：严格鉴权需要 web_token"')+'>'+ic('play')+'启动</button><button class="btn sm danger" data-intact="delete-instance" data-vinst="'+i+'">'+ic('trash')+'移除</button>')+'</div></td></tr>'}).join(''):'<tr><td colspan="7"><div class="muted-box">还没有 VPN 配置；可添加订阅码或导入 TOML</div></td></tr>')+
       '</tbody></table></div></div>';
     h+='<div class="sec-title">对端（/api/peers） <span class="cell-sub">仅运行中实例有遥测；mode = lan / udp-v4 / udp-v6 / tcp-v4 / tcp-v6 / relay</span></div>';
     var running=it.instances.some(function(x){return x.state==='running'});
