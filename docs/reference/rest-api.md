@@ -706,25 +706,32 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **覆盖范围**：仅登记**编入当前编译面**的插件（feature 门控——与 `sources` 同源）。未登记 `app_code` → 前端回退 JSON 文本框（与旧行为一致）。
 - **`schema_version`**：形状版本（当前 `1`）。前端遇不识别版本整体回退本地镜像/JSON 文本框（灰度期两套并存）。
 
-### 4.22 外部集成注册表（`routes_integration.rs`，V2B-11 / V2B-12 P0）
+### 4.22 外部集成注册表（`routes_integration.rs`，V2B-11 / V2B-12）
 
-控制面外部程序（mole 反代 client / 未来 vnt2 等）的统一**只读**注册表；与数据面插件、`InstConfig`、采样管道无关。P0 只读：`GET` 可用，写端点校验集成 id 后返回 **501 `not_implemented`**（写路径随 RPX P1 / vnt2 ADR 落地）。`[networking].enabled=false`（默认）时**不发任何出站请求、不 spawn**；裁剪构建无 `lua-http`（reqwest）时探针返回 `unavailable`，配置面仍可读。
+控制面外部程序（mole 反代 client / 未来 vnt2 等）的统一注册表；与数据面插件、`InstConfig`、采样管道无关。壳层只认 `Provider` trait（`integration::Provider`）：`GET` 五端点 + `PUT config` / `POST actions/{action}` 委托 provider；未实现写路径的 provider（vnt2 等 P0 只读）由 trait 缺省返回 **501 `not_implemented`**。`[networking].enabled=false`（默认）时**不发任何出站请求、不 spawn**；裁剪构建无 `lua-http`（reqwest）时探针 `unavailable`、mole 动作 501，配置面仍可读写。
 
 | Method | Path | Body/Query | 成功响应 |
 |---|---|---|---|
 | GET | `/api/v1/integrations` | — | `{integrations:[IntegrationStatus]}` |
-| GET | `/api/v1/integrations/{id}` | — | `{manifest, status, config}`（`config` 脱敏：`server_token` 替换为 `server_token_configured` 布尔） |
-| PUT | `/api/v1/integrations/{id}/config` | 任意 | **501** `not_implemented`（未知 id → 404 `not_found`） |
-| POST | `/api/v1/integrations/{id}/actions/{action}` | — | **501** `not_implemented`（`error.action` 回显动作 id；未知 id → 404） |
+| GET | `/api/v1/integrations/{id}` | — | `{manifest, status, config}`（`config` 为**生效配置**并脱敏：`server_token` 替换为 `server_token_configured` 布尔） |
+| PUT | `/api/v1/integrations/{id}/config` | manifest `config_schema` 字段子集 + `server_token`（明文，只写不回显，留空保持原值）+ `clear_server_token: bool` | `{status:"ok", config:<脱敏生效配置>, security}`；未知键 / 字段非法 → 400 `validation_failed`；持久化失败 → 500 `internal_error`；未知 id → 404 |
+| POST | `/api/v1/integrations/{id}/actions/{action}` | — | 动作结果 JSON（见下）；未知 id / 动作 → 404 `not_found`；前置不满足 → 409；上游失败 → 502 |
 | GET | `/api/v1/integrations/{id}/logs` | `?level=&q=&limit=`（默认 200 / 上限 1000） | `{logs:[LogEntry]}`——按 `integration:<id>` 精确 target 过滤日志环，`q` 大小写不敏感匹配 message |
-| GET | `/api/v1/integrations/{id}/view/{panel}` | — | 面板数据；mole `tunnels` → `{tunnels:[{name,domain,state,enabled,node_id,target,mine}],state,client_id,mapping_name}`；未知面板 404 |
+| GET | `/api/v1/integrations/{id}/view/{panel}` | — | 面板数据；mole `tunnels` → `{tunnels:[{name,domain,state,enabled,node_id,target,mine}],state,client_id,mapping_name,expected_host_prefix}`；未知面板 404 |
 
-- **IntegrationStatus**：`{id,name,mark,category,description,state,summary,version,latest,runtime_mode,configured,capabilities,probes:[{id,state,summary,version,detail}],security:{all_passed,blocking,items:[{id,label,passed,detail}]},actions,panels,logs_target}`；`state` ∈ `running` / `degraded` / `offline` / `auth_failed` / `not_configured` / `disabled` / `unavailable`。
-- **manifest**（前端设计标准 §6.5.2）：`schema_version / id / name / mark / category / description / runtime{mode,binary,detect} / capabilities / config_schema[{section,fields[{key,label,type,required,default,help,options}]}] / secrets / probes / actions / panels / logs`；P0 `actions[].available=false` 且带 `reason`。
-- **mole 探针**（RPX P0）：client `GET http://{client_rest}/api/status` + `/api/version`（本机无鉴权，仅回读）；server `GET {server_url}/api/v1/nodes` + `/api/v1/tunnels`（Bearer；`server_token` 经 `db/secrets` 解析 `secret:<ref>`，字面值仅开发用，绝不回显/落日志）。401/403 → `auth_failed`；双端不可达 → `offline`；单侧失败 → `degraded`；隧道 `mine` 由节点 `client_id` 匹配推断。
-- **安全门禁**（P0 仅展示，`blocking=false`）：`tls`（server_url 为 https）/ `token`（已配置）/ `client_id`（显式配置，回退 hwid 有撞号风险）/ `runtime`（delegated）。
-- **配置**：`[networking]`（`enabled / server_url / client_id / server_token / mapping_name / client_rest / target / runtime_mode / probe_secs / auto_start`，见 `config.example.toml`）；`GET /config` 对 `networking.server_token` 脱敏为 `***`。
-- **`sysstatus.netop`**：配置态摘要 `{enabled,configured,state,runtime_mode,client_id,mapping_name,target}`（`state` 仅 `disabled`/`not_configured`/`configured`）——**热路径不做网络探测**，实时探针走 `/integrations/{id}`。
+- **IntegrationStatus**：`{id,name,mark,category,description,state,summary,version,latest,runtime_mode,configured,capabilities,probes:[{id,state,summary,version,detail}],security:{all_passed,blocking,items:[{id,label,passed,detail}]},actions,panels,logs_target}`；`state` ∈ `running` / `degraded` / `offline` / `auth_failed` / `not_configured` / `disabled` / `unavailable`；`actions[].available/reason` **按当前配置与运行态动态计算**（前端据此禁用并显示原因）。
+- **manifest**（前端设计标准 §6.5.2）：`schema_version / id / name / mark / category / description / runtime{mode,binary,detect} / capabilities / config_schema[{section,fields[{key,label,type,required,default,help,options}]}] / secrets / probes / actions / panels / logs`。
+- **配置模型（mole）**：生效配置 = 文件 `[networking]` ⊕ lux `integration_config` 覆盖层（`PUT config` 运行时写入，**进程不重启**；未覆盖字段跟随文件；`GET /{id}` 返回同一生效配置的脱敏视图）。`server_token` 明文经 `db/secrets` 落库（固定 ref `secret:mole_server_token`），覆盖层 / 响应只出现 ref 或 `server_token_configured`；留空保持原值，`clear_server_token:true` 或 `server_token:null` 删除；所有字段校验通过后才落 secret。`runtime_mode` 当前仅接受 `delegated`（managed 进程监督未落地 → 400）。`GET /config` 对 `networking.server_token` 脱敏为 `***`（未配置保持 `null`）。
+- **mole 动作（RPX P1，T1 写路径走 server REST + Bearer）**：
+  - `enable`「启用并建隧道」→ 门禁（功能开 / server_url / token / **https 或 loopback**）→ 按 `client_id` 找本机节点（未注册 → 409 可行动提示）→ 隧道名 = 子域名前缀 `<mapping>-<clientId>`，同名存在则幂等复用（node/target 不一致 → 409）→ `POST /api/v1/tunnels` → 读回。返回 `{name,created,domain,node_id,state,host_prefix}`。
+  - `disable`「停用并撤销隧道」→ `DELETE /api/v1/tunnels/{name}`（404 视为已撤销，幂等）；不删节点、不停进程。返回 `{deleted:[...]}`。
+  - `restart_tunnel`「重启隧道」→ server `action=restart`（重启隧道，非 client 进程）。
+  - `check-update` / `self-update` → 透传 mole client 内置 REST（`/api/check-update`、`/api/self-update`，更新由 client 自己执行；self-update 需前端二次确认）。
+  - `restart`「重启 client」→ delegated 模式恒 `action_unavailable`（warden/systemd 管进程）。
+  - 错误码：`action_rejected`（409，门禁 / 节点未注册 / 隧道冲突）、`not_configured`（409，token 未写入）、`upstream_unreachable` / `upstream_auth_failed` / `upstream_error`（502，`details.upstream_status` 带 server 状态码）。所有动作与配置写入落审计日志（`[audit] integration=… action=… by=<user>`）。
+- **mole 探针**（RPX P0）：client `GET http://{client_rest}/api/status` + `/api/version`（本机无鉴权，仅回读）；server `GET {server_url}/api/v1/nodes` + `/api/v1/tunnels`（Bearer；`server_token` 经 `db/secrets` 解析 `secret:<ref>`）。401/403 → `auth_failed`；双端不可达 → `offline`；单侧失败 → `degraded`；隧道 `mine` 由节点 `client_id` 匹配推断。**非 https 且非 loopback 的 `server_url` 不出站、不发送 Bearer token**（返回探针错误 / 动作 409）。**server 路由 / 字段名按 RPX 计划文字引用，未与真实 mole server 联调。**
+- **安全门禁**（`security.items`）：`tls`（https 或 loopback 开发例外）/ `token` / `client_id`（显式配置）/ `runtime`（delegated）；`blocking=true`——`enable` 强制 tls、token 与 delegated，`client_id` 仅提示；`actions[].available` 同步反映这些前置。
+- **`sysstatus.netop`**：按**生效配置**（文件 ⊕ 覆盖层，一次进程内 HGET）给配置态摘要 `{enabled,configured,state,runtime_mode,client_id,mapping_name,target}`——热路径不做网络探测，实时探针走 `/integrations/{id}`。
 
 ## 5. 数据模型（`src/types.rs`）
 

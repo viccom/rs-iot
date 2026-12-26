@@ -1,11 +1,11 @@
 # 反向代理（mole 编排）分期实施计划（P0–P3）
 
-> **状态**：partially-implemented（P0 R0.1–R0.6 已落地；R0.7 前端 v2 集成页随 v2 排期，P1–P2 待排期）
+> **状态**：partially-implemented（P0 R0.1–R0.6 + P1 R1.1–R1.4 已落地；T3 自管兜底、R0.7/R1.5 前端、R1.6 真实 e2e、P2 待排期）
 > **日期**：2026-12-25
-> **实施**：2026-12-26 完成 P0 只读（R0.1 `[networking]` 配置默认关；R0.2 `src/netop/` 域骨架 + 状态聚合；R0.3 client REST 回读；R0.4 server REST 只读；R0.5 REST 面**并入 V2B-11 集成注册表** `GET /api/v1/integrations[/{id}[/view/tunnels]]`，未另开 `/netop/status`；R0.6 `sysstatus.netop` 配置态摘要）；P1 写路径 / 子域名 / 一键开关、P2 安全硬化与现场验收未动
-> **代码**：`src/netop/mod.rs`、`src/netop/client_rest.rs`、`src/netop/server_api.rs`、`src/integration/mod.rs`、`src/api/routes_integration.rs`、`src/api/routes_sys.rs`、`src/config.rs`、`config.example.toml`；不改 mole 仓库
-> **测试**：`src/netop/` 内单测（client_id 回退 / 聚合状态矩阵 / disabled 不探测 / 版本与列表解析）；`tests/integration_e2e.rs`（mock mole client/server：running、disabled 零出网、401 auth_failed、offline、501/404、token 脱敏）；`tests/api_flow.rs`（`sysstatus.netop` 缺省关）
-> **遗留**：R0.7 前端 v2 集成页（随 v2 排期）；P1 全部（隧道下发 / 子域名 / 一键开关 / 真实 mole e2e）；P2 全部（安全门禁强制、token 入 secrets 的运维闭环、ops 文档、现场验收）；`lua-http` 缺席时探针 `unavailable`
+> **实施**：2026-12-26 完成 P0 只读（R0.1 `[networking]` 配置默认关；R0.2 `src/netop/` 域骨架 + 状态聚合；R0.3 client REST 回读；R0.4 server REST 只读；R0.5 REST 面**并入 V2B-11 集成注册表** `GET /api/v1/integrations[/{id}[/view/tunnels]]`，未另开 `/netop/status`；R0.6 `sysstatus.netop` 配置态摘要）；同日按 T1–T5 推荐裁决完成 P1 R1.1–R1.4（`ServerApi` 写路径：`POST /api/v1/tunnels` / `DELETE …/{name}` / `…/{name}/action`，同名隧道幂等复用；`netop::subdomain` 前缀 `<mapping>-<clientId>`；`netop::lifecycle` enable/disable/restart_tunnel；`PUT /integrations/{id}/config` 写 lux `integration_config` 覆盖层 + `server_token` 入 `db/secrets`，进程不重启；`enable` 强制 https/loopback + token 门禁；动作可用性动态计算；审计日志）。**T3 自管兜底未落地**（需 mole client 启动契约：二进制 / 参数 / 凭据注入），`runtime_mode` 仅接受 `delegated`；`auto_start` 随进程启动建隧道尚未接线；P2 安全硬化与现场验收未动
+> **代码**：`src/netop/mod.rs`、`src/netop/client_rest.rs`、`src/netop/server_api.rs`、`src/netop/config.rs`、`src/netop/subdomain.rs`、`src/netop/lifecycle.rs`、`src/integration/mod.rs`、`src/integration/mole.rs`、`src/api/routes_integration.rs`、`src/api/routes_sys.rs`、`src/config.rs`、`config.example.toml`；不改 mole 仓库
+> **测试**：P0——`src/netop/` 内单测（client_id 回退 / 聚合状态矩阵 / disabled 不探测 / 版本与列表解析）；`tests/integration_e2e.rs`（mock mole client/server：running、disabled 零出网、401 auth_failed、offline、404、token 脱敏）；`tests/api_flow.rs`（`sysstatus.netop` 缺省关）。**P1 写路径按用户裁决暂不补测试**（R1.6 真实 mole e2e 待单独做）；既有 e2e 仅随行为变更做维护（PUT 空补丁 200 / enable 缺 token 409 / 未知动作 404）
+> **遗留**：T3 自管兜底（managed 进程监督：需 mole client 启动契约）；`auto_start` 随进程启动建隧道；R0.7 / R1.5 前端 v2 集成页（随 v2 排期）；R1.6 真实 mole server e2e 与字段/路由联调（当前按 RPX C-3 文字引用）；P2 全部（弱凭据等现场门禁复核、ops 文档、现场验收）；`lua-http` 缺席时探针 `unavailable`、动作 501
 > **任务前缀**：RPX（沿用 [反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)）
 > **关联**：[反代 ADR](../decisions/2026-12-25-reverse-proxy-mole-orchestration.md)（D1–D6、§5 安全边界、§6 T0 待定点、§9 分期）、[外部插件 bridge](../reference/external-plugin-protocol.md)（受管外部进程的风格对照）、[前端设计标准](2026-12-24-frontend-design-system.md)（§6.5「外部集成 → mole 卡片」的视觉/组件基线）
 > **前端入口（2026-12-26）**：按 [前端设计标准 §6.5](2026-12-24-frontend-design-system.md) 收敛到「系统 / 外部集成 → mole 反代客户端」集成卡片 / 详情抽屉（原「远程访问」页）；本计划的后端任务与验收不变。
