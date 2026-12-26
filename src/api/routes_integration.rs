@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// 构造聚合上下文（integration 不依赖 api::AppState，由本层适配）。
 fn ctx(st: &AppState) -> integration::Ctx<'_> {
@@ -60,6 +60,61 @@ fn operator(auth: &Option<Extension<crate::api::auth::AuthedUser>>) -> String {
         .unwrap_or_else(|| "accesskey".into())
 }
 
+/// 发布 `integration` SSE 帧（V2B-11）：动作完成 / 配置写入。
+///
+/// 无订阅者时 publish 静默（EventBus 语义）；失败也发帧（`ok=false` + 错误码），
+/// 前端集成卡片据此即时刷新徽标，不必等下轮轮询。
+fn publish_event(
+    st: &AppState,
+    id: &str,
+    kind: &'static str,
+    action: Option<&str>,
+    result: Option<&Result<Value, IntegrationError>>,
+) {
+    let (ok, error, summary) = match result {
+        Some(Ok(value)) => (
+            true,
+            None,
+            value
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| "成功".into()),
+        ),
+        Some(Err(error)) => {
+            let (code, message) = match error {
+                IntegrationError::NotFound(what) => {
+                    ("not_found".into(), format!("{what} not found"))
+                }
+                IntegrationError::NotImplemented(what) => (
+                    "not_implemented".into(),
+                    format!("{what}：该集成未实现写路径"),
+                ),
+                IntegrationError::Rejected { code, message, .. } => (code.clone(), message.clone()),
+            };
+            (false, Some(code), message)
+        }
+        None => (true, None, "已写入".into()),
+    };
+    // 兜底脱敏：token 形态串（secret: ref / 长随机串语义上不可能进 summary，
+    // 但 provider 文案拼错时这层挡住凭据进 SSE）。
+    let summary = if summary.contains("token=") || summary.len() > 500 {
+        "（摘要省略）".into()
+    } else {
+        summary
+    };
+    st.event_bus
+        .publish(crate::event_bus::EventPayload::Integration {
+            id: id.to_string(),
+            event: kind,
+            action: action.map(str::to_string),
+            ok,
+            error,
+            summary,
+            ts: crate::event_bus::now_iso8601(),
+        });
+}
+
 /// `GET /api/v1/integrations` → `{integrations:[IntegrationStatus]}`。
 pub async fn list(State(st): State<AppState>) -> Response {
     Json(json!({ "integrations": integration::list(&ctx(&st)).await })).into_response()
@@ -89,7 +144,9 @@ pub async fn put_config(
         "[audit] integration={id} config write by={}",
         operator(&auth)
     );
-    match provider.write_config(&ctx(&st), &body).await {
+    let result = provider.write_config(&ctx(&st), &body).await;
+    publish_event(&st, &id, "config", None, Some(&result));
+    match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => map_error(error),
     }
@@ -112,7 +169,9 @@ pub async fn action(
         "[audit] integration={id} action={action} by={}",
         operator(&auth)
     );
-    match provider.run_action(&ctx(&st), &action).await {
+    let result = provider.run_action(&ctx(&st), &action).await;
+    publish_event(&st, &id, "action", Some(&action), Some(&result));
+    match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => map_error(error),
     }

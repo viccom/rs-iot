@@ -156,6 +156,27 @@ pub enum EventPayload {
         /// 时间戳（ISO8601/RFC3339）。
         ts: String,
     },
+    /// 外部集成状态/动作结果（V2B-11 SSE 帧）。
+    ///
+    /// 发布方 routes_integration：动作执行完成（成功/失败均发，`ok` 区分）与
+    /// 配置写入成功。`summary` 为 provider 侧一行**脱敏**摘要（token 绝不入帧
+    /// ——与集成日志环同口径）；详细状态走 `GET /api/v1/integrations/{id}`。
+    Integration {
+        /// 集成 id（如 "mole-reverse-proxy"）。
+        id: String,
+        /// 事件子类（"action" / "config"；字段名避开 serde tag `kind` 冲突）。
+        event: &'static str,
+        /// 动作 id（config 子类为 None）。
+        action: Option<String>,
+        /// 是否成功。
+        ok: bool,
+        /// 错误码（失败时；成功 None）。
+        error: Option<String>,
+        /// 一行脱敏摘要。
+        summary: String,
+        /// 时间戳（ISO8601/RFC3339）。
+        ts: String,
+    },
 }
 
 impl EventPayload {
@@ -168,6 +189,7 @@ impl EventPayload {
             Self::Rtdata { .. } => "rtdata",
             Self::Alarm { .. } => "alarm",
             Self::Screen { .. } => "screen",
+            Self::Integration { .. } => "integration",
         }
     }
 }
