@@ -1,0 +1,113 @@
+<script setup lang="ts">
+// 趋势图（AUV2-T7）：纯内联 SVG，多序列按单位分左右轴；坏质量点红圈；零图表库。
+import { computed } from 'vue'
+import { numericValue, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
+
+export interface Series {
+  name: string
+  unit?: string
+  points: HistoryPoint[]
+}
+
+const props = withDefaults(
+  defineProps<{ series: Series[]; hidden?: string[]; height?: number }>(),
+  { hidden: () => [], height: 260 },
+)
+
+const W = 820
+const PAD = { l: 46, r: 46, t: 14, b: 26 }
+
+const visible = computed(() => props.series.filter((s) => !props.hidden.includes(s.name)))
+
+const units = computed(() => {
+  const list: string[] = []
+  for (const s of visible.value) {
+    const u = s.unit || ''
+    if (!list.includes(u)) list.push(u)
+  }
+  return list.slice(0, 2)
+})
+
+const tsRange = computed(() => {
+  let min = Infinity
+  let max = -Infinity
+  for (const s of visible.value) for (const p of s.points) {
+    if (p.ts < min) min = p.ts
+    if (p.ts > max) max = p.ts
+  }
+  if (!Number.isFinite(min) || max <= min) return null
+  return { min, max }
+})
+
+function axisFor(unit: string) {
+  const vals: number[] = []
+  for (const s of visible.value) {
+    if ((s.unit || '') !== unit) continue
+    for (const p of s.points) {
+      const v = numericValue(p.value)
+      if (v !== null) vals.push(v)
+    }
+  }
+  if (vals.length === 0) return { min: 0, max: 1, empty: true }
+  const min = Math.min(...vals)
+  const max = Math.max(...vals)
+  return { min, max: max === min ? min + 1 : max, empty: false }
+}
+
+const axes = computed(() => units.value.map(axisFor))
+
+const x = (ts: number) => {
+  const r = tsRange.value!
+  return PAD.l + ((ts - r.min) / (r.max - r.min)) * (W - PAD.l - PAD.r)
+}
+const y = (v: number, unit: string) => {
+  const idx = Math.max(0, units.value.indexOf(unit))
+  const a = axes.value[idx] ?? { min: 0, max: 1 }
+  const h = props.height - PAD.t - PAD.b
+  return PAD.t + (1 - (v - a.min) / (a.max - a.min)) * h
+}
+
+const paths = computed(() =>
+  visible.value.map((s, i) => {
+    const pts: string[] = []
+    const bad: { cx: number; cy: number }[] = []
+    for (const p of s.points) {
+      const v = numericValue(p.value)
+      if (v === null) continue
+      const px = x(p.ts)
+      const py = y(v, s.unit || '')
+      pts.push(`${pts.length === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`)
+      const q = splitQuality(p.quality)
+      if (q.quality !== 'good') bad.push({ cx: px, cy: py })
+    }
+    return { name: s.name, color: `var(--iot-chart-${(i % 5) + 1})`, d: pts.join(' '), bad }
+  }),
+)
+
+const gridLines = computed(() => {
+  const h = props.height - PAD.t - PAD.b
+  return [0, 0.5, 1].map((f) => PAD.t + f * h)
+})
+
+function fmtTs(ts: number) {
+  const d = new Date(ts * 1000)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+</script>
+
+<template>
+  <div v-if="!tsRange" class="rt-hist-empty">无数据：调整时间范围或确认序列已归档</div>
+  <svg v-else :viewBox="`0 0 ${W} ${height}`" :style="{ height: `${height}px` }" role="img" aria-label="历史趋势图">
+    <line v-for="(gy, i) in gridLines" :key="i" :x1="PAD.l" :x2="W - PAD.r" :y1="gy" :y2="gy" stroke="var(--iot-border)" stroke-width="1" />
+    <text :x="4" :y="gridLines[0]" fill="var(--iot-muted)" font-size="10">{{ axes[0]?.max.toFixed?.(1) }}</text>
+    <text :x="4" :y="gridLines[2]" fill="var(--iot-muted)" font-size="10">{{ axes[0]?.min.toFixed?.(1) }}</text>
+    <text v-if="axes[1] && !axes[1].empty" :x="W - PAD.r + 4" :y="gridLines[0]" fill="var(--iot-muted)" font-size="10">{{ axes[1].max.toFixed(1) }}</text>
+    <text v-if="axes[1] && !axes[1].empty" :x="W - PAD.r + 4" :y="gridLines[2]" fill="var(--iot-muted)" font-size="10">{{ axes[1].min.toFixed(1) }}</text>
+    <text :x="PAD.l" :y="height - 8" fill="var(--iot-muted)" font-size="10">{{ fmtTs(tsRange.min) }}</text>
+    <text :x="W - PAD.r - 24" :y="height - 8" fill="var(--iot-muted)" font-size="10">{{ fmtTs(tsRange.max) }}</text>
+    <g v-for="p in paths" :key="p.name">
+      <path :d="p.d" fill="none" :stroke="p.color" stroke-width="1.6" />
+      <circle v-for="(b, i) in p.bad" :key="i" :cx="b.cx" :cy="b.cy" r="3.2" fill="none" stroke="var(--iot-danger)" stroke-width="1.5" />
+    </g>
+  </svg>
+</template>

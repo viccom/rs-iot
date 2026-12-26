@@ -657,6 +657,266 @@ th .sort-btn {
 }
 
 
+
+/* ── 数据页（AUV2-T7，原型） ── */
+.dev-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 12px;
+}
+.dev-card {
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  color: var(--iot-text);
+  background: var(--iot-surface);
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius);
+  cursor: pointer;
+}
+.dev-card:hover {
+  border-color: var(--iot-primary);
+  box-shadow: var(--iot-shadow-sm);
+}
+.dev-card.nodata {
+  opacity: 0.62;
+}
+.dev-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dev-id {
+  font-family: var(--iot-mono);
+  font-weight: 600;
+  font-size: 13px;
+}
+.dev-kv {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  margin-top: 10px;
+  min-height: 34px;
+}
+.dev-kv .k {
+  font-size: 11px;
+  color: var(--iot-muted);
+}
+.dev-kv .v {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dev-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--iot-muted);
+}
+.dev-foot .alarm-n {
+  margin-left: auto;
+  color: var(--iot-danger);
+  font-weight: 600;
+}
+.rt-checkcell {
+  width: 26px;
+  padding-right: 2px;
+}
+.rt-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--iot-primary);
+  cursor: pointer;
+  display: block;
+}
+.rt-act {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+.rt-act .btn {
+  padding: 0 7px;
+  line-height: 22px;
+  font-size: 11px;
+  height: 24px;
+}
+.rt-act .btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.rt-panel-row > td {
+  padding: 0;
+  background: var(--iot-surface-2);
+}
+.rt-panel {
+  display: flex;
+  flex-direction: column;
+  border-left: 2px solid var(--iot-primary);
+  background: var(--iot-surface);
+}
+.rt-panel.write {
+  height: auto;
+  min-height: 190px;
+}
+.rt-panel {
+  overflow: hidden;
+}
+.rt-wrow > .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.rt-panel.hist {
+  height: 196px;
+}
+.rt-panel-h {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--iot-border);
+  font-size: 12px;
+}
+.rt-panel-h .spacer {
+  flex: 1;
+}
+.rt-panel-b {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 12px;
+}
+.rt-write {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.rt-wrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+  font-size: 12px;
+}
+.rt-wrow .k {
+  width: 52px;
+  flex: none;
+  color: var(--iot-muted);
+}
+.rt-wrow .input {
+  width: 118px;
+}
+.rt-result {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px dashed var(--iot-border-strong);
+  border-radius: var(--iot-radius-sm);
+  color: var(--iot-muted);
+  overflow: auto;
+}
+.rt-result.ok {
+  border-style: solid;
+  border-color: var(--iot-success);
+  background: var(--iot-success-soft);
+  color: var(--iot-success);
+}
+.rt-result.bad {
+  border-style: solid;
+  border-color: var(--iot-danger);
+  background: var(--iot-danger-soft);
+  color: var(--iot-danger);
+}
+.rt-hist {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.rt-hist-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.rt-hist-stats {
+  display: flex;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--iot-text-2);
+}
+.rt-hist-chart {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.rt-hist-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.rt-hist-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 12px;
+  color: var(--iot-muted);
+  border: 1px dashed var(--iot-border-strong);
+  border-radius: var(--iot-radius-sm);
+}
+.chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 10px;
+  line-height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--iot-border-strong);
+  background: var(--iot-surface);
+  color: var(--iot-text-2);
+  cursor: pointer;
+}
+.legend-chip .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.legend-chip[aria-pressed="false"] {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.q-good {
+  color: var(--iot-success);
+  font-weight: 600;
+}
+.q-uncertain,
+.q-stale {
+  color: var(--iot-warning);
+  font-weight: 600;
+}
+.q-bad {
+  color: var(--iot-danger);
+  font-weight: 600;
+}
+
 /* ── 表单 / 代码块 / 级联（AUV2-T6，原型） ── */
 .field {
   display: grid;

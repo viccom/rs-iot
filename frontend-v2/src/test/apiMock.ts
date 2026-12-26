@@ -23,7 +23,8 @@ export function jsonResponse(body: unknown, status = 200): Response {
  */
 export function mockApi(routes: Record<string, MockRoute>) {
   const keys = Object.keys(routes).sort((a, b) => b.length - a.length)
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    void init
     const url = String(input)
     const path = url.replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\/v1/, '')
     const hit = keys.find((k) => path === k || path.startsWith(k + '?') || path.startsWith(k + '/'))

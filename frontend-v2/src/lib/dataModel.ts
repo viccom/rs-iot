@@ -1,0 +1,137 @@
+// frontend-v2/src/lib/dataModel.ts
+// 数据页纯逻辑（AUV2-T7）：cell 解析、质量、可写性、归属实例、时间窗/间隔钳制、历史批量查询。
+import type { RosterEntry } from '../api/overview'
+
+export type Quality = 'good' | 'uncertain' | 'bad'
+
+export interface CellInfo {
+  ts: number
+  localTime: string
+  value: unknown
+  quality: Quality
+  reason?: string
+}
+
+/** [ts, localTime, value] 或 [ts, localTime, value, [quality, reason?]]；缺失 = good。 */
+export function parseCell(cell: unknown): CellInfo | null {
+  if (!Array.isArray(cell) || cell.length < 3) return null
+  const [ts, localTime, value, q] = cell as [number, string, unknown, unknown?]
+  if (typeof ts !== 'number') return null
+  let quality: Quality = 'good'
+  let reason: string | undefined
+  if (Array.isArray(q) && typeof q[0] === 'string') {
+    if (q[0] === 'good' || q[0] === 'uncertain' || q[0] === 'bad') quality = q[0]
+    if (typeof q[1] === 'string' && q[1]) reason = q[1]
+  }
+  return { ts, localTime: String(localTime ?? ''), value, quality, reason }
+}
+
+export function qualityView(q: Quality, reason?: string): string {
+  if (q === 'good') return ''
+  return `⚠ ${reason || q}`
+}
+
+export type TagMap = Record<string, { rw?: string } & Record<string, unknown>>
+
+/** 可写性唯一事实源：GET /tags effective 的 tag.rw（缺省 r）。 */
+export function isWritable(tags: TagMap, devid: string, field: string): boolean {
+  return tags[`${devid}.${field}`]?.rw === 'rw'
+}
+
+/** 设备归属实例（从 roster 绑定反查；多宿主取第一个）。 */
+export function ownerInstOf(roster: Pick<RosterEntry, 'inst_id' | 'devices'>[], devid: string): string | null {
+  for (const r of roster) if ((r.devices ?? []).some((d) => d.devid === devid)) return r.inst_id
+  return null
+}
+
+export type RangePreset = '15m' | '1h' | '24h' | 'today'
+export const RANGES: { value: RangePreset; label: string; secs: number }[] = [
+  { value: '15m', label: '15 分钟', secs: 900 },
+  { value: '1h', label: '1 小时', secs: 3600 },
+  { value: '24h', label: '24 小时', secs: 86400 },
+  { value: 'today', label: '今天', secs: 0 },
+]
+
+export function resolveWindow(preset: RangePreset, nowMs = Date.now()): { start: number; end: number } {
+  const end = Math.floor(nowMs / 1000)
+  if (preset === 'today') {
+    const d = new Date(nowMs)
+    d.setHours(0, 0, 0, 0)
+    return { start: Math.floor(d.getTime() / 1000), end }
+  }
+  const secs = RANGES.find((r) => r.value === preset)?.secs || 3600
+  return { start: end - secs, end }
+}
+
+export const AGGS_LIST: { value: Agg; label: string }[] = [
+  { value: 'raw', label: '原始' },
+  { value: 'avg', label: 'avg' },
+  { value: 'min', label: 'min' },
+  { value: 'max', label: 'max' },
+  { value: 'sum', label: 'sum' },
+  { value: 'count', label: 'count' },
+  { value: 'last', label: 'last' },
+]
+
+export const INTERVALS = [
+  { value: 60, label: '1 分钟' },
+  { value: 300, label: '5 分钟' },
+  { value: 900, label: '15 分钟' },
+  { value: 3600, label: '1 小时' },
+]
+
+/** 降采样桶数上限 100000（后端护栏）；超限自动放大到满足上限的最小预设/倍数间隔。 */
+export function clampInterval(start: number, end: number, interval: number): { interval: number; clamped: boolean } {
+  const span = Math.max(0, end - start)
+  if (span / interval <= 100000) return { interval, clamped: false }
+  const need = Math.ceil(span / 100000)
+  const preset = INTERVALS.map((i) => i.value).find((v) => v >= need)
+  return { interval: preset ?? Math.ceil(need / 60) * 60, clamped: true }
+}
+
+export type Agg = 'raw' | 'avg' | 'min' | 'max' | 'sum' | 'count' | 'last'
+
+export interface HistoryQuery {
+  dev_id: string
+  tag: string
+  start: number
+  end: number
+  agg?: string
+  interval?: number
+  limit: number
+}
+
+export function buildHistoryQueries(
+  devid: string,
+  vars: string[],
+  opts: { start: number; end: number; agg: Agg; interval: number; limit: number },
+): HistoryQuery[] {
+  return vars.map((tag) => {
+    const base: HistoryQuery = { dev_id: devid, tag, start: opts.start, end: opts.end, limit: opts.limit }
+    if (opts.agg !== 'raw') {
+      base.agg = opts.agg
+      base.interval = opts.interval
+    }
+    return base
+  })
+}
+
+export interface HistoryPoint {
+  ts: number
+  value: unknown
+  quality?: string
+}
+
+/** 质量串 "bad:BadTimeout" → {q, reason}。 */
+export function splitQuality(q?: string): { quality: Quality; reason?: string } {
+  if (!q) return { quality: 'good' }
+  const [raw, reason] = q.split(':', 2)
+  const quality: Quality = raw === 'bad' || raw === 'uncertain' ? raw : 'good'
+  return { quality, reason }
+}
+
+export function numericValue(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'boolean') return v ? 1 : 0
+  return null
+}

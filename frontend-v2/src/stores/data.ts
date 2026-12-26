@@ -1,0 +1,128 @@
+// frontend-v2/src/stores/data.ts
+// 数据页 store（AUV2-T7）：设备摘要 + 单设备明细 + 标签/归属/模型（下置与派生判断）。
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import {
+  fetchDevices,
+  fetchDevreg,
+  fetchHistoryBatch,
+  fetchModels,
+  fetchRoster,
+  fetchSummary,
+  fetchTags,
+  sendCommand,
+  type HistoryBatchResult,
+} from '../api/data'
+import { ApiError } from '../api/http'
+import type { RosterEntry, RtSummary, SummaryDevice } from '../api/overview'
+import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
+import type { HistoryQuery, TagMap } from '../lib/dataModel'
+import { ownerInstOf, parseCell, type CellInfo } from '../lib/dataModel'
+
+export const useDataStore = defineStore('data', () => {
+  const loading = ref(false)
+  const error = ref('')
+  const summary = ref<SummaryDevice[]>([])
+  const cells = ref<Record<string, CellInfo>>({})
+  const tags = ref<TagMap>({})
+  const roster = ref<RosterEntry[]>([])
+  const models = ref<Record<string, DeviceModel>>({})
+  const devreg = ref<Record<string, DeviceEntry>>({})
+  const historyResults = ref<HistoryBatchResult[]>([])
+  const historyBusy = ref(false)
+  const historyError = ref('')
+
+  async function load(): Promise<void> {
+    loading.value = true
+    error.value = ''
+    try {
+      const [sum, t, r, m, d] = await Promise.all([
+        fetchSummary(),
+        fetchTags().catch(() => ({}) as TagMap),
+        fetchRoster().catch(() => []),
+        fetchModels().catch(() => ({})),
+        fetchDevreg().catch(() => ({})),
+      ])
+      summary.value = sum?.devices ?? []
+      tags.value = t ?? {}
+      roster.value = r ?? []
+      models.value = m ?? {}
+      devreg.value = d ?? {}
+    } catch (e) {
+      summary.value = []
+      error.value = e instanceof ApiError || e instanceof Error ? e.message : '加载实时数据失败'
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function loadDevice(devid: string): Promise<void> {
+    const raw = await fetchDevices(devid)
+    const dev = raw?.[devid] ?? {}
+    const out: Record<string, CellInfo> = {}
+    for (const [field, cell] of Object.entries(dev)) {
+      const info = parseCell(cell)
+      if (info) out[field] = info
+    }
+    cells.value = out
+  }
+
+  /** 模型声明的协议地址与类型（下置用）。 */
+  function tagMeta(devid: string, field: string): { addr?: string; dataType?: string } {
+    const entry = devreg.value[devid]
+    const model = entry ? models.value[entry.model] : undefined
+    const t = model?.tags?.find((x) => x.name === field)
+    return { addr: t?.addr ?? undefined, dataType: t?.data_type }
+  }
+
+  function ownerOf(devid: string): string | null {
+    return ownerInstOf(roster.value, devid)
+  }
+
+  async function write(devid: string, field: string, value: unknown, ack: boolean) {
+    const inst = ownerOf(devid)
+    if (!inst) throw new Error('无法解析该设备的归属实例，不能下置')
+    const { addr } = tagMeta(devid, field)
+    if (!addr) throw new Error('该点缺少协议地址（模型未声明 addr），不能下置')
+    return sendCommand(inst, devid, { address: addr, value }, ack)
+  }
+
+  async function runHistory(queries: HistoryQuery[]): Promise<void> {
+    historyBusy.value = true
+    historyError.value = ''
+    try {
+      const res = await fetchHistoryBatch(queries)
+      historyResults.value = res?.results ?? []
+    } catch (e) {
+      historyResults.value = []
+      historyError.value = e instanceof ApiError || e instanceof Error ? e.message : '历史查询失败'
+    } finally {
+      historyBusy.value = false
+    }
+  }
+
+  const totalPoints = computed(() => summary.value.reduce((n, d) => n + d.points, 0))
+
+  return {
+    loading,
+    error,
+    summary,
+    cells,
+    tags,
+    roster,
+    models,
+    devreg,
+    historyResults,
+    historyBusy,
+    historyError,
+    totalPoints,
+    load,
+    loadDevice,
+    tagMeta,
+    ownerOf,
+    write,
+    runHistory,
+  }
+})
+
+export type { RtSummary }

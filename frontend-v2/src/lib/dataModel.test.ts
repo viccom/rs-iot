@@ -1,0 +1,89 @@
+// frontend-v2/src/lib/dataModel.test.ts
+import { describe, expect, it } from 'vitest'
+import {
+  buildHistoryQueries,
+  clampInterval,
+  isWritable,
+  ownerInstOf,
+  parseCell,
+  qualityView,
+  resolveWindow,
+} from './dataModel'
+
+describe('parseCell：实时 cell 三/四元组 + 质量', () => {
+  it('三元组缺省 good；四元组取 [quality, reason?]', () => {
+    expect(parseCell([1700000000, '10:00:00', 12.5])).toMatchObject({ value: 12.5, quality: 'good' })
+    expect(parseCell([1700000000, '10:00:00', null, ['bad', 'BadTimeout']])).toMatchObject({
+      quality: 'bad',
+      reason: 'BadTimeout',
+    })
+    expect(parseCell([1700000000, '10:00:00', 1, ['uncertain']])).toMatchObject({ quality: 'uncertain' })
+    expect(parseCell('nope')).toBeNull()
+    expect(parseCell([1])).toBeNull()
+  })
+
+  it('qualityView：good 不显示标记，非 good 给原因', () => {
+    expect(qualityView('good')).toBe('')
+    expect(qualityView('bad', 'BadTimeout')).toBe('⚠ BadTimeout')
+    expect(qualityView('uncertain')).toBe('⚠ uncertain')
+  })
+})
+
+describe('可写性：/tags effective 的 rw 是唯一事实源', () => {
+  const tags = {
+    'devA.temp': { rw: 'r' },
+    'devA.setpoint': { rw: 'rw' },
+  }
+  it('rw=rw 才可写；派生/未登记点不可写', () => {
+    expect(isWritable(tags, 'devA', 'setpoint')).toBe(true)
+    expect(isWritable(tags, 'devA', 'temp')).toBe(false)
+    expect(isWritable(tags, 'devA', 'derived')).toBe(false)
+  })
+})
+
+describe('归属实例：从 roster 的设备绑定反查', () => {
+  it('命中返回 inst_id；多宿主取第一个；未绑定 null', () => {
+    const roster = [
+      { inst_id: 'mb1', devices: [{ devid: 'devA' }] },
+      { inst_id: 'cx1', devices: [{ devid: 'devA' }, { devid: 'devB' }] },
+    ]
+    expect(ownerInstOf(roster, 'devA')).toBe('mb1')
+    expect(ownerInstOf(roster, 'devB')).toBe('cx1')
+    expect(ownerInstOf(roster, 'nope')).toBeNull()
+  })
+})
+
+describe('历史窗口与间隔钳制', () => {
+  const now = new Date('2026-12-26T12:00:00Z').getTime()
+
+  it('预设窗口：15m/1h/24h/today（秒）', () => {
+    expect(resolveWindow('15m', now)).toEqual({ start: Math.floor(now / 1000) - 900, end: Math.floor(now / 1000) })
+    expect(resolveWindow('1h', now).end - resolveWindow('1h', now).start).toBe(3600)
+    expect(resolveWindow('24h', now).end - resolveWindow('24h', now).start).toBe(86400)
+    const today = resolveWindow('today', now)
+    expect(today.end - today.start).toBeGreaterThan(0)
+    expect(today.end - today.start).toBeLessThanOrEqual(86400)
+  })
+
+  it('桶数上限 100000：超限自动放大间隔（clamped=true）', () => {
+    const start = 0
+    const end = 100000 * 60 * 2 // 200000 分钟 → 60s 桶超限
+    const r = clampInterval(start, end, 60)
+    expect(r.clamped).toBe(true)
+    expect((end - start) / r.interval).toBeLessThanOrEqual(100000)
+    const ok = clampInterval(0, 3600, 60)
+    expect(ok).toEqual({ interval: 60, clamped: false })
+  })
+})
+
+describe('buildHistoryQueries：多变量一请求批', () => {
+  it('agg=raw 不带 agg/interval；聚合带 interval', () => {
+    const q = buildHistoryQueries('devA', ['t1', 't2'], { start: 1, end: 3601, agg: 'raw', interval: 300, limit: 10000 })
+    expect(q).toEqual([
+      { dev_id: 'devA', tag: 't1', start: 1, end: 3601, limit: 10000 },
+      { dev_id: 'devA', tag: 't2', start: 1, end: 3601, limit: 10000 },
+    ])
+    const q2 = buildHistoryQueries('devA', ['t1'], { start: 1, end: 3601, agg: 'avg', interval: 300, limit: 10000 })
+    expect(q2[0]).toMatchObject({ agg: 'avg', interval: 300 })
+  })
+})

@@ -1,0 +1,201 @@
+<script setup lang="ts">
+// 历史数据面板（AUV2-T7）：设备+多变量+范围+聚合+间隔 → /history/batch → 趋势图/表格 + 质量标记。
+import { computed, ref, watch } from 'vue'
+import Button from '../../ui/Button.vue'
+import Chip from '../../ui/Chip.vue'
+import Segmented from '../../ui/Segmented.vue'
+import EmptyState from '../../ui/EmptyState.vue'
+import TrendChart, { type Series } from './TrendChart.vue'
+import { useDataStore } from '../../../stores/data'
+import {
+  AGGS_LIST,
+  INTERVALS,
+  RANGES,
+  buildHistoryQueries,
+  clampInterval,
+  numericValue,
+  resolveWindow,
+  splitQuality,
+  type Agg,
+  type RangePreset,
+} from '../../../lib/dataModel'
+import { fmtTime } from '../../../lib/format'
+
+const props = defineProps<{ initialDev?: string; initialVars?: string[] }>()
+const store = useDataStore()
+
+const devid = ref(props.initialDev || '')
+const vars = ref<string[]>(props.initialVars ?? [])
+const range = ref<RangePreset>('1h')
+const agg = ref<Agg>('raw')
+const interval = ref(300)
+const mode = ref('chart')
+const hidden = ref<string[]>([])
+const note = ref('')
+
+watch(
+  () => [props.initialDev, props.initialVars] as const,
+  ([d, v]) => {
+    if (d) devid.value = d
+    if (v?.length) vars.value = [...v]
+  },
+)
+
+watch(
+  () => store.summary.length,
+  () => {
+    if (!devid.value && store.summary.length) devid.value = store.summary[0].devid
+  },
+  { immediate: true },
+)
+
+/** 当前设备的可选变量（来自 /tags effective 的 dev.tag 键）。 */
+const availableVars = computed(() => {
+  const prefix = `${devid.value}.`
+  return Object.keys(store.tags)
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => k.slice(prefix.length))
+    .sort()
+})
+
+function toggleVar(v: string) {
+  vars.value = vars.value.includes(v) ? vars.value.filter((x) => x !== v) : [...vars.value, v]
+}
+
+const series = computed<Series[]>(() =>
+  store.historyResults.map((r) => {
+    const unit = (store.tags[`${r.dev_id}.${r.tag}`] as { unit?: string | null } | undefined)?.unit ?? undefined
+    return { name: r.tag, unit: unit ?? undefined, points: r.points ?? [] }
+  }),
+)
+
+const tableRows = computed(() => {
+  const map = new Map<number, Record<string, unknown>>()
+  for (const r of store.historyResults) {
+    for (const p of r.points ?? []) {
+      const row = map.get(p.ts) ?? { ts: p.ts, time: fmtTime(p.ts) }
+      const q = splitQuality(p.quality)
+      row[r.tag] = `${p.value}${q.quality === 'good' ? '' : ` ⚠ ${q.reason || q.quality}`}`
+      map.set(p.ts, row)
+    }
+  }
+  return [...map.values()].sort((a, b) => Number(a.ts) - Number(b.ts)).slice(0, 200)
+})
+
+const tableColumns = computed<{ key: string; label: string; numeric?: boolean }[]>(() => [
+  { key: 'time', label: '时间' },
+  ...store.historyResults.map((r) => ({ key: r.tag, label: r.tag, numeric: true })),
+])
+
+async function run() {
+  if (!devid.value || vars.value.length === 0) {
+    note.value = '先选择设备与至少一个变量'
+    return
+  }
+  const w = resolveWindow(range.value)
+  const c = clampInterval(w.start, w.end, interval.value)
+  if (c.clamped) note.value = `间隔已按后端护栏放大到 ${c.interval}s（桶数上限 100000）`
+  else note.value = ''
+  await store.runHistory(buildHistoryQueries(devid.value, vars.value, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
+  const total = store.historyResults.reduce((n, r) => n + (r.points?.length ?? 0), 0)
+  note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
+}
+
+function toggleLegend(name: string) {
+  hidden.value = hidden.value.includes(name) ? hidden.value.filter((x) => x !== name) : [...hidden.value, name]
+}
+
+function exportCsv() {
+  const header = ['ts', ...store.historyResults.map((r) => r.tag)].join(',')
+  const lines = [header]
+  const map = new Map<number, Record<string, unknown>>()
+  for (const r of store.historyResults) for (const p of r.points ?? []) {
+    const row = map.get(p.ts) ?? { ts: p.ts }
+    row[r.tag] = numericValue(p.value) ?? ''
+    map.set(p.ts, row)
+  }
+  for (const ts of [...map.keys()].sort((a, b) => a - b)) {
+    const row = map.get(ts)!
+    lines.push([ts, ...store.historyResults.map((r) => row[r.tag] ?? '')].join(','))
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `history-${devid.value}.csv`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+</script>
+
+<template>
+  <div class="card">
+    <div class="card-b">
+      <div class="toolbar" style="margin-bottom: 10px">
+        <select v-model="devid" class="mini-select" aria-label="设备">
+          <option v-for="d in store.summary" :key="d.devid" :value="d.devid">{{ d.devid }}</option>
+        </select>
+        <span class="cell-sub">变量</span>
+        <span class="chips">
+          <Chip v-for="v in availableVars" :key="v" :pressed="vars.includes(v)" @click="toggleVar(v)">{{ v }}</Chip>
+        </span>
+        <span class="spacer" />
+        <span class="tag managed">历史存储已启用</span>
+      </div>
+      <div class="toolbar" style="margin: 0">
+        <Chip v-for="r in RANGES" :key="r.value" :pressed="range === r.value" @click="range = r.value">{{ r.label }}</Chip>
+        <select v-model="agg" class="mini-select" aria-label="聚合">
+          <option v-for="a in AGGS_LIST" :key="a.value" :value="a.value">{{ a.label }}</option>
+        </select>
+        <select v-model.number="interval" class="mini-select" aria-label="间隔" :disabled="agg === 'raw'">
+          <option v-for="i in INTERVALS" :key="i.value" :value="i.value">{{ i.label }}</option>
+        </select>
+        <Button variant="primary" icon="search" :disabled="store.historyBusy" @click="run()">{{ store.historyBusy ? '查询中…' : '查询' }}</Button>
+      </div>
+      <p v-if="note" class="cell-sub" style="margin-top: 8px">{{ note }}</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 12px">
+    <div class="card-h">
+      结果
+      <span class="sub">{{ store.historyResults.length }} 个序列</span>
+      <span class="right">
+        <Segmented v-model="mode" :options="[{ value: 'chart', label: '趋势图' }, { value: 'table', label: '表格' }]" label="结果视图" />
+        <Button size="sm" icon="download" @click="exportCsv()">导出</Button>
+      </span>
+    </div>
+    <div v-if="store.historyError" class="card-b"><p class="note warn">{{ store.historyError }}</p></div>
+    <div v-else-if="store.historyResults.length === 0" class="card-b">
+      <EmptyState title="尚无查询结果" message="选择设备与变量后点「查询」；历史存储未启用或窗口无归档时为空" />
+    </div>
+    <div v-else-if="mode === 'chart'" class="card-b">
+      <div class="chips" style="margin-bottom: 10px">
+        <button
+          v-for="(s, i) in series"
+          :key="s.name"
+          type="button"
+          class="legend-chip"
+          :aria-pressed="hidden.includes(s.name) ? 'false' : 'true'"
+          @click="toggleLegend(s.name)"
+        >
+          <span class="dot" :style="{ background: `var(--iot-chart-${(i % 5) + 1})` }" />{{ s.name }}
+        </button>
+      </div>
+      <TrendChart :series="series" :hidden="hidden" :height="280" />
+      <p class="cell-sub" style="margin-top: 6px">多单位序列按前两个单位分左/右轴 · 点击图例显隐 · 坏质量点以红圈标注</p>
+    </div>
+    <div v-else class="card-b">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th v-for="c in tableColumns" :key="c.key" :class="{ num: c.numeric }">{{ c.label }}</th></tr></thead>
+          <tbody>
+            <tr v-for="row in tableRows" :key="String(row.ts)">
+              <td v-for="c in tableColumns" :key="c.key" :class="{ num: c.numeric }">{{ row[c.key] ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="cell-sub" style="margin-top: 8px">显示前 200 行 · 非 good 点以 ⚠ + 原因标注（缺失 = good）</p>
+    </div>
+  </div>
+</template>
