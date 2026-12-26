@@ -2,11 +2,13 @@
 //!
 //! - **enable** = 门禁 →（managed 且未发现外部 client）拉起 client 并等待节点注册 →
 //!   找本机节点 → 同名隧道存在则复用（幂等）否则 `POST /tunnels` → 读回。
-//! - **disable** = 撤销本节点隧道（带 `node_id` 精确匹配，404 幂等）；若 client 由 rs-iot
-//!   受管监督则一并停止（外部 / delegated 进程不停）。
+//! - **disable** = 撤销本节点隧道（带 `node_id` 精确匹配）；404 时回退读持久化记录——
+//!   隧道仍在持久层（节点离线，server 无离线删除通道）→ 409 拒绝谎报已删；若 client 由
+//!   rs-iot 受管监督则一并停止（外部 / delegated 进程不停）。
 //! - **restart_tunnel** = 重放隧道配置（`POST /api/v1/tunnels` upsert）：HTTP 隧道在
 //!   mole client 侧不支持 `action=restart`，用重推配置让 server 重新下发 client 并刷新
-//!   运行态；不是重启 client 进程。
+//!   运行态；在线列表缺失时回退读持久化记录，节点离线且 server 拒绝离线 upsert → 409；
+//!   不是重启 client 进程。
 //! - **restart_client** = 仅 managed 且由 rs-iot 监督时重启受管 client。
 //! - **auto_start** = 进程启动后按生效配置自动 enable（失败退避重试，shutdown 取消）。
 //!
@@ -192,6 +194,26 @@ async fn client_rest_reachable(addr: &str) -> bool {
     client_rest::probe(addr).await.is_ok()
 }
 
+/// 读持久化节点记录中的同名隧道：返回 `(隧道对象, 节点是否在线)`。
+/// 用于在线列表缺失时的回退（client 离线 / 持久层与运行态分叉）；无记录 → None。
+async fn persisted_tunnel(
+    api: &ServerApi,
+    client_id: &str,
+    tunnel_name: &str,
+) -> Result<Option<(Value, bool)>, LifecycleError> {
+    let node = match api.persisted_node(client_id).await {
+        Ok(Some(node)) => node,
+        Ok(None) => return Ok(None),
+        // 404 = 老版本 server 无该端点：退化为仅在线视图（保持原有语义）。
+        Err(ProbeError::BadStatus(404, _)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(
+        super::server_api::find_named_tunnel(&node.tunnels, tunnel_name)
+            .map(|tunnel| (tunnel, node.online)),
+    )
+}
+
 /// 等待受管 client 在 server 上注册出节点；超过上限返回可行动错误。
 async fn wait_for_node(
     api: &ServerApi,
@@ -355,6 +377,29 @@ pub(crate) async fn disable(
         Vec::new()
     };
     let client_stopped = managed::stop_if_owned().await;
+    if deleted.is_empty() {
+        // 404 既可能是「本来就没有」（幂等），也可能是节点离线——在线 DELETE 只查在线节点。
+        // 回退读持久化记录：隧道仍在持久层时不能谎报已撤销。
+        if let Some((_, node_online)) = persisted_tunnel(&api, &client_id, &tunnel_name).await? {
+            let reason = if node_online {
+                "节点在线但在线隧道列表未包含它（持久层/运行态分叉，可能上次下发失败）"
+            } else {
+                "节点离线，server 当前未提供离线撤销持久化隧道的通道"
+            };
+            tracing::warn!(
+                target: super::LOG_TARGET,
+                "[audit] mole disable：隧道 {tunnel_name} 仍在 server 持久层（node_online={node_online}），撤销未完成；受管 client 停止={client_stopped}"
+            );
+            return Err(LifecycleError::Rejected(format!(
+                "隧道 {tunnel_name}（节点 {client_id}）仍存在于 server 持久层，未能删除：{reason}；请待 client 上线后重试，或在 server 侧处理{}",
+                if client_stopped {
+                    "（本机受管 client 已停止）"
+                } else {
+                    ""
+                }
+            )));
+        }
+    }
     tracing::info!(
         target: super::LOG_TARGET,
         "[audit] mole disable：隧道 {tunnel_name} 撤销={} 受管 client 停止={client_stopped}",
@@ -371,7 +416,9 @@ pub(crate) async fn disable(
 /// mole client 的 `handleTunnelAction` 只实现 vpn-manager/ser2mq/ser2tcp/ser2udp，
 /// HTTP 隧道走 server `action=restart` 会被拒绝（server 500 → 本端 502）。改为按本机
 /// 生效配置 upsert 重放（保留既有 domain/para 等字段、`enabled=true`），由 server 重新
-/// 持久化、推送 client 并刷新运行态。
+/// 持久化、推送 client 并刷新运行态。在线列表缺失时读持久化记录（client 离线）：
+/// 仍尝试 upsert（server 若支持离线写则直接生效）；当前 server 对离线节点返回 404，
+/// 映射为可行动的 409 而非 502。
 pub(crate) async fn restart_tunnel(
     cfg: &NetworkingConfig,
     lux: &lux::EmbeddedClient,
@@ -389,10 +436,16 @@ pub(crate) async fn restart_tunnel(
     let tunnel_name =
         subdomain::tunnel_name(&cfg.mapping_name).map_err(LifecycleError::Rejected)?;
     let api = ServerApi::connect(cfg, lux).await?;
-    let Some(existing) = api.find_tunnel(&tunnel_name, &client_id).await? else {
-        return Err(LifecycleError::Rejected(format!(
-            "无本机隧道 {tunnel_name}（节点 {client_id}）；先执行「启用并建隧道」"
-        )));
+    let (existing, node_online) = match api.find_tunnel(&tunnel_name, &client_id).await? {
+        Some(tunnel) => (tunnel, true),
+        None => match persisted_tunnel(&api, &client_id, &tunnel_name).await? {
+            Some((tunnel, online)) => (tunnel, online),
+            None => {
+                return Err(LifecycleError::Rejected(format!(
+                    "无本机隧道 {tunnel_name}（节点 {client_id}）；先执行「启用并建隧道」"
+                )))
+            }
+        },
     };
     let ex_type = existing.get("type").and_then(Value::as_str);
     if ex_type.is_some_and(|t| t != "http") {
@@ -401,9 +454,18 @@ pub(crate) async fn restart_tunnel(
         )));
     }
     let previous_target = existing.get("target").and_then(Value::as_str);
-    let out = api
+    let out = match api
         .reapply_tunnel(&tunnel_name, &client_id, &cfg.target, &existing)
-        .await?;
+        .await
+    {
+        Ok(out) => out,
+        Err(ProbeError::BadStatus(404, _)) if !node_online => {
+            return Err(LifecycleError::Rejected(format!(
+                "隧道 {tunnel_name}（节点 {client_id}）存在于 server 持久层，但节点当前离线，无法重放配置；请待 client 上线后再试（或先执行「启用并建隧道」）"
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    };
     warn_if_client_not_synced(&tunnel_name, "重放", &out);
     tracing::info!(
         target: super::LOG_TARGET,

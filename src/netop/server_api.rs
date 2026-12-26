@@ -26,6 +26,14 @@ pub(crate) struct ServerProbe {
     pub(crate) tunnels: Vec<TunnelSummary>,
 }
 
+/// 持久化节点记录（`GET /api/v1/nodes/persisted`，含离线节点）。
+pub(crate) struct PersistedNode {
+    /// 节点当前是否在线（存在于 server nodeMgr）。
+    pub online: bool,
+    /// 持久化隧道列表（`core.Tunnel` JSON；无隧道时为空）。
+    pub tunnels: Vec<Value>,
+}
+
 /// 已鉴权的 server 客户端（base + Bearer token；token 不实现 Debug）。
 pub(crate) struct ServerApi {
     client: reqwest::Client,
@@ -165,6 +173,16 @@ impl ServerApi {
         }))
     }
 
+    /// 读取指定节点的持久化记录（`GET /api/v1/nodes/persisted`，含离线节点）。
+    /// 节点无持久记录 → None。
+    pub(crate) async fn persisted_node(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<PersistedNode>, ProbeError> {
+        let raw = self.get("/api/v1/nodes/persisted").await?;
+        Ok(parse_persisted_node(&raw, node_id))
+    }
+
     /// 创建隧道（RPX C-5 body：`{name,type,target,node_id,enabled}`；调用方先查重保证幂等）。
     pub(crate) async fn create_tunnel(
         &self,
@@ -274,9 +292,28 @@ pub(crate) async fn probe(
     let nodes_raw = nodes_raw?;
     let tunnels_raw = tunnels_raw?;
     let mine_node_ids = node_ids_for_client(&nodes_raw, client_id);
-    let tunnels = parse_tunnels(&tunnels_raw, &mine_node_ids);
-    let node_summary = if client_id.is_some_and(|_| !mine_node_ids.is_empty()) {
+    let mut tunnels = parse_tunnels(&tunnels_raw, &mine_node_ids);
+    let mut persisted_offline = false;
+    let mut persisted_count = 0usize;
+    if mine_node_ids.is_empty() {
+        if let Some(node_id) = client_id {
+            // `/api/v1/tunnels` 只列在线节点隧道：节点离线时回退读持久化记录，
+            // 否则面板看不到隧道、disable / restart_tunnel 动作不可用。
+            // 该端点读取失败不阻断主探针（旧 server 退化为仅在线视图）。
+            if let Ok(Some(persisted)) = api.persisted_node(node_id).await {
+                if !persisted.online {
+                    persisted_offline = true;
+                    let items = parse_persisted_tunnels(&persisted.tunnels, node_id);
+                    persisted_count = items.len();
+                    tunnels.extend(items);
+                }
+            }
+        }
+    }
+    let node_summary = if !mine_node_ids.is_empty() {
         format!("本机节点 {} 个", mine_node_ids.len())
+    } else if persisted_offline {
+        format!("本机节点离线（持久化隧道 {persisted_count} 条）")
     } else if client_id.is_some() {
         "本机节点未匹配".to_string()
     } else {
@@ -293,6 +330,7 @@ pub(crate) async fn probe(
             detail: json!({
                 "nodes": extract_list(&nodes_raw).len(),
                 "matched_node_ids": mine_node_ids,
+                "persisted_tunnels": persisted_count,
                 "tunnels": tunnels.len(),
             }),
         },
@@ -366,6 +404,47 @@ pub(crate) fn tunnel_node_id(t: &Value) -> Option<String> {
             Value::Number(n) => Some(n.to_string()),
             _ => None,
         })
+}
+
+/// 在隧道 JSON 列表中按名查找（在线列表 / 持久化列表共用）。
+pub(crate) fn find_named_tunnel(tunnels: &[Value], name: &str) -> Option<Value> {
+    tunnels
+        .iter()
+        .find(|t| tunnel_name(t) == Some(name))
+        .cloned()
+}
+
+/// 持久化节点列表 → 指定节点的 `online` 与 `tunnels`。
+fn parse_persisted_node(raw: &Value, node_id: &str) -> Option<PersistedNode> {
+    extract_list(raw).into_iter().find_map(|item| {
+        if item.get("id").and_then(Value::as_str) != Some(node_id) {
+            return None;
+        }
+        let online = item.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let tunnels = item
+            .get("tunnels")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Some(PersistedNode { online, tunnels })
+    })
+}
+
+/// 持久化隧道 → 只读投影（节点离线时供面板 / 动作可用性使用；运行态标 `offline`）。
+fn parse_persisted_tunnels(tunnels: &[Value], node_id: &str) -> Vec<TunnelSummary> {
+    tunnels
+        .iter()
+        .map(|t| TunnelSummary {
+            name: tunnel_name(t).unwrap_or("<unnamed>").to_string(),
+            domain: t.get("domain").and_then(Value::as_str).map(str::to_string),
+            state: Some("offline".into()),
+            // 持久层 `enabled` 省略（nil）语义同 server `Tunnel.IsEnabled()` = 启用。
+            enabled: Some(t.get("enabled").and_then(Value::as_bool).unwrap_or(true)),
+            node_id: tunnel_node_id(t).or_else(|| Some(node_id.to_string())),
+            target: t.get("target").and_then(Value::as_str).map(str::to_string),
+            mine: Some(true),
+        })
+        .collect()
 }
 
 /// 隧道列表解析（字段名按 mole server 常见形态探测；缺字段为 None）。
