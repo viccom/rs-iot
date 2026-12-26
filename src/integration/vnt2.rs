@@ -146,10 +146,19 @@ impl Provider for Vnt2Provider {
             message,
             details: json!({ "action": action }),
         })?;
-        // 无 lua-http（reqwest）时动作不可用（配置面仍可读写，与 mole 同语义）。
+        // 未知动作恒 404（manifest 校验；两种构建一致——路由层已按 manifest
+        // 404，这里 provider 内再拦一次防直调）。已知动作但无 lua-http → 501。
+        if !self
+            .manifest()
+            .actions
+            .iter()
+            .any(|a| a.id == action)
+        {
+            return Err(IntegrationError::NotFound(format!("vnt2/actions/{action}")));
+        }
         #[cfg(not(feature = "lua-http"))]
         {
-            let _ = (&cfg, action);
+            let _ = &cfg;
             return Err(reject(
                 501,
                 "not_implemented",
