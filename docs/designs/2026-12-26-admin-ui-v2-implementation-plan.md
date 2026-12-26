@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：accepted（2026-12-26 定稿待实施；用户已授权本任务全程无人确认实施）
+> **状态**：partially-implemented（2026-12-26 T1 完成；T2–T14 待实施；用户已授权本任务全程无人确认实施）
 > **日期**：2026-12-26
-> **实施**：未开始（T0 计划/基线已完成）
-> **代码**：拟新增 `frontend/v2.html`、`frontend/src/v2/`（阶段 A 并行入口）与 `frontend/playwright.config.ts`；阶段 B 收敛 `frontend/index.html` / `frontend/src/main.ts` / `frontend/src/router.ts` 并删除 v1 视图；复用 `frontend/src/api/fetch.ts`、`frontend/src/stores/auth.ts`、`frontend/src/lib/theme.ts` 以外与 UI 无关的既有模块（复用清单见 §3.4）
-> **测试**：未开始；Vitest（单元/组件/store）+ Playwright（e2e/视觉/a11y）+ 真实 API 只读冒烟，命令见 §7 与 [testing-and-verification.md](../guides/testing-and-verification.md)
-> **遗留**：AUV2-T1–T14（T0 计划/基线已完成；逐项状态见 §7 任务表）
+> **实施**：2026-12-26 `fcedc3e` T1（脚手架/测试基建，`frontend-v2/` 独立工程）
+> **代码**：`frontend-v2/`（独立 Vite 工程：`frontend-v2/src/router.ts`、`frontend-v2/src/api/http.ts`、`frontend-v2/src/api/types.ts`、`frontend-v2/src/test/`、`frontend-v2/playwright.config.ts`；v1 `frontend/` 零改动；与 §3.1 的目录差异见 §11 D-01）；阶段 B 收敛与入口切换待 T14
+> **测试**：T1：Vitest 15 用例（router 4 + http 11）与 Playwright 冒烟 1 例全绿（2026-12-26）
+> **遗留**：AUV2-T2–T14（T0 计划/基线、T1 脚手架已完成；逐项状态见 §7 任务表）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -107,6 +107,10 @@ frontend/
 ```
 
 阶段 B（T14）：`frontend/index.html` 指向 `src/v2/main.ts`（拟新增，或把 v2 提升为 `frontend/src/main.ts`），删除 `src/views/{Overview,IndustryDashboard,Telemetry,Collectors,Diagnostics,Control,Lua,DeviceModels}.vue` 与 `src/components/{layout,monitor,devmeta,lua,chat}/`；保留 `src/api/fetch.ts`、`src/stores/auth.ts`、`src/lib/*` 等共享模块；拟新增 `frontend/README.md` 记录入口与命令。
+
+> **实施偏差（2026-12-26，T1，§11 D-01）**：按用户启动指令「为 v2 创建新的前端文件夹」，v2 实作于与 `frontend/` 平级的独立工程 `frontend-v2/`，不上面的 `frontend/src/v2/`。
+> 路径映射：`frontend/src/v2/*` → `frontend-v2/src/*`；`frontend/v2.html` 取消（v2 自有 `frontend-v2/index.html`）；`frontend/vite.config.ts` 不改（v2 自带 `RSIOT_PROXY_TARGET` 代理）。
+> 阶段 B（T14）的切换目标相应改为「gateway 指向 `frontend-v2/dist`，v1 目录归档或删除」。
 
 **运行入口**：阶段 A dev 用 `cd frontend && npm run dev` → `http://127.0.0.1:5173/v2.html`；e2e 用 `npx playwright test`（自动起 Vite `127.0.0.1:5296`，baseURL `/v2.html`）；阶段 B 后 `/` 即 v2。Vite 代理目标由 `RSIOT_PROXY_TARGET` 控制（缺省 `http://127.0.0.1:8080` 保持 v1 行为；真实冒烟设 `http://127.0.0.1:20000`），T1 负责把该 env 接入 `frontend/vite.config.ts`。
 
@@ -295,7 +299,7 @@ frontend/
 | ID | 任务 | 依赖 | 主要写集（相对 `frontend/`） | TDD 起点（先红） | 状态 |
 |---|---|---|---|---|---|
 | **T0** | 计划/标准基线：本文档、设计标准状态回写、索引、AGENTS 指针 | — | `docs/designs/2026-12-26-admin-ui-v2-implementation-plan.md`、`docs/designs/2026-12-24-frontend-design-system.md`、`docs/README.md`、`AGENTS.md` | `python3 scripts/check_docs.py` 通过；索引状态与头部一致 | done（2026-12-26） |
-| **T1** | 脚手架与测试基建：`v2.html`、`src/v2/{main.ts,router.ts,App.vue}`、Vitest/Playwright 配置、`api/http.ts`、`api/types.ts`、`test/{mount,apiMock}.ts`、依赖安装 | T0 | `v2.html`（拟新增）、`src/v2/main.ts`（拟新增）、`src/v2/router.ts`（拟新增）、`src/v2/App.vue`（拟新增）、`src/v2/api/http.ts`（拟新增）、`src/v2/api/types.ts`（拟新增）、`src/v2/test/*`（拟新增）、`vitest.v2.config.ts`（拟新增）、`playwright.config.ts`（拟新增）、`frontend/vite.config.ts`（接 `RSIOT_PROXY_TARGET`）、`package.json`、`package-lock.json` | `router.test.ts`：12 业务路由 + login + 404 + 5 条旧路由重定向；`http.test.ts`：错误信封/纯文本/401 归一化；空 Playwright 项目可启动 | todo |
+| **T1** | 脚手架与测试基建：`v2.html`、`src/v2/{main.ts,router.ts,App.vue}`、Vitest/Playwright 配置、`api/http.ts`、`api/types.ts`、`test/{mount,apiMock}.ts`、依赖安装 | T0 | `v2.html`（拟新增）、`src/v2/main.ts`（拟新增）、`src/v2/router.ts`（拟新增）、`src/v2/App.vue`（拟新增）、`src/v2/api/http.ts`（拟新增）、`src/v2/api/types.ts`（拟新增）、`src/v2/test/*`（拟新增）、`vitest.v2.config.ts`（拟新增）、`playwright.config.ts`（拟新增）、`frontend/vite.config.ts`（接 `RSIOT_PROXY_TARGET`）、`package.json`、`package-lock.json` | `router.test.ts`：12 业务路由 + login + 404 + 5 条旧路由重定向；`http.test.ts`：错误信封/纯文本/401 归一化；空 Playwright 项目可启动 | done（2026-12-26，实作于 `frontend-v2/`，见 §11 D-01） |
 | **T2** | 令牌/基础样式/图标：`tokens.css`、`base.css`、`lib/icons.ts`、`components/ui/Icon.vue` | T1 | `src/v2/styles/tokens.css`（拟新增）、`src/v2/styles/base.css`（拟新增）、`src/v2/lib/icons.ts`（拟新增）、`src/v2/components/ui/Icon.vue`（拟新增） | `tokens.test.ts`：令牌键齐全/深色覆盖/无裸色值；`icons.test.ts`：原型图标名全部注册、`Icon` 缺名即失败 | todo |
 | **T3** | UI 基元：Button/Badge/Card/Tag/Kpi/Chip/Search/EmptyState/Toast/Segmented/Tabs/Table/Drawer/Modal/PageHead/Skeleton | T2 | `src/v2/components/ui/*`（拟新增） | 每个基元 1 个行为测试 + 1 个 a11y 断言（角色/标签/键盘/禁用原因）；`Table` 空态/排序/横向滚动 | todo |
 | **T4** | 壳层/路由/登录/主题/响应式：AppShell/Sidebar/Topbar/Breadcrumb、LoginView、NotFoundView、主题切换、auth guard、旧路由重定向、**全部业务路由占位视图** | T3 | `src/v2/components/layout/*`（拟新增）、`src/v2/views/{Login,NotFound}View.vue`（拟新增）、`src/v2/views/*View.vue` 占位（拟新增）、`src/v2/router.ts`、`src/v2/lib/theme.ts`（拟新增） | `shell.e2e.spec.ts`：12 路由可达/激活态/图标/无右侧补充字符/深色持久化/≤880px 横向导航；`auth.spec.ts`：未登录跳 login、401 回 login | todo |
@@ -438,7 +442,7 @@ cd ../rs-iot-auv2-T<n>
 
 | ID | 任务 | 类型 | 现象/偏差 | 证据 | 决策/影响 | 状态 |
 |---|---|---|---|---|---|---|
-| — | — | — | — | — | — | — |
+| D-01 | T1 | deviation | v2 落在与 `frontend/` 平级的独立工程 `frontend-v2/`，非 §3.1 的 `frontend/src/v2/` 并行入口 | 用户 2026-12-26 启动指令「请为前端 v2 版本创建新的前端文件夹，功能代码可以参考 v1 版本前端」；实作提交 `fcedc3e` | 写集映射 `frontend/src/v2/*`→`frontend-v2/src/*`；`frontend/v2.html`、`vitest.v2.config.ts` 更名为 v2 自带 `index.html` / `vitest.config.ts`；v1 `frontend/` 零改动（D2 目标不变）；T14 切换改为 gateway 指向 `frontend-v2/dist`；dev 端口 5280、e2e 5296 | accepted |
 
 ---
 
