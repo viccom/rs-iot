@@ -1347,6 +1347,14 @@ th .sort-btn {
     border-right: 0;
     border-bottom: 1px solid var(--iot-border);
     overflow-x: auto;
+    /* 窄屏侧栏转为顶部横向导航：撤销桌面端的 sticky + 100vh（否则会占满整屏高度）。 */
+    position: static;
+    height: auto;
+    overflow-y: visible;
+  }
+  .topbar {
+    /* 横向导航已固定在文档顶部，顶栏不再 sticky（避免与侧栏抢占/遮挡）。 */
+    position: static;
   }
   .brand {
     border-bottom: 0;
