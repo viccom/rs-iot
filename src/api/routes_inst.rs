@@ -127,17 +127,20 @@ pub async fn set(State(st): State<AppState>, Json(req): Json<SetReq>) -> Respons
             );
         }
     };
-    // T1.1：内置轮询插件的采集组保留键在保存期校验（启动期会再校验一次，避免
-    // 存进去的非法 collect_group/interval_ms 到 startinst 才暴露）。
-    if crate::plugin::collect_group::GROUPED_APP_CODES.contains(&inst.app_code.as_str()) {
-        if let Err(e) = crate::plugin::collect_group::validate_bindings(&inst.devices) {
-            return error_json(
-                StatusCode::BAD_REQUEST,
-                "validation_failed",
-                e,
-                serde_json::json!({"inst_id": req.inst_id}),
-            );
-        }
+    // T1.1：采集组保留键（`bind.collect_group` / `bind.interval_ms`）在保存期无条件
+    // 校验（启动期会再校验一次，避免存进去的非法值到 startinst 才暴露）。
+    //
+    // 曾按 `GROUPED_APP_CODES` 白名单只校验轮询插件——新增走 `GroupScheduler` 的插件
+    // 漏登记该白名单会让校验静默失效（fail-open）。`validate_bindings` 只读这两个保留
+    // 键、对无它们的实例直接空过（见 `collect_group::resolve_groups`），故对**所有**
+    // app_code 校验是安全的：漏登记从"静默失效"变为"结构性不可能"（2026-12-27 审查）。
+    if let Err(e) = crate::plugin::collect_group::validate_bindings(&inst.devices) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            e,
+            serde_json::json!({"inst_id": req.inst_id}),
+        );
     }
     let s = serde_json::to_string(&obj).unwrap_or_default();
     if let Err(e) = crate::db::instances::set_raw(&st.lux, &req.inst_id, &s).await {

@@ -1117,3 +1117,67 @@ fn data_value_to_quality_maps_three_states() {
     assert_eq!(novalue.q, Quality::Bad);
     assert_eq!(novalue.reason.as_deref(), Some("NoValue"));
 }
+
+/// R9（2026-12-27 补齐）：`password` 的 `secret:<ref>` 走 lux secrets 表解析成明文；
+/// 字面值原样；引用无值 / 非法引用必须装配失败（不静默把引用串当密码发出去）。
+///
+/// 此前 opcuaClient 是唯一带 username/password 却不解析 secret 的插件。
+#[tokio::test]
+async fn password_secret_ref_is_resolved_from_lux() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let cfg = crate::config::AppConfig {
+        lux: crate::config::LuxConfig {
+            port: 0,
+            data_dir: std::env::temp_dir()
+                .join(format!("opcua-pw-{}-{nanos}", std::process::id()))
+                .to_str()
+                .expect("utf8")
+                .to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let handle = lux::run_with_config(crate::db::build_lux_config(&cfg))
+        .await
+        .expect("test lux");
+    let client = handle.client();
+    std::mem::forget(handle);
+
+    crate::db::secrets::set(&client, "secret:ua_pw", "pw-123")
+        .await
+        .unwrap();
+
+    // 引用 → 解析成明文
+    let mut c = parse_cfg(&serde_json::json!({
+        "endpoint": "opc.tcp://h:4840", "username": "u", "password": "secret:ua_pw"
+    }))
+    .unwrap();
+    resolve_password(&mut c, &client).await.unwrap();
+    assert_eq!(c.password.as_deref(), Some("pw-123"));
+
+    // 字面值 → 原样
+    let mut c = parse_cfg(&serde_json::json!({
+        "endpoint": "opc.tcp://h:4840", "username": "u", "password": "literal-pw"
+    }))
+    .unwrap();
+    resolve_password(&mut c, &client).await.unwrap();
+    assert_eq!(c.password.as_deref(), Some("literal-pw"));
+
+    // 引用无值 → 拒绝启动（不静默发错密码）
+    let mut c = parse_cfg(&serde_json::json!({
+        "endpoint": "opc.tcp://h:4840", "username": "u", "password": "secret:absent"
+    }))
+    .unwrap();
+    assert!(
+        resolve_password(&mut c, &client).await.is_err(),
+        "引用无值必须拒绝启动"
+    );
+
+    // 无 password（匿名）→ 放行
+    let mut c = parse_cfg(&serde_json::json!({ "endpoint": "opc.tcp://h:4840" })).unwrap();
+    resolve_password(&mut c, &client).await.unwrap();
+    assert_eq!(c.password, None);
+}

@@ -255,6 +255,28 @@ fn warn_plaintext_once() {
     }
 }
 
+/// R9：`password` 支持宿主密钥引用（`secret:<ref>`），字面值原样。
+///
+/// 与 `dlms_client::resolve_password` 同口径：解析在 `run()` 装配期、连接前；
+/// 明文只留内存，不写日志。`secret:` 引用在 lux 无值时 `resolve_ref` 返回 `None`
+/// ——**拒绝启动**（配置了引用却没写值，不允许静默把引用串当密码发出去）；
+/// 引用非法 / lux 读失败同样拒绝启动。无 password（匿名连接）直接放行。
+async fn resolve_password(cfg: &mut OpcuaCfg, lux: &lux::EmbeddedClient) -> Result<(), String> {
+    let Some(raw) = cfg.password.clone() else {
+        return Ok(());
+    };
+    match crate::db::secrets::resolve_ref(Some(&raw), lux).await {
+        Ok(Some(plain)) => {
+            cfg.password = Some(plain);
+            Ok(())
+        }
+        Ok(None) => Err(format!(
+            "OPC UA password 引用 '{raw}' 已配置但 lux secrets 中无值"
+        )),
+        Err(e) => Err(format!("OPC UA password 解析失败: {e}")),
+    }
+}
+
 fn identity_token(cfg: &OpcuaCfg) -> IdentityToken {
     match (&cfg.username, &cfg.password) {
         (Some(u), Some(p)) => IdentityToken::UserName(u.clone(), Password(p.clone())),
@@ -671,13 +693,22 @@ impl Source for OpcuaClient {
         token: CancellationToken,
     ) {
         let inst_id = inst.inst_id.to_string();
-        let cfg = match parse_cfg(&inst.app_config) {
+        let mut cfg = match parse_cfg(&inst.app_config) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("[opcuaClient] inst {inst_id} bad config: {e}");
                 return;
             }
         };
+        // R9（2026-12-27 补齐）：`password` 支持宿主密钥引用（`secret:<ref>`），
+        // 解析发生在连接前；字面值原样。此前 opcuaClient 是唯一带 username/password
+        // 却不解析 secret 的插件——用户填 `secret:xxx` 会被当字面密码发给 UA Server
+        // 且回显脱敏放过（`routes_inst::redact_inst` 视 `secret:` 为引用不遮），
+        // 认证失败却只能看到"密码错"。解析失败/引用无值 → 装配失败（不静默降级发错密码）。
+        if let Err(e) = resolve_password(&mut cfg, &ctx.lux).await {
+            tracing::warn!("[opcuaClient] inst {inst_id} {e}");
+            return;
+        }
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对 NodeId）。
         let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
             .await
