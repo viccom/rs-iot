@@ -15,6 +15,17 @@
   +「解除托管（原地）」并存；市场「我的发布 / 申请发布」占位；新建脚本编辑器 + 运行反馈。
   2026-12-26 增补：系统 / 外部集成（集成插件）页——mole 反代、vnt2 VPN 两份声明式清单 +
   统一详情抽屉（配置 / 运行 / 日志 / 清单）+ 集成插件规范；未来程序只加 provider + manifest。
+  2026-12-27 增补（后端已具备能力 A–J 的 UI 设计，不改导航）：
+  - A 发现队列：设备模型页新增「发现队列」Tab（未建模标签、勾选采纳 adopt / 清空 clear）
+  - B 密钥库：系统配置页新增「密钥库（secrets）」卡片（列表掩码、新增/轮换、删除）
+  - C Lua 标准库：脚本页新增「标准库 stdlib」Tab（版本 / 文件 / pin / 同步）
+  - D 托管包导入/移除：脚本页已安装托管包新增「导入本地包」与行内「移除」
+  - E 平台模型 adopt/retire：设备模型页「导入平台模型」+ 托管模型行「退役」
+  - F 设备注册批量：设备注册 Tab 新增「批量登记」（devreg/batch 整批原子）
+  - G 历史窗口统计：数据页历史数据新增「窗口统计」卡片（/history/stats）
+  - H 报文 Trace：实例详情通讯报文改为真实 Trace 开关（POST/GET/DELETE /inst/trace）
+  - I 版本展示：顶栏与系统配置「服务」卡片展示 GET /sysinfo 版本
+  - J checktoken：无可见 UI（启动会话校验，失效 401 回登录页）
 -->
 <style>
 /* 外围：独立打开时无框；被内嵌时由 .mock-frame 提供背景 + 16px 内边距 + 宿主圆角 */
@@ -309,6 +320,14 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
 .modal-box{width:min(480px,92%);padding:20px;background:var(--iot-surface);border-radius:var(--iot-radius);box-shadow:var(--iot-shadow-md)}
 .modal-box h3{margin:0 0 6px;font-size:16px;display:flex;align-items:center;gap:8px}
 .modal-box .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.modal-box.wide{width:min(780px,94%);max-height:90vh;overflow:auto}
+.modal-box .cell-sub{line-height:1.6}
+.drop-zone{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px;border:1px dashed var(--iot-border-strong);border-radius:var(--iot-radius-sm);background:var(--iot-surface-2);color:var(--iot-muted);font-size:12px;cursor:pointer}
+.drop-zone input[type=file]{font-size:12px}
+.batch-row{display:grid;grid-template-columns:minmax(120px,1fr) minmax(150px,1.1fr) minmax(180px,1.4fr) 38px;gap:6px;align-items:center;margin-bottom:6px}
+.disc-adopt-row{display:grid;grid-template-columns:minmax(90px,1fr) 74px 62px minmax(140px,1.2fr) 92px minmax(120px,1fr) 34px;gap:6px;align-items:center;margin-bottom:6px}
+.batch-row .input,.batch-row .mini-select,.disc-adopt-row .input,.disc-adopt-row .mini-select{width:100%;box-sizing:border-box}
+.app.confirm-open #confirm-modal,.app.disc-open #disc-adopt-modal,.app.sec-open #sec-modal,.app.pkg-import-open #pkg-import-modal,.app.model-adopt-open #model-adopt-modal,.app.devreg-batch-open #devreg-batch-modal{opacity:1;pointer-events:auto}
 
 /* 抽屉 / Toast */
 .scrim{position:absolute;inset:0;background:rgba(16,24,40,.32);opacity:0;pointer-events:none;transition:opacity .15s}
@@ -561,6 +580,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <div class="crumb" id="crumb"><b>监控</b> / 总览</div>
       <div class="topbar-right">
         <span class="tag env">开发环境</span>
+        <span class="mono cell-sub" id="top-version" title="GET /api/v1/sysinfo · version">v0.1.0</span>
         <span class="mono" style="color:var(--iot-muted)">eiot1653181e</span>
         <button class="btn icon" id="theme-btn" title="切换浅色 / 深色" aria-label="切换主题"><svg class="ico ico-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="ico ico-moon" aria-hidden="true"><use href="#i-moon"/></svg></button>
         <span class="brand-mark" style="width:26px;height:26px" title="admin">A</span>
@@ -673,19 +693,19 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <thead><tr><th>实例</th><th>插件</th><th>目标</th><th class="num">周期</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
           <tbody id="inst-body"></tbody>
         </table></div></div>
-        <div class="note" style="margin-top:12px">「编辑」打开整包表单（读-改-写 <span class="mono">POST /inst/set</span>，后端无单点端点）；「删除」级联清理（停任务 → 清 rtdata → 清 stat/trace → 删配置 → 清 token/luakv）。改 <span class="mono">period</span> / 采集组属启动期配置，保存后需重载实例生效。采集实例的设备绑定支持<b>绑定已有设备</b>或<b>按模型新建并绑定</b>：后者由前端编排（先 <span class="mono">devreg/set</span> 再 <span class="mono">inst/set</span>，实例保存失败只回滚本次新建设备）；后端批量注册（<span class="mono">devreg/batch</span> / 复合端点）后续再做。</div>
+        <div class="note" style="margin-top:12px">「编辑」打开整包表单（读-改-写 <span class="mono">POST /inst/set</span>，后端无单点端点）；「删除」级联清理（停任务 → 清 rtdata → 清 stat/trace → 删配置 → 清 token/luakv）。改 <span class="mono">period</span> / 采集组属启动期配置，保存后需重载实例生效。采集实例的设备绑定支持<b>绑定已有设备</b>或<b>按模型新建并绑定</b>：后者由前端编排（先 <span class="mono">devreg/set</span> 再 <span class="mono">inst/set</span>，实例保存失败只回滚本次新建设备）；设备注册页「批量登记」走 <span class="mono">POST /api/v1/devreg/batch</span>（整批原子）；实例表单仍保持前端编排（仅回滚本次新建设备）。</div>
       </section>
 
       <!-- ================= 设备模型 ================= -->
       <section class="view" id="view-models" hidden>
         <div class="page-head">
           <div><h1>设备模型</h1><p>本地模型与设备注册 · 云端型号请到「市场」浏览安装（安装后为平台托管只读）</p></div>
-          <div class="actions"><button class="btn" data-go="market" data-mktab="model"><svg class="ico" aria-hidden="true"><use href="#i-store"/></svg>浏览模型市场</button><button class="btn primary" id="model-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新建模型</button></div>
+          <div class="actions"><button class="btn" data-go="market" data-mktab="model"><svg class="ico" aria-hidden="true"><use href="#i-store"/></svg>浏览模型市场</button><button class="btn" id="model-adopt-btn" title="POST /api/v1/sync/adopt · 平台模型 JSON（含 provenance）"><svg class="ico" aria-hidden="true"><use href="#i-cloud"/></svg>导入平台模型</button><button class="btn primary" id="model-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新建模型</button></div>
         </div>
         <div class="tabs" data-tabgroup="models">
           <button class="tab" data-tab="m-local" aria-selected="true">设备模型</button>
           <button class="tab" data-tab="m-devices" aria-selected="false">设备注册</button>
-          
+          <button class="tab" data-tab="m-disc" aria-selected="false">发现队列 <span class="cell-sub" id="nc-disc">—</span></button>
         </div>
 
         <div class="tabpanel" data-tabpanel="m-local">
@@ -707,13 +727,35 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <div class="source-bar">
             <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-trend-up"/></svg>批量升级设备模型 <span class="badge off">不自动改动已有设备</span></div><div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div></div>
             <div><div class="cell-sub">可升级设备</div><div>3</div></div>
+            <button class="btn" id="devreg-batch-btn" title="POST /api/v1/devreg/batch · 整批原子"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>批量登记</button>
             <button class="btn primary" data-toast="批量升级向导：选择源/目标版本与设备，预览校验冲突后提交 retarget（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-trend-up"/></svg>批量升级向导</button>
           </div>
           <div class="card"><div class="table-wrap"><table>
             <thead><tr><th>设备</th><th>模型</th><th>实例化参数</th><th>归属实例</th><th>最近采到</th></tr></thead>
             <tbody id="devreg-body"></tbody>
           </table></div></div>
-          <div class="note" style="margin-top:12px">设备注册表为全局所有设备：从实例表单「按模型新建并绑定」创建的设备也会出现在这里，可被其他实例复用。点表在实例启动时展开：<span class="mono">retarget</span> 成功后运行中的采集实例需重启才按新模型采集（响应 <span class="mono">restart_required=true</span>）；任一设备校验失败整批 409 并带冲突明细。</div>
+          <div class="note" style="margin-top:12px">设备注册表为全局所有设备：从实例表单「按模型新建并绑定」创建的设备也会出现在这里，可被其他实例复用。点表在实例启动时展开：<span class="mono">retarget</span> 成功后运行中的采集实例需重启才按新模型采集（响应 <span class="mono">restart_required=true</span>）；任一设备校验失败整批 409 并带冲突明细。「批量登记」走 <span class="mono">POST /api/v1/devreg/batch</span>：语义同逐条 devreg/set（upsert），整批原子（先全部校验后写，任一失败 400 <span class="mono">validation_failed</span> 整批不写；空 devices 400），返回 count / devids。</div>
+        </div>
+
+        <div class="tabpanel" data-tabpanel="m-disc" hidden>
+          <div class="source-bar">
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-search"/></svg>未建模标签 · 发现队列 <span class="badge warn">不自动入册</span></div><div class="url mono cell-sub">GET /api/v1/discoveries?dev_id= · POST /api/v1/discovery/adopt · POST /api/v1/discovery/clear</div></div>
+            <div><div class="cell-sub">涉及设备</div><div id="disc-dev-count">—</div></div>
+            <div><div class="cell-sub">未建模标签</div><div id="disc-count">—</div></div>
+            <button class="btn" id="disc-clear"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>清空队列</button>
+          </div>
+          <div class="toolbar">
+            <span class="cell-sub">设备</span>
+            <select class="mini-select" id="disc-dev" aria-label="按设备过滤"><option value="">全部设备</option></select>
+            <span class="spacer"></span>
+            <span class="cell-sub" id="disc-sel-count">已选 0 条</span>
+            <button class="btn primary" id="disc-adopt-btn" disabled><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>采纳并建模</button>
+          </div>
+          <div class="card"><div class="table-wrap"><table>
+            <thead><tr><th class="rt-checkcell"><input type="checkbox" class="rt-check" id="disc-all" aria-label="全选未建模标签"></th><th>设备</th><th>标签</th><th class="num">样本值</th><th class="num">次数</th><th>首次 / 最近</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody id="disc-body"></tbody>
+          </table></div></div>
+          <p class="note" style="margin-top:12px">未建模标签（luaTransform 旁路数据 / 校验闸拒收点）进入发现队列（count 降序），<b>不自动写入模型</b>。勾选后「采纳并建模」调用 <span class="mono">POST /api/v1/discovery/adopt</span>（同名标签跳过、引用预检；平台托管模型 409 <span class="mono">platform_managed</span>；模型缺 404；返回 <span class="mono">{merged, swept}</span>）；按设备或整队清空走 <span class="mono">POST /api/v1/discovery/clear</span>。</p>
         </div>
 
       </section>
@@ -727,7 +769,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         <div class="tabs" data-tabgroup="scripts">
           <button class="tab" data-tab="s-local" aria-selected="false">本地脚本</button>
           <button class="tab" data-tab="s-store" aria-selected="true">已安装托管包</button>
-          
+          <button class="tab" data-tab="s-stdlib" aria-selected="false">标准库 stdlib <span class="cell-sub" id="nc-stdlib">—</span></button>
         </div>
 
         <div class="tabpanel" data-tabpanel="s-local" hidden>
@@ -743,6 +785,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <div class="source-bar">
             <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-package"/></svg>已安装的托管包 <span class="badge ok">已绑定专用公钥</span></div><div class="url mono cell-sub">https://luascr.px.metme.top/catalog · 仅允许 publisher：viccom</div></div>
             <div><div class="cell-sub">上次同步</div><div>22:47</div></div>
+            <button class="btn" id="pkg-import-btn" title="POST /api/v1/lua/packages/import · .luapkg / .luabundle"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>导入本地包</button>
             <button class="btn primary" data-toast="同步完成：3 个包已是最新（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-cloud-download"/></svg>同步</button>
           </div>
           <div class="toolbar" id="pkg-filter">
@@ -754,7 +797,22 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <thead><tr><th>包</th><th>版本</th><th>信任</th><th>引用实例</th><th>本地修改</th><th style="text-align:right">操作</th></tr></thead>
             <tbody id="pkg-body"></tbody>
           </table></div></div>
-          <div class="note" style="margin-top:12px">托管包由商店签名分发，本地<b>只读</b>；要修改请用详情里的<b>复刻为本地</b>（生成新脚本名副本、保留原托管包，原包仍可继续升级），或高级动作<b>解除托管（原地）</b>（保留原安装名与引用关系，之后不再接收远程升级）。参数在<b>实例</b>上配置，不写回包。</div>
+          <div class="note" style="margin-top:12px">托管包由商店签名分发，本地<b>只读</b>；要修改请用详情里的<b>复刻为本地</b>（生成新脚本名副本、保留原托管包，原包仍可继续升级），或高级动作<b>解除托管（原地）</b>（保留原安装名与引用关系，之后不再接收远程升级）。参数在<b>实例</b>上配置，不写回包。「导入本地包」走 <span class="mono">POST /api/v1/lua/packages/import</span>（.luapkg → trust=unsigned_import；.luabundle → signed_bundle，可带 packages 子集 / overwrite_modified）；行内「移除」走 <span class="mono">POST /api/v1/lua/packages/{install_name}/remove</span>，被实例引用 409 <span class="mono">referenced</span>（附 referenced_by）。</div>
+        </div>
+
+        <div class="tabpanel" data-tabpanel="s-stdlib" hidden>
+          <div class="source-bar">
+            <div class="grow"><div class="src-title"><svg class="ico sm" aria-hidden="true"><use href="#i-layers"/></svg>Lua 标准库 · _stdlib <span class="badge ok" id="stdlib-ver-badge">v1.4.0</span></div><div class="url mono cell-sub">GET /api/v1/lua/stdlib · POST /api/v1/lua/stdlib/sync · upstream https://rsiot.github.io/lualib/</div></div>
+            <div><div class="cell-sub">文件</div><div id="stdlib-file-count">—</div></div>
+            <div><div class="cell-sub">pin</div><select class="mini-select" id="stdlib-pin" aria-label="同步 pin"><option value="locked">锁定当前版本</option><option value="auto">跟随 latest（auto）</option></select></div>
+            <button class="btn primary" id="stdlib-sync-btn"><svg class="ico" aria-hidden="true"><use href="#i-cloud-download"/></svg>同步标准库</button>
+          </div>
+          <div class="note" id="stdlib-result" hidden></div>
+          <div class="card"><div class="table-wrap"><table>
+            <thead><tr><th>文件</th><th>路径</th><th>版本</th><th>来源</th></tr></thead>
+            <tbody id="stdlib-body"></tbody>
+          </table></div></div>
+          <p class="note" style="margin-top:12px">标准库随二进制种子文件（<span class="mono">seed</span>）内置，<span class="mono">synced</span> 文件由 <span class="mono">POST /api/v1/lua/stdlib/sync</span> 更新（ed25519 验签 + 逐文件 sha256 + <span class="mono">_stdlib/</span> 原子替换，失败本地不动）。pin 缺省锁定本地已装版本（<span class="mono">"auto"</span> 显式跟随 latest，持久化 <span class="mono">lua_stdlib_pin</span>）；同步需 lua-http + 能力位 <span class="mono">lua_stdlib_sync</span>（缺失时按钮禁用并给原因）。成功后批量 VM 级热加载运行中 Lua 实例（失败回退旧 VM），非运行实例记 skipped 不复活；返回 report{added,updated,removed,version} 与 reloaded。</p>
         </div>
 
         <div class="tabpanel" data-tabpanel="s-run" hidden>
@@ -909,6 +967,15 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           </div></div>
 
           <div class="card" style="margin-top:12px">
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-trend-up"/></svg>窗口统计 <span class="sub">GET /api/v1/history/stats?dev_id=&amp;tag=&amp;start=&amp;end= → {count,truncated,last,last_ts,last_quality,avg,min,max,sum}</span></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>变量</th><th class="num">count</th><th class="num">last</th><th>last_ts · 质量</th><th class="num">avg</th><th class="num">min</th><th class="num">max</th><th class="num">sum</th><th>truncated</th></tr></thead>
+              <tbody id="hist-stats-body"></tbody>
+            </table></div>
+            <div class="card-b"><div class="cell-sub">每序列独立调用 stats（dev_id / tag / start / end 全必填，缺一 400）；truncated=true 表示窗口点数超过统计上限，avg/min/max/sum 按截断后子集计算；last_quality 给最后一点质量（good / uncertain / bad:…）。与图表使用同一查询窗口。</div></div>
+          </div>
+
+          <div class="card" style="margin-top:12px">
             <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-line-chart"/></svg>结果 <span class="sub" id="hist-result-sub">—</span>
               <span class="right">
                 <div class="seg" id="hist-mode"><button class="seg-btn" data-mode="chart" aria-pressed="true">趋势图</button><button class="seg-btn" data-mode="table" aria-pressed="false">表格</button></div>
@@ -1010,6 +1077,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
         </div>
         <div class="grid two">
           <div class="card"><div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-server"/></svg>服务</div><div class="card-b"><div class="stat-list">
+            <div><div class="k">版本</div><div class="v mono">v0.1.0</div></div>
             <div><div class="k">API 端口</div><div class="v mono">20000</div></div>
             <div><div class="k">绑定地址</div><div class="v mono">0.0.0.0</div></div>
             <div><div class="k">网关 ID</div><div class="v mono">eiot1653181e</div></div>
@@ -1040,8 +1108,18 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
             <div><div class="k">日志目录</div><div class="v mono">./logs</div></div>
             <div><div class="k">bridge</div><div class="v">未启用</div></div>
           </div></div></div>
+          <div class="card">
+            <div class="card-h"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>密钥库（secrets）<span class="right"><button class="btn sm primary" id="sec-add-btn"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>新增密钥</button></span></div>
+            <div class="card-b">
+              <div class="table-wrap"><table>
+                <thead><tr><th>引用（ref）</th><th>掩码</th><th style="text-align:right">操作</th></tr></thead>
+                <tbody id="sec-body"></tbody>
+              </table></div>
+              <div class="cell-sub" style="margin-top:8px">GET /secret/list 只返回掩码；POST /secret/set 覆盖写入且不回显明文；DELETE /secret?ref= 幂等。值经 chacha20poly1305 加密落库（密钥由 jwt_secret 经 HKDF-SHA256 派生）；脚本经 <span class="mono">ctx:secret_get</span>（需实例 app_config.secrets 授权）或配置项 <span class="mono">secret:&lt;ref&gt;</span> 引用；删除后引用方下一轮重连按认证失败退避，补写即恢复（无需重启）。</div>
+            </div>
+          </div>
         </div>
-        <div class="note warn" style="margin-top:12px">开发环境使用默认账号与弱 JWT 密钥，仅限本机 / 测试入口；转为生产用途前必须更换。</div>
+        <div class="note warn" style="margin-top:12px">开发环境使用默认账号与弱 JWT 密钥，仅限本机 / 测试入口；转为生产用途前必须更换。版本 / hwid 来自 <span class="mono">GET /api/v1/sysinfo</span>（无需 JWT）；启动会话校验走 <span class="mono">GET /api/v1/user/checktoken</span>（Authorization 头为裸 token，失效 401 回登录页，无独立 UI）。</div>
       </section>
 
       <!-- ================= 外部集成（集成插件） ================= -->
@@ -1164,10 +1242,11 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
           <button class="chip" aria-pressed="false" data-dir="tx">TX 发</button>
           <button class="chip" aria-pressed="false" data-dir="rx">RX 收</button>
           <input class="search" id="ipkt-search" placeholder="搜索 hex / ASCII" aria-label="搜索报文">
-          <span class="spacer"></span><button class="btn sm" data-toast="报文抓样已激活（60s 窗口，原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-zap"/></svg>激活抓样</button>
+          <span class="spacer"></span><span id="ipkt-trace-state"><span class="badge off">未激活</span></span>
+          <button class="btn sm" id="ipkt-trace-toggle"><svg class="ico" aria-hidden="true"><use href="#i-zap"/></svg>激活 trace 60s</button>
         </div>
         <div class="stream" id="ipkt-list"></div>
-        <div class="cell-sub" style="margin-top:6px">报文抓样按实例激活，60 秒窗口；hex 单行截断，悬停看全文（沿用 v1）。</div>
+        <div class="cell-sub" style="margin-top:6px">报文 trace 按实例激活：POST /api/v1/inst/trace {inst_id,duration_secs:60}；GET /inst/trace 返回当前 active 列表；DELETE /inst/trace?inst_id= 提前关闭；实例未运行 404。激活后订阅 SSE packet 或补拉 GET /logs/recent?target=io_trace&amp;inst_id=；trace 只进内存 ring buffer（2000 条/实例），不落盘。</div>
       </div>
     </div>
     <div class="drawer-f"><button class="btn" id="inst-cancel">关闭</button><button class="btn" data-toast="已重载实例（原型示意）"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>重载实例</button></div>
@@ -1296,6 +1375,87 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       <div class="cell-sub" style="font-size:13px">该操作会改变现场设备状态。请核对目标与写入值：</div>
       <pre class="preview" id="ctl-modal-preview" style="margin-top:10px"></pre>
       <div class="actions"><button class="btn" id="ctl-modal-cancel">取消</button><button class="btn primary" id="ctl-modal-ok"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg>确认下发</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="confirm-modal" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <h3 id="confirm-title"><svg class="ico lg" aria-hidden="true"><use href="#i-alert"/></svg>确认操作</h3>
+      <div class="cell-sub" id="confirm-desc" style="font-size:13px"></div>
+      <div class="actions"><button class="btn" id="confirm-cancel">取消</button><button class="btn danger" id="confirm-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="disc-adopt-modal" aria-hidden="true">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="disc-adopt-title">
+      <h3 id="disc-adopt-title"><svg class="ico lg" aria-hidden="true"><use href="#i-search"/></svg>采纳未建模标签</h3>
+      <div class="cell-sub" style="font-size:12px">POST /api/v1/discovery/adopt · body <span class="mono">{model_id, tags:[{name,data_type,addr?,unit?,desc?}]}</span>；同名标签跳过，返回 <span class="mono">{merged, swept}</span>。目标须为本地模型（平台托管 409 <span class="mono">platform_managed</span>；模型缺 404；结构错 400）。</div>
+      <div class="if-grid" style="margin-top:12px">
+        <div class="if-field"><label>目标模型</label><select class="mini-select" id="disc-adopt-model"></select><div class="help">仅本地模型可选；平台托管只读模型不可并入（先复刻或解除托管）</div></div>
+        <div class="if-field"><label>或新建本地模型 ID</label><input class="input mono" id="disc-adopt-newid" placeholder="如 demo_env_ext"><div class="help">与目标模型二选一；填写后创建新本地模型并并入所选标签</div></div>
+      </div>
+      <div class="sec-title">将采纳的标签 <span class="cell-sub" style="font-weight:400">已选 <span id="disc-adopt-n">0</span> 条 · 逐条确认类型 / 单位 / 参数化地址 / 描述</span></div>
+      <div id="disc-adopt-rows"></div>
+      <div class="cell-sub" id="disc-adopt-err" style="margin-top:8px;color:var(--iot-danger)" hidden></div>
+      <div class="actions"><button class="btn" id="disc-adopt-cancel">取消</button><button class="btn primary" id="disc-adopt-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>确认采纳（adopt）</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="sec-modal" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="sec-title">
+      <h3 id="sec-title"><svg class="ico lg" aria-hidden="true"><use href="#i-key"/></svg>新增密钥</h3>
+      <div class="cell-sub" style="font-size:12px">POST /api/v1/secret/set · body <span class="mono">{ref, value}</span>。值加密存储（chacha20poly1305，密钥由 jwt_secret 经 HKDF-SHA256 派生）；响应与列表<b>不回显明文</b>，列表只返回掩码（>4 字符显示后 4 位，≤4 全 ****）。</div>
+      <div class="if-grid" style="margin-top:12px">
+        <div class="if-field"><label>引用 ref</label><input class="input mono" id="sec-ref" placeholder="secret:onenet_key"><div class="help">固定前缀 secret: + 小写 [a-z0-9_-]；覆盖写即轮换</div></div>
+        <div class="if-field"><label>明文值（只写不回显）</label><input class="input" type="password" id="sec-val" autocomplete="new-password" placeholder="输入密钥值"><div class="help">保存后不再显示；日志与响应绝不出现明文</div></div>
+      </div>
+      <div class="cell-sub" id="sec-err" style="margin-top:8px;color:var(--iot-danger)" hidden></div>
+      <div class="actions"><button class="btn" id="sec-cancel">取消</button><button class="btn primary" id="sec-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>保存密钥</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="pkg-import-modal" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="pkg-import-title">
+      <h3 id="pkg-import-title"><svg class="ico lg" aria-hidden="true"><use href="#i-upload"/></svg>导入本地包</h3>
+      <div class="cell-sub" style="font-size:12px">POST /api/v1/lua/packages/import（raw body）· <span class="mono">.luapkg</span> 单包 → <span class="mono">trust=unsigned_import</span>；<span class="mono">.luabundle</span> 签名包集 → <span class="mono">trust=signed_bundle</span>（query 可带 packages=id@ver 子集与 overwrite_modified）。导入不走 Hub 目录，不校验 publisher 白名单。</div>
+      <label class="drop-zone" for="pkg-file" style="margin-top:12px">
+        <svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>
+        <input type="file" id="pkg-file" accept=".luapkg,.luabundle">
+        <span>选择 .luapkg 或 .luabundle 文件（≤ 8 MiB）</span>
+        <span class="mono cell-sub" id="pkg-file-name">未选择文件</span>
+      </label>
+      <div class="if-grid" style="margin-top:10px">
+        <div class="if-field"><label>bundle 子集（可选）</label><input class="input mono" id="pkg-subset" placeholder="id@ver,id@ver（仅 .luabundle）"></div>
+        <div class="if-field"><label>覆盖本地修改</label><label class="rt-opt" style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" id="pkg-overwrite"> overwrite_modified=true</label><div class="help">默认 false：已修改本地文件的包跳过并进 failed / warnings</div></div>
+      </div>
+      <div class="note" id="pkg-import-result" hidden style="margin-top:10px"></div>
+      <div class="actions"><button class="btn" id="pkg-import-cancel">取消</button><button class="btn primary" id="pkg-import-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>导入并验签</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="model-adopt-modal" aria-hidden="true">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="model-adopt-title">
+      <h3 id="model-adopt-title"><svg class="ico lg" aria-hidden="true"><use href="#i-cloud"/></svg>导入平台模型（sync/adopt）</h3>
+      <div class="cell-sub" style="font-size:12px">POST /api/v1/sync/adopt · body 为<b>单个平台模型 JSON（含 provenance）</b>。仅针对已存在的本地记录（<span class="mono">model_id == source_id@revision</span>）：用平台模型替换并挂 provenance；已托管 409 <span class="mono">platform_managed</span>；不存在 404；引用设备在新模型下须合法否则 409 <span class="mono">reference_conflict</span>。content_hash 按原始 JSON 复核（sha256 canonical 去 provenance）。</div>
+      <div class="if-grid" style="margin-top:12px">
+        <div class="if-field"><label>平台模型 JSON 文件</label><input type="file" id="model-adopt-file" accept=".json"><div class="help">选择 .model.json（或 bundle models[] 中的单个元素）</div></div>
+        <div class="if-field"><label>示例</label><input class="input mono" value='{"model_id":"demo_water@7","provenance":{"source_id":"demo_water","source_revision":7}}' readonly aria-label="示例 JSON"></div>
+      </div>
+      <textarea class="payload" id="model-adopt-json" style="margin-top:10px;min-height:180px" spellcheck="false" aria-label="平台模型 JSON" placeholder='粘贴平台模型 JSON（含 provenance）'></textarea>
+      <div class="cell-sub" id="model-adopt-err" style="margin-top:8px;color:var(--iot-danger)" hidden></div>
+      <div class="actions"><button class="btn" id="model-adopt-cancel">取消</button><button class="btn primary" id="model-adopt-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>提交 adopt</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="devreg-batch-modal" aria-hidden="true">
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="devreg-batch-title">
+      <h3 id="devreg-batch-title"><svg class="ico lg" aria-hidden="true"><use href="#i-plus"/></svg>批量登记设备</h3>
+      <div class="cell-sub" style="font-size:12px">POST /api/v1/devreg/batch · body <span class="mono">{devices:[DeviceEntry,...]}</span>（语义同逐条 devreg/set，upsert；<b>整批原子</b>：先全部校验后写，任一条失败 400 <span class="mono">validation_failed</span> 整批不写；空 devices 400），返回 <span class="mono">{status,count,devids}</span>。</div>
+      <div class="sec-title">设备行 <span class="cell-sub" style="font-weight:400">devid · 模型 · 实例化参数（key=value，可逗号分隔）· 操作</span></div>
+      <div id="devreg-batch-rows"></div>
+      <button class="btn sm" id="devreg-batch-add"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>添加一行</button>
+      <div class="cell-sub" id="devreg-batch-err" style="margin-top:8px;color:var(--iot-danger)" hidden></div>
+      <div class="actions"><button class="btn" id="devreg-batch-cancel">取消</button><button class="btn primary" id="devreg-batch-ok"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>批量登记（原子）</button></div>
     </div>
   </div>
 
@@ -1454,8 +1614,8 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }
   });
   function closeAll(){
-    app.classList.remove('pkg-open','inst-open','dev-open','model-open','iform-open','mform-open','script-open','pub-open','int-open','intspec-open','modal-del-open','modal-tok-open','modal-clone-open','modal-detach-open','modal-int-open');
-    ['drawer','inst-drawer','dev-drawer','model-drawer','inst-form','mform-drawer','script-drawer','pub-drawer','int-drawer','int-spec-drawer','int-confirm-modal','inst-del','inst-token','clone-modal','detach-modal'].forEach(function(id){var el=document.getElementById(id);if(el)el.setAttribute('aria-hidden','true')});
+    app.classList.remove('pkg-open','inst-open','dev-open','model-open','iform-open','mform-open','script-open','pub-open','int-open','intspec-open','modal-del-open','modal-tok-open','modal-clone-open','modal-detach-open','modal-int-open','confirm-open','disc-open','sec-open','pkg-import-open','model-adopt-open','devreg-batch-open');
+    ['drawer','inst-drawer','dev-drawer','model-drawer','inst-form','mform-drawer','script-drawer','pub-drawer','int-drawer','int-spec-drawer','int-confirm-modal','inst-del','inst-token','clone-modal','detach-modal','confirm-modal','disc-adopt-modal','sec-modal','pkg-import-modal','model-adopt-modal','devreg-batch-modal'].forEach(function(id){var el=document.getElementById(id);if(el)el.setAttribute('aria-hidden','true')});
   }
   var closeDrawer=closeAll;
   document.getElementById('drawer-close').addEventListener('click',closeAll);
@@ -1723,9 +1883,10 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var rows=instRows();
     document.getElementById('inst-body').innerHTML=rows.length?rows.map(function(r){
       var t=INST_TYPES[r.app],st=r.state==='running'?'<span class="badge ok">运行中</span>':'<span class="badge off">已停止</span>';
+      var trb=(typeof TRACE!=='undefined'&&TRACE.active[r.id])?' <span class="badge warn">trace '+TRACE.active[r.id]+'s</span>':'';
       return '<tr data-inst="'+r.id+'"><td><div class="cell-main">'+r.id+'</div><div class="cell-sub">'+r.name+'</div></td>'+
         '<td><span class="tag">'+r.app+'</span>'+(r.host_kind==='external'?' <span class="badge off">外部</span>':'')+'</td>'+
-        '<td class="cell-sub">'+r.target+'</td><td class="num">'+r.period+'</td><td>'+st+'</td>'+
+        '<td class="cell-sub">'+r.target+'</td><td class="num">'+r.period+'</td><td>'+st+trb+'</td>'+
         '<td><div class="row-actions">'+
           '<button class="btn sm" data-iact="detail" data-id="'+r.id+'">'+ic('eye')+'详情</button>'+
           '<button class="btn sm" data-iact="toggle" data-id="'+r.id+'">'+ic(r.state==='running'?'pause':'play')+(r.state==='running'?'停止':'启动')+'</button>'+
@@ -1790,6 +1951,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     document.querySelector('#ip-pkt .stream-bar').querySelectorAll('.chip').forEach(function(c){c.setAttribute('aria-pressed',String(c.getAttribute('data-dir')==='all'))});
     document.getElementById('ilog-search').value='';document.getElementById('ipkt-search').value='';
     setInstTab('log');renderIlog();renderIpkt();
+    if(typeof renderTraceUI==='function')renderTraceUI();
     app.classList.add('inst-open');document.getElementById('inst-drawer').setAttribute('aria-hidden','false');
   }
   /* ---- 增删改：表单抽屉 ---- */
@@ -2252,7 +2414,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       var originNote=m.origin?' · 复刻自 '+esc(m.origin):(m.detachedFrom?' · 解除托管自 '+esc(m.detachedFrom):'');
       var sync=isP?('<div>source: platform · rev '+m.rev+'</div><div>投影 rs-iot-edge@3</div><div>synced 22:48</div>')
         :('<div>—（本地模型'+originNote+'）</div>'+(m.desc?'<div>'+esc(m.desc)+'</div>':''));
-      var ops=isP?'<button class="btn sm" data-mact="view" data-mid="'+esc(m.id)+'">'+ic('eye')+'查看</button>'
+      var ops=isP?'<button class="btn sm" data-mact="view" data-mid="'+esc(m.id)+'">'+ic('eye')+'查看</button><button class="btn sm danger" data-mact="retire" data-mid="'+esc(m.id)+'" title="POST /api/v1/sync/retire">'+ic('trash')+'退役</button>'
         :'<button class="btn sm" data-mact="edit" data-mid="'+esc(m.id)+'">'+ic('edit')+'编辑</button><button class="btn sm" data-mact="pub" data-mid="'+esc(m.id)+'">'+ic('upload')+'申请发布</button>';
       return '<tr><td><div class="cell-main">'+esc(m.name)+'</div><div class="cell-sub mono">'+esc(m.id)+'</div></td>'+
         '<td>'+(isP?'<span class="tag managed">平台托管</span>':'<span class="tag">本地</span>')+'</td>'+
@@ -2386,6 +2548,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     var b=e.target.closest('[data-mact]');if(!b)return;
     var act=b.getAttribute('data-mact'),id=b.getAttribute('data-mid');
     if(act==='view')openModel(id);else if(act==='edit')openMForm(id);else if(act==='pub')openPub({kind:'model',id:id});
+    else if(act==='retire')retireModel(id);
   });
   function fmt(n,d){return n.toFixed(d)}
   /* 原型态：下置成功后写回的值（按设备隔离），让"写入→立即看到反馈"闭环 */
@@ -3118,7 +3281,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
       return '<tr data-role="'+p.role+'" data-drawer-row="'+p.key+'"><td><div class="cell-main">'+esc(p.name)+'</div><div class="cell-sub mono">'+esc(p.id)+'</div></td>'+
         '<td class="mono">'+esc(p.version)+'</td><td><span class="badge ok">签名目录</span></td>'+
         '<td class="mono cell-sub">'+(refs.length?refs.map(esc).join('、'):'—')+'</td><td><span class="badge off">未修改</span></td>'+
-        '<td><div class="row-actions"><button class="btn sm" data-drawer="'+p.key+'">'+ic('eye')+'详情与参数</button></div></td></tr>';
+        '<td><div class="row-actions"><button class="btn sm" data-drawer="'+p.key+'">'+ic('eye')+'详情与参数</button><button class="btn sm danger" data-pkg-remove="'+p.key+'">'+ic('trash')+'移除</button></div></td></tr>';
     }).join(''):'<tr><td colspan="6"><div class="muted-box">尚未安装托管包，请到云端市场浏览安装</div></td></tr>';
     var counts={all:list.length,transform:0,collector:0};
     list.forEach(function(p){if(counts[p.role]!=null)counts[p.role]++});
@@ -3373,7 +3536,7 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     }
     document.getElementById('hist-tbody').innerHTML=rows;
   }
-  function renderHistAll(){renderHistLegend();renderHistChart();if(HIST.mode==='table')renderHistTable()}
+  function renderHistAll(){renderHistLegend();renderHistChart();if(HIST.mode==='table')renderHistTable();if(typeof renderHistStats==='function')renderHistStats()}
   function toggleHistVar(key){HIST.selected[key]=!(HIST.selected[key]!==false);renderHistAll()}
   ['hist-vars','hist-legend'].forEach(function(id){
     document.getElementById(id).addEventListener('click',function(e){var c=e.target.closest('[data-hvar]');if(c)toggleHistVar(c.getAttribute('data-hvar'))});
@@ -3930,8 +4093,420 @@ pre.preview{margin:0;font-family:var(--iot-mono);font-size:12px;line-height:1.6;
     if(e.target.id==='int-log-q'){INT_STATE.q=e.target.value.trim().toLowerCase();renderIntLogs()}
   });
 
+  /* ===== 2026-12-27 A–J 后端能力 UI（发现队列 / 密钥库 / stdlib / 导入移除 / adopt·retire / 批量登记 / 历史统计 / trace） ===== */
+  var confirmCb=null;
+  function openConfirm(title,desc,okLabel,danger,cb){
+    document.getElementById('confirm-title').innerHTML=ic('alert','lg')+esc(title);
+    document.getElementById('confirm-desc').innerHTML=desc;
+    var ok=document.getElementById('confirm-ok');
+    ok.className='btn '+(danger?'danger':'primary');
+    ok.innerHTML=ic('check')+esc(okLabel||'确认');
+    confirmCb=cb||null;
+    app.classList.add('confirm-open');document.getElementById('confirm-modal').setAttribute('aria-hidden','false');
+  }
+  function closeConfirm(){app.classList.remove('confirm-open');document.getElementById('confirm-modal').setAttribute('aria-hidden','true');confirmCb=null}
+  document.getElementById('confirm-cancel').addEventListener('click',closeConfirm);
+  document.getElementById('confirm-ok').addEventListener('click',function(){var f=confirmCb;closeConfirm();if(f)f()});
+
+  /* A. 发现队列：GET /discoveries · POST /discovery/adopt|clear */
+  var DISCOVERIES=[
+    {devid:'dev_env1',tag:'co2',sample:'612',count:128,first:'21:12:04',last:'22:53:58'},
+    {devid:'dev_env1',tag:'pm10',sample:'41',count:96,first:'21:20:11',last:'22:53:57'},
+    {devid:'dev_pt1',tag:'dp',sample:'12.4',count:64,first:'21:31:40',last:'22:52:19'},
+    {devid:'dev_wm2',tag:'flow_velocity',sample:'0.42',count:22,first:'22:40:02',last:'22:51:33'}
+  ];
+  var discState={dev:'',sel:{}},discAdopt=[];
+  function discoveryRows(){return DISCOVERIES.filter(function(d){return !discState.dev||d.devid===discState.dev})}
+  function renderDiscoveries(){
+    var body=document.getElementById('disc-body');if(!body)return;
+    var sel=document.getElementById('disc-dev');
+    if(sel){
+      var devs=[];DISCOVERIES.forEach(function(d){if(devs.indexOf(d.devid)<0)devs.push(d.devid)});
+      sel.innerHTML='<option value="">全部设备</option>'+devs.map(function(d){return '<option value="'+esc(d)+'"'+(discState.dev===d?' selected':'')+'>'+esc(d)+'</option>'}).join('');
+    }
+    var rows=discoveryRows();
+    body.innerHTML=rows.length?rows.map(function(d){
+      var key=d.devid+'.'+d.tag,checked=!!discState.sel[key];
+      return '<tr><td class="rt-checkcell"><input type="checkbox" class="rt-check" data-disc-sel="'+esc(key)+'"'+(checked?' checked':'')+' aria-label="选择 '+esc(key)+'"></td>'+
+        '<td class="mono">'+esc(d.devid)+'</td><td class="mono cell-main">'+esc(d.tag)+'</td><td class="mono cell-sub">'+esc(d.sample)+'</td><td class="num">'+d.count+'</td>'+
+        '<td class="cell-sub">'+esc(d.first)+' · '+esc(d.last)+'</td>'+
+        '<td><div class="row-actions"><button class="btn sm" data-disc-adopt="'+esc(key)+'">'+ic('plus')+'采纳</button></div></td></tr>';
+    }).join(''):'<tr><td colspan="7"><div class="muted-box">发现队列为空：收上来的标签都已在模型中</div></td></tr>';
+    var devCount={};DISCOVERIES.forEach(function(d){devCount[d.devid]=1});
+    var dc=document.getElementById('disc-dev-count');if(dc)dc.textContent=String(Object.keys(devCount).length);
+    var cc=document.getElementById('disc-count');if(cc)cc.textContent=String(DISCOVERIES.length);
+    var nc=document.getElementById('nc-disc');if(nc)nc.textContent=String(DISCOVERIES.length);
+    updateDiscSel();
+  }
+  function updateDiscSel(){
+    var n=discoveryRows().filter(function(d){return !!discState.sel[d.devid+'.'+d.tag]}).length;
+    var el=document.getElementById('disc-sel-count');if(el)el.textContent='已选 '+n+' 条';
+    var btn=document.getElementById('disc-adopt-btn');if(btn)btn.disabled=!n;
+    var all=document.getElementById('disc-all');
+    if(all){var rows=discoveryRows();all.checked=rows.length>0&&rows.every(function(d){return !!discState.sel[d.devid+'.'+d.tag]})}
+  }
+  function closeDiscAdopt(){app.classList.remove('disc-open');document.getElementById('disc-adopt-modal').setAttribute('aria-hidden','true')}
+  function openDiscAdopt(keys){
+    discAdopt=keys.slice();
+    var selEl=document.getElementById('disc-adopt-model');
+    var local=MODEL_REG.filter(function(m){return m.source!=='platform'});
+    selEl.innerHTML=local.map(function(m){return '<option value="'+esc(m.id)+'">'+esc(m.name)+'（'+esc(m.id)+'）</option>'}).join('')+'<option value="__new__">＋ 新建本地模型…</option>';
+    document.getElementById('disc-adopt-newid').value='';
+    document.getElementById('disc-adopt-rows').innerHTML=discAdopt.map(function(k,i){
+      var d=DISCOVERIES.filter(function(x){return x.devid+'.'+x.tag===k})[0];if(!d)return '';
+      var isBool=/^(true|false)$/i.test(d.sample), isNum=!isBool&&!isNaN(Number(d.sample));
+      var ty=isBool?'bool':(isNum&&(d.sample.indexOf('.')>=0)?'f32':'f32');
+      return '<div class="disc-adopt-row" data-disc-row="'+i+'">'+
+        '<input class="input mono" data-da="name" value="'+esc(d.tag)+'" aria-label="标签名">'+
+        '<select class="mini-select" data-da="type" aria-label="类型"><option value="f32"'+(ty==='f32'?' selected':'')+'>f32</option><option value="u16">u16</option><option value="i16">i16</option><option value="u32">u32</option><option value="bool"'+(ty==='bool'?' selected':'')+'>bool</option><option value="string">string</option></select>'+
+        '<input class="input mono" data-da="unit" value="" placeholder="单位" aria-label="单位">'+
+        '<input class="input mono" data-da="addr" value="" placeholder="参数化地址（可选）" aria-label="地址">'+
+        '<input class="input mono" data-da="devid" value="'+esc(d.devid)+'" readonly aria-label="来源设备" title="来源设备">'+
+        '<input class="input" data-da="desc" value="" placeholder="描述（可选）" aria-label="描述">'+
+        '<button class="btn sm danger" data-disc-rm="'+i+'" aria-label="移除该标签">'+ic('trash')+'</button></div>';
+    }).join('')||'<div class="muted-box">未选择标签</div>';
+    document.getElementById('disc-adopt-n').textContent=String(discAdopt.length);
+    document.getElementById('disc-adopt-err').hidden=true;
+    app.classList.add('disc-open');document.getElementById('disc-adopt-modal').setAttribute('aria-hidden','false');
+  }
+  document.getElementById('disc-body').addEventListener('click',function(e){
+    var b=e.target.closest('[data-disc-adopt]');if(b){openDiscAdopt([b.getAttribute('data-disc-adopt')])}
+  });
+  document.getElementById('disc-body').addEventListener('change',function(e){
+    var c=e.target.closest('[data-disc-sel]');if(!c)return;
+    discState.sel[c.getAttribute('data-disc-sel')]=c.checked;updateDiscSel();
+  });
+  document.getElementById('disc-all').addEventListener('change',function(){
+    var on=this.checked;discoveryRows().forEach(function(d){discState.sel[d.devid+'.'+d.tag]=on});renderDiscoveries();
+  });
+  document.getElementById('disc-dev').addEventListener('change',function(){discState.dev=this.value;renderDiscoveries()});
+  document.getElementById('disc-adopt-btn').addEventListener('click',function(){
+    var keys=discoveryRows().map(function(d){return d.devid+'.'+d.tag}).filter(function(k){return !!discState.sel[k]});
+    if(!keys.length){toast('先勾选至少一条未建模标签');return}
+    openDiscAdopt(keys);
+  });
+  document.getElementById('disc-clear').addEventListener('click',function(){
+    if(!DISCOVERIES.length){toast('发现队列已为空');return}
+    var n=discoveryRows().length,dev=discState.dev;
+    openConfirm('清空发现队列','将清空 '+(dev?('<b class="mono">'+esc(dev)+'</b> 的 '):'全部 ')+'<b>'+n+'</b> 条未建模标签（POST /api/v1/discovery/clear'+(dev?' {dev_id:"'+esc(dev)+'"}':'')+'）。已建模的模型与设备不受影响；未建模样本需再次上报才会重新出现。','清空队列',true,function(){
+      DISCOVERIES=DISCOVERIES.filter(function(d){return dev?d.devid!==dev:false});
+      discState.sel={};renderDiscoveries();
+      toast('已清空 '+n+' 条发现项（POST /api/v1/discovery/clear · cleared='+n+'）');
+    });
+  });
+  document.getElementById('disc-adopt-model').addEventListener('change',function(){if(this.value==='__new__')document.getElementById('disc-adopt-newid').focus()});
+  document.getElementById('disc-adopt-newid').addEventListener('input',function(){if(this.value.trim())document.getElementById('disc-adopt-model').value='__new__'});
+  document.getElementById('disc-adopt-rows').addEventListener('click',function(e){
+    var b=e.target.closest('[data-disc-rm]');if(!b)return;
+    var row=b.closest('[data-disc-row]');if(row){row.remove();document.getElementById('disc-adopt-n').textContent=String(document.querySelectorAll('#disc-adopt-rows [data-disc-row]').length)}
+  });
+  document.getElementById('disc-adopt-cancel').addEventListener('click',closeDiscAdopt);
+  document.getElementById('disc-adopt-ok').addEventListener('click',function(){
+    var selVal=document.getElementById('disc-adopt-model').value, isNew=selVal==='__new__';
+    var target=isNew?'':selVal;
+    var newId=isNew?document.getElementById('disc-adopt-newid').value.trim():'';
+    var err=document.getElementById('disc-adopt-err');
+    function fail(m){err.textContent=m;err.hidden=false}
+    if(!target&&!isNew){fail('请选择已有本地模型，或选择「＋ 新建本地模型…」');return}
+    if(isNew&&!newId){fail('请填写新建模型 ID');return}
+    if(isNew&&!/^[a-z0-9][a-z0-9_-]{2,63}$/.test(newId)){fail('新建模型 ID 须为小写字母 / 数字 / 下划线 / 连字符，3–64 位');return}
+    if(isNew&&modelById(newId)){fail('模型 ID 已存在：'+newId+'（409 local_collision / 直接选择该模型即可）');return}
+    var rows=Array.prototype.slice.call(document.querySelectorAll('#disc-adopt-rows [data-disc-row]'));
+    var tags=rows.map(function(row){
+      var o={};row.querySelectorAll('[data-da]').forEach(function(el){o[el.getAttribute('data-da')]=el.value.trim()});return o;
+    }).filter(function(t){return t.name});
+    if(!tags.length){fail('至少保留一条标签');return}
+    var modelId=target||newId;
+    if(newId){
+      MODEL_REG.push({id:newId,name:newId,source:'local',rev:null,points:tags.length,refs:0,vendor:'—',modelNo:'',cat:'other',proto:'Lua 自定义'});
+      MODEL_PARAMS[newId]=[];
+      MODELS[newId]=modelRuntimeFromTags(newId,'Lua 自定义',tags.map(function(t){return {tag:t.name,type:t.type||'f32',addr:t.addr||'',rw:'r',archive:true,deadband:0.5,unit:t.unit||'',desc:t.desc||t.name}}));
+    } else {
+      var mr=MODEL_REG.filter(function(m){return m.id===modelId})[0];
+      if(mr)mr.points=(mr.points||0)+tags.length;
+    }
+    var keys=discAdopt.slice();
+    DISCOVERIES=DISCOVERIES.filter(function(d){return keys.indexOf(d.devid+'.'+d.tag)<0});
+    keys.forEach(function(k){delete discState.sel[k]});
+    closeDiscAdopt();renderDiscoveries();renderModelTable();renderDevices();
+    toast('已采纳并入 '+modelId+'（POST /api/v1/discovery/adopt · merged='+tags.length+' · swept='+keys.length+'）');
+  });
+
+  /* B. 密钥库：GET /secret/list · POST /secret/set · DELETE /secret?ref= */
+  var SECRETS=[
+    {ref:'secret:onenet_key',masked:'****'},
+    {ref:'secret:mqtt_pwd',masked:'****8f2a'},
+    {ref:'secret:portal_token',masked:'****k9Qx'}
+  ];
+  function renderSecrets(){
+    var body=document.getElementById('sec-body');if(!body)return;
+    body.innerHTML=SECRETS.length?SECRETS.map(function(s){
+      return '<tr><td class="mono cell-main">'+esc(s.ref)+'</td><td class="mono cell-sub">'+esc(s.masked)+'</td><td><div class="row-actions">'+
+        '<button class="btn sm" data-sec-edit="'+esc(s.ref)+'">'+ic('edit')+'轮换</button>'+
+        '<button class="btn sm danger" data-sec-del="'+esc(s.ref)+'">'+ic('trash')+'删除</button></div></td></tr>';
+    }).join(''):'<tr><td colspan="3"><div class="muted-box">尚未配置平台密钥；新增后可在北向 / 脚本以 secret:&lt;ref&gt; 引用</div></td></tr>';
+  }
+  function closeSecModal(){app.classList.remove('sec-open');document.getElementById('sec-modal').setAttribute('aria-hidden','true')}
+  function openSecModal(ref){
+    document.getElementById('sec-title').innerHTML=ic('key','lg')+(ref?'轮换密钥':'新增密钥');
+    var refEl=document.getElementById('sec-ref'),valEl=document.getElementById('sec-val');
+    refEl.value=ref||'secret:';refEl.readOnly=!!ref;valEl.value='';
+    document.getElementById('sec-err').hidden=true;
+    app.classList.add('sec-open');document.getElementById('sec-modal').setAttribute('aria-hidden','false');
+    valEl.focus();
+  }
+  document.getElementById('sec-add-btn').addEventListener('click',function(){openSecModal(null)});
+  document.getElementById('sec-body').addEventListener('click',function(e){
+    var ed=e.target.closest('[data-sec-edit]');if(ed){openSecModal(ed.getAttribute('data-sec-edit'));return}
+    var dl=e.target.closest('[data-sec-del]');
+    if(dl){
+      var ref=dl.getAttribute('data-sec-del');
+      openConfirm('删除平台密钥','将删除 <b class="mono">'+esc(ref)+'</b>（DELETE /api/v1/secret?ref='+esc(encodeURIComponent(ref))+'，幂等：不存在仍 200）。引用该 ref 的实例下一轮认证 / 重连将失败退避重试，补写后无需重启即恢复；日志与响应不出现明文。','删除密钥',true,function(){
+        SECRETS=SECRETS.filter(function(s){return s.ref!==ref});
+        renderSecrets();toast('已删除 '+ref+'（DELETE /api/v1/secret?ref=...）');
+      });
+    }
+  });
+  document.getElementById('sec-cancel').addEventListener('click',closeSecModal);
+  document.getElementById('sec-ok').addEventListener('click',function(){
+    var ref=document.getElementById('sec-ref').value.trim(),val=document.getElementById('sec-val').value;
+    var err=document.getElementById('sec-err');
+    function fail(m){err.textContent=m;err.hidden=false}
+    if(!/^secret:[a-z0-9_-]+$/.test(ref)){fail('ref 须为 secret: 前缀 + 小写字母 / 数字 / 下划线 / 连字符（如 secret:onenet_key）；非法字符 400');return}
+    if(!val){fail('请输入明文值（只写不回显，保存后仅显示掩码）');return}
+    var masked=val.length>4?('****'+val.slice(-4)):'****';
+    var hit=SECRETS.filter(function(s){return s.ref===ref})[0],isEdit=!!hit;
+    if(hit)hit.masked=masked;else SECRETS.push({ref:ref,masked:masked});
+    SECRETS.sort(function(a,b){return a.ref.localeCompare(b.ref)});
+    closeSecModal();renderSecrets();
+    toast((isEdit?'已轮换 ':'已写入 ')+ref+'（POST /api/v1/secret/set · 不回显明文）');
+  });
+
+  /* C. Lua 标准库：GET /lua/stdlib · POST /lua/stdlib/sync */
+  var STDLIB={version:'1.4.0',pin:'locked',files:[
+    {name:'stdlib.lua',path:'_stdlib/stdlib.lua',ver:'1.4.0',source:'synced'},
+    {name:'json.lua',path:'_stdlib/json.lua',ver:'1.4.0',source:'synced'},
+    {name:'mqtt.lua',path:'_stdlib/mqtt.lua',ver:'1.4.0',source:'seed'},
+    {name:'cbor.lua',path:'_stdlib/cbor.lua',ver:'1.4.0',source:'synced'},
+    {name:'time.lua',path:'_stdlib/time.lua',ver:'1.4.0',source:'seed'},
+    {name:'util/str.lua',path:'_stdlib/util/str.lua',ver:'1.3.0',source:'seed'}
+  ]};
+  function renderStdlib(){
+    var body=document.getElementById('stdlib-body');if(!body)return;
+    body.innerHTML=STDLIB.files.map(function(f){
+      return '<tr><td class="mono cell-main">'+esc(f.name)+'</td><td class="mono cell-sub">'+esc(f.path)+'</td><td class="mono">'+esc(f.ver)+'</td><td>'+(f.source==='synced'?'<span class="badge ok">synced</span>':'<span class="badge off">seed</span>')+'</td></tr>';
+    }).join('');
+    var b=document.getElementById('stdlib-ver-badge');if(b)b.textContent='v'+STDLIB.version;
+    var cnt=document.getElementById('stdlib-file-count');if(cnt)cnt.textContent=String(STDLIB.files.length);
+    var nc=document.getElementById('nc-stdlib');if(nc)nc.textContent='v'+STDLIB.version;
+    var pin=document.getElementById('stdlib-pin');if(pin)pin.value=STDLIB.pin;
+  }
+  document.getElementById('stdlib-sync-btn').addEventListener('click',function(){
+    STDLIB.pin=document.getElementById('stdlib-pin').value;
+    var mode=STDLIB.pin==='auto'?'跟随 latest（pin="auto"）':'锁定当前版本（pin 缺省锁定本地已装）';
+    var res=document.getElementById('stdlib-result');res.hidden=false;res.className='note';
+    res.innerHTML='同步完成（示意）：<b>v'+esc(STDLIB.version)+'</b> · '+mode+' · report added 0 / updated 2 / removed 0 · reloaded：cx_gas / cx_power / cx_water（运行中 Lua 实例 VM 级热加载，失败回退旧 VM）；非运行实例 skipped 不复活。<span class="mono">POST /api/v1/lua/stdlib/sync</span>';
+    toast('标准库已同步：v'+STDLIB.version+'（+2 更新 · 0 删除）· 已热加载运行中 Lua 实例');
+  });
+
+  /* D. 托管包导入 / 移除：POST /lua/packages/import · POST /lua/packages/{install_name}/remove */
+  function closePkgImport(){app.classList.remove('pkg-import-open');document.getElementById('pkg-import-modal').setAttribute('aria-hidden','true')}
+  document.getElementById('pkg-import-btn').addEventListener('click',function(){
+    document.getElementById('pkg-file').value='';document.getElementById('pkg-file-name').textContent='未选择文件';
+    document.getElementById('pkg-subset').value='';document.getElementById('pkg-overwrite').checked=false;
+    document.getElementById('pkg-import-result').hidden=true;
+    app.classList.add('pkg-import-open');document.getElementById('pkg-import-modal').setAttribute('aria-hidden','false');
+  });
+  document.getElementById('pkg-import-cancel').addEventListener('click',closePkgImport);
+  document.getElementById('pkg-file').addEventListener('change',function(){
+    var f=this.files&&this.files[0];
+    document.getElementById('pkg-file-name').textContent=f?(f.name+' · '+Math.ceil(f.size/1024)+' KB'):'未选择文件';
+  });
+  document.getElementById('pkg-import-ok').addEventListener('click',function(){
+    var f=document.getElementById('pkg-file').files&&document.getElementById('pkg-file').files[0];
+    var res=document.getElementById('pkg-import-result');res.hidden=false;
+    if(!f){res.className='note warn';res.textContent='请先选择 .luapkg 或 .luabundle 文件';return}
+    var isBundle=/\.luabundle$/i.test(f.name),ow=document.getElementById('pkg-overwrite').checked;
+    res.className='note';
+    res.innerHTML='导入完成（示意）：trust=<b>'+(isBundle?'signed_bundle':'unsigned_import')+'</b> · installed: <span class="mono">viccom/local-import@1.0.0</span> · failed: 0 · warnings: 0 · reloaded: 无'+(ow?'（overwrite_modified=true）':'')+'<br><span class="mono">POST /api/v1/lua/packages/import</span>'+(isBundle?'（bundle 逐包验签 + 逐文件 sha256'+(document.getElementById('pkg-subset').value.trim()?' · packages='+esc(document.getElementById('pkg-subset').value.trim()):'')+'）':'（raw .luapkg 上传，未签名导入）')+' → 已在已安装托管包中可引用';
+    toast('已导入本地包（'+(isBundle?'signed_bundle':'unsigned_import')+' · POST /api/v1/lua/packages/import）');
+  });
+  document.getElementById('pkg-body').addEventListener('click',function(e){
+    var rm=e.target.closest('[data-pkg-remove]');if(!rm)return;
+    e.stopPropagation();
+    var key=rm.getAttribute('data-pkg-remove'),p=PACKS[key];if(!p)return;
+    var refs=scriptInstances(p.id);
+    if(refs.length){
+      openConfirm('无法移除 '+p.id,'该托管包仍被实例引用：409 <span class="mono">referenced</span>（referenced_by: <b>'+esc(refs.join(', '))+'</b>）。请先在实例中解除引用，或改用「复刻为本地」/「解除托管」，再执行移除。<br><span class="cell-sub">POST /api/v1/lua/packages/{install_name}/remove → 409 referenced</span>','知道了',false,null);
+      toast('无法移除：409 referenced（referenced_by: '+refs.join(', ')+'）');
+      return;
+    }
+    openConfirm('移除托管包','将删除安装目录 <b class="mono">scripts/'+esc(p.id)+'</b>（POST /api/v1/lua/packages/'+esc(encodeURIComponent(p.id))+'/remove）。版本缓存保留（可重装）；仅删除本地安装，不影响 Hub 目录。','移除',true,function(){
+      p.state='removed';renderStorePkgs();renderMarketPage();
+      toast('已移除 '+p.id+'（POST /lua/packages/{install_name}/remove）');
+    });
+  });
+
+  /* E. 平台模型 adopt / retire：POST /sync/adopt · POST /sync/retire */
+  function closeModelAdopt(){app.classList.remove('model-adopt-open');document.getElementById('model-adopt-modal').setAttribute('aria-hidden','true')}
+  document.getElementById('model-adopt-btn').addEventListener('click',function(){
+    document.getElementById('model-adopt-file').value='';
+    document.getElementById('model-adopt-json').value='';
+    document.getElementById('model-adopt-err').hidden=true;
+    app.classList.add('model-adopt-open');document.getElementById('model-adopt-modal').setAttribute('aria-hidden','false');
+  });
+  document.getElementById('model-adopt-cancel').addEventListener('click',closeModelAdopt);
+  document.getElementById('model-adopt-file').addEventListener('change',function(){
+    var f=this.files&&this.files[0];if(!f)return;
+    var rd=new FileReader();rd.onload=function(){document.getElementById('model-adopt-json').value=String(rd.result||'')};rd.readAsText(f);
+  });
+  document.getElementById('model-adopt-ok').addEventListener('click',function(){
+    var txt=document.getElementById('model-adopt-json').value.trim(),err=document.getElementById('model-adopt-err');
+    function fail(m){err.textContent=m;err.hidden=false}
+    if(!txt){fail('请粘贴或选择平台模型 JSON（含 provenance）');return}
+    var j;try{j=JSON.parse(txt)}catch(ex){fail('JSON 解析失败：'+ex.message);return}
+    if(!j||typeof j!=='object'||!j.provenance||!j.provenance.source_id){fail('缺 provenance / provenance.source_id：sync/adopt 只接受平台模型 JSON（本地导出需带 provenance）');return}
+    var rev=j.provenance.source_revision;
+    var mid=j.model_id||(j.provenance.source_id+(rev!=null?'@'+rev:''));
+    var reg=MODEL_REG.filter(function(m){return m.id===mid})[0];
+    if(reg&&reg.source==='platform'){fail('409 platform_managed：'+mid+' 已是平台托管模型');return}
+    if(!reg){fail('404：本机无对应本地记录 '+mid+'（adopt 仅针对已存在的本地记录，model_id == source_id@revision）');return}
+    reg.source='platform';reg.rev=rev!=null?rev:reg.rev;if(j.name)reg.name=j.name;if(j.points)reg.points=j.points;
+    closeModelAdopt();renderModelTable();renderMarketPage();
+    toast('已接入平台模型 '+mid+'（POST /api/v1/sync/adopt · 已挂 provenance，只读）');
+  });
+  function retireModel(id){
+    var m=MODEL_REG.filter(function(x){return x.id===id})[0];if(!m)return;
+    var refs=DEVICES.filter(function(d){return d.model===id}).map(function(d){return d.id});
+    if(refs.length){
+      openConfirm('无法退役 '+id,'409 <span class="mono">referenced</span>：该托管模型仍被 <b>'+esc(refs.join(', '))+'</b> 引用。请先为这些设备 retarget 其他模型（设备注册 → 批量升级），再退役；或改用「解除托管（detach）」保留本地可编辑。<br><span class="cell-sub">POST /api/v1/sync/retire → 409 {code:"referenced", referenced_by:[...]}</span>','知道了',false,null);
+      return;
+    }
+    openConfirm('退役平台托管模型','POST /api/v1/sync/retire · {model_id:"'+esc(id)+'"}<br>仅托管记录可退役，无设备引用则删除平台托管记录。<b>与「解除托管（detach）」不同</b>：detach 摘掉 provenance、保留 model_id 转本地可编辑；retire 删除托管记录。','退役',true,function(){
+      MODEL_REG=MODEL_REG.filter(function(x){return x.id!==id});renderModelTable();renderMarketPage();
+      toast('已退役平台托管模型 '+id+'（POST /api/v1/sync/retire）');
+    });
+  }
+
+  /* F. 设备注册批量：POST /devreg/batch（整批原子） */
+  var DB_ROWS=[];
+  function dbModelOptions(sel){return MODEL_REG.map(function(m){return '<option value="'+esc(m.id)+'"'+(m.id===sel?' selected':'')+'>'+esc(m.id)+'（'+(m.source==='platform'?'平台托管':'本地')+'）</option>'}).join('')}
+  function renderDevregBatch(){
+    var host=document.getElementById('devreg-batch-rows');if(!host)return;
+    host.innerHTML=DB_ROWS.length?DB_ROWS.map(function(r,i){
+      return '<div class="batch-row" data-db-row="'+i+'">'+
+        '<input class="input mono" data-db="id" value="'+esc(r.id)+'" placeholder="devid" aria-label="设备 ID">'+
+        '<select class="mini-select" data-db="model" aria-label="模型"><option value="">（选择模型）</option>'+dbModelOptions(r.model)+'</select>'+
+        '<input class="input mono" data-db="params" value="'+esc(r.params)+'" placeholder="hbase=0, io=0" aria-label="实例化参数">'+
+        '<button class="btn sm danger" data-db-rm="'+i+'" aria-label="移除行">'+ic('trash')+'</button></div>';
+    }).join(''):'<div class="muted-box">还没有待登记设备行；点下方「添加一行」</div>';
+    document.getElementById('devreg-batch-err').hidden=true;
+  }
+  function syncDevregBatch(){
+    DB_ROWS=Array.prototype.slice.call(document.querySelectorAll('#devreg-batch-rows [data-db-row]')).map(function(row){
+      var o={};row.querySelectorAll('[data-db]').forEach(function(el){o[el.getAttribute('data-db')]=el.value.trim()});return o;
+    });
+  }
+  document.getElementById('devreg-batch-btn').addEventListener('click',function(){
+    DB_ROWS=[{id:'',model:MODEL_REG.length?MODEL_REG[0].id:'',params:''}];renderDevregBatch();
+    app.classList.add('devreg-batch-open');document.getElementById('devreg-batch-modal').setAttribute('aria-hidden','false');
+  });
+  document.getElementById('devreg-batch-cancel').addEventListener('click',function(){app.classList.remove('devreg-batch-open');document.getElementById('devreg-batch-modal').setAttribute('aria-hidden','true')});
+  document.getElementById('devreg-batch-add').addEventListener('click',function(){syncDevregBatch();DB_ROWS.push({id:'',model:MODEL_REG.length?MODEL_REG[0].id:'',params:''});renderDevregBatch()});
+  document.getElementById('devreg-batch-rows').addEventListener('click',function(e){
+    var b=e.target.closest('[data-db-rm]');if(!b)return;
+    syncDevregBatch();DB_ROWS.splice(+b.getAttribute('data-db-rm'),1);renderDevregBatch();
+  });
+  document.getElementById('devreg-batch-ok').addEventListener('click',function(){
+    syncDevregBatch();
+    var err=document.getElementById('devreg-batch-err');
+    function fail(m){err.textContent=m;err.hidden=false}
+    if(!DB_ROWS.length){fail('400 validation_failed：devices 不能为空');return}
+    var seen={};
+    for(var i=0;i<DB_ROWS.length;i++){
+      var r=DB_ROWS[i];
+      if(!r.id||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(r.id)){fail('400 validation_failed：第 '+(i+1)+' 行 devid 非法（整批不写）');return}
+      if(seen[r.id]){fail('400 validation_failed：devid 重复 '+r.id+'（整批不写）');return}
+      seen[r.id]=1;
+      if(!r.model){fail('400 validation_failed：第 '+(i+1)+' 行未选择模型（整批不写）');return}
+      if(!MODEL_REG.some(function(m){return m.id===r.model})){fail('400 validation_failed：第 '+(i+1)+' 行模型不存在 '+r.model+'（整批不写）');return}
+    }
+    var devids=DB_ROWS.map(function(r){
+      var params={};(r.params||'').split(/[,，\s]+/).forEach(function(pair){var p=pair.split('=');if(p[0]&&p[1]!==undefined)params[p[0].trim()]=p[1].trim()});
+      var hasP=Object.keys(params).length>0;
+      var hit=DEVICES.filter(function(d){return d.id===r.id})[0];
+      if(hit){hit.model=r.model;hit.params=hasP?params:undefined}
+      else DEVICES.push({id:r.id,model:r.model,inst:'—',online:false,age:'—',alarms:0,seed:DEVICES.length+1,params:hasP?params:undefined});
+      return r.id;
+    });
+    app.classList.remove('devreg-batch-open');document.getElementById('devreg-batch-modal').setAttribute('aria-hidden','true');
+    renderModelTable();renderDevReg();renderDevices();
+    toast('批量登记完成：count='+devids.length+' · devids=['+devids.join(',')+']（POST /api/v1/devreg/batch，整批原子）');
+  });
+
+  /* G. 历史窗口统计：GET /history/stats */
+  function renderHistStats(){
+    var body=document.getElementById('hist-stats-body');if(!body||typeof histSeries!=='function')return;
+    var vis=histSeries().filter(function(s){return HIST.selected[s.key]!==false});
+    if(!vis.length){body.innerHTML='<tr><td colspan="9"><div class="muted-box">请选择至少一个变量</div></td></tr>';return}
+    body.innerHTML=vis.map(function(s){
+      var n=0,sum=0,lo=Infinity,hi=-Infinity,last=0;
+      for(var i=0;i<=160;i++){var v=s.bool?(s.fn(i/160)?1:0):s.fn(i/160);n++;sum+=v;last=v;if(v<lo)lo=v;if(v>hi)hi=v}
+      var badQ=s.q&&s.q!=='good';
+      return '<tr><td><span class="tag">'+esc(s.key)+'</span> <span class="cell-sub">'+esc(s.label)+'</span></td><td class="num">'+n+'</td><td class="num mono">'+fmt(last,s.d)+' '+esc(s.unit||'')+'</td>'+
+        '<td class="mono cell-sub">22:00:00 · '+(badQ?'<span class="'+(s.q==='uncertain'?'q-uncertain':'q-bad')+'">'+esc(s.q)+(s.qReason?' '+esc(s.qReason):'')+'</span>':'<span class="q-good">good</span>')+'</td>'+
+        '<td class="num mono">'+fmt(sum/n,s.d)+'</td><td class="num mono">'+fmt(lo,s.d)+'</td><td class="num mono">'+fmt(hi,s.d)+'</td><td class="num mono">'+fmt(sum,s.d)+'</td><td><span class="badge off">false</span></td></tr>';
+    }).join('');
+  }
+
+  /* H. 实例报文 Trace：POST/GET/DELETE /inst/trace */
+  var TRACE={active:{},timer:null};
+  function renderTraceUI(){
+    var st=document.getElementById('ipkt-trace-state'),btn=document.getElementById('ipkt-trace-toggle');
+    if(!st||!btn)return;
+    var inst=ilogKey?instById(ilogKey):null;
+    if(!inst||inst.role!=='collect'){
+      st.innerHTML='<span class="badge off">无链路</span>';btn.disabled=true;btn.innerHTML=ic('zap')+'激活 trace 60s';return;
+    }
+    if(inst.state!=='running'){
+      st.innerHTML='<span class="badge off">实例未运行</span>';btn.disabled=true;btn.title='实例未运行：POST /api/v1/inst/trace 返回 404';btn.innerHTML=ic('zap')+'激活 trace 60s';return;
+    }
+    btn.disabled=false;btn.title='';
+    var t=TRACE.active[ilogKey];
+    if(t>0){st.innerHTML='<span class="badge warn">已激活 · 剩余 '+t+'s</span>';btn.innerHTML=ic('x')+'提前关闭';}
+    else{st.innerHTML='<span class="badge off">未激活</span>';btn.innerHTML=ic('zap')+'激活 trace 60s';}
+  }
+  function tickTrace(){
+    var changed=false;
+    Object.keys(TRACE.active).forEach(function(k){
+      if(TRACE.active[k]>0){TRACE.active[k]--;changed=true;
+        if(TRACE.active[k]===0){delete TRACE.active[k];toast('报文 trace 已到期自动关闭：'+k+'（60s 窗口结束）')}}
+    });
+    if(changed){renderTraceUI();renderInsts()}
+    if(!Object.keys(TRACE.active).length&&TRACE.timer){clearInterval(TRACE.timer);TRACE.timer=null}
+  }
+  document.getElementById('inst-tabs').addEventListener('click',function(e){
+    var b=e.target.closest('.tab');if(!b)return;
+    setInstTab(b.getAttribute('data-itab'));renderIlog();renderIpkt();renderTraceUI();
+  });
+  document.getElementById('ipkt-trace-toggle').addEventListener('click',function(){
+    if(!ilogKey)return;
+    var inst=instById(ilogKey);if(!inst||inst.role!=='collect'){toast('该实例无通讯链路，不支持报文 trace');return}
+    if(inst.state!=='running'){toast('实例未运行：POST /api/v1/inst/trace 返回 404');return}
+    if(TRACE.active[ilogKey]){
+      delete TRACE.active[ilogKey];renderTraceUI();renderInsts();
+      toast('已提前关闭 '+ilogKey+' 的报文 trace（DELETE /api/v1/inst/trace?inst_id='+ilogKey+' · active=['+Object.keys(TRACE.active).join(',')+']）');
+      return;
+    }
+    TRACE.active[ilogKey]=60;
+    if(!TRACE.timer)TRACE.timer=setInterval(tickTrace,1000);
+    renderTraceUI();renderInsts();
+    toast('已激活 '+ilogKey+' 报文 trace 60s（POST /api/v1/inst/trace {inst_id:"'+ilogKey+'",duration_secs:60} · GET /inst/trace active=['+Object.keys(TRACE.active).join(',')+']）');
+  });
+
   /* 二轮新增视图初始化 */
   renderModelTable();renderScripts();renderStorePkgs();renderIntegrations();
+  renderDiscoveries();renderSecrets();renderStdlib();
 
 
   var initial=location.hash.replace('#','');
