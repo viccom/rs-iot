@@ -239,6 +239,66 @@ test('@FIX2+AUV2-H 实例详情通讯报文：trace 开关（POST/GET/DELETE）�
   await expect(drawer.getByText('未激活')).toBeVisible()
 })
 
+test('@SEM 实例详情通讯报文（语义日志面）：库自管传输的插件显示解码后的收发语义行，复用同一 trace 开关', async ({ page }) => {
+  // roster 的 trace_kind=semantic：协议库自管 socket、拿不到裸字节，激活后给语义日志
+  await page.route('**/api/v1/inst/roster', (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { inst_id: 'iec_line', app_code: 'iec104Client', app_type: 'south', state: 'running', trace_capable: true, trace_kind: 'semantic', app_config: { endpoint: '10.0.0.9:2404', period: 2 }, devices: [] },
+      ]),
+    }))
+  let active: string[] = []
+  const posts: string[] = []
+  await page.route('**/api/v1/inst/trace*', async (r) => {
+    const req = r.request()
+    if (req.method() === 'POST') {
+      posts.push(req.postDataJSON().inst_id)
+      active = [req.postDataJSON().inst_id]
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', deadline_ms: Date.now() + 60000 }) })
+    }
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ active }) })
+  })
+  await page.route('**/api/v1/logs/recent*', (r) => {
+    if (!r.request().url().includes('target=proto_trace')) {
+      return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+    }
+    return r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { ts: '2026-12-27T03:00:00Z', level: 'DEBUG', target: 'proto_trace', message: 'C_IC_NA_1 cot=act ca=1 oa=0 总召', fields: { inst_id: 'iec_line', dir: 'tx' } },
+        { ts: '2026-12-27T03:00:01Z', level: 'DEBUG', target: 'proto_trace', message: 'M_ME_NC_1 cot=spont ca=1 oa=0 neg=0 100=220.5', fields: { inst_id: 'iec_line', dir: 'rx' } },
+      ]),
+    })
+  })
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'iec_line' }).getByRole('button', { name: '详情' }).click()
+  const drawer = page.getByRole('dialog', { name: /实例详情/ })
+  await drawer.getByRole('tab', { name: '通讯报文' }).click()
+  await expect(drawer.locator('.badge', { hasText: '语义日志' })).toBeVisible()
+  await expect(drawer.locator('thead')).toContainText('解码后的收发语义')
+  await expect(drawer.locator('tbody')).toContainText('C_IC_NA_1 cot=act ca=1')
+  await expect(drawer.locator('tbody')).toContainText('M_ME_NC_1 cot=spont ca=1 oa=0 neg=0 100=220.5')
+  // SSE log 帧（target=proto_trace）实时追加；别的实例的行不进本页签
+  await page.evaluate(() => {
+    const es = (window as unknown as { __es: { listeners: Record<string, (e: MessageEvent) => void> } }).__es
+    es.listeners.log({ data: JSON.stringify({ kind: 'log', ts: '2026-12-27T03:00:02Z', level: 'DEBUG', target: 'proto_trace', message: '连接已建立：STARTDT con', fields: { inst_id: 'iec_line', dir: 'evt' } }) } as MessageEvent)
+    es.listeners.log({ data: JSON.stringify({ kind: 'log', ts: '2026-12-27T03:00:02Z', level: 'DEBUG', target: 'proto_trace', message: '别的实例的行', fields: { inst_id: 'other', dir: 'rx' } }) } as MessageEvent)
+  })
+  await expect(drawer.locator('tbody')).toContainText('连接已建立')
+  await expect(drawer.locator('tbody')).not.toContainText('别的实例的行')
+  // 方向过滤：RX 只剩语义收行
+  await drawer.getByRole('button', { name: 'RX 收' }).click()
+  await expect(drawer.locator('tbody tr')).toHaveCount(1)
+  await expect(drawer.locator('tbody')).toContainText('100=220.5')
+  // 激活走同一个开关（POST /inst/trace）
+  await drawer.getByRole('button', { name: '激活 trace 60s' }).click()
+  await expect.poll(() => posts).toContain('iec_line')
+  await expect(drawer.getByText(/已激活/)).toBeVisible()
+})
+
 test('@FIX1/A1 新建加工实例：subscribe（string[]）逗号输入 → inst/set 收到字符串数组', async ({ page }) => {
   // 后端 FieldType rename_all=lowercase → 线上是 stringarray；表单须归一化为 string[] 再拆数组
   await page.route('**/api/v1/plugins', (r) =>

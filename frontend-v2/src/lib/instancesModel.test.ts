@@ -17,6 +17,7 @@ import {
   toInstConfig,
   traceStatusText,
   traceRemainingSecs,
+  traceKindOf,
   traceSupport,
 } from './instancesModel'
 import type { RosterEntry } from '../api/overview'
@@ -268,6 +269,12 @@ describe('AUV2-H trace 支持判定与剩余秒数', () => {
     expect(traceSupport('system', 'running')).toBe('no-link')
     expect(traceSupport('collect', 'running', false)).toBe('no-raw')
     expect(traceSupport('collect', 'stopped', false)).toBe('no-raw')
+  })
+  it('traceKindOf：semantic 只在 roster.trace_kind 明确为 semantic 时成立（缺省/旧值按 raw）', () => {
+    expect(traceKindOf('semantic')).toBe('semantic')
+    expect(traceKindOf('raw')).toBe('raw')
+    expect(traceKindOf('none')).toBe('raw')
+    expect(traceKindOf(undefined)).toBe('raw')
   })
   it('traceRemainingSecs / traceStatusText', () => {
     expect(traceRemainingSecs(1000 + 12_100, 1000)).toBe(13)

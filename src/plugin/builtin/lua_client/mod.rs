@@ -761,7 +761,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "luaClient",
         create: || Box::new(LuaClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

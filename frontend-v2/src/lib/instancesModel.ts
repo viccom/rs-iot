@@ -296,6 +296,14 @@ export type TraceSupport = 'ok' | 'no-link' | 'no-raw' | 'not-running'
  * 脱节：新接入 trace 的插件在前端被误判为「未接入」）。`undefined`（老后端/无
  * app_code 的运行态条目）按「可用」处理，行为向后兼容。
  */
+/** 报文诊断面（roster.trace_kind）：raw = 裸报文 hex；semantic = 库自管传输、无裸报文，激活后给收发语义日志。 */
+export type TraceKind = 'raw' | 'semantic'
+
+/** roster 的 `trace_kind` → 诊断面；缺省 / 旧值一律按裸报文处理（向后兼容）。 */
+export function traceKindOf(kind?: string): TraceKind {
+  return kind === 'semantic' ? 'semantic' : 'raw'
+}
+
 export function traceSupport(role: Role, state: string, traceCapable?: boolean): TraceSupport {
   if (role !== 'collect') return 'no-link'
   if (traceCapable === false) return 'no-raw'

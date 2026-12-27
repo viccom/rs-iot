@@ -7,6 +7,7 @@
 
 mod asdu;
 mod points;
+mod semantic;
 mod write;
 
 use crate::host::HostContext;
@@ -255,19 +256,39 @@ pub(crate) struct Bridge {
     dropped: Arc<AtomicU64>,
     started: watch::Sender<bool>,
     stopped: watch::Sender<bool>,
+    /// 实例 ID：回调跑在库自己的 task 里（不在实例 span 内），日志必须显式带它，
+    /// 才能被 `/logs/recent?inst_id=` 与前端实例详情归属到本实例。
+    inst_id: String,
+    /// 报文 trace 开关：激活期间输出语义日志（`TraceKind::Semantic`，§4.12）。
+    trace: crate::io_trace::TraceRegistry,
 }
 
 impl Bridge {
     #[cfg(test)]
     pub(crate) fn new(tx: mpsc::Sender<Event>) -> Self {
-        Self::build(tx, None)
+        Self::build(
+            tx,
+            None,
+            "test".into(),
+            crate::io_trace::TraceRegistry::new(),
+        )
     }
 
-    pub(crate) fn with_ack(tx: mpsc::Sender<Event>, ack_tx: mpsc::Sender<CommandAck>) -> Self {
-        Self::build(tx, Some(ack_tx))
+    pub(crate) fn with_ack(
+        tx: mpsc::Sender<Event>,
+        ack_tx: mpsc::Sender<CommandAck>,
+        inst_id: String,
+        trace: crate::io_trace::TraceRegistry,
+    ) -> Self {
+        Self::build(tx, Some(ack_tx), inst_id, trace)
     }
 
-    fn build(tx: mpsc::Sender<Event>, ack_tx: Option<mpsc::Sender<CommandAck>>) -> Self {
+    fn build(
+        tx: mpsc::Sender<Event>,
+        ack_tx: Option<mpsc::Sender<CommandAck>>,
+        inst_id: String,
+        trace: crate::io_trace::TraceRegistry,
+    ) -> Self {
         let (started, _) = watch::channel(false);
         let (stopped, _) = watch::channel(false);
         Self {
@@ -277,7 +298,14 @@ impl Bridge {
             dropped: Arc::new(AtomicU64::new(0)),
             started,
             stopped,
+            inst_id,
+            trace,
         }
+    }
+
+    /// 语义 trace 句柄（绑定本实例）。
+    fn sem(&self) -> crate::io_trace::Semantic<'_> {
+        crate::io_trace::Semantic::new(&self.trace, &self.inst_id)
     }
 
     /// 连接是否处于 STARTDT 已启动且其后未停运的状态（周期摘要 `session=` 用）。
@@ -298,7 +326,12 @@ impl Bridge {
     }
 
     pub(crate) async fn on_asdu(&self, asdu: &Asdu) {
-        for ev in points::to_updates(asdu) {
+        let events = points::to_updates(asdu);
+        // 语义 trace（库自管 socket，拿不到裸字节）：每个收到的 ASDU 一行解码摘要。
+        if crate::io_trace::active(&self.trace, &self.inst_id) {
+            self.sem().rx(|| semantic::describe_asdu(asdu, &events));
+        }
+        for ev in events {
             match ev {
                 Event::Point(p) => match self.tx.try_send(Event::Point(p)) {
                     Ok(()) => {
@@ -347,20 +380,43 @@ impl ClientCallback for Bridge {
         // 重连成功即清停运标记：`link_up()` 与停机时的 `wait_stopped` 都以最近一次
         // 状态为准（此前 stopped 置位后永不复位）。
         self.stopped.send_replace(false);
-        tracing::info!("[iec104Client] connection started");
+        // 回调不在实例 span 内：inst_id 既要进文本（落盘日志可读），也要进字段
+        //（ring buffer 按实例过滤 / 前端实例详情归属）。
+        tracing::info!(
+            inst_id = %self.inst_id,
+            "[iec104Client] inst {} connection started（STARTDT con）",
+            self.inst_id
+        );
+        self.sem()
+            .evt(|| "连接已建立：STARTDT con，数据传输启动".into());
     }
 
     async fn on_connection_stopped(&self) {
         self.stopped.send_replace(true);
-        tracing::info!("[iec104Client] connection stopped");
+        tracing::info!(
+            inst_id = %self.inst_id,
+            "[iec104Client] inst {} connection stopped",
+            self.inst_id
+        );
+        self.sem().evt(|| "连接已停止（库按 t0 重连）".into());
     }
 
     async fn on_reconnecting(&self) {
-        tracing::warn!("[iec104Client] reconnecting");
+        tracing::warn!(
+            inst_id = %self.inst_id,
+            "[iec104Client] inst {} reconnecting",
+            self.inst_id
+        );
+        self.sem().evt(|| "链路断开，库重连中".into());
     }
 
     async fn on_error(&self, error: iec104::error::Error) {
-        tracing::warn!("[iec104Client] library error: {error}");
+        tracing::warn!(
+            inst_id = %self.inst_id,
+            "[iec104Client] inst {} library error: {error}",
+            self.inst_id
+        );
+        self.sem().evt(|| format!("库错误: {error}"));
     }
 }
 
@@ -402,12 +458,15 @@ async fn process_events(
     tx: &SampleSender,
     hwid: &crate::types::Hwid,
     unknown: &mut u64,
+    sem: crate::io_trace::Semantic<'_>,
 ) -> bool {
     let mut pending: BTreeMap<String, BTreeMap<String, SampleValue>> = BTreeMap::new();
     for ev in batch {
         let Event::Point(p) = ev else { continue };
         let Some(hits) = index.hits(&p) else {
             *unknown = unknown.saturating_add(1);
+            // 点表错位 / 漏点最常见的一手证据：收得到、但没映射到任何点位。
+            sem.rx(|| semantic::unmapped(p.ca, p.ioa, p.tid));
             continue;
         };
         // R4：质量位 IV=1 的值不可信，投 Null（框架 F-3：显式标记"本拍没有可信值"，
@@ -432,13 +491,19 @@ async fn process_events(
     true
 }
 
-async fn send_gi(client: &Client<Bridge>, cfg: &Iec104Cfg) -> bool {
+async fn send_gi(
+    client: &Client<Bridge>,
+    cfg: &Iec104Cfg,
+    inst_id: &str,
+    sem: crate::io_trace::Semantic<'_>,
+) -> bool {
     let mut a = asdu::interrogation_asdu(cfg.ca);
     a.originator_address = cfg.originator;
+    sem.tx(|| semantic::interrogation(cfg.ca, cfg.originator));
     match client.send_asdu(a).await {
         Ok(()) => true,
         Err(e) => {
-            tracing::warn!("[iec104Client] 总召发送失败: {e}");
+            tracing::warn!("[iec104Client] inst {inst_id} 总召发送失败: {e}");
             false
         }
     }
@@ -749,6 +814,7 @@ async fn handle_write(
     devid: &str,
     index: &WriteIndex,
     cfg: &Iec104Cfg,
+    sem: crate::io_trace::Semantic<'_>,
 ) -> (Result<(), String>, bool) {
     let req: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
@@ -843,7 +909,9 @@ async fn handle_write(
     // 选择半程：对端只登记（不生效），因此它的确认失败必须**只**回执失败，
     // 绝不能继续发 execute——否则一次被拒的选择会变成一次未登记的写入。
     if cfg.select_before_operate {
-        if let Err(e) = client.send_asdu(build(true)).await {
+        let select = build(true);
+        sem.tx(|| semantic::command(select.type_id, target.ca, target.ioa, payload, true));
+        if let Err(e) = client.send_asdu(select).await {
             return (
                 Err(format!(
                     "IEC104 select 发送失败（{} ca={} ioa={}）: {e}",
@@ -852,12 +920,25 @@ async fn handle_write(
                 true,
             );
         }
-        if let Err(e) = write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await {
+        let started = std::time::Instant::now();
+        let acked = write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await;
+        sem.rx(|| {
+            semantic::ack(
+                target.ca,
+                target.ioa,
+                "select",
+                started.elapsed().as_millis(),
+                &acked,
+            )
+        });
+        if let Err(e) = acked {
             return (Err(format!("select 阶段未获正向确认: {e}")), false);
         }
     }
 
-    if let Err(e) = client.send_asdu(build(false)).await {
+    let execute = build(false);
+    sem.tx(|| semantic::command(execute.type_id, target.ca, target.ioa, payload, false));
+    if let Err(e) = client.send_asdu(execute).await {
         return (
             Err(format!(
                 "IEC104 命令发送失败（{} ca={} ioa={}）: {e}",
@@ -866,7 +947,18 @@ async fn handle_write(
             true,
         );
     }
-    match write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await {
+    let started = std::time::Instant::now();
+    let acked = write::wait_ack(ack_rx, target.ca, target.ioa, cfg.io_timeout()).await;
+    sem.rx(|| {
+        semantic::ack(
+            target.ca,
+            target.ioa,
+            "execute",
+            started.elapsed().as_millis(),
+            &acked,
+        )
+    });
+    match acked {
         Ok(()) => (Ok(()), false),
         Err(e) => (Err(e), false),
     }
@@ -922,7 +1014,14 @@ impl Source for Iec104Client {
 
         let (event_tx, mut event_rx) = mpsc::channel::<Event>(1024);
         let (ack_tx, mut ack_rx) = mpsc::channel::<CommandAck>(32);
-        let bridge = Bridge::with_ack(event_tx, ack_tx);
+        let bridge = Bridge::with_ack(
+            event_tx,
+            ack_tx,
+            inst_id.to_string(),
+            ctx.trace_registry.clone(),
+        );
+        // 语义 trace 句柄（§4.12）：库自管 socket，报文 trace 激活期间以收发语义行替代裸字节。
+        let sem = crate::io_trace::Semantic::new(&ctx.trace_registry, inst_id.as_str());
         let mut started_rx = bridge.started_subscribe();
         let client_cfg = ClientConfig {
             address: cfg.host.clone(),
@@ -941,6 +1040,19 @@ impl Source for Iec104Client {
         };
         let mut client = Client::new(client_cfg, bridge.clone());
         let connect_timeout = cfg.io_timeout();
+        sem.evt(|| {
+            format!(
+                "建连 {}:{}（t0={}s t1={}s t2={}s t3={}s k={} w={}，超时 {connect_timeout:?}）",
+                cfg.host,
+                cfg.port,
+                cfg.t0_secs,
+                cfg.t1_secs,
+                cfg.t2_secs,
+                cfg.t3_secs,
+                cfg.k,
+                cfg.w
+            )
+        });
         match tokio::time::timeout(connect_timeout, client.connect()).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -974,7 +1086,7 @@ impl Source for Iec104Client {
         let mut gi_count: u64 = 0;
         let mut unknown_updates: u64 = 0;
         if bridge.wait_started(cfg.io_timeout()).await {
-            if cfg.gi_on_start && send_gi(&client, &cfg).await {
+            if cfg.gi_on_start && send_gi(&client, &cfg, inst_id.as_str(), sem).await {
                 gi_count += 1;
             }
         } else {
@@ -1004,6 +1116,7 @@ impl Source for Iec104Client {
                             &m.devid,
                             &write_index,
                             &cfg,
+                            sem,
                         );
                         tokio::pin!(write);
                         tokio::select! {
@@ -1052,7 +1165,16 @@ impl Source for Iec104Client {
                             break;
                         }
                     }
-                    if !process_events(batch, &index, &tx, &ctx.hwid, &mut unknown_updates).await {
+                    if !process_events(
+                        batch,
+                        &index,
+                        &tx,
+                        &ctx.hwid,
+                        &mut unknown_updates,
+                        sem,
+                    )
+                    .await
+                    {
                         break;
                     }
                     tracker.tick_ok(0);
@@ -1061,12 +1183,15 @@ impl Source for Iec104Client {
                     if changed.is_err() {
                         break;
                     }
-                    if *started_rx.borrow() && cfg.gi_on_start && send_gi(&client, &cfg).await {
+                    if *started_rx.borrow()
+                        && cfg.gi_on_start
+                        && send_gi(&client, &cfg, inst_id.as_str(), sem).await
+                    {
                         gi_count += 1;
                     }
                 }
                 _ = gi_ticker.tick(), if cfg.gi_interval_secs > 0 => {
-                    if send_gi(&client, &cfg).await {
+                    if send_gi(&client, &cfg, inst_id.as_str(), sem).await {
                         gi_count += 1;
                     }
                 }
@@ -1116,7 +1241,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "iec104Client",
         create: || Box::new(Iec104Client),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::Semantic,
     }
 }
 
@@ -1125,6 +1250,82 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Instant;
+
+    /// 语义 trace 真实通路（`TraceKind::Semantic`）：trace 激活后，库回调收到的
+    /// ASDU 在 ring buffer 里变成一行语义日志（target=proto_trace，带 inst_id）；
+    /// 未激活时不输出。链路回调跑在库 task 里（不在实例 span 内），其 info 日志
+    /// 必须自带 inst_id 字段，否则前端实例详情归属不到本实例。
+    #[tokio::test]
+    async fn bridge_emits_semantic_line_only_when_trace_active() {
+        use tracing_subscriber::prelude::*;
+        let buf = Arc::new(crate::log_ringbuffer::LogRingBuffer::new(32));
+        let layer = crate::log_ringbuffer::RingBufferLayer::new(
+            buf.clone(),
+            crate::event_bus::EventBus::dummy(),
+        )
+        .with_filter(tracing_subscriber::EnvFilter::new(
+            crate::RING_BUFFER_FILTER,
+        ));
+        let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        let (tx, _rx) = mpsc::channel(4);
+        let trace = crate::io_trace::TraceRegistry::new();
+        let bridge = Bridge::build(tx, None, "i-sem".into(), trace.clone());
+        // 命令确认 ASDU（COT=7，P/N=0）→ CommandAck
+        let mut asdu = asdu::single_command_asdu(1, 100, true, false);
+        asdu.cot = iec104::cot::Cot::ActivationConfirmation;
+
+        let sem_lines = || {
+            let mut v = buf.query(
+                crate::log_ringbuffer::LogQuery {
+                    inst_id: Some("i-sem"),
+                    target: Some(crate::io_trace::SEMANTIC_TARGET),
+                    ..Default::default()
+                },
+                10,
+            );
+            v.reverse(); // 最近在前 → 时间顺序
+            v
+        };
+        bridge.on_new_objects(asdu.clone()).await; // 未激活：不输出
+        assert!(sem_lines().is_empty(), "trace 未激活时不得输出语义行");
+
+        trace.activate(
+            "i-sem",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+                + 60_000,
+        );
+        bridge.on_new_objects(asdu).await;
+        ClientCallback::on_connection_started(&bridge).await;
+
+        let lines = sem_lines();
+        let msgs: Vec<&str> = lines.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            [
+                "C_SC_NA_1 cot=actcon ca=1 oa=0 neg=0  ack: actcon ca=1 ioa=100",
+                "连接已建立：STARTDT con，数据传输启动",
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|e| e.level == "DEBUG" && e.fields.contains_key("dir")));
+
+        // 链路回调的常规 info 日志自带 inst_id（/logs/recent?inst_id= 能筛到）
+        let info = buf.recent(None, None, 50);
+        let started = info
+            .iter()
+            .find(|e| e.message.contains("connection started"))
+            .expect("connection started 日志存在");
+        assert_eq!(
+            started.fields.get("inst_id").map(String::as_str),
+            Some("i-sem"),
+            "库 task 里的回调日志必须带 inst_id 字段"
+        );
+    }
 
     #[tokio::test]
     async fn bridge_callback_returns_promptly_even_when_consumer_is_slow() {

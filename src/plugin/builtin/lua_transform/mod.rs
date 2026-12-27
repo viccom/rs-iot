@@ -613,6 +613,6 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "luaTransform",
         create: || Box::new(LuaTransform),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }

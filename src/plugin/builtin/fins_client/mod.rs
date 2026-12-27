@@ -1358,7 +1358,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "finsClient",
         create: || Box::new(FinsClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

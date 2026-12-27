@@ -399,7 +399,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "selfMonitor",
         create: || Box::new(SelfMonitor),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
 

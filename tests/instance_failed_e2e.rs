@@ -6,7 +6,7 @@ mod common;
 use async_trait::async_trait;
 use rs_iot::host::{BridgeRegistry, CtlRegistry, HostContext};
 use rs_iot::plugin::instance::{InstState, InstanceManager};
-use rs_iot::plugin::registry::SourceEntry;
+use rs_iot::plugin::registry::{SourceEntry, TraceKind};
 use rs_iot::plugin::sample_sender::SampleSender;
 use rs_iot::plugin::traits::Source;
 use rs_iot::types::{AppType, DeviceBinding, HostKind, Hwid, InstConfig, PluginName, Sample};
@@ -35,7 +35,7 @@ impl Source for ImmediateExitSource {
 inventory::submit!(SourceEntry {
     name: "__test_immediate_exit",
     create: || -> Box<dyn Source> { Box::new(ImmediateExitSource) },
-    trace: false,
+    trace: TraceKind::None,
 });
 
 /// mock source：run() 内 panic。
@@ -59,7 +59,7 @@ impl Source for PanicSource {
 inventory::submit!(SourceEntry {
     name: "__test_panic",
     create: || -> Box<dyn Source> { Box::new(PanicSource) },
-    trace: false,
+    trace: TraceKind::None,
 });
 
 /// mock source：常驻直到 token cancel（模拟正常运行的实例）。
@@ -83,7 +83,7 @@ impl Source for ObedientSource {
 inventory::submit!(SourceEntry {
     name: "__test_obedient",
     create: || -> Box<dyn Source> { Box::new(ObedientSource) },
-    trace: false,
+    trace: TraceKind::None,
 });
 
 fn inst(id: &str, app_code: &str) -> InstConfig {
@@ -272,7 +272,7 @@ impl Source for SlowStartSource {
 inventory::submit!(SourceEntry {
     name: "__test_slow_start",
     create: || -> Box<dyn Source> { Box::new(SlowStartSource) },
-    trace: false,
+    trace: TraceKind::None,
 });
 
 /// P1 回归：`claim_starting` 置 Starting 与 `handles.insert` 之间有一个 await

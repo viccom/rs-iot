@@ -1250,7 +1250,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dlmsClient",
         create: || Box::new(DlmsClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

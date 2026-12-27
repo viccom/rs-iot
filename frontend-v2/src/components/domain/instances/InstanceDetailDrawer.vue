@@ -13,14 +13,16 @@ import {
   fetchInstStats,
   fetchPacketLogs,
   fetchRecentLogs,
+  fetchSemanticTrace,
   reloadInstance,
+  SEMANTIC_TRACE_TARGET,
   type InstStats,
   type LogEntry,
 } from '../../../api/instances'
 import type { RosterEntry } from '../../../api/overview'
 import { fmtInt, fmtTime } from '../../../lib/format'
-import { traceRemainingSecs, traceStatusText, traceSupport, roleOf } from '../../../lib/instancesModel'
-import { packetRow, type PacketRow } from '../../../lib/realtimeModel'
+import { traceKindOf, traceRemainingSecs, traceStatusText, traceSupport, roleOf } from '../../../lib/instancesModel'
+import { packetRow, semanticRow, type PacketRow, type SemanticRow } from '../../../lib/realtimeModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import { useTraceStore } from '../../../stores/trace'
 import { useToast } from '../../../lib/toast'
@@ -28,6 +30,8 @@ import { useToast } from '../../../lib/toast'
 /** 稳定序号行：滑动窗口按 seq 建 key，避免 index key 每帧整表重建（与 SyslogsView 同口径）。 */
 type LogLine = LogEntry & { __seq: number; time: string }
 type PacketLine = PacketRow & { __seq: number }
+/** 语义 trace 行（TraceKind::Semantic 插件：解码后的收发语义，替代裸报文 hex）。 */
+type SemanticLine = SemanticRow & { __seq: number }
 
 const props = defineProps<{ open: boolean; entry: RosterEntry | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -37,6 +41,7 @@ const trace = useTraceStore()
 const tab = ref('overview')
 const logs = ref<LogLine[]>([])
 const packets = ref<PacketLine[]>([])
+const semantics = ref<SemanticLine[]>([])
 const stats = ref<InstStats | null>(null)
 const statsError = ref('')
 const busy = ref(false)
@@ -80,10 +85,13 @@ let unsubPkt: (() => void) | null = null
 /** SSE 日志/报文 80ms 批量合入（与 SyslogsView 同口径），避免高频帧逐帧触发整表 patch。 */
 let pendingLogs: LogLine[] = []
 let pendingPkts: PacketLine[] = []
+let pendingSem: SemanticLine[] = []
 let logFlushTimer: ReturnType<typeof setTimeout> | null = null
 let pktFlushTimer: ReturnType<typeof setTimeout> | null = null
+let semFlushTimer: ReturnType<typeof setTimeout> | null = null
 let nextLogSeq = 1
 let nextPktSeq = 1
+let nextSemSeq = 1
 
 function flushLogs() {
   if (logFlushTimer) {
@@ -111,6 +119,19 @@ function schedulePktFlush() {
   if (pktFlushTimer) return
   pktFlushTimer = setTimeout(flushPkts, 80)
 }
+function flushSem() {
+  if (semFlushTimer) {
+    clearTimeout(semFlushTimer)
+    semFlushTimer = null
+  }
+  if (!pendingSem.length) return
+  semantics.value = [...semantics.value, ...pendingSem].slice(-200)
+  pendingSem = []
+}
+function scheduleSemFlush() {
+  if (semFlushTimer) return
+  semFlushTimer = setTimeout(flushSem, 80)
+}
 
 function startLog() {
   if (unsubLog || !props.entry) return
@@ -133,6 +154,17 @@ function stopLog() {
 function startPkt() {
   if (unsubPkt || !props.entry) return
   const id = props.entry.inst_id
+  if (semanticTrace.value) {
+    // 语义日志面：行经 SSE log 帧到达（target=proto_trace），不在 packet 通道
+    unsubPkt = rt.subscribe('log', (raw) => {
+      const l = raw as { target?: string; message?: string; ts?: string; fields?: Record<string, unknown> } | null
+      if (!l || typeof l !== 'object' || l.target !== SEMANTIC_TRACE_TARGET) return
+      if (l.fields?.inst_id !== id) return
+      pendingSem.push({ ...semanticRow({ ts: l.ts, message: l.message, fields: l.fields }), __seq: nextSemSeq++ })
+      scheduleSemFlush()
+    })
+    return
+  }
   unsubPkt = rt.subscribe('packet', (raw) => {
     const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string; total_len?: number } | null
     if (!f || typeof f !== 'object' || f.inst_id !== id) return
@@ -142,6 +174,7 @@ function startPkt() {
 }
 function stopPkt() {
   flushPkts()
+  flushSem()
   unsubPkt?.()
   unsubPkt = null
 }
@@ -188,9 +221,13 @@ async function loadPackets() {
   busy.value = true
   error.value = ''
   try {
-    const entries = await fetchPacketLogs(id)
+    const entries = semanticTrace.value ? await fetchSemanticTrace(id) : await fetchPacketLogs(id)
     if (seq !== pktSeq || props.entry?.inst_id !== id) return
-    packets.value = entries.map((e) => ({ ...packetRow({ ts: e.ts, fields: e.fields, message: e.message }), __seq: nextPktSeq++ }))
+    if (semanticTrace.value) {
+      semantics.value = entries.map((e) => ({ ...semanticRow({ ts: e.ts, message: e.message, fields: e.fields }), __seq: nextSemSeq++ }))
+    } else {
+      packets.value = entries.map((e) => ({ ...packetRow({ ts: e.ts, fields: e.fields, message: e.message }), __seq: nextPktSeq++ }))
+    }
   } catch (e) {
     if (seq !== pktSeq) return
     error.value = e instanceof Error ? e.message : '报文加载失败'
@@ -225,6 +262,8 @@ const entryId = computed(() => props.entry?.inst_id ?? '')
 const traceState = computed(() =>
   props.entry ? traceSupport(roleOf(props.entry), props.entry.state, props.entry.trace_capable) : 'no-link',
 )
+/** 该实例的报文诊断面：semantic = 协议库自管传输，激活 trace 后给语义日志而非 hex。 */
+const semanticTrace = computed(() => traceKindOf(props.entry?.trace_kind) === 'semantic')
 const traceIsActive = computed(() => !!entryId.value && trace.isActive(entryId.value))
 const traceRemaining = computed(() => traceRemainingSecs(trace.deadlineOf(entryId.value), nowMs.value))
 const traceStatus = computed(() => traceStatusText(traceIsActive.value, traceRemaining.value))
@@ -232,7 +271,7 @@ const traceBadgeText = computed(() => {
   if (traceState.value === 'no-link') return '无链路'
   if (traceState.value === 'no-raw') return '无裸报文'
   if (traceState.value === 'not-running') return '实例未运行'
-  return traceStatus.value
+  return semanticTrace.value ? `语义日志 · ${traceStatus.value}` : traceStatus.value
 })
 const traceBusy = ref(false)
 async function toggleTrace() {
@@ -257,7 +296,11 @@ async function toggleTrace() {
       await trace.activate(id, 60)
       nowMs.value = Date.now()
       refreshedFor = 0
-      showToast(`已激活 ${id} 报文 trace 60s（POST /api/v1/inst/trace · 状态经 GET /inst/trace）`)
+      showToast(
+        semanticTrace.value
+          ? `已激活 ${id} 语义日志 60s（该插件由协议库自管传输，无裸报文；收发语义行进入「通讯报文」与「运行日志」）`
+          : `已激活 ${id} 报文 trace 60s（POST /api/v1/inst/trace · 状态经 GET /inst/trace）`,
+      )
       void loadPackets()
     }
   } catch (e) {
@@ -293,6 +336,7 @@ watch(
     tab.value = 'overview'
     logs.value = []
     packets.value = []
+    semantics.value = []
     stats.value = null
     statsError.value = ''
     error.value = ''
@@ -316,7 +360,7 @@ watch(tab, (t) => {
   if (t === 'packets') {
     startPkt()
     void trace.refresh()
-    if (packets.value.length === 0) void loadPackets()
+    if (packets.value.length === 0 && semantics.value.length === 0) void loadPackets()
   } else stopPkt()
 })
 
@@ -365,6 +409,14 @@ const filteredLogs = computed(() => {
 })
 /** 只渲染最近 500 条匹配，避免大快照拖慢抽屉。 */
 const visibleLogs = computed(() => filteredLogs.value.slice(-500))
+
+const filteredSemantics = computed(() => {
+  const q = pktQ.value.trim().toLowerCase()
+  return semantics.value.filter((r) => {
+    if (pktDir.value !== 'all' && r.dir.toLowerCase() !== pktDir.value) return false
+    return !q || `${r.text} ${r.ts}`.toLowerCase().includes(q)
+  })
+})
 
 const filteredPackets = computed(() => {
   const q = pktQ.value.trim().toLowerCase()
@@ -465,7 +517,7 @@ const filteredPackets = computed(() => {
         >
           {{ d.label }}
         </button>
-        <input v-model="pktQ" class="search" placeholder="搜索 hex / ASCII" aria-label="搜索报文" />
+        <input v-model="pktQ" class="search" :placeholder="semanticTrace ? '搜索语义日志' : '搜索 hex / ASCII'" aria-label="搜索报文" />
         <span class="spacer" />
         <Badge :tone="traceState === 'ok' ? (traceIsActive ? 'warn' : 'off') : 'off'">{{ traceBadgeText }}</Badge>
         <Button
@@ -480,7 +532,24 @@ const filteredPackets = computed(() => {
         </Button>
       </div>
       <div class="table-wrap">
-        <table>
+        <table v-if="semanticTrace">
+          <thead><tr><th>向</th><th>内容（解码后的收发语义）</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="r in filteredSemantics" :key="r.__seq">
+              <td><Badge :tone="r.dir === 'TX' ? 'info' : r.dir === 'RX' ? 'ok' : 'off'">{{ r.dir }}</Badge></td>
+              <td class="mono cell-sub">{{ r.text }}</td>
+              <td class="cell-sub">{{ r.ts }}</td>
+            </tr>
+            <tr v-if="filteredSemantics.length === 0">
+              <td colspan="3">
+                <div class="muted-box">
+                  {{ traceState === 'ok' ? '暂无语义日志（点「激活 trace 60s」后，60s 内的收发与链路事件逐条进入这里）' : '暂无语义日志' }}
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else>
           <thead><tr><th>向</th><th class="num">长</th><th>报文（hex）</th><th>ASCII</th><th>时间</th></tr></thead>
           <tbody>
             <tr v-for="p in filteredPackets" :key="p.__seq">
@@ -501,8 +570,14 @@ const filteredPackets = computed(() => {
         </table>
       </div>
       <p class="cell-sub" style="margin-top: 6px">
-        报文 trace 按实例激活：POST /api/v1/inst/trace {inst_id,duration_secs:60}；GET /inst/trace 返回当前 active 列表；DELETE /inst/trace?inst_id= 提前关闭；实例未运行 404。
-        激活后订阅 SSE packet 或补拉 GET /logs/recent?target=io_trace&amp;inst_id=；trace 只进内存 ring buffer（2000 条/实例），不落盘。
+        <template v-if="semanticTrace">
+          该插件由协议库自管传输（拿不到裸字节），没有 hex 报文；激活 trace 后 60s 内，解码后的收发语义行（请求 / 响应 / 链路事件）逐条进入这里与「运行日志」。
+          开关同报文 trace：POST /api/v1/inst/trace {inst_id,duration_secs:60}；补拉 GET /logs/recent?target=proto_trace&amp;inst_id=；只进内存 ring buffer，不落盘。
+        </template>
+        <template v-else>
+          报文 trace 按实例激活：POST /api/v1/inst/trace {inst_id,duration_secs:60}；GET /inst/trace 返回当前 active 列表；DELETE /inst/trace?inst_id= 提前关闭；实例未运行 404。
+          激活后订阅 SSE packet 或补拉 GET /logs/recent?target=io_trace&amp;inst_id=；trace 只进内存 ring buffer（2000 条/实例），不落盘。
+        </template>
       </p>
     </section>
 

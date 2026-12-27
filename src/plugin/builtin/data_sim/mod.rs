@@ -177,7 +177,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dataSim",
         create: || Box::new(DataSim),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
 

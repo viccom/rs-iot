@@ -1151,7 +1151,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "modbusClient",
         create: || Box::new(ModbusClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

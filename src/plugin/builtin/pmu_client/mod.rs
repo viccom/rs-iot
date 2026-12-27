@@ -750,7 +750,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "pmuClient",
         create: || Box::new(PmuClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

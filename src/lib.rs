@@ -62,6 +62,13 @@ use tokio_util::sync::CancellationToken;
 /// 构建版本标识（供 `/api/v1/sysinfo` 与日志使用）。
 pub const VERSION: &str = "20250123";
 
+/// 日志 ring buffer 的独立 EnvFilter：全局 info + 裸报文 trace（target `io_trace`，
+/// trace 级）+ 语义 trace（target `proto_trace`，debug 级，见 `io_trace::Semantic`）。
+///
+/// 全局 filter 是 info，会滤掉 trace/debug 级；ring buffer layer 用独立 filter 才能
+/// 抓到这两类按需诊断面。单测直接引用本常量，防生产 filter 与测试漂移。
+pub(crate) const RING_BUFFER_FILTER: &str = "info,io_trace=trace,proto_trace=debug";
+
 /// 初始化全局 tracing subscriber。
 ///
 /// 终端输出始终开启；当 `cfg.dir` 非空时额外写日志文件（`tracing-appender` daily 轮转 +
@@ -123,7 +130,7 @@ pub fn init_tracing(
     let ring_capacity = cfg.map(|c| c.ring_buffer_capacity).unwrap_or(2000);
     let ring_buffer = std::sync::Arc::new(crate::log_ringbuffer::LogRingBuffer::new(ring_capacity));
     let ring_filter =
-        EnvFilter::try_new("info,io_trace=trace").unwrap_or_else(|_| EnvFilter::new("info"));
+        EnvFilter::try_new(RING_BUFFER_FILTER).unwrap_or_else(|_| EnvFilter::new("info"));
     // 阶段一 SSE：建事件总线（容量配置化，C 阶段 T2/R6——Rtdata 载荷带值后
     // 事件变大，慢消费者更易 lagged，可经 config 调大），同一 bus 注入
     // RingBufferLayer（日志扇出）、HostContext（报文/状态扇出）、

@@ -2225,7 +2225,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "s7Client",
         create: || Box::new(S7Client),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
 

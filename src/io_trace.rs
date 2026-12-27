@@ -8,8 +8,9 @@
 //!   iec101 / fins(TCP) / dlms；
 //! - 协议层直接调 `dump`（帧已在手或非 AsyncRead/Write 语义）:lua io_engine、
 //!   ethercat FrameTrace hook、fins UDP 收发点；
-//! - 豁免面（库自管 socket 无法注入，§4.12 豁免清单）:opcua / s7 / iec104 /
-//!   melsec / eip / sidecar。
+//! - 语义日志（[`Semantic`]，target `proto_trace`）:库自管 socket、拿不到裸字节但
+//!   协议语义可读的插件——iec104 / melsec，以人读的收发语义行替代 hex dump；
+//! - 无报文诊断面（§4.12 豁免清单）:opcua / s7 / eip / sidecar。
 //!
 //! trace 关闭时 `dump` 快速路径仅一次 DashMap get + AtomicBool load。
 
@@ -263,6 +264,61 @@ impl<T: AsyncWrite + Unpin> TraceIo<T> {
         }
         dump(&self.registry, &self.inst_id, Dir::Tx, redacted);
         Ok(())
+    }
+}
+
+/// 语义 trace 的 tracing target：库自管 socket、拿不到裸字节的插件的「详细报文」面（§4.12）。
+///
+/// 行以 `debug` 级写入——ring buffer 的独立 filter（[`crate::RING_BUFFER_FILTER`]）专门
+/// 放行它，所以能进 `GET /logs/recent?target=proto_trace` 与 SSE `log` 帧（前端实例
+/// 详情可见）；全局 filter（默认 info）不放行，故不进 stdout / daily 文件——与裸报文
+/// trace 同样「按需激活、只进内存、不落盘」。
+pub const SEMANTIC_TARGET: &str = "proto_trace";
+
+/// 该实例的 trace 是否处于激活态（裸报文 dump 与语义日志共用同一个按实例开关）。
+pub fn active(registry: &TraceRegistry, inst_id: &str) -> bool {
+    registry
+        .get(inst_id)
+        .is_some_and(|state| state.check_alive())
+}
+
+/// 语义 trace 句柄：绑定实例，供 `TraceKind::Semantic` 插件在协议收发点打一行人读的
+/// 协议语义（请求 / 响应 / 链路事件），替代拿不到的裸字节 hex dump。
+///
+/// 未激活时三个方法都不调用闭包（零格式化开销）。行字段：`inst_id`、`dir`
+///（`tx` / `rx` / `evt`）、`message`。
+#[derive(Debug, Clone, Copy)]
+pub struct Semantic<'a> {
+    registry: &'a TraceRegistry,
+    inst_id: &'a str,
+}
+
+impl<'a> Semantic<'a> {
+    /// 绑定实例与其 trace 开关注册表。
+    pub fn new(registry: &'a TraceRegistry, inst_id: &'a str) -> Self {
+        Self { registry, inst_id }
+    }
+
+    /// 发送方向：请求 / 命令下发。
+    pub fn tx(&self, line: impl FnOnce() -> String) {
+        self.emit("tx", line);
+    }
+
+    /// 接收方向：响应 / 确认 / 自发上送。
+    pub fn rx(&self, line: impl FnOnce() -> String) {
+        self.emit("rx", line);
+    }
+
+    /// 链路事件：建连 / 断开 / 重连、库错误。
+    pub fn evt(&self, line: impl FnOnce() -> String) {
+        self.emit("evt", line);
+    }
+
+    fn emit(&self, dir: &'static str, line: impl FnOnce() -> String) {
+        if !active(self.registry, self.inst_id) {
+            return;
+        }
+        tracing::debug!(target: SEMANTIC_TARGET, inst_id = self.inst_id, dir, "{}", line());
     }
 }
 
@@ -527,6 +583,76 @@ mod tests {
             }
             other => panic!("应收到 Packet 事件,实得 {other:?}"),
         }
+    }
+
+    /// 语义 trace：仅实例 trace 激活时输出；行经 ring buffer 的**生产 filter** 入池
+    /// （target=proto_trace，带 inst_id / dir 字段）并进 SSE log 通道。
+    #[tokio::test]
+    async fn semantic_lines_only_when_active_and_reach_ring_buffer() {
+        use tracing_subscriber::prelude::*;
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut sse = bus.subscribe();
+        let buf = std::sync::Arc::new(crate::log_ringbuffer::LogRingBuffer::new(64));
+        let layer = crate::log_ringbuffer::RingBufferLayer::new(buf.clone(), bus).with_filter(
+            tracing_subscriber::EnvFilter::new(crate::RING_BUFFER_FILTER),
+        );
+        // set_default 是线程级作用域：本测试用 current_thread 运行时，事件都在本线程发出。
+        let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        let registry = TraceRegistry::new();
+        let sem = Semantic::new(&registry, "inst");
+        sem.tx(|| "must not be emitted".into());
+        registry.activate("inst", future_deadline_ms(60_000));
+        sem.tx(|| "C_IC_NA_1 cot=act ca=1 总召".into());
+        sem.rx(|| "M_ME_NC_1 cot=spont ca=1 100=220.5".into());
+        sem.evt(|| "连接已建立".into());
+        // 另一个未激活实例：不输出
+        Semantic::new(&registry, "other").rx(|| "nope".into());
+
+        // `recent` 最近在前：反转为时间顺序后断言
+        let mut lines = buf.recent(None, Some(SEMANTIC_TARGET), 50);
+        lines.reverse();
+        let of = |id: &str| {
+            lines
+                .iter()
+                .filter(|e| e.fields.get("inst_id").map(String::as_str) == Some(id))
+                .map(|e| {
+                    (
+                        e.fields.get("dir").cloned(),
+                        e.message.clone(),
+                        e.level.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("inst"),
+            [
+                (
+                    Some("tx".into()),
+                    "C_IC_NA_1 cot=act ca=1 总召".into(),
+                    "DEBUG".into()
+                ),
+                (
+                    Some("rx".into()),
+                    "M_ME_NC_1 cot=spont ca=1 100=220.5".into(),
+                    "DEBUG".into()
+                ),
+                (Some("evt".into()), "连接已建立".into(), "DEBUG".into()),
+            ]
+        );
+        assert!(of("other").is_empty(), "未激活实例不得输出");
+
+        // SSE log 通道同样收到（前端实例详情实时可见）
+        let mut got = Vec::new();
+        while let Ok(ev) = sse.try_recv() {
+            if let crate::event_bus::EventPayload::Log { entry } = ev {
+                if entry.target == SEMANTIC_TARGET {
+                    got.push((entry.fields["inst_id"].clone(), entry.message.clone()));
+                }
+            }
+        }
+        assert_eq!(got.len(), 3, "三条语义行都进 SSE log 通道: {got:?}");
     }
 
     #[tokio::test]
