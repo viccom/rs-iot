@@ -709,7 +709,7 @@ end
 ## 传输
 
 - **tcp**（`kind="tcp"`，`endpoint="ip:port"`）：独占 `TcpStream`，懒连接 + 断连重连。**TCP client** 角色。
-- **serial**（`kind="serial"`，`serial_port=...`）：tokio-serial，RTU 帧走串口（Linux 需 libudev-dev）。
+- **serial**（`kind="serial"`，`serial_port=...`）：tokio-serial，RTU 帧走串口。
   串口直连（RS485 主站 / RS232 点对点）。
 - **udp**（`kind="udp"`，`endpoint="ip:port"`）：connected `UdpSocket`，datagram 边界天然保帧。**UDP client** 角色。
 - **mqtt 透传**（`kind="mqtt"`，`endpoint="broker的ip:port"` + `req_topic`/`resp_topic` 必填 +

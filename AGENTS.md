@@ -160,7 +160,7 @@ cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，228 �
 
 默认编译面（2026-08-26 用户裁决，见 decisions/2026-08-26-default-compile-surface.md）：
 **默认 = `lua` + `lua-http` + `opcua` + `modbus`**；`s7`/`eip`/`transform`/`history` **出默认**，需显式 `--features`。
-未编译某协议时建该 `app_code` 实例返回 "source plugin not found"（优雅降级，非崩溃）。现场可按需裁剪——减二进制体积、省系统依赖（如不跑 Modbus RTU 的 Linux 机器可不装 `libudev-dev`）：
+未编译某协议时建该 `app_code` 实例返回 "source plugin not found"（优雅降级，非崩溃）。现场可按需裁剪——减二进制体积 / 省编译时间（`tokio-serial` 对 `serialport` 用 `default-features=false`，实测不链接 `libudev`，故裁剪**不涉及**系统库）：
 
 ```bash
 cargo build --no-default-features --features lua                     # 最小现场（仅 lua 脚本采集）

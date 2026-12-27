@@ -203,8 +203,9 @@ transform = ["dep:rhai"]
 lua = ["dep:mlua", "dep:notify", "dep:ed25519-dalek", "dep:zip", "dep:semver"]
 # Lua HTTP 出站（ctx:http_get/http_post，默认随 lua 开；独立可关以裁 release / 减出站风险面）
 lua-http = ["lua", "dep:reqwest"]
-# 内置南向协议插件（默认全开，向后兼容）。现场可 `--no-default-features --features "..."` 按需裁剪
-# （减体积 / 省系统依赖）。关掉某协议后，该 app_code 建实例会返回 "source plugin not found"
+# 内置南向协议插件（各自独立开关；默认面见上方 `default`）。现场可
+# `--no-default-features --features "..."` 按需裁剪（减二进制体积 / 省编译时间）。
+# 关掉某协议后，该 app_code 建实例会返回 "source plugin not found"
 # （find_source 优雅降级，非崩溃）。详见 docs/decisions/2026-08-07-feature-gating-protocols.md。
 opcua = ["dep:async-opcua"]
 modbus = ["dep:tokio-modbus"]

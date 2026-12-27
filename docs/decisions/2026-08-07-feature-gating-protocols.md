@@ -18,6 +18,12 @@
 >   另含 `eip`（2026-08-17 `1f522e8` 纳入，§2.3 命名表当时未回填）
 > - 文中行号（`instance.rs:78-80` 等）为当时快照，现为 `instance.rs:115-117`；CI minimal 档已扩为
 >   lua 裁剪 + `lua,modbus,opcua` build + `s7,eip` test 三档（`.github/workflows/ci.yml`）
+> - **`libudev` 勘误（2026-12-27 审查）**：§1.1/§2.2/§4.1 及 CI 里「tokio-serial / serialport 在 Linux
+>   链接 libudev，故需 `libudev-dev`」的说法**已过时**——现 `tokio-serial 5.5.0` 对 `serialport`
+>   声明 `default-features = false`，`libudev` 是 serialport 的 optional feature，故不链接
+>   （`cargo tree -e features --all-features` 无 udev；`Cargo.lock` 的 serialport 依赖树亦无）。
+>   CI 的 fmt/clippy/test/minimal/doc 五个 job 已移除 `Install libudev-dev` 步骤。文中
+>   「省系统依赖」的实际收益应改述为「减二进制体积 / 省编译时间」。
 
 ## 1. 现状分析
 
