@@ -44,10 +44,13 @@ env:
 #
 # docs / frontend / audit 三个 job 不依赖这个库，恒定可跑。
 #
-# 「Install libudev-dev」对 `apt-get update` 的失败宽容：runner 镜像里预置的
-# packages.microsoft.com 源偶发 403（与本仓无关；2026-11-27 实测 ubuntu-latest
-# 的 test 作业因此整个挂在装包一步）。Ubuntu 官方源此时已取到列表，故 update
-# 失败不再中断流程，而 install 仍是硬失败——包装不上照样红。
+# 串口依赖不再需要 libudev-dev：`tokio-serial 5.5.0` 对 `serialport` 声明
+# `default-features = false`（Cargo.lock 实测），而 `libudev` 是 `serialport` 的
+# optional feature——`cargo tree -e features --all-features` 无 udev。
+# 故 fmt/clippy/test/minimal/doc 五个 job 已移除 Install libudev-dev 步骤
+# （2026-12-27 审查核实；此前注释称 serialport 链接 libudev，已过时）。
+# ethercat job 仍保留该包名——它同时装 cmake/g++/conan 构建 KickCAT 工装，
+# 包列表未细分。
 
 jobs:
   fmt:
@@ -104,12 +107,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      # serialport/tokio-serial（RTU over serial）在 Linux 链接 libudev，需头文件。
-      - name: Install libudev-dev (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 || true
-          sudo apt-get install -y libudev-dev
       # 全开档
       - name: clippy (all features)
         run: cargo clippy --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra-all,ethercat" -- -D warnings
@@ -150,11 +147,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-      - name: Install libudev-dev (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 || true
-          sudo apt-get install -y libudev-dev
       - run: cargo test --all-targets --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra-all"
 
   minimal:
@@ -185,11 +177,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-      - name: Install libudev-dev (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 || true
-          sudo apt-get install -y libudev-dev
       # test（非 build）：让 feature_gate_e2e（#![cfg(not(feature = "modbus"))]）在
       # 裁剪组合下执行，验证关协议时优雅降级（R1）；同时回归保护裁剪组合下其他测试。
       - run: cargo test --no-default-features --features lua
@@ -235,11 +222,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-      - name: Install libudev-dev (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 || true
-          sudo apt-get install -y libudev-dev
       - run: cargo doc --no-deps --features "lua,lua-http,opcua,modbus,s7,eip,transform,proto-extra-all,ethercat"
 
   ethercat:

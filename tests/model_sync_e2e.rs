@@ -447,6 +447,85 @@ async fn adopt_prechecks_referencing_devices() {
     assert!(models["acme-dtz341@3"].get("provenance").is_none());
 }
 
+/// V2B-1/V2B-2：平台模型扩展元数据经 apply 保留；clone 生成去 provenance 的本地副本，
+/// 源托管版本保留且副本可编辑。
+#[tokio::test]
+async fn clone_platform_model_to_local_preserves_source_and_metadata() {
+    let (app, _handle) = test_app("sync-clone").await;
+    let token = jwt(&app).await;
+    let mut rich = fixture_model();
+    rich["name"] = json!("三相电表");
+    rich["protocol"] = json!("modbus-tcp");
+    rich["param_specs"] = json!({"base": {"desc": "起始寄存器", "default": "0"}});
+    let hash = rs_iot::model::sync::content_hash(&rich);
+    let platform = with_provenance(rich, &hash);
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/sync/apply",
+        json!({"models": [platform]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/clone",
+        json!({"source_model_id": "acme-dtz341@3", "new_model_id": "acme-dtz341-local"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model_id"], "acme-dtz341-local");
+    assert_eq!(body["source_model_id"], "acme-dtz341@3");
+
+    let (_, models) = get_json(&app, &token, "/api/v1/devmodels").await;
+    let source = &models["acme-dtz341@3"];
+    let cloned = &models["acme-dtz341-local"];
+    assert_eq!(source["provenance"]["content_hash"], hash);
+    assert!(cloned.get("provenance").is_none(), "副本必须去 provenance");
+    assert_eq!(cloned["name"], "三相电表");
+    assert_eq!(cloned["protocol"], "modbus-tcp");
+    assert_eq!(cloned["param_specs"]["base"]["default"], "0");
+    assert_eq!(cloned["tags"], source["tags"]);
+    assert_eq!(cloned["comm_profiles"], source["comm_profiles"]);
+
+    // 副本成为普通本地模型，可经 devmodel/update 修改。
+    let mut edited = cloned.clone();
+    edited["desc"] = json!("本地复刻后修改");
+    let (status, body) = post_json(&app, &token, "/api/v1/devmodel/update", edited).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // 目标冲突 / 源不存在 / 非法新 id。
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/clone",
+        json!({"source_model_id": "acme-dtz341@3", "new_model_id": "acme-dtz341-local"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error_code(&body), "local_collision");
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/clone",
+        json!({"source_model_id": "nope", "new_model_id": "x-local"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error_code(&body), "not_found");
+    let (status, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/devmodel/clone",
+        json!({"source_model_id": "acme-dtz341@3", "new_model_id": "bad id"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), "validation_failed");
+}
+
 /// 只读闸 + detach 转本地 + retire 引用守卫。
 #[tokio::test]
 async fn readonly_gates_detach_and_retire() {
@@ -680,8 +759,8 @@ async fn retarget_moves_devices_and_rejects_conflicts() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["status"], "conflict");
-    let conflicts = body["conflicts"].as_array().unwrap();
+    assert_eq!(error_code(&body), "reference_conflict");
+    let conflicts = body["error"]["conflicts"].as_array().unwrap();
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0]["devid"], "d2");
     assert!(conflicts[0]["reason"].as_str().unwrap().contains("ghost"));
@@ -697,7 +776,7 @@ async fn retarget_moves_devices_and_rejects_conflicts() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let conflicts = body["conflicts"].as_array().unwrap();
+    let conflicts = body["error"]["conflicts"].as_array().unwrap();
     assert_eq!(conflicts[0]["devid"], "d4");
     assert!(conflicts[0]["reason"].as_str().unwrap().contains("db"));
 
@@ -710,7 +789,7 @@ async fn retarget_moves_devices_and_rejects_conflicts() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body["conflicts"][0]["reason"]
+    assert!(body["error"]["conflicts"][0]["reason"]
         .as_str()
         .unwrap()
         .contains("不等于"));
@@ -722,7 +801,7 @@ async fn retarget_moves_devices_and_rejects_conflicts() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["conflicts"][0]["devid"], "ghost-dev");
+    assert_eq!(body["error"]["conflicts"][0]["devid"], "ghost-dev");
 
     // 显式 devids 成功（重复 id 去重）
     let (status, body) = post_json(
@@ -802,4 +881,70 @@ async fn devmodel_update_rejects_provenance_injection() {
         "本地记录不得被 update 注入 provenance"
     );
     assert_eq!(models["acme-dtz341@3"]["vendor"], "本地");
+}
+
+/// V2B-15 导出回投：平台模型默认导出含 provenance（走 sync/adopt）；
+/// `?strip_provenance=true` 去掉 provenance 后可经 devmodel/set 重建为本地模型。
+#[tokio::test]
+async fn export_platform_model_strip_provenance_roundtrip() {
+    let (app, handle) = test_app("export-strip").await;
+    let token = jwt(&app).await;
+    let (st, body) = post_json(
+        &app,
+        &token,
+        "/api/v1/sync/apply",
+        json!({"models": [platform_model()]}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // 默认导出保留 provenance → 直接回投 devmodel/set 会被拒（平台模型只走 sync）。
+    let raw = export_bytes(&app, &token, "/api/v1/devmodel/acme-dtz341@3/export").await;
+    let exported: Value = serde_json::from_slice(&raw).expect("导出 JSON");
+    assert!(
+        exported.get("provenance").is_some(),
+        "默认导出应保留平台元数据"
+    );
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", exported).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(error_code(&v), "validation_failed");
+
+    // strip_provenance=true → 改新 id 后可经 devmodel/set 重建为本地模型。
+    let raw = export_bytes(
+        &app,
+        &token,
+        "/api/v1/devmodel/acme-dtz341@3/export?strip_provenance=true",
+    )
+    .await;
+    let mut stripped: Value = serde_json::from_slice(&raw).expect("导出 JSON");
+    assert!(
+        stripped.get("provenance").is_none(),
+        "strip 后不得含 provenance"
+    );
+    stripped["model_id"] = json!("acme-dtz341-local");
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", stripped).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["model_id"], "acme-dtz341-local");
+
+    common::stop_lux(handle).await;
+}
+
+async fn export_bytes(app: &axum::Router, token: &str, uri: &str) -> Vec<u8> {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
+    axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap()
+        .to_vec()
 }

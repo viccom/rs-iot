@@ -1186,6 +1186,7 @@ fn build_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     })
 }
 
@@ -2218,6 +2219,9 @@ impl Source for EthercatClient {
         let mut tracker = StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         tracker.flush().await;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相；跨总线重连存续。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         let counters = Arc::new(BusCounters::default());
         let mut exit_reason = String::new();
         let mut loop_guard = LoopGuard::new(first_loop);
@@ -2260,6 +2264,10 @@ impl Source for EthercatClient {
                 &write_index,
                 &token,
                 bus,
+                &mut tracker,
+                &mut flush_ticker,
+                &mut status_log_ticker,
+                &counters,
             )
             .await;
             let link_err = match outcome {
@@ -2348,6 +2356,10 @@ impl Source for EthercatClient {
 ///
 /// `bus` 按值接管：`JoinHandle` 的 `Future` impl 只存在于owned 上（`&Handle` 不实现
 /// `Future`），而 select 结束后我们要把它的 `BusExit` 结果带出去，所以在这里 move 进来。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "控制面需要同时持有命令/请求通道、写索引与观测句柄"
+)]
 async fn control_plane(
     ctx: &HostContext,
     inst_id: &str,
@@ -2356,6 +2368,10 @@ async fn control_plane(
     write_index: &WriteIndex,
     token: &CancellationToken,
     mut bus: tokio::task::JoinHandle<BusExit>,
+    tracker: &mut StatTracker,
+    flush_ticker: &mut tokio::time::Interval,
+    status_log_ticker: &mut tokio::time::Interval,
+    counters: &BusCounters,
 ) -> BusExit {
     loop {
         tokio::select! {
@@ -2403,6 +2419,29 @@ async fn control_plane(
                     );
                 }
                 ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
+            }
+            _ = status_log_ticker.tick() => {
+                // 摘要只在总线运行期间（本代未退出）被轮询，session 恒为 up。
+                tracing::info!(
+                    "[ethercatClient] inst {inst_id} 运行状态: session=up health={} cycles={} wkc_zero={} not_op={} bad={} stale={} dropped={} sdo_fail={} dc_miss={} reconnects={}",
+                    tracker.status(),
+                    counters.cycles.load(Ordering::Relaxed),
+                    counters.wkc_zero.load(Ordering::Relaxed),
+                    counters.not_op.load(Ordering::Relaxed),
+                    counters.bad.load(Ordering::Relaxed),
+                    counters.stale.load(Ordering::Relaxed),
+                    counters.dropped.load(Ordering::Relaxed),
+                    counters.sdo_fail.load(Ordering::Relaxed),
+                    counters.dc_miss.load(Ordering::Relaxed),
+                    counters.reconnects.load(Ordering::Relaxed),
+                );
+            }
+            _ = flush_ticker.tick() => {
+                // 稳态周期落 stat——`BusCounters` 文档约定的「run 侧 flush ticker 读取」。
+                // 此前 flush_ticker 只在停机后 tick 一次，运行期 extra 计数从不落盘
+                //（2026-12-27 审查补齐摘要时发现并一并修复）。
+                push_counter_extras(tracker, counters);
+                tracker.flush_if_due().await;
             }
         }
     }
@@ -2539,6 +2578,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "ethercatClient",
         create: || Box::new(EthercatClient),
+        trace: true,
     }
 }
 

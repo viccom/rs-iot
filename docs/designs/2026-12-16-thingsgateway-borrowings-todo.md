@@ -111,7 +111,7 @@
 
 **T1.x 实施状态（2026-12-16，按 D1–D5 推荐默认值）**：
 
-- T1.1：`src/plugin/collect_group.rs` 提供 `resolve_groups` / `validate_bindings` / `GroupScheduler`；`bind.collect_group`（缺省 `default`，≤64 字符）与 `bind.interval_ms`（10ms–24h，同组冲突拒绝）；`routes_inst::set` 对 4 个内置轮询插件保存期校验；sidecar 协议文档登记保留键。
+- T1.1：`src/plugin/collect_group.rs` 提供 `resolve_groups` / `validate_bindings` / `GroupScheduler`；`bind.collect_group`（缺省 `default`，≤64 字符）与 `bind.interval_ms`（10ms–24h，同组冲突拒绝）；`routes_inst::set` 对内置轮询插件保存期校验（**2026-12-27 起无条件校验所有实例**——原先按 `GROUPED_APP_CODES` 白名单只校验当时 6 个插件，扩展后漏登记会静默失效，改为无条件 + 删白名单，见 `routes_inst.rs` 注释）；sidecar 协议文档登记保留键。
 - T1.2：Modbus 改成单 task 按组到期队列（`GroupScheduler`），组内仍按 `poll_strategy` 排 `group_polls`；`select!` 加 `biased`（写命令优先于组到期读包）；连接失败用冷却截止代替阻塞 sleep（不挡其它组/写命令）。
 - T1.3：S7 每组过滤 `DevPoints`、EIP 每组预分流 `Targets`；仍在单会话内串行。
 - T1.4：OPC UA 轮询模式按组到期调度；订阅模式保留实例级 ticker 心跳/看门狗，不是精确 group（订阅只有一个 publishing interval）。

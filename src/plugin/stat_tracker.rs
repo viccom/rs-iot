@@ -52,6 +52,23 @@ pub fn flush_ticker(inst_id: &str) -> tokio::time::Interval {
     tokio::time::interval_at(tokio::time::Instant::now() + phase, period)
 }
 
+/// 运行状态摘要日志 ticker（§4.8.1）。
+///
+/// 60s 周期、**首拍在 60s 之后**（启动瞬间不打一条全 0 的 disconnected 摘要，
+/// 与 `opcuaClient` 参考实现同语义：跳过错过的拍避免恢复时连发），并按
+/// `phase_ms(inst_id + "#status")` 在 [60s, 120s) 内散相——多实例同刻启动时不
+/// 挤在同一秒刷屏（与 [`flush_ticker`] 同一套相位算法）。
+pub fn status_log_ticker(inst_id: &str) -> tokio::time::Interval {
+    let period = Duration::from_secs(60);
+    let phase = Duration::from_millis(crate::ticker::phase_ms(
+        &format!("{inst_id}#status"),
+        period,
+    ));
+    let mut it = tokio::time::interval_at(tokio::time::Instant::now() + period + phase, period);
+    it.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    it
+}
+
 impl StatTracker {
     /// 构造（status 初始 running，计数 0）。
     pub fn new(inst_id: String, lux: EmbeddedClient) -> Self {
@@ -139,14 +156,19 @@ impl StatTracker {
         self.status_dirty = false;
     }
 
-    /// 当前 tick_count（测试用）。
-    #[cfg(test)]
+    /// 当前累计成功 tick 数（周期运行摘要行用，§4.8.1）。
     pub fn tick_count(&self) -> u64 {
         self.stat.tick_count
     }
 
-    /// 当前 status（测试用）。
-    #[cfg(test)]
+    /// 当前累计失败 tick 数（周期运行摘要行用，§4.8.1）。
+    pub fn fail_count(&self) -> u64 {
+        self.stat.fail_count
+    }
+
+    /// 当前 health status（`running` / `degraded` / `stopped`）——周期运行摘要行的
+    /// `health=` 字段（§4.8.1）。摘要里的 `session=` 只反映连接对象在不在，
+    /// 实例是否健康以它为准。
     pub fn status(&self) -> &str {
         &self.stat.status
     }
@@ -167,6 +189,32 @@ impl StatTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 周期摘要 ticker（§4.8.1）：首拍在 60s 后 + 按 inst_id 散相（[60s,120s)），
+    /// 其后每 60s 一拍——不得是裸 `interval` 的「启动即首拍」。
+    #[tokio::test(start_paused = true)]
+    async fn status_log_ticker_first_tick_after_60s_and_phased() {
+        let t0 = tokio::time::Instant::now();
+        let mut a = status_log_ticker("instA");
+        a.tick().await;
+        let first_a = t0.elapsed().as_millis() as u64;
+        let expected_a = 60_000 + crate::ticker::phase_ms("instA#status", Duration::from_secs(60));
+        assert_eq!(first_a, expected_a, "首拍 = 60s + 相位");
+        assert!((60_000..120_000).contains(&first_a), "首拍落在 [60s, 120s)");
+        // 第二拍间隔固定 60s
+        a.tick().await;
+        assert_eq!(
+            t0.elapsed().as_millis() as u64,
+            first_a + 60_000,
+            "其后每 60s 一拍"
+        );
+        // 不同实例相位不同（同一算法、确定性）
+        let mut b = status_log_ticker("instB");
+        let t1 = tokio::time::Instant::now();
+        b.tick().await;
+        let expected_b = 60_000 + crate::ticker::phase_ms("instB#status", Duration::from_secs(60));
+        assert_eq!(t1.elapsed().as_millis() as u64, expected_b);
+    }
 
     // EmbeddedClient 无 Default 实现，沿用 db::stat / db::luakv 的测试范式：
     // 起 lux（port 0 + 独立 temp data_dir）取 client。本模块单测不调 flush，

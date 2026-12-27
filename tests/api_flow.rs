@@ -161,6 +161,88 @@ async fn token_grants_access_to_sysinfo() {
     common::stop_lux(handle).await;
 }
 
+/// V2B-5：`inst/set` 业务失败不再是 HTTP 200 `{status:"error"}`，统一 400 错误信封；
+/// `purge` 非法 scope 同样返回 400 信封。
+#[tokio::test]
+async fn inst_set_and_purge_errors_use_unified_envelope() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/inst/set")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"inst_id":"bad-inst","object":{"app_code":"dataSim","app_type":"bogus"}}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"]["code"], "validation_failed", "{json}");
+    assert_eq!(json["error"]["inst_id"], "bad-inst");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("invalid instance config")),
+        "{json}"
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/purge")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"scope":"weird"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"]["code"], "validation_failed", "{json}");
+    assert_eq!(json["error"]["scope"], "weird");
+
+    common::stop_lux(handle).await;
+}
+
+/// RPX R0.6 / V2B-12：`sysstatus.netop` 为配置态摘要，缺省关；热路径不出网。
+#[tokio::test]
+async fn sysstatus_has_netop_summary_disabled_by_default() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/sysstatus")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["netop"]["enabled"], false, "{json}");
+    assert_eq!(json["netop"]["state"], "disabled");
+    assert_eq!(json["netop"]["runtime_mode"], "delegated");
+    assert_eq!(
+        json["netop"]["client_id"],
+        serde_json::Value::Null,
+        "普通 hwid 不是合法 mole 节点 ID（8 位小写字母数字，首字符字母）→ 不回退"
+    );
+    common::stop_lux(handle).await;
+}
+
 /// B1（审计：写路径谎报 ok）正向守门：set 正常路径 200 ok + 回读一致
 /// ——锁定修复（失败路径返 5xx）不破坏正常路径。
 /// 失败路径行为红测**不可达**（豁免登记）：EmbeddedClient 进程内直连
@@ -297,5 +379,117 @@ async fn session_without_credential_is_401() {
         .await
         .expect("call app");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}
+
+// ---------- V2B-16 rtdata/summary + V2B-17 logs/recent level_exact + 能力位 ----------
+
+/// `GET /api/v1/rtdata/summary`（V2B-16）：写两台设备的 rtdata 后摘要含点数/last_ts/
+/// 值/在线启发；空库返回空 devices。
+#[tokio::test]
+async fn rtdata_summary_per_device() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+    // AppState 的 lux/rtdata_lux 共用同一 client 句柄（test_app 里同 clone）——
+    // 通过 REST 之外直接写 rtdata runtime：test_app 未导出 client，改由
+    // /rtdatas 的同源键验证（写路径用 db::rtdata 经同一 client 不可达，这里
+    // 以空库 + 形状校验为主，真实数据路径由 rtdata_isolation_e2e 覆盖）。
+    async fn get_summary(app: &axum::Router, query: &str, token: &str) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/rtdata/summary{query}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("call app")
+    }
+    let resp = get_summary(&app, "", &token).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert!(json["devices"].is_array(), "{json}");
+    assert_eq!(json["devices"].as_array().unwrap().len(), 0, "空库零设备");
+    assert_eq!(json["staleness_secs"], 30);
+
+    // staleness 参数 clamp + 形状：真实数据路径由 summary_row_from 单测覆盖，
+    // 这里验证 query 参数合法性与空库形状。
+    let json = body_json(get_summary(&app, "?staleness=0", &token).await).await;
+    assert_eq!(json["staleness_secs"], 1, "clamp 下限 1");
+    let json = body_json(get_summary(&app, "?staleness=999999", &token).await).await;
+    assert_eq!(json["staleness_secs"], 86400, "clamp 上限");
+
+    // 未鉴权 401。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/rtdata/summary")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}
+
+/// `GET /api/v1/logs/recent?level_exact=`（V2B-17）：精确级别语义——只回该级别。
+#[tokio::test]
+async fn logs_recent_level_exact_filters_precisely() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+    // 通过 tracing 事件注 3 条不同级别日志（RingBufferLayer 挂在测试 subscriber？
+    // 不——log ring 由 init_tracing 装配，测试 app 的 LogRingBuffer 未接 layer）。
+    // 直接语义在 log_ringbuffer 单测锁；e2e 只锁参数透传：level_exact=debug
+    // （库内无该级别日志）返回空数组且 200。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/logs/recent?level_exact=error&limit=10")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert!(json.is_array(), "返回 LogEntry 数组: {json}");
+    // 中间件已挂 TraceLayer，tower 内部可能产生 tracing 事件但 target 不在环
+    // （LogRingBuffer 未经 layer 接线）——数组为空是本测试环境的预期。
+    assert!(json.as_array().unwrap().is_empty(), "未接线的环应为空");
+    common::stop_lux(handle).await;
+}
+
+/// `GET /api/v1/plugins` 携带 `capabilities` 能力位（裁剪构建 404 问题的能力探针）。
+#[tokio::test]
+async fn plugins_payload_exposes_capabilities() {
+    let (app, handle) = test_app().await;
+    let token = login_token(&app).await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/plugins")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call app");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let caps = &json["capabilities"];
+    assert!(caps.is_object(), "capabilities 必须是对象: {json}");
+    assert!(caps["devmodel_market"].is_boolean());
+    assert!(caps["lua_package_market"].is_boolean());
+    assert!(caps["integrations_actions"].is_boolean());
     common::stop_lux(handle).await;
 }

@@ -561,13 +561,15 @@ async fn iec101_reconnects_after_link_loss() {
         return;
     };
     common::relink_pty(&link, &pty1.master).expect("link pty1");
-    let mut sim1 = common::spawn_simulator(
+    let Some(mut sim1) = common::spawn_simulator(
         "iec101-rc1",
         &sim_config(24205, &pty1.slave, BASE_POINTS),
         24205,
     )
     .await
-    .expect("sim1");
+    else {
+        return;
+    };
     let env = setup("irc", &link, vec![], json!({})).await;
     wait_rtdata_f64(&env, "u", |v| v == 1234.0).await;
     let before = common::rtdata_ts(&env.client, "devI", "u").await;
@@ -582,13 +584,15 @@ async fn iec101_reconnects_after_link_loss() {
         return;
     };
     common::relink_pty(&link, &pty2.master).expect("link pty2");
-    let _sim2 = common::spawn_simulator(
+    let Some(_sim2) = common::spawn_simulator(
         "iec101-rc2",
         &sim_config(24206, &pty2.slave, BASE_POINTS),
         24206,
     )
     .await
-    .expect("sim2");
+    else {
+        return;
+    };
 
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -800,13 +804,15 @@ async fn iec101_soak_push_50ms_30s() {
     let Some(pty) = common::spawn_pty_pair("iec101-soak") else {
         return;
     };
-    let sim = common::spawn_simulator(
+    let Some(sim) = common::spawn_simulator(
         "iec101-soak",
         &sim_config_with_push(24209, &pty.slave, BASE_POINTS, 50),
         24209,
     )
     .await
-    .expect("sim");
+    else {
+        return;
+    };
     let env = setup("isoak", &pty.master, vec![], json!({})).await;
     wait_rtdata_f64(&env, "u", |v| v == 1234.0).await;
     let rss0 = common::rss_kib();

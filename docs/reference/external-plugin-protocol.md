@@ -42,7 +42,7 @@ rs-iot 通过 **sidecarClient bridge** 接入任意语言（C/C++/Go/Rust/Java/P
 | Hello | 0x01 | 握手 | ext→bridge | `{inst_id, token, ver}` |
 | HelloAck | 0x02 | 握手应答 | bridge→ext | `{ok, msg, heartbeat_secs}`（`heartbeat_secs` 仅成功形态携带） |
 | ConfigPush | 0x03 | 配置下发 | bridge→ext | `{inst_id, v, devices:[...]}` + v3 `app_config` |
-| DataUp | 0x04 | 数据上行 | ext→bridge | `{devid, samples:[{tag,value,ts},...]}` |
+| DataUp | 0x04 | 数据上行 | ext→bridge | `{devid, samples:[{tag,value,ts,q?,reason?},...]}` |
 | Command | 0x05 | 写命令 | bridge→ext | `{cmd_id, devid, cmd, data}` |
 | CommandAck | 0x06 | 写命令应答 | ext→bridge | `{cmd_id, ok, err?}` |
 | Heartbeat | 0x07 | 心跳 | ext→bridge | `{ts}` 或空（bridge 仅检测超时，不发） |
@@ -58,11 +58,12 @@ rs-iot 通过 **sidecarClient bridge** 接入任意语言（C/C++/Go/Rust/Java/P
 
 ## 5. 数据上行 DataUp
 
-外部采集后发 `DataUp{devid, samples:[{tag, value, ts}, ...]}`。
+外部采集后发 `DataUp{devid, samples:[{tag, value, ts, q?, reason?}, ...]}`。
 
 - **批量**：一帧可带多 sample（不同 ts 也行），bridge 拆成多个 Sample 逐个入库
 - **value**：JSON 数字 / 布尔 / 字符串（bridge 按 `SampleValue` 解析：整数→Int、浮点→Float、布尔→Bool、字符串→Str）
 - **ts**：Unix 秒，用**采集时刻**（非发送时刻）——补传时保留原 ts
+- **q / reason（可选，QLY-T-Q6）**：点级质量 `q ∈ "good" | "uncertain" | "bad"`（小写；缺省 = good），`reason` 为可选原因串（如 `"BadTimeout"`，仅 `q` 非 good 时生效）。旧外部插件不发 → 缺省 good；非法 `q` 按协议违例整帧拒收（bridge warn `bad frame`）。透传后落 rtdata 四元组（非 good）与历史 `v_quality` 列，语义同 `docs/designs/2026-12-26-quality-flag-design.md` §5.5
 - **校验闸（M-3）**：devid 必须 ∈ 本实例绑定设备 ∧ tag 必须 ∈ 该设备模型点表（ConfigPush v2 的 `tags[].name`）——未建模 sample 被 bridge 拒收（warn + `gate_rejected` 计数，被拒 tag 进 `discoveries` 发现队列供 rs-iot 侧人工 adopt 建模——数据本身不入库），合法 sample 正常入库
 
 ## 6. 写命令 Command

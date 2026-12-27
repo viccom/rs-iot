@@ -165,6 +165,7 @@ async fn pipeline_routes_rtdata_to_memory_runtime_and_discovery_to_config() {
             devid: "dev_iso_pipe".into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         })
         .await
         .expect("send sample");
@@ -462,4 +463,107 @@ async fn rtdata_clears_on_restart_while_config_survives() {
     common::stop_rtdata_lux(rt_handle2).await;
     common::stop_lux(cfg_handle2).await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// V2B-10：`GET /rtdatas?inst_id=` 按归属实例过滤（dev2inst 归属表）。
+/// transform 派生点与采集设备都经 SampleSender 登记 dev2inst——脚本编辑器
+/// 「实时数据」按实例过滤派生点的轻量端点。覆盖：归属设备可见、
+/// 非归属设备被滤掉、未知实例返回空对象、与 dev_id 交集为空返回空对象。
+#[tokio::test]
+async fn rtdatas_filter_by_inst_id_ownership() {
+    let dir = common::test_data_dir("rtdata-iso-inst");
+    let dir_s = dir.to_str().expect("utf8");
+    let (cfg_handle, cfg_client) = common::start_lux(dir_s).await;
+    let (rt_handle, rt_client) = common::start_rtdata_lux(dir_s).await;
+    rs_iot::db::identity::bootstrap(&cfg_client)
+        .await
+        .expect("bootstrap");
+
+    // 两台设备各写一个点。
+    let mut values = BTreeMap::new();
+    values.insert("temp".to_string(), SampleValue::Float(1.0));
+    rs_iot::db::rtdata::write(&rt_client, "it-hwid", "devOwned", &values, 1_700_000_000)
+        .await
+        .expect("write owned");
+    let mut values = BTreeMap::new();
+    values.insert("temp".to_string(), SampleValue::Float(2.0));
+    rs_iot::db::rtdata::write(&rt_client, "it-hwid", "devOther", &values, 1_700_000_000)
+        .await
+        .expect("write other");
+
+    // dev2inst 登记：transform-t1 归属 devOwned（SampleSender 发送时登记的等价态）。
+    rs_iot::db::dev_registry::note(&cfg_client, "devOwned", "transform-t1")
+        .await
+        .expect("note dev2inst");
+
+    let app = mk_app_state(cfg_client, rt_client);
+    let tok = login_token(&app).await;
+    let auth = format!("Bearer {tok}");
+
+    // 归属实例过滤：只见 devOwned。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/rtdatas?inst_id=transform-t1")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert!(json.get("devOwned").is_some(), "归属设备可见: {json}");
+    assert!(json.get("devOther").is_none(), "非归属设备应被滤掉: {json}");
+
+    // 未知实例 → 空对象（与 logs inst_id 口径一致）。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/rtdatas?inst_id=no-such")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert!(json.as_object().is_some_and(|m| m.is_empty()), "{json}");
+
+    // dev_id 与 inst_id 交集为空 → 空对象。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/rtdatas?inst_id=transform-t1&dev_id=devOther")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json, serde_json::json!({}), "交集为空返回空对象: {json}");
+
+    // 不带 inst_id：行为不变（全量）。
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/rtdatas")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert!(
+        json.get("devOwned").is_some() && json.get("devOther").is_some(),
+        "{json}"
+    );
+
+    common::stop_lux(cfg_handle).await;
+    common::stop_rtdata_lux(rt_handle).await;
 }

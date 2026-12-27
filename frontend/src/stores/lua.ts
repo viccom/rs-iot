@@ -4,6 +4,31 @@ import { ref } from 'vue'
 import type { LuaScript, LuaVersion } from '../types'
 import { api } from '../api/client'
 
+/** 商店目录条目（GET /lua/packages/catalog，V2G-G6 只读投影）。 */
+export interface CatalogEntry {
+  id: string
+  publisher: string
+  kind: string
+  version: string
+  channel: string
+  roles: string[]
+  size: number
+  installed: boolean
+  installed_version: string | null
+  /** publisher 是否在信任白名单内（false = 置灰）。 */
+  allowed: boolean
+}
+
+/** 已安装托管包条目（GET /lua/packages）。 */
+export interface InstalledPackage {
+  install_name: string
+  id: string
+  version: string
+  kind?: string
+  roles?: string[]
+  channel?: string | null
+}
+
 /**
  * lua 资产管理 store（脚本 scripts/<名>/main.lua + 站点共享库 scripts/_lib/<org>/...）。
  *
@@ -43,6 +68,83 @@ export const useLuaStore = defineStore('lua', () => {
   const stdlibFiles = ref<Record<string, unknown>[]>([])
   /** 最近一次 stdlib 同步结果文案（含版本/文件数/重载数；失败走 error）。 */
   const stdlibLastSync = ref('')
+  /** 商店目录（GET /lua/packages/catalog；只读投影，V2G-G6）。 */
+  const catalog = ref<CatalogEntry[]>([])
+  /** 已安装托管包（GET /lua/packages）。 */
+  const installed = ref<InstalledPackage[]>([])
+  /** 最近一次包 sync 结果文案（失败走 error）。 */
+  const syncLastResult = ref('')
+
+  /** 拉取商店目录（只读投影；Hub 不可达 → error，不抛）。 */
+  async function loadCatalog(): Promise<boolean> {
+    loading.value = true
+    error.value = ''
+    try {
+      const r = await api('/api/rsiot/api/v1/lua/packages/catalog')
+      if (!r.ok) {
+        error.value = `加载商店目录失败 (${r.status})`
+        return false
+      }
+      const data = await r.json()
+      catalog.value = (data.items ?? []) as CatalogEntry[]
+      return true
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '加载商店目录失败'
+      return false
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** 拉取已安装托管包清单。 */
+  async function loadInstalledPackages(): Promise<boolean> {
+    loading.value = true
+    error.value = ''
+    try {
+      const r = await api('/api/rsiot/api/v1/lua/packages')
+      if (!r.ok) {
+        error.value = `加载已安装包失败 (${r.status})`
+        return false
+      }
+      const data = await r.json()
+      installed.value = (data.packages ?? data ?? []) as InstalledPackage[]
+      return true
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '加载已安装包失败'
+      return false
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** 安装/升级包（POST /lua/packages/sync；`id` 可为空 = 同步全部已安装）。 */
+  async function syncPackage(id?: string): Promise<boolean> {
+    loading.value = true
+    error.value = ''
+    syncLastResult.value = ''
+    try {
+      const body = id ? { packages: [id], mode: 'latest' } : { mode: 'latest' }
+      const r = await api('/api/rsiot/api/v1/lua/packages/sync', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      })
+      if (!r.ok) {
+        error.value = `同步包失败 (${r.status})`
+        return false
+      }
+      const data = await r.json()
+      const applied = (data.applied ?? data.would_apply ?? []) as unknown[]
+      const failed = (data.failed ?? data.would_fail ?? []) as unknown[]
+      syncLastResult.value = `应用 ${applied.length}，失败 ${failed.length}，重载 ${data.reloaded ?? 0}`
+      if (failed.length) error.value = `部分包同步失败：${JSON.stringify(failed)}`
+      return failed.length === 0
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '同步包失败'
+      return false
+    } finally {
+      loading.value = false
+    }
+  }
 
   /** 拉取资产列表（脚本 + 共享库并行；任一失败保留另一侧）。 */
   async function loadScripts() {
@@ -238,6 +340,12 @@ export const useLuaStore = defineStore('lua', () => {
     rollback,
     loadStdlib,
     syncStdlib,
+    catalog,
+    installed,
+    syncLastResult,
+    loadCatalog,
+    loadInstalledPackages,
+    syncPackage,
     markDirty,
     reset,
   }

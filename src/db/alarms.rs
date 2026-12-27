@@ -19,6 +19,13 @@ use lux::EmbeddedClient;
 /// lux hash 名（全局单表）。
 const HASH: &str = "alarms";
 
+/// 确认态独立 Hash（ALM-T1，设计 D2）：field = key，value = JSON `{by, ts}`。
+///
+/// **为什么独立表**：`fire` 是 `HGET → 改 → HSET` 整包读改写；ack 若写进 `alarms`
+/// 的 JSON，落在 HGET/HSET 之间会被 fire 覆盖（确认静默丢失，人动作不能接受）。
+/// 独立表后 fire 完全不碰它，无竞态；`clear` 级联 `HDEL`（防孤儿）。
+const ACK_HASH: &str = "alarm_acks";
+
 /// 全局活跃告警键上限（复审 P1-1）：频控限速率不限基数——失控脚本若不设上限，
 /// 20/s × 86400s ≈ 172 万键/天（~250MB/天持久写入 + 面板全量 HGETALL/渲染/排序
 /// 同步占住 lux session）。达上限后新键拒（返回 [`FireOutcome::Capped`]），
@@ -28,8 +35,13 @@ pub const ALARM_MAX_KEYS: usize = 1000;
 /// fire 结果（api 层据此返 true/false 并计数）。
 #[derive(Debug, PartialEq, Eq)]
 pub enum FireOutcome {
-    /// 已存储，携带更新后的 count。
-    Stored(u64),
+    /// 已存储。
+    Stored {
+        /// 更新后的累计触发次数（排障用；SSE 帧不带 count）。
+        count: u64,
+        /// 首次触发时间（ALM-T1；发布会话帧回填用）。
+        first_ts: String,
+    },
     /// 新键被基数上限拒绝（`alarm_hash_capped` 计数）。
     Capped,
 }
@@ -43,12 +55,20 @@ pub struct AlarmItem {
     pub level: String,
     /// 来源实例 ID（宿主填，脚本不可伪造）。
     pub source: String,
+    /// 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警/未传 → `None`）。
+    pub devid: Option<String>,
     /// 人类可读描述。
     pub message: String,
     /// 最后一次 fire 的 ISO8601 时间戳。
     pub ts: String,
     /// 累计触发次数（同 key 重复 fire 递增）。
     pub count: u64,
+    /// 首次 fire 的 ISO8601 时间戳（ALM-T1；旧记录无该字段 → 读时回退 `ts`）。
+    pub first_ts: String,
+    /// 确认人（user_id / "accesskey"；未确认 → `None`）。
+    pub ack_by: Option<String>,
+    /// 首次确认时间（ISO8601；未确认 → `None`）。
+    pub ack_ts: Option<String>,
 }
 
 /// 存储记录（value JSON；key 即 field 不重复存，spec §1.2）。
@@ -56,9 +76,23 @@ pub struct AlarmItem {
 struct AlarmRecord {
     level: String,
     source: String,
+    /// V2G-G8：关联设备（`serde(default)` 向后兼容旧记录）。
+    #[serde(default)]
+    devid: Option<String>,
     message: String,
     ts: String,
     count: u64,
+    /// ALM-T1：首次 fire 时间。`serde(default)`——旧记录无该字段可直接反序列化，
+    /// 读取回退 `ts`（不要求迁移）。
+    #[serde(default)]
+    first_ts: Option<String>,
+}
+
+/// 确认记录（value JSON；`alarm_acks`）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AlarmAck {
+    by: String,
+    ts: String,
 }
 
 /// 触发/更新一条告警：HGET 现值 → `count+1`（无则 1）→ HSET 覆盖
@@ -75,8 +109,12 @@ pub async fn fire(
     source: &str,
     message: &str,
     ts: &str,
+    devid: Option<&str>,
 ) -> Result<FireOutcome, RsIotError> {
-    let count = match get(c, key).await? {
+    // 单次 HGET 取现值（ALM-T1：count 与 first_ts 共用同一次读取，避免二次 HGET
+    // 引入更大的 RMW 窗口；两者均非正确性数据，竞态语义可接受）。
+    let existing = get(c, key).await?;
+    let count = match &existing {
         Some(item) => item.count + 1,
         None => {
             // 新键：基数护栏（复审 P1-1）。execute_value 把 RESP 错误转 Err；
@@ -91,15 +129,23 @@ pub async fn fire(
             1
         }
     };
+    // ALM-T1（D3）：首次 fire 记 first_ts，已有键 fire 保持不变。RMW 竞态下
+    // 同键并发首 fire 可能取到两个几乎相同的值之一——不涉正确性，接受（同 count）。
+    let first_ts = match &existing {
+        Some(item) => item.first_ts.clone(),
+        None => ts.to_string(),
+    };
     let rec = AlarmRecord {
         level: level.to_string(),
         source: source.to_string(),
+        devid: devid.map(str::to_string),
         message: message.to_string(),
         ts: ts.to_string(),
         count,
+        first_ts: Some(first_ts.clone()),
     };
     crate::db::execute_write(c, "HSET", &[HASH, key, &serde_json::to_string(&rec)?]).await?;
-    Ok(FireOutcome::Stored(count))
+    Ok(FireOutcome::Stored { count, first_ts })
 }
 
 /// 读一条告警（REST clear 取清除前条目用：level/message 沿用条目值；无则 `None`）。
@@ -119,9 +165,13 @@ pub async fn get(c: &EmbeddedClient, key: &str) -> Result<Option<AlarmItem>, RsI
         key: key.to_string(),
         level: rec.level,
         source: rec.source,
+        devid: rec.devid,
         message: rec.message,
+        first_ts: rec.first_ts.unwrap_or_else(|| rec.ts.clone()),
         ts: rec.ts,
         count: rec.count,
+        ack_by: None,
+        ack_ts: None,
     }))
 }
 
@@ -145,14 +195,31 @@ pub async fn clear_with_event(
     publish_when_absent: bool,
     absent_source: &str,
 ) -> Result<bool, RsIotError> {
-    let (existed, level, message, source) = match get(c, key).await? {
-        Some(it) => (true, it.level, it.message, it.source),
+    let existing = get(c, key).await?;
+    // ALM-T3：Clear 帧回填 first_ts 与 ack_*（存在条目时用条目值；无条目用当下/None）。
+    // ack 在 clear 前读取——clear 会级联删 ack，帧保留"清除前是否已确认"。
+    let (existed, level, message, source, first_ts, devid) = match &existing {
+        Some(it) => (
+            true,
+            it.level.clone(),
+            it.message.clone(),
+            it.source.clone(),
+            it.first_ts.clone(),
+            it.devid.clone(),
+        ),
         None => (
             false,
             String::new(),
             String::new(),
             absent_source.to_string(),
+            crate::event_bus::now_iso8601(),
+            None,
         ),
+    };
+    let ack = if existed {
+        get_ack(c, key).await?
+    } else {
+        None
     };
     clear(c, key).await?;
     if existed || publish_when_absent {
@@ -161,7 +228,11 @@ pub async fn clear_with_event(
             key: key.to_string(),
             level,
             source,
+            devid,
             message,
+            first_ts,
+            ack_by: ack.as_ref().map(|(by, _)| by.clone()),
+            ack_ts: ack.as_ref().map(|(_, ts)| ts.clone()),
             ts: crate::event_bus::now_iso8601(),
         });
     }
@@ -171,7 +242,69 @@ pub async fn clear_with_event(
 /// 清除一条告警（HDEL，不存在也 Ok——幂等）。纯存储原语；带 EventBus Clear 帧
 /// 的宿主编排走 [`clear_with_event`]。
 pub async fn clear(c: &EmbeddedClient, key: &str) -> Result<(), RsIotError> {
-    crate::db::execute_write(c, "HDEL", &[HASH, key]).await
+    // ALM-T1（R1）：级联删确认态，防孤儿 ack。两次 HDEL 非原子——若 ack 删成功而
+    // alarms 删失败，最坏是告警仍在但确认丢失（用户可重新确认）；反向则 ack 变孤儿
+    // （不会：先删 alarms 再删 ack，失败即整体 500，下次重试）。故先删 alarms。
+    crate::db::execute_write(c, "HDEL", &[HASH, key]).await?;
+    crate::db::execute_write(c, "HDEL", &[ACK_HASH, key]).await
+}
+
+/// 确认一条告警（ALM-T1，D1/D2）。写入独立 `alarm_acks`——`fire` 不碰它，无覆盖竞态。
+///
+/// 幂等（D1/§3.3）：已确认再确认 → 保留**最早**的 `by`/`ts`（审计语义「第一次有人
+/// 响应」），返回 `false`（= 本次未改变状态，用于「仅首次 ack 发帧」判定）。
+/// 返回 `true` = 本次首次确认。
+///
+/// 不校验 key 是否在 `alarms` 中——调用方（REST/编排）负责；ack 不存在的 key 无意义
+/// 但不报错（与 clear 幂等一致）。**注意**：若对不存在于 alarms 的 key ack，会留下一条
+/// 无对应告警的 ack 记录；REST 层先查条目再 ack 以避免（见 routes_alarm）。
+pub async fn ack(c: &EmbeddedClient, key: &str, by: &str, ts: &str) -> Result<bool, RsIotError> {
+    if get_ack(c, key).await?.is_some() {
+        return Ok(false);
+    }
+    let rec = AlarmAck {
+        by: by.to_string(),
+        ts: ts.to_string(),
+    };
+    crate::db::execute_write(c, "HSET", &[ACK_HASH, key, &serde_json::to_string(&rec)?]).await?;
+    Ok(true)
+}
+
+/// 读一条确认记录（`None` = 未确认）。
+pub async fn get_ack(
+    c: &EmbeddedClient,
+    key: &str,
+) -> Result<Option<(String, String)>, RsIotError> {
+    let v = c.execute_value("HGET", &[ACK_HASH, key]).await?;
+    let Some(raw) = embedded_to_string(v) else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<AlarmAck>(&raw) {
+        Ok(a) => Ok(Some((a.by, a.ts))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 列全部确认记录：`key → (by, ts)`（list 合并 ack 用）。
+pub async fn list_acks(
+    c: &EmbeddedClient,
+) -> Result<std::collections::HashMap<String, (String, String)>, RsIotError> {
+    let v = c.execute_value("HGETALL", &[ACK_HASH]).await?;
+    let mut out = std::collections::HashMap::new();
+    if let lux::EmbeddedValue::Array(arr) = v {
+        let mut i = 0;
+        while i + 1 < arr.len() {
+            let k = embedded_to_string(arr[i].clone()).unwrap_or_default();
+            let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+            if !k.is_empty() {
+                if let Ok(a) = serde_json::from_str::<AlarmAck>(&raw) {
+                    out.insert(k, (a.by, a.ts));
+                }
+            }
+            i += 2;
+        }
+    }
+    Ok(out)
 }
 
 /// 列全部活跃告警，按 ts 倒序（最新在前；spec §4）。
@@ -181,6 +314,8 @@ pub async fn clear(c: &EmbeddedClient, key: &str) -> Result<(), RsIotError> {
 pub async fn list(c: &EmbeddedClient) -> Result<Vec<AlarmItem>, RsIotError> {
     let v = c.execute_value("HGETALL", &[HASH]).await?;
     let mut out = Vec::new();
+    // ALM-T1（D2/§5 T1）：一次性取全部确认记录，按 key 合并（n ≤ 1000 可忽略）。
+    let acks = list_acks(c).await?;
     if let lux::EmbeddedValue::Array(arr) = v {
         // RESP 扁平序列：k1, v1, k2, v2, ...（同 secrets::list 解析形态）。
         let mut i = 0;
@@ -189,13 +324,19 @@ pub async fn list(c: &EmbeddedClient) -> Result<Vec<AlarmItem>, RsIotError> {
             let raw = embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
             if !k.is_empty() {
                 if let Ok(rec) = serde_json::from_str::<AlarmRecord>(&raw) {
+                    let ack = acks.get(&k);
                     out.push(AlarmItem {
                         key: k,
                         level: rec.level,
                         source: rec.source,
+                        devid: rec.devid,
                         message: rec.message,
+                        // 旧记录无 first_ts → 回退 ts（D3，不要求迁移）。
+                        first_ts: rec.first_ts.unwrap_or_else(|| rec.ts.clone()),
                         ts: rec.ts,
                         count: rec.count,
+                        ack_by: ack.map(|(by, _)| by.clone()),
+                        ack_ts: ack.map(|(_, ts)| ts.clone()),
                     });
                 }
             }
@@ -245,10 +386,18 @@ mod tests {
             "inst-a",
             "温度过高",
             "2026-08-21T01:00:00+00:00",
+            None,
         )
         .await
         .unwrap();
-        assert_eq!(n, FireOutcome::Stored(1), "首次 fire 应 Stored(1)");
+        assert_eq!(
+            n,
+            FireOutcome::Stored {
+                count: 1,
+                first_ts: "2026-08-21T01:00:00+00:00".to_string()
+            },
+            "首次 fire 应 Stored(count=1) 且 first_ts=ts"
+        );
 
         let item = get(&c, "dev1.temp_high").await.unwrap().expect("应存在");
         assert_eq!(item.count, 1);
@@ -262,13 +411,36 @@ mod tests {
     #[tokio::test]
     async fn fire_same_key_increments_and_overwrites() {
         let c = test_client("fire-inc").await;
-        fire(&c, "k", "info", "s1", "m1", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
-        let n = fire(&c, "k", "error", "s1", "m2", "2026-08-21T02:00:00+00:00")
-            .await
-            .unwrap();
-        assert_eq!(n, FireOutcome::Stored(2), "二次 fire 应 Stored(2)");
+        fire(
+            &c,
+            "k",
+            "info",
+            "s1",
+            "m1",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        let n = fire(
+            &c,
+            "k",
+            "error",
+            "s1",
+            "m2",
+            "2026-08-21T02:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            n,
+            FireOutcome::Stored {
+                count: 2,
+                first_ts: "2026-08-21T01:00:00+00:00".to_string()
+            },
+            "二次 fire：count=2 且 first_ts 保持首次值"
+        );
 
         let item = get(&c, "k").await.unwrap().unwrap();
         assert_eq!(item.count, 2);
@@ -284,21 +456,34 @@ mod tests {
     async fn fire_new_key_capped_at_limit() {
         let c = test_client("alarms-cap").await;
         for i in 0..ALARM_MAX_KEYS {
-            let r = fire(&c, &format!("k{i}"), "warn", "s", "m", "t")
+            let r = fire(&c, &format!("k{i}"), "warn", "s", "m", "t", None)
                 .await
                 .unwrap();
-            assert_eq!(r, FireOutcome::Stored(1), "达上限前新键应 Stored：k{i}");
+            assert!(
+                matches!(r, FireOutcome::Stored { count: 1, .. }),
+                "达上限前新键应 Stored(count=1)：k{i}"
+            );
         }
         // 第 1001 个新键：Capped。
-        let r = fire(&c, "k_new", "warn", "s", "m", "t").await.unwrap();
+        let r = fire(&c, "k_new", "warn", "s", "m", "t", None)
+            .await
+            .unwrap();
         assert_eq!(r, FireOutcome::Capped, "达上限后新键应 Capped");
         // 既有键更新不受限（count 递增）。
-        let r = fire(&c, "k0", "warn", "s", "m2", "t2").await.unwrap();
-        assert_eq!(r, FireOutcome::Stored(2), "既有键更新恒放行");
+        let r = fire(&c, "k0", "warn", "s", "m2", "t2", None).await.unwrap();
+        assert!(
+            matches!(r, FireOutcome::Stored { count: 2, .. }),
+            "既有键更新恒放行（count=2）"
+        );
         // 清除一个键释放容量后新键恢复。
         clear(&c, "k0").await.unwrap();
-        let r = fire(&c, "k_new", "warn", "s", "m", "t").await.unwrap();
-        assert_eq!(r, FireOutcome::Stored(1), "容量释放后新键恢复 Stored");
+        let r = fire(&c, "k_new", "warn", "s", "m", "t", None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(r, FireOutcome::Stored { count: 1, .. }),
+            "容量释放后新键恢复 Stored"
+        );
     }
 
     #[tokio::test]
@@ -306,7 +491,7 @@ mod tests {
         let c = test_client("clear").await;
         clear(&c, "missing").await.unwrap();
 
-        fire(&c, "k", "warn", "s", "m", "2026-08-21T01:00:00+00:00")
+        fire(&c, "k", "warn", "s", "m", "2026-08-21T01:00:00+00:00", None)
             .await
             .unwrap();
         clear(&c, "k").await.unwrap();
@@ -314,19 +499,142 @@ mod tests {
         clear(&c, "k").await.unwrap();
     }
 
+    /// ALM-T1：新键 fire 写 first_ts；已有键 fire 保持 first_ts、更新 ts。
+    #[tokio::test]
+    async fn fire_first_ts_stable_across_updates() {
+        let c = test_client("first-ts").await;
+        fire(
+            &c,
+            "k",
+            "warn",
+            "s",
+            "m1",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "k",
+            "error",
+            "s",
+            "m2",
+            "2026-08-21T05:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        let item = get(&c, "k").await.unwrap().unwrap();
+        assert_eq!(item.ts, "2026-08-21T05:00:00+00:00", "ts 取最新");
+        assert_eq!(
+            item.first_ts, "2026-08-21T01:00:00+00:00",
+            "first_ts 保持首次"
+        );
+    }
+
+    /// ALM-T1：旧 JSON（无 first_ts）反序列化成功，读取回退 ts。
+    #[tokio::test]
+    async fn get_legacy_record_without_first_ts_falls_back_to_ts() {
+        let c = test_client("legacy-first-ts").await;
+        // 模拟旧记录：直接 HSET 一条无 first_ts 的 JSON（旧版本形态）。
+        crate::db::execute_write(
+            &c,
+            "HSET",
+            &[
+                HASH,
+                "old",
+                r#"{"level":"warn","source":"s","message":"m","ts":"2026-08-21T01:00:00+00:00","count":3}"#,
+            ],
+        )
+        .await
+        .unwrap();
+        let item = get(&c, "old").await.unwrap().expect("旧记录可读");
+        assert_eq!(item.first_ts, "2026-08-21T01:00:00+00:00", "回退 ts");
+        assert_eq!(item.count, 3);
+        // list 同样回退。
+        let items = list(&c).await.unwrap();
+        assert_eq!(items[0].first_ts, "2026-08-21T01:00:00+00:00");
+    }
+
+    /// ALM-T1/D1：ack 首次写入；幂等（保留最早 by/ts）；list 合并；clear 级联删。
+    #[tokio::test]
+    async fn ack_first_wins_and_clear_cascades() {
+        let c = test_client("ack").await;
+        fire(
+            &c,
+            "k",
+            "error",
+            "s",
+            "m",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        // 首次 ack → true。
+        assert!(ack(&c, "k", "admin", "2026-08-21T02:00:00+00:00")
+            .await
+            .unwrap());
+        // 重复 ack → false 且保留最早 by/ts（审计"第一次有人响应"）。
+        assert!(!ack(&c, "k", "other", "2026-08-21T03:00:00+00:00")
+            .await
+            .unwrap());
+        let (by, ts) = get_ack(&c, "k").await.unwrap().expect("ack 存在");
+        assert_eq!(by, "admin");
+        assert_eq!(ts, "2026-08-21T02:00:00+00:00");
+        // list 合并 ack。
+        let items = list(&c).await.unwrap();
+        assert_eq!(items[0].ack_by.as_deref(), Some("admin"));
+        assert_eq!(
+            items[0].ack_ts.as_deref(),
+            Some("2026-08-21T02:00:00+00:00")
+        );
+        // clear 级联删 ack（无孤儿）。
+        clear(&c, "k").await.unwrap();
+        assert!(
+            get_ack(&c, "k").await.unwrap().is_none(),
+            "ack 应随 clear 消失"
+        );
+    }
+
     /// list 按 ts 倒序（最新在前，spec §4）；不同 key 各自独立。
     #[tokio::test]
     async fn list_orders_by_ts_desc() {
         let c = test_client("list-desc").await;
-        fire(&c, "old", "info", "s", "m", "2026-08-21T01:00:00+00:00")
-            .await
-            .unwrap();
-        fire(&c, "mid", "warn", "s", "m", "2026-08-21T02:00:00+00:00")
-            .await
-            .unwrap();
-        fire(&c, "new", "error", "s", "m", "2026-08-21T03:00:00+00:00")
-            .await
-            .unwrap();
+        fire(
+            &c,
+            "old",
+            "info",
+            "s",
+            "m",
+            "2026-08-21T01:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "mid",
+            "warn",
+            "s",
+            "m",
+            "2026-08-21T02:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
+        fire(
+            &c,
+            "new",
+            "error",
+            "s",
+            "m",
+            "2026-08-21T03:00:00+00:00",
+            None,
+        )
+        .await
+        .unwrap();
 
         let items = list(&c).await.unwrap();
         let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
@@ -356,6 +664,7 @@ mod tests {
             "inst-a",
             "m",
             "2026-08-21T01:00:00+00:00",
+            None,
         )
         .await
         .unwrap();
@@ -366,6 +675,7 @@ mod tests {
             "inst-a",
             "m",
             "2026-08-21T01:01:00+00:00",
+            None,
         )
         .await
         .unwrap();

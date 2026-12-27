@@ -177,30 +177,58 @@ fn validate_message(message: &str) -> Result<(), String> {
 /// `_self` 首参吸收冒号隐式 self；`source` 一律取 `ac.inst.inst_id`（宿主填，
 /// 脚本不可伪造——API 无 source 参数）。
 pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> mlua::Result<()> {
-    // --- ctx:fire_event(key, level, message) -> bool | nil,err ---
+    // --- ctx:fire_event(key, level, message, devid?) -> bool | nil,err ---
     let lux_fire = ac.ctx_host.lux.clone();
     let event_fire = ac.ctx_host.event_tx.clone();
     let inst_fire = ac.inst.inst_id.as_str().to_string();
     let stats_fire = ac.alarm.clone();
+    // V2G-G8：devid 归属校验集合——实例绑定设备（装配期静态）∪ 运行时上报设备
+    // （set_value 动态）。脚本传入的 devid 必须在集合内，否则 nil,err（防伪造归属）。
+    let bound_devs: std::collections::BTreeSet<String> =
+        ac.inst.devices.iter().map(|b| b.devid.clone()).collect();
+    let runtime_devs = ac.runtime_devs.clone();
     let fire_fn =
         lua.create_async_function(
             move |lua,
-                  (_self, key, level, message): (
+                  (_self, key, level, message, devid): (
                 Value,
                 LuaString,
                 LuaString,
+                Option<LuaString>,
                 Option<LuaString>,
             )| {
                 let lux = lux_fire.clone();
                 let event = event_fire.clone();
                 let inst = inst_fire.clone();
                 let stats = stats_fire.clone();
+                let bound = bound_devs.clone();
+                let runtime = runtime_devs.clone();
                 async move {
                     let key = key.to_string_lossy().to_string();
                     let level = level.to_string_lossy().to_string();
                     let message = message
                         .map(|m| m.to_string_lossy().to_string())
                         .unwrap_or_default();
+                    // V2G-G8：可选 devid——必须在实例绑定∪运行时设备集内（防伪造归属）。
+                    let devid = match &devid {
+                        Some(d) => {
+                            let d = d.to_string_lossy().to_string();
+                            let in_runtime = runtime
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .contains(&d);
+                            if !bound.contains(&d) && !in_runtime {
+                                return Ok((
+                                    Value::Nil,
+                                    Value::String(lua.create_string(format!(
+                                        "fire_event: devid {d:?} 不属于本实例绑定设备"
+                                    ))?),
+                                ));
+                            }
+                            Some(d)
+                        }
+                        None => None,
+                    };
                     // 入口校验（spec §2）：违例 nil,err（可感知）——不触频控不落库。
                     if let Err(e) = validate_key(&key)
                         .and_then(|()| validate_level(&level))
@@ -217,8 +245,16 @@ pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> 
                         return Ok((Value::Boolean(false), Value::Nil));
                     }
                     let ts = crate::event_bus::now_iso8601();
-                    let outcome =
-                        crate::db::alarms::fire(&lux, &key, &level, &inst, &message, &ts).await;
+                    let outcome = crate::db::alarms::fire(
+                        &lux,
+                        &key,
+                        &level,
+                        &inst,
+                        &message,
+                        &ts,
+                        devid.as_deref(),
+                    )
+                    .await;
                     if matches!(outcome, Ok(crate::db::alarms::FireOutcome::Capped)) {
                         // 复审 P1-1：全局基数上限（1000 键）拒新键——返 false
                         // （与频控同形态）+ hash_capped 计数；既有键不受影响。
@@ -230,7 +266,7 @@ pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> 
                         return Ok((Value::Boolean(false), Value::Nil));
                     }
                     match outcome {
-                        Ok(_count) => {
+                        Ok(crate::db::alarms::FireOutcome::Stored { first_ts, .. }) => {
                             // 审计 key 级（spec §2：不落 message 全文防日志洪水）。
                             tracing::info!("[alarm] fire key={key} level={level} by={inst}");
                             // 同 key 1s 抖动（spec §3）：count 已 ++（风暴可见性），
@@ -241,11 +277,19 @@ pub(super) fn register(lua: &Lua, ctx: &mlua::Table, ac: &super::ApiCtx<'_>) -> 
                                     key,
                                     level,
                                     source: inst,
+                                    devid,
                                     message,
+                                    first_ts,
+                                    ack_by: None,
+                                    ack_ts: None,
                                     ts,
                                 });
                             }
                             Ok((Value::Boolean(true), Value::Nil))
+                        }
+                        // Capped 已在上方提前返回，此处不可达（保持 arm 穷尽）。
+                        Ok(crate::db::alarms::FireOutcome::Capped) => {
+                            Ok((Value::Boolean(false), Value::Nil))
                         }
                         Err(e) => Err(mlua::Error::RuntimeError(format!("fire_event: {e}"))),
                     }

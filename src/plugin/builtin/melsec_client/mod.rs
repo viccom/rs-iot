@@ -870,6 +870,7 @@ async fn send_device_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     tx.send(sample).await.is_ok()
 }
@@ -917,6 +918,8 @@ impl Source for MelsecClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let io_timeout = Duration::from_millis(cfg.timeout_ms);
@@ -974,6 +977,17 @@ impl Source for MelsecClient {
                     }
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[melsecClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} reconnects={}",
+                        if client.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        reconnects,
+                    );
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
@@ -1090,6 +1104,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "melsecClient",
         create: || Box::new(MelsecClient),
+        trace: false,
     }
 }
 

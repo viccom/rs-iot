@@ -393,18 +393,25 @@ async fn connect(
     port: u16,
     timeout: Duration,
     what: &str,
-) -> Result<TcpStream, String> {
+    inst_id: &str,
+    trace_registry: &crate::io_trace::TraceRegistry,
+) -> Result<crate::io_trace::TraceIo<TcpStream>, String> {
     let stream = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
         .await
         .map_err(|_| format!("连接{what} {host}:{port} 超时（{timeout:?}）"))?
         .map_err(|e| format!("连接{what} {host}:{port}: {e}"))?;
     let _ = stream.set_nodelay(true);
-    Ok(stream)
+    // 报文 trace（§4.12）：自己持有 socket 的裸报文协议必须接入。
+    Ok(crate::io_trace::TraceIo::new(
+        stream,
+        inst_id.to_string(),
+        trace_registry.clone(),
+    ))
 }
 
 /// 等一帧 CFG-1（管理口）。
 async fn read_cfg_frame(
-    mgmt: &mut TcpStream,
+    mgmt: &mut crate::io_trace::TraceIo<TcpStream>,
     buf: &mut Vec<u8>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
@@ -444,8 +451,18 @@ async fn run_session(
     counters: &mut Counters,
     ctx: &HostContext,
     inst_id: &str,
+    status_log_ticker: &mut tokio::time::Interval,
 ) -> SessionOutcome {
-    let mut mgmt = match connect(&cfg.host, cfg.port, cfg.io_timeout(), "管理口").await {
+    let mut mgmt = match connect(
+        &cfg.host,
+        cfg.port,
+        cfg.io_timeout(),
+        "管理口",
+        inst_id,
+        &ctx.trace_registry,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => return SessionOutcome::Reconnect(e),
     };
@@ -504,7 +521,16 @@ async fn run_session(
         return SessionOutcome::Reconnect(format!("发送 OpenData 失败: {e}"));
     }
     let data_port = cfg.effective_data_port();
-    let mut data = match connect(&cfg.host, data_port, cfg.io_timeout(), "数据口").await {
+    let mut data = match connect(
+        &cfg.host,
+        data_port,
+        cfg.io_timeout(),
+        "数据口",
+        inst_id,
+        &ctx.trace_registry,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => return SessionOutcome::Reconnect(e),
     };
@@ -569,6 +595,7 @@ async fn run_session(
                                                     devid,
                                                     values: vals,
                                                     timestamp: i64::from(f.soc),
+                                                        quality: BTreeMap::new(),
                                                 };
                                                 if tx.send(sample).await.is_err() {
                                                     return SessionOutcome::Reconnect(
@@ -618,6 +645,19 @@ async fn run_session(
                     return SessionOutcome::Reconnect(format!("心跳发送失败: {e}"));
                 }
             }
+            _ = status_log_ticker.tick() => {
+                tracing::info!(
+                    "[pmuClient] inst {inst_id} 运行状态: session=open health={} ticks={} fails={} data_port={} frames={} bad_frames={} corrupt_bytes={} reconnects={}",
+                    tracker.status(),
+                    tracker.tick_count(),
+                    tracker.fail_count(),
+                    data_port,
+                    counters.frames,
+                    counters.bad_frames,
+                    counters.corrupt_bytes,
+                    counters.reconnects,
+                );
+            }
             _ = flush_ticker.tick() => {
                 flush_counters(tracker, counters);
                 tracker.flush_if_due().await;
@@ -660,6 +700,10 @@ impl Source for PmuClient {
         let mut tracker = StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         tracker.flush().await;
         let mut counters = Counters::default();
+        // 周期运行摘要（§4.8.1）：ticker 建在会话之外——不随 run_session 每次重连
+        // 重建（重连后立即再打一条摘要的旧行为）。（首拍在 60s 后 + 相位散列）
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
 
         loop {
             if token.is_cancelled() {
@@ -676,6 +720,7 @@ impl Source for PmuClient {
                 &mut counters,
                 &ctx,
                 inst_id.as_str(),
+                &mut status_log_ticker,
             )
             .await
             {
@@ -705,6 +750,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "pmuClient",
         create: || Box::new(PmuClient),
+        trace: true,
     }
 }
 

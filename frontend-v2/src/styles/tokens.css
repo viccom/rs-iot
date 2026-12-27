@@ -1,0 +1,78 @@
+/* frontend-v2/src/styles/tokens.css
+ * 设计令牌（设计标准 §4 / AUV2 D5）：--iot-* 前缀、作用域 .app + [data-theme="dark"]，
+ * 不覆盖宿主 :root（D9 嵌入隔离）。组件禁止写死色值，只消费这些变量。
+ * 取值与 docs/designs/2026-12-24-admin-ui-redesign-prototype.html 逐项一致。 */
+.app {
+  --iot-bg: #f5f6f8;
+  --iot-surface: #ffffff;
+  --iot-surface-2: #f0f2f5;
+  --iot-surface-3: #e8ebef;
+  --iot-border: #dde2e8;
+  --iot-border-strong: #c5ccd5;
+  --iot-text: #161b22;
+  --iot-text-2: #344054;
+  --iot-muted: #667085;
+  --iot-primary: #1f4e8c;
+  --iot-primary-hover: #183d6e;
+  --iot-on-primary: #ffffff;
+  --iot-primary-soft: #e8f0fb;
+  --iot-success: #16794b;
+  --iot-success-soft: #e6f5ee;
+  --iot-warning: #b45309;
+  --iot-warning-soft: #fff4e5;
+  --iot-danger: #b42318;
+  --iot-danger-soft: #fdecec;
+  --iot-info: #0b6b8a;
+  --iot-info-soft: #e6f6fb;
+  --iot-shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --iot-shadow-md: 0 6px 20px rgba(16, 24, 40, 0.12);
+  --iot-scrim: rgba(16, 24, 40, 0.32);
+  --iot-scrim-strong: rgba(16, 24, 40, 0.4);
+  --iot-radius: 8px;
+  --iot-radius-sm: 6px;
+  --iot-sidebar-w: 232px;
+  --iot-topbar-h: 48px;
+  --iot-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  --iot-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --iot-chart-1: #1f4e8c;
+  --iot-chart-2: #0b6b8a;
+  --iot-chart-3: #6b7f99;
+  --iot-chart-4: #8a6d3b;
+  --iot-chart-5: #5b5f8a;
+}
+
+/* Console 深色（设计标准 §4 右列）：颜色/阴影/图表令牌全覆盖，不做半套深色。 */
+.app[data-theme="dark"] {
+  --iot-bg: #0e1116;
+  --iot-surface: #161b22;
+  --iot-surface-2: #1c222b;
+  --iot-surface-3: #242c37;
+  --iot-border: #2b3440;
+  --iot-border-strong: #3a4554;
+  --iot-text: #e6edf3;
+  --iot-text-2: #c2ccd6;
+  --iot-muted: #8b98a8;
+  --iot-primary: #6ea8f0;
+  --iot-primary-hover: #8ab8f5;
+  --iot-on-primary: #0b0f14;
+  --iot-primary-soft: #16283f;
+  --iot-success: #4ac48a;
+  --iot-success-soft: #122c21;
+  --iot-warning: #e0a458;
+  --iot-warning-soft: #33250f;
+  --iot-danger: #f28b82;
+  --iot-danger-soft: #351a18;
+  --iot-info: #67c4dd;
+  --iot-info-soft: #102a33;
+  --iot-accent-industrial: #72ddff;
+  --iot-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --iot-shadow-md: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --iot-scrim: rgba(0, 0, 0, 0.5);
+  --iot-scrim-strong: rgba(0, 0, 0, 0.6);
+  --iot-chart-1: #6ea8f0;
+  --iot-chart-2: #67c4dd;
+  --iot-chart-3: #98a2b3;
+  --iot-chart-4: #e0a458;
+  --iot-chart-5: #a5a0e0;
+}

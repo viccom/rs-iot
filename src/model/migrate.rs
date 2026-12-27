@@ -304,18 +304,13 @@ mod tests {
 
     /// C-7：新协议插件必须登记为「地址类插件」，否则旧配置迁移与 e2e 的
     /// `register_devices_as_models` 都会把 children.value 当 tag 名、addr 置 None。
+    ///
+    /// 遍历对象直接取 [`ADDR_VALUE_APPS`] 本身（不另抄一份名单）——此前手抄的
+    /// 8 项与常量的 13 项漂移（漏 dlt645Client/eipClient/modbusClient/opcuaClient/
+    /// s7Client），新插件漏登记时测试仍绿（2026-12-27 审查修正）。
     #[test]
     fn new_protocol_plugins_keep_child_value_as_addr() {
-        for app in [
-            "iec104Client",
-            "iec101Client",
-            "pmuClient",
-            "melsecClient",
-            "dlmsClient",
-            "finsClient",
-            "ethercatClient",
-            "s7ppiClient",
-        ] {
+        for app in ADDR_VALUE_APPS {
             let mut legacy = legacy_inst("x", app);
             legacy.devices.push(LegacyDevice {
                 value: "d1".into(),

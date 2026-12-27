@@ -363,6 +363,134 @@ async fn import_query_readonly_rollback_detach_remove() {
     common::stop_lux(t.handle).await;
 }
 
+/// V2B-3：托管包复刻为本地——整包目录复制、移除 sidecar、原托管包保留。
+#[tokio::test]
+async fn clone_managed_package_to_local_keeps_source_and_files() {
+    let t = test_app(Vec::new()).await;
+    let pkg = package("viccom/demo", "1.0.0", "function collect() end");
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/import",
+        &t.token,
+        Some("application/vnd.iot.luapkg"),
+        pkg,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let source = t.scripts.join("viccom__demo");
+    std::fs::write(source.join("README.md"), "package docs").unwrap();
+    std::fs::create_dir_all(source.join("lib")).unwrap();
+    std::fs::write(source.join("lib/helper.lua"), "return {}").unwrap();
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "demo-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert_eq!(body["install_name"], "demo-local");
+    assert_eq!(body["source_install_name"], "viccom__demo");
+    assert_eq!(body["kind"], "local");
+
+    let cloned = t.scripts.join("demo-local");
+    assert!(cloned.join("main.lua").is_file());
+    assert!(cloned.join("manifest.json").is_file());
+    assert!(cloned.join("README.md").is_file());
+    assert!(cloned.join("lib/helper.lua").is_file());
+    assert!(!cloned.join(".package.json").exists(), "副本必须去 sidecar");
+    assert!(
+        source.join(".package.json").is_file(),
+        "原托管包保留 sidecar"
+    );
+
+    // 副本是普通本地脚本：编辑器 save 放行。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/script/save",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(
+            &serde_json::json!({"name":"demo-local","content":"function collect() end -- local"}),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 目标冲突 / 非法名 / 源不存在。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "demo-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(resp).await["error"]["code"], "local_collision");
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "../escape"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"]["code"], "invalid_id");
+
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/missing__pkg/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "other-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_json(resp).await["error"]["code"], "not_found");
+
+    // detach 后原目录不再托管 → clone 拒绝。
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/detach",
+        &t.token,
+        None,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = call(
+        &t.app,
+        "POST",
+        "/api/v1/lua/packages/viccom__demo/clone",
+        &t.token,
+        Some("application/json"),
+        serde_json::to_vec(&serde_json::json!({"new_name": "other-local"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(resp).await["error"]["code"],
+        "not_package_managed"
+    );
+
+    let _ = std::fs::remove_dir_all(&t.scripts);
+    common::stop_lux(t.handle).await;
+}
+
 #[cfg(feature = "lua-http")]
 #[tokio::test]
 async fn sync_from_signed_catalog_and_capabilities() {
@@ -492,4 +620,172 @@ async fn start_catalog(
         let _ = axum::serve(listener, app).await;
     });
     format!("http://{addr}/catalog")
+}
+
+// ---------- V2B-15：本地 .luapkg 打包（pack 回环校验） ----------
+
+/// `POST /api/v1/lua/packages/pack`：本地脚本目录 → .luapkg 字节流（ZIP 含
+/// manifest.json + main.lua + lib/ 递归），产物过 manifest v1 全量校验；
+/// 非法请求（保留目录/缺脚本/坏 id/坏 manifest 值）拒绝且零产物。
+#[tokio::test]
+async fn pack_local_script_produces_validated_luapkg() {
+    let TestApp {
+        app,
+        handle,
+        scripts,
+        token,
+        ..
+    } = test_app(Vec::new()).await;
+
+    // 造本地脚本：main.lua + lib/util.lua + 根 README.md + lib/icon.png。
+    let dir = scripts.join("mypkg");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("main.lua"),
+        "-- @role collector\nfunction collect() end\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib").join("util.lua"), "return {}\n").unwrap();
+    std::fs::write(dir.join("README.md"), "# mypkg\n").unwrap();
+    std::fs::write(dir.join("lib").join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    #[cfg(unix)]
+    {
+        // 符号链接不得打入包（lib/ 内的链接文件）。
+        let outside = scripts.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.md"), "leak\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("leak.md"), dir.join("lib").join("escape.md"))
+            .unwrap();
+    }
+
+    let body = |id: &str, version: &str| {
+        serde_json::json!({
+            "name": "mypkg", "id": id, "version": version,
+            "name_label": "My Package", "description": "本地打包验证",
+            "license": "MIT", "roles": ["collector"]
+        })
+        .to_string()
+        .into_bytes()
+    };
+    async fn call_pack(app: &Router, token: &str, body: Vec<u8>) -> axum::response::Response {
+        call(
+            app,
+            "POST",
+            "/api/v1/lua/packages/pack",
+            token,
+            Some("application/json"),
+            body,
+        )
+        .await
+    }
+
+    // 合法打包：200 + luapkg 内容类型；产物可被 import dry-run 解析。
+    let resp = call_pack(&app, &token, body("local/mypkg", "1.0.0")).await;
+    assert_eq!(resp.status(), StatusCode::OK, "pack 应成功");
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/vnd.iot.luapkg")
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+        .await
+        .unwrap();
+    // 产物必须带顶层 README.md 与 lib/icon.png（此前只打 lib/ 会静默丢根文件，
+    // png 也不在白名单）。
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    for want in [
+        "manifest.json",
+        "main.lua",
+        "README.md",
+        "lib/util.lua",
+        "lib/icon.png",
+    ] {
+        assert!(names.iter().any(|n| n == want), "缺少 {want}：{names:?}");
+    }
+    assert!(
+        !names.iter().any(|n| n == "lib/escape.md"),
+        "lib/ 内符号链接不得打入包：{names:?}"
+    );
+    #[cfg(unix)]
+    {
+        // lib 本身是符号链接：整目录跳过（不跟随到脚本目录外）。
+        let dir2 = scripts.join("sympkg");
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(
+            dir2.join("main.lua"),
+            "-- @role collector\nfunction collect() end\n",
+        )
+        .unwrap();
+        let outside2 = scripts.join("outside2");
+        std::fs::create_dir_all(&outside2).unwrap();
+        std::fs::write(outside2.join("leak.md"), "leak\n").unwrap();
+        std::os::unix::fs::symlink(&outside2, dir2.join("lib")).unwrap();
+        let body2 = serde_json::json!({
+            "name": "sympkg", "id": "local/sympkg", "version": "1.0.0",
+            "name_label": "Symlink Package", "description": "符号链接防护",
+            "license": "MIT", "roles": ["collector"]
+        })
+        .to_string()
+        .into_bytes();
+        let resp = call_pack(&app, &token, body2).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "lib 链接脚本应可打包但跳过 lib"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+            .await
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with("lib/")),
+            "lib 为符号链接时不得跟随打包：{names:?}"
+        );
+    }
+    // 回环：产物过 import dry-run。
+    let resp2 = call(
+        &app,
+        "POST",
+        "/api/v1/lua/packages/import?dry_run=true",
+        &token,
+        Some("application/vnd.iot.luapkg"),
+        bytes.to_vec(),
+    )
+    .await;
+    assert_eq!(resp2.status(), StatusCode::OK, "产物须过 dry-run 校验");
+    let v = body_json(resp2).await;
+    assert_eq!(v["would_install"]["id"], "local/mypkg", "{v}");
+
+    // 非法：引用不存在脚本 → 404。
+    let mut bad = body("local/x", "1.0.0");
+    let mut req_body = serde_json::from_slice::<serde_json::Value>(&bad).unwrap();
+    req_body["name"] = serde_json::json!("no_such");
+    bad = req_body.to_string().into_bytes();
+    let resp = call_pack(&app, &token, bad).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 非法：保留目录名 → 400。
+    let mut req_body =
+        serde_json::from_slice::<serde_json::Value>(&body("local/x", "1.0.0")).unwrap();
+    req_body["name"] = serde_json::json!("_lib");
+    let resp = call_pack(&app, &token, req_body.to_string().into_bytes()).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 非法：id 无 publisher 段 → 400。
+    let resp = call_pack(&app, &token, body("nopath", "1.0.0")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 非法：version 非 SemVer → 400（回环校验拦截）。
+    let resp = call_pack(&app, &token, body("local/mypkg", "not-semver")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&scripts);
+    common::stop_lux(handle).await;
 }

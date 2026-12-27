@@ -346,6 +346,92 @@ async fn transform_lifecycle_running_stats_stop() {
     let _ = std::fs::remove_dir_all(&scripts);
 }
 
+/// V2B-9：手动 `POST /lua/reload` 覆盖 luaTransform（此前端点仅接受 luaClient）：
+/// 运行中实例 reload → 200 且 stop+start 后仍 Running；非 Lua 实例 → 400 并点名 app_code。
+#[tokio::test]
+async fn manual_reload_covers_lua_transform_and_rejects_non_lua() {
+    let (app, mgr, handle, client) = test_app("lua_transform_reload", EventBus::dummy()).await;
+    let token = login_token(app.clone()).await;
+
+    let scripts = std::env::temp_dir().join(format!("lua-transform-rd-{}", std::process::id()));
+    std::fs::create_dir_all(scripts.join("t_reload")).expect("mkdir");
+    std::fs::write(scripts.join("t_reload/main.lua"), TIMER_SCRIPT).expect("write");
+
+    let inst = transform_inst(
+        "transform-reload",
+        "luaTransform",
+        serde_json::json!({
+            "script": "t_reload",
+            "period": 1,
+            "scripts_root": scripts.to_str().expect("utf8"),
+        }),
+        &client,
+    )
+    .await;
+    inst_set(app.clone(), &token, &inst).await;
+    let resp = start_inst(app.clone(), &token, "transform-reload").await;
+    assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp).await);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        mgr.status().get("transform-reload"),
+        Some(&InstState::Running)
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/lua/reload?inst_id=transform-reload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call");
+    assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp).await);
+    assert_eq!(body_json(resp).await["status"], "ok");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        mgr.status().get("transform-reload"),
+        Some(&InstState::Running),
+        "reload = stop+start，应重新进入 Running: {:?}",
+        mgr.status()
+    );
+
+    // 非 Lua 实例（dataSim，未启动）→ 400，文案点名 app_code。
+    let sim = transform_inst(
+        "sim-reload",
+        "dataSim",
+        serde_json::json!({"period": 1}),
+        &client,
+    )
+    .await;
+    inst_set(app.clone(), &token, &sim).await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/lua/reload?inst_id=sim-reload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("call");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let text = body_text(resp).await;
+    assert!(
+        text.contains("not a lua instance") && text.contains("dataSim"),
+        "{text}"
+    );
+
+    stop_inst(app.clone(), &token, "transform-reload").await;
+    common::stop_lux(handle).await;
+    let _ = std::fs::remove_dir_all(&scripts);
+}
+
 /// 组 Rtdata 事件样本（dev → [(tag, value)]）。
 fn rtdata_sample(devid: &str, vals: &[(&str, SampleValue)]) -> RtdataSample {
     RtdataSample {
@@ -354,6 +440,7 @@ fn rtdata_sample(devid: &str, vals: &[(&str, SampleValue)]) -> RtdataSample {
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect::<BTreeMap<_, _>>(),
+        quality: BTreeMap::new(),
         ts: 1_700_000_000,
     }
 }
@@ -982,6 +1069,7 @@ end
         devid: "placeholder".into(),
         values: BTreeMap::new(),
         timestamp: 0,
+        quality: BTreeMap::new(),
     })
     .unwrap();
 

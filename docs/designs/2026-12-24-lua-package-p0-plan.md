@@ -1,6 +1,9 @@
 # P0 分期实施计划：信任域 / 参数注入 / 发布能力校验
 
 > **状态**：implemented（2026-12-24，P0.1–P0.4 完成；Hub 已部署能力校验、示例 1.1.0 已发布并 sync）
+> **实施**：2026-12-24 P0.1–P0.4 完成（rs-iot 提交 `cd42b83`、`2fa8cbf`；iot-script-hub 提交 `f046392`）；同日 Hub 线上部署并发布示例 1.1.0
+> **代码**：`src/config.rs`、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/packages/`、`src/plugin/builtin/`、`tools/lua-pkg-smoke.sh`
+> **测试**：`cargo test --lib --features lua-http`（885 passed）、`tests/lua_packages_e2e.rs`、`tools/lua-pkg-smoke.sh` 实跑
 > **依据**：[ADR 2026-12-24-lua-package-p0-trust-params](../decisions/2026-12-24-lua-package-p0-trust-params.md)
 > **范围**：rs-iot + iot-script-hub；不改 DMP；不推送远端。
 

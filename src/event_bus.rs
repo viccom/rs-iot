@@ -30,13 +30,18 @@ pub struct RtdataSample {
     /// 该 dev 本批最新值（tag 形如 "tag" 或 "devId.tag"，与 `Sample.values` 同源；
     /// `SampleValue` serde untagged——值直接序列化为 JSON 数字/布尔/字符串）。
     pub values: BTreeMap<String, SampleValue>,
+    /// 该 dev 本批最新质量（QLY-T-Q4；key 与 `values` 同口径）。**空表 = 全 good**，
+    /// `serde(default, skip_serializing_if)` 保证旧消费者与"无质量"载荷零变化。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quality: BTreeMap<String, crate::types::TagQuality>,
     /// 该 dev 本批最后一笔的 Unix 秒时间戳。
     pub ts: i64,
 }
 
-/// 告警动作（Q12 告警最小闭环，spec §1.1）：fire=触发/更新，clear=清除。
+/// 告警动作（Q12 告警最小闭环，spec §1.1；ack 由 ALM-T3 增补）：
+/// fire=触发/更新，clear=清除，ack=已确认（告警仍活跃）。
 ///
-/// serde 小写（`"fire"`/`"clear"`）——SSE JSON 直读，前端无映射表。
+/// serde 小写（`"fire"`/`"clear"`/`"ack"`）——SSE JSON 直读，前端无映射表。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlarmAction {
@@ -44,6 +49,8 @@ pub enum AlarmAction {
     Fire,
     /// 清除（脚本判定恢复或 REST 手动清除；幂等语义由清除方保证）。
     Clear,
+    /// 已确认（人已看到，告警继续活跃；仅首次 ack 发帧，ALM-T3 D5）。
+    Ack,
 }
 
 /// SSE 推送的事件载荷。
@@ -59,14 +66,20 @@ pub enum EventPayload {
         #[serde(flatten)]
         entry: std::sync::Arc<LogEntry>,
     },
-    /// 一帧报文（io_trace dump：modbus/lua 收发字节 hex）。
+    /// 一帧报文（io_trace dump：接入报文 trace 的插件收发字节 hex）。
     Packet {
         /// 实例 ID。
         inst_id: String,
         /// 方向："tx"（发送）/ "rx"（接收）。
         dir: &'static str,
-        /// hex dump（大写空格分隔，如 "01 03 0A FF"）。
+        /// hex dump（大写空格分隔字节对，如 "01 03 0A FF"）。
+        ///
+        /// **纯字节契约**：字段里只有字节对，不夹带截断标记等文本——超过
+        /// `io_trace::MAX_DUMP_BYTES` 的帧只含前 MAX_DUMP_BYTES 字节，原始总长见
+        /// `total_len`。消费方按空白切分即为字节数组。
         hex: String,
+        /// 原始帧的字节总数（未截断时等于 `hex` 的字节数；更大表示帧已被截断）。
+        total_len: usize,
         /// 时间戳（ISO8601/RFC3339）。
         ts: String,
     },
@@ -108,7 +121,7 @@ pub enum EventPayload {
     /// （脚本不可伪造）；发布方：脚本面 `ctx:fire_event`/`clear_event`（T4）+
     /// REST 手动清除。
     Alarm {
-        /// 动作（fire/clear）。
+        /// 动作（fire/clear/ack）。
         action: AlarmAction,
         /// 告警键（脚本自定义，如 "dev1.temp_high"）。
         key: String,
@@ -116,8 +129,16 @@ pub enum EventPayload {
         level: String,
         /// 来源实例 ID（宿主填，脚本不可伪造）。
         source: String,
+        /// 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警 → `None`）。
+        devid: Option<String>,
         /// 人类可读描述（fire 时）。
         message: String,
+        /// 首次 fire 的 ISO8601 时间戳（ALM-T3；旧记录回退 ts）。
+        first_ts: String,
+        /// 确认人（未确认 → `None`）。
+        ack_by: Option<String>,
+        /// 首次确认时间（未确认 → `None`）。
+        ack_ts: Option<String>,
         /// 时间戳（ISO8601/RFC3339，宿主填）。
         ts: String,
     },
@@ -141,6 +162,27 @@ pub enum EventPayload {
         /// 时间戳（ISO8601/RFC3339）。
         ts: String,
     },
+    /// 外部集成状态/动作结果（V2B-11 SSE 帧）。
+    ///
+    /// 发布方 routes_integration：动作执行完成（成功/失败均发，`ok` 区分）与
+    /// 配置写入成功。`summary` 为 provider 侧一行**脱敏**摘要（token 绝不入帧
+    /// ——与集成日志环同口径）；详细状态走 `GET /api/v1/integrations/{id}`。
+    Integration {
+        /// 集成 id（如 "mole-reverse-proxy"）。
+        id: String,
+        /// 事件子类（"action" / "config"；字段名避开 serde tag `kind` 冲突）。
+        event: &'static str,
+        /// 动作 id（config 子类为 None）。
+        action: Option<String>,
+        /// 是否成功。
+        ok: bool,
+        /// 错误码（失败时；成功 None）。
+        error: Option<String>,
+        /// 一行脱敏摘要。
+        summary: String,
+        /// 时间戳（ISO8601/RFC3339）。
+        ts: String,
+    },
 }
 
 impl EventPayload {
@@ -153,6 +195,7 @@ impl EventPayload {
             Self::Rtdata { .. } => "rtdata",
             Self::Alarm { .. } => "alarm",
             Self::Screen { .. } => "screen",
+            Self::Integration { .. } => "integration",
         }
     }
 }

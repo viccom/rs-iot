@@ -125,6 +125,7 @@ fn build_pool() -> Vec<Sample> {
             devid: format!("dev{d}"),
             values,
             timestamp: 1_700_000_000,
+            quality: std::collections::BTreeMap::new(),
         });
     }
     out

@@ -62,7 +62,12 @@ pub(crate) fn extract_package(bytes: &[u8]) -> Result<ExtractedPackage, PackageE
         let entry = archive.by_index(index).map_err(|e| {
             PackageError::bad_request("invalid_archive", format!("读取条目失败: {e}"))
         })?;
-        let raw_name = entry.name().to_string();
+        // zip 9：`name()` 返回 `Result<Cow<str>, ZipError>`（非 UTF-8 文件名的错误
+        // 由此暴露），此前 2.x 直接返回 `&str`。非 UTF-8 = 非法包。
+        let raw_name = entry
+            .name()
+            .map_err(|e| PackageError::bad_request("invalid_archive", format!("条目名非法: {e}")))?
+            .into_owned();
         let is_dir = entry.is_dir();
         check_path(&raw_name, is_dir)?;
         if is_dir {
@@ -206,7 +211,10 @@ pub(crate) fn extract_bundle(bytes: &[u8]) -> Result<ExtractedBundle, PackageErr
         let entry = archive.by_index(index).map_err(|e| {
             PackageError::bad_request("bundle_invalid", format!("读取条目失败: {e}"))
         })?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|e| PackageError::bad_request("bundle_invalid", format!("条目名非法: {e}")))?
+            .into_owned();
         let is_dir = entry.is_dir();
         check_path(&raw_name, is_dir)?;
         if is_dir {

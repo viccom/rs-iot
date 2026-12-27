@@ -292,6 +292,7 @@ async fn events_filter_excludes_other_kinds() {
         inst_id: "x".into(),
         dir: "tx",
         hex: "01 02".into(),
+        total_len: 2,
         ts: "2026-08-11T00:00:00Z".into(),
     });
 
@@ -348,5 +349,56 @@ async fn events_filtered_stream_first_byte_is_immediate() {
         text.trim_start().starts_with(':'),
         "首帧应为注释帧（冒号开头），got: {text}"
     );
+    common::stop_lux(handle).await;
+}
+
+/// V2B-11 SSE `integration` 帧：publish Integration → 响应体含 `event: integration`
+/// 帧（id/event/action/ok/summary）；?types 过滤兼容新 kind。
+#[tokio::test]
+async fn events_streams_integration_frame() {
+    use futures_util::StreamExt;
+    let (app, handle, bus) = test_app().await;
+    let tok = jwt(&app).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/events?types=integration")
+                .header(header::AUTHORIZATION, tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    bus.publish(EventPayload::Integration {
+        id: "mole-reverse-proxy".into(),
+        event: "action",
+        action: Some("enable".into()),
+        ok: true,
+        error: None,
+        summary: "隧道 rsiot 已创建（node=node0001）".into(),
+        ts: "2026-12-26T00:00:00Z".into(),
+    });
+
+    let mut stream = resp.into_body().into_data_stream();
+    let mut buf = String::new();
+    let found = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.unwrap();
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            if buf.contains("event: integration") && buf.contains("mole-reverse-proxy") {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(found.unwrap_or(false), "应含 integration 帧: {buf}");
+    assert!(buf.contains("enable"), "data 应含动作 id: {buf}");
     common::stop_lux(handle).await;
 }

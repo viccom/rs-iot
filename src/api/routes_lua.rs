@@ -1,11 +1,14 @@
 //! Lua 实例状态/重载/stdlib REST 端点（spec §13 + 设计 §3.5/§3.6）。默认 JWT 保护。
 //!
 //! - `POST /api/v1/lua/reload?inst_id=<inst>` → 手动重载（stop+start，复用 InstanceManager；
-//!   与 notify 自动热加载结果一致，IO 重连——spec §5.3「VM 替换 ≈ 轻量重启 instance」）
+//!   与 notify 自动热加载结果一致，IO 重连——spec §5.3「VM 替换 ≈ 轻量重启 instance」；
+//!   V2B-9 起覆盖 luaClient / luaNorth / luaTransform 三类实例）
 //! - `GET /api/v1/lua/scripts` → 列 `scripts/` 下有 `main.lua` 的目录名
-//!   （`?kind=lib` → 列 `scripts/_lib/` 下共享库相对路径，T10/Q13）
+//!   （`?kind=lib` → 列 `scripts/_lib/` 下共享库相对路径，T10/Q13；
+//!   `?detail=1` → 脚本摘要：角色 / 版本数 / 引用实例 / 托管标记，V2B-7）
 //! - `POST /api/v1/lua/script/save`（`kind` 缺省 `script` / `lib`）→ 写脚本 main.lua
 //!   或站点共享库 `scripts/_lib/<org>/<...>.lua`（D11 保留段拒绝）
+//! - `POST /api/v1/lua/script/validate` → 保存前校验（仅编译不执行 + 头部静态检查，V2B-8）
 //! - `GET /api/v1/lua/script/versions` / `POST /api/v1/lua/script/rollback`（同 `kind`）
 //! - `GET /api/v1/lua/script?name=<n>` → 回读内容（`kind=script` 缺省 / `lib`，Q13 库读回）
 //! - `GET /api/v1/lua/stdlib` → 本地 stdlib 清单（index + 种子合并，来源徽标 seed/synced；
@@ -21,7 +24,8 @@
 //!
 //! v1 用 query 参数（与 `routes_inst::IdQuery` 一致，避 axum 0.8 路径参数语法歧义）。
 
-use crate::api::AppState;
+use crate::api::{error_json, AppState};
+use crate::types::InstConfig;
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
 use axum::Json;
@@ -57,8 +61,9 @@ pub struct SaveScriptReq {
 
 /// `POST /api/v1/lua/reload?inst_id=<inst>` → 手动重载（stop + start，spec §5.3）。
 ///
-/// 仅对 `app_code == "luaClient"` 实例生效（端点语义）。实例不在 lux `instances` 表 → 404；
-/// 非 lua 实例 → 400。核心在 [`crate::plugin::lua_core::manage::reload_lua_inst`]
+/// 对 luaClient / luaNorth / luaTransform 三类实例生效（V2B-9；South→start_source、
+/// North→start_sink，与 `startinst` 同分发）。实例不在 lux `instances` 表 → 404；
+/// 非 Lua 实例 → 400。核心在 [`crate::plugin::lua_core::manage::reload_lua_inst`]
 /// （T10 移入 lua_core：`_lib/` 全局 watcher 共用，端点只做 HTTP 映射）；
 /// handler 依赖 lua_core → lua feature 门控（路由注册同门控，见 `build_router`）。
 #[cfg(feature = "lua")]
@@ -72,23 +77,36 @@ pub async fn reload(State(st): State<AppState>, Query(q): Query<InstQuery>) -> R
     }
 }
 
-/// `?kind=script|lib` 查询参数（资产类型，缺省 script）。
+/// `?kind=script|lib&detail=1` 查询参数（资产类型，缺省 script；detail 仅 script 侧生效）。
 #[derive(Deserialize)]
 pub struct ListQuery {
     /// `script`（缺省，列 scripts/ 有 main.lua 的目录）| `lib`（列 `_lib/` 共享库）。
     pub kind: Option<String>,
+    /// `1`/`true` → 返回脚本摘要对象而非名字数组（V2B-7）；缺省保持名字数组。
+    pub detail: Option<String>,
 }
 
 /// `GET /api/v1/lua/scripts` → `{ "scripts": ["devA", ...] }`（cwd/scripts 下有
 /// main.lua 的目录）；`?kind=lib` → `{ "libs": ["viccom/hex.lua", ...] }`
 /// （`scripts/_lib/` 下 .lua 相对路径，Recursive，T10/Q13）。
+///
+/// `?detail=1` → `{ "scripts": [{name, role, version_count, latest_ts, referenced_by, managed}] }`
+///（V2B-7：一次请求给齐列表页所需字段，避免前端逐脚本 N+1 读回）。
 pub async fn list_scripts(State(st): State<AppState>, Query(q): Query<ListQuery>) -> Response {
     let root = scripts_root(&st);
     match q.kind.as_deref() {
-        None | Some("script") => Json(serde_json::json!({
-            "scripts": scan_scripts(&root)
-        }))
-        .into_response(),
+        None | Some("script") => {
+            if query_flag(q.detail.as_deref()) {
+                let instances = lua_instances(&st).await;
+                let items: Vec<serde_json::Value> = scan_scripts(&root)
+                    .into_iter()
+                    .map(|name| script_summary(&root, &name, &instances))
+                    .collect();
+                Json(serde_json::json!({ "scripts": items })).into_response()
+            } else {
+                Json(serde_json::json!({ "scripts": scan_scripts(&root) })).into_response()
+            }
+        }
         Some("lib") => Json(serde_json::json!({
             "libs": scan_libs(&root.join("_lib"))
         }))
@@ -98,6 +116,46 @@ pub async fn list_scripts(State(st): State<AppState>, Query(q): Query<ListQuery>
             "kind must be \"script\" or \"lib\"",
         ),
     }
+}
+
+/// query 布尔参数解析（`1` / `true` / `yes` 不区分大小写；其余含缺省 = false）。
+fn query_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+/// lux `instances` 全表解析为 `InstConfig`（坏值条目跳过，与包引用检测口径一致）。
+async fn lua_instances(st: &AppState) -> Vec<InstConfig> {
+    let Ok(pairs) = crate::db::instances::list_raw(&st.lux).await else {
+        return Vec::new();
+    };
+    pairs
+        .into_iter()
+        .filter_map(|(_, raw)| serde_json::from_str::<InstConfig>(&raw).ok())
+        .collect()
+}
+
+/// 单脚本摘要（纯函数便于单测）：角色取 `-- @role` 原始声明；版本数/最新版本时间戳
+/// 来自 `versions/`；引用实例 = `app_config.script == name` 的三类 Lua 实例；
+/// `managed` = 目录含 `.package.json`（只读托管包，编辑器需禁写）。
+fn script_summary(root: &Path, name: &str, instances: &[InstConfig]) -> serde_json::Value {
+    let dir = root.join(name);
+    let source = std::fs::read_to_string(dir.join("main.lua")).unwrap_or_default();
+    let versions = list_version_files(&dir.join("versions"));
+    let version_count = versions.len();
+    let latest_ts = versions.first().and_then(|v| v["ts"].as_u64());
+    // 引用判定复用包管理器的同一口径：三类 Lua 实例 + app_config.script == name + 同脚本根。
+    let referenced_by = crate::plugin::lua_core::manage::package_references(instances, root, name);
+    serde_json::json!({
+        "name": name,
+        "role": crate::plugin::lua_core::manage::script_role(&source),
+        "version_count": version_count,
+        "latest_ts": latest_ts,
+        "referenced_by": referenced_by,
+        "managed": dir.join(".package.json").is_file(),
+    })
 }
 
 /// `POST /api/v1/lua/script/save` → 写 `scripts/<name>/main.lua`（kind=script 缺省）
@@ -159,6 +217,116 @@ pub struct NameQuery {
     pub name: String,
     /// 资产类型：`"script"`（缺省）| `"lib"`。
     pub kind: Option<String>,
+}
+
+/// `POST /api/v1/lua/script/validate` 请求体（V2B-8）。
+#[derive(Deserialize)]
+pub struct ValidateReq {
+    /// 待校验源文本；缺省时按 `name` 读取磁盘上现有脚本（「校验已保存内容再 reload」）。
+    #[serde(default)]
+    pub content: Option<String>,
+    /// 脚本目录名（kind=script）或共享库相对路径（kind=lib）；`content` 缺省时必填。
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 资产类型：`"script"`（缺省）| `"lib"`。
+    pub kind: Option<String>,
+}
+
+/// 保存前校验允许的最大源码字节数（2 MiB，与 luapkg 单文件上限同口径）。
+#[cfg(feature = "lua")]
+const MAX_VALIDATE_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// `POST /api/v1/lua/script/validate` → 保存前校验：**仅编译不执行**（顶层 chunk 的
+/// 死循环 / IO 不会触发）+ manifest 头静态检查（api_ver 协商、`@role` 合法性、
+/// stdlib 范围提示）。响应恒 200：`{ok, role, api_ver, errors:[{line,message}], warnings}`；
+/// 角色契约缺失只是 warning（文本启发式），权威拒载仍由运行期 dry-run 承担。
+/// 请求非法（kind 未知 / content 与 name 均缺 / name 路径非法）→ 400；文件不存在 → 404；
+/// 源码超 2 MiB → 413 `payload_too_large`（编译是 CPU/内存密集操作，限制单次输入）。
+#[cfg(feature = "lua")]
+pub async fn validate_script(State(st): State<AppState>, Json(req): Json<ValidateReq>) -> Response {
+    let kind = req.kind.as_deref().unwrap_or("script");
+    if !matches!(kind, "script" | "lib") {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            format!("kind={kind:?} 只支持 script/lib"),
+            serde_json::json!({}),
+        );
+    }
+    let root = scripts_root(&st);
+    let source = match req.content {
+        Some(content) => content,
+        None => {
+            let Some(name) = req.name.as_deref() else {
+                return error_json(
+                    StatusCode::BAD_REQUEST,
+                    "validation_failed",
+                    "content 与 name 至少提供其一",
+                    serde_json::json!({}),
+                );
+            };
+            let path = match asset_read_path(&root, Some(kind), name) {
+                Ok(path) => path,
+                Err(message) => {
+                    return error_json(
+                        StatusCode::BAD_REQUEST,
+                        "validation_failed",
+                        message,
+                        serde_json::json!({ "name": name }),
+                    )
+                }
+            };
+            // 先看元数据，避免把超大文件整个读进内存再拒绝。
+            if std::fs::metadata(&path)
+                .map(|meta| meta.len() > MAX_VALIDATE_SOURCE_BYTES)
+                .unwrap_or(false)
+            {
+                return error_json(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    format!("源码过大（上限 2 MiB）：{name}"),
+                    serde_json::json!({ "limit_bytes": MAX_VALIDATE_SOURCE_BYTES }),
+                );
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(_) => {
+                    return error_json(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        format!("file not found: {name}"),
+                        serde_json::json!({ "name": name, "kind": kind }),
+                    )
+                }
+            }
+        }
+    };
+    if source.len() as u64 > MAX_VALIDATE_SOURCE_BYTES {
+        return error_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("源码过大（{} 字节；上限 2 MiB）", source.len()),
+            serde_json::json!({ "limit_bytes": MAX_VALIDATE_SOURCE_BYTES }),
+        );
+    }
+    // Lua 编译是同步 CPU 工作：放 spawn_blocking，避免大脚本阻塞 tokio worker。
+    let role_contract = matches!(kind, "script");
+    let report = match tokio::task::spawn_blocking(move || {
+        crate::plugin::lua_core::manage::validate_source(&source, &root, role_contract)
+    })
+    .await
+    {
+        Ok(report) => report,
+        Err(error) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("脚本校验任务失败：{error}"),
+                serde_json::json!({}),
+            )
+        }
+    };
+    Json(report).into_response()
 }
 
 /// `POST /api/v1/lua/script/rollback` 请求体。

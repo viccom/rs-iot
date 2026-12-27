@@ -48,11 +48,11 @@ mod tests;
 use crate::host::HostContext;
 use crate::plugin::sample_sender::SampleSender;
 use crate::plugin::traits::Source;
-use crate::types::{CtlMessage, InstConfig, Sample, SampleValue};
+use crate::types::{CtlMessage, InstConfig, Quality, Sample, SampleValue, TagQuality};
 use async_trait::async_trait;
 use convert::{
-    data_value_bad_status, data_value_to_sample, json_to_sample_value, variant_to_sample,
-    variant_with_type,
+    data_value_bad_status, data_value_to_quality, data_value_to_sample, json_to_sample_value,
+    variant_to_sample, variant_with_type,
 };
 use node::{parse_node_spec, resolve_write_target, NodeSpec, RawDevice, RawPoint};
 use opcua::client::{Client, ClientBuilder, IdentityToken, Password, Session};
@@ -79,15 +79,17 @@ use tokio_util::sync::CancellationToken;
 pub struct OpcuaClient;
 
 // 表单默认值常量（审计 C1；前端 pluginSchemas.ts opcuaClient 镜像契约）。
-const DEFAULT_PERIOD_SECS: u64 = 3;
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 3;
 /// 单次 read/write 超时默认值（OPC-10：库默认 60s 会把 select 分支堵死）。
-const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 /// 超时配置下限（100ms）。
 const MIN_REQUEST_TIMEOUT_MS: u64 = 100;
 /// 超时配置上限（120s）。
 const MAX_REQUEST_TIMEOUT_MS: u64 = 120_000;
 /// 服务端未暴露 OperationLimits / 声明 0 时的分批上限（保守值，防超大请求）。
-const DEFAULT_MAX_NODES_PER_READ: usize = 1_000;
+pub(crate) const DEFAULT_MAX_NODES_PER_READ: usize = 1_000;
+/// 写后读回校验缺省值（T2.2）：关闭（部分服务端写后异步落值）。
+pub(crate) const DEFAULT_VERIFY_WRITE: bool = false;
 /// 建连超时（D-1：OS 级 TCP connect 无超时）。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// CloseSession 上限（OPC-13：断开前发 CloseSession，失败仅 warn）。
@@ -177,7 +179,7 @@ fn parse_cfg(app: &serde_json::Value) -> Result<OpcuaCfg, String> {
     let verify_write = app
         .get("verify_write")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(DEFAULT_VERIFY_WRITE);
     Ok(OpcuaCfg {
         endpoint,
         security_policy,
@@ -247,6 +249,28 @@ fn warn_plaintext_once() {
         tracing::warn!(
             "[opcuaClient] security_policy=none 且 trust_server_certs=true：通道无加密（用户名/密码明文），且不校验服务端证书有效期/主机名——生产环境请改签名加密策略并设 trust_server_certs=false/verify_server=true"
         );
+    }
+}
+
+/// R9：`password` 支持宿主密钥引用（`secret:<ref>`），字面值原样。
+///
+/// 与 `dlms_client::resolve_password` 同口径：解析在 `run()` 装配期、连接前；
+/// 明文只留内存，不写日志。`secret:` 引用在 lux 无值时 `resolve_ref` 返回 `None`
+/// ——**拒绝启动**（配置了引用却没写值，不允许静默把引用串当密码发出去）；
+/// 引用非法 / lux 读失败同样拒绝启动。无 password（匿名连接）直接放行。
+async fn resolve_password(cfg: &mut OpcuaCfg, lux: &lux::EmbeddedClient) -> Result<(), String> {
+    let Some(raw) = cfg.password.clone() else {
+        return Ok(());
+    };
+    match crate::db::secrets::resolve_ref(Some(&raw), lux).await {
+        Ok(Some(plain)) => {
+            cfg.password = Some(plain);
+            Ok(())
+        }
+        Ok(None) => Err(format!(
+            "OPC UA password 引用 '{raw}' 已配置但 lux secrets 中无值"
+        )),
+        Err(e) => Err(format!("OPC UA password 解析失败: {e}")),
     }
 }
 
@@ -666,13 +690,22 @@ impl Source for OpcuaClient {
         token: CancellationToken,
     ) {
         let inst_id = inst.inst_id.to_string();
-        let cfg = match parse_cfg(&inst.app_config) {
+        let mut cfg = match parse_cfg(&inst.app_config) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("[opcuaClient] inst {inst_id} bad config: {e}");
                 return;
             }
         };
+        // R9（2026-12-27 补齐）：`password` 支持宿主密钥引用（`secret:<ref>`），
+        // 解析发生在连接前；字面值原样。此前 opcuaClient 是唯一带 username/password
+        // 却不解析 secret 的插件——用户填 `secret:xxx` 会被当字面密码发给 UA Server
+        // 且回显脱敏放过（`routes_inst::redact_inst` 视 `secret:` 为引用不遮），
+        // 认证失败却只能看到"密码错"。解析失败/引用无值 → 装配失败（不静默降级发错密码）。
+        if let Err(e) = resolve_password(&mut cfg, &ctx.lux).await {
+            tracing::warn!("[opcuaClient] inst {inst_id} {e}");
+            return;
+        }
         // M-2 模型驱动装配：绑定展开（模板 addr × devreg params → 绝对 NodeId）。
         let (expanded, acl) = match crate::model::expand::expand_with_acl(&ctx.lux, &inst.devices)
             .await
@@ -713,6 +746,14 @@ impl Source for OpcuaClient {
 
         let period = Duration::from_secs(cfg.period);
         let request_timeout = Duration::from_millis(cfg.request_timeout_ms);
+        let declared_points: usize = raw_devices.iter().map(|d| d.points.len()).sum();
+        tracing::info!(
+            "[opcuaClient] inst {inst_id} 启动: endpoint={} period={}s mode={:?} devices={} points={declared_points}",
+            cfg.endpoint,
+            cfg.period,
+            cfg.acquisition_mode,
+            raw_devices.len()
+        );
         // 点表是否依赖命名空间表（nsu=）：决定 NamespaceArray 读失败是否算采集失败。
         let needs_nsu = raw_devices
             .iter()
@@ -753,6 +794,9 @@ impl Source for OpcuaClient {
         let mut bad_warn = RateLimit::new(BAD_QUALITY_WARN_WINDOW);
         let mut over_warn = RateLimit::new(OVER_PERIOD_WARN_WINDOW);
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 运行状态摘要日志（§4.8.1 helper：60s 周期、首拍在 60s 后、按 inst_id 散相）
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -872,7 +916,7 @@ impl Source for OpcuaClient {
                     saw_activity = true;
                     last_activity = Instant::now();
                     if !batch.is_empty() {
-                        let (by_dev, bad_keys) = {
+                        let (by_dev, qual_by_dev, bad_keys) = {
                             let Some(rt) = sub.as_ref() else { continue };
                             aggregate_notifications(batch, &rt.handles)
                         };
@@ -887,12 +931,16 @@ impl Source for OpcuaClient {
                         // OPC-3 同口径：接收时刻；每 devid 一个 Sample（F-9：values 至少 1 项）
                         let now_ts = chrono::Local::now().timestamp();
                         let mut send_failed = false;
+                        let mut qual_by_dev = qual_by_dev;
                         for (devid, values) in by_dev {
+                            // 该 devid 的质量表（可能为空 = 全 good）。
+                            let quality = qual_by_dev.remove(&devid).unwrap_or_default();
                             let sample = Sample {
                                 hwid: ctx.hwid.clone(),
                                 devid,
                                 values,
                                 timestamp: now_ts,
+                                quality,
                             };
                             if tx.send(sample).await.is_err() {
                                 send_failed = true;
@@ -926,6 +974,22 @@ impl Source for OpcuaClient {
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[opcuaClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} mode={:?} connects={} reconnects={} points={declared_points} bad_quality={} timeouts={} sub_fallbacks={} sub_bad_items={}",
+                        if session.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        mode_eff,
+                        connects,
+                        connects.saturating_sub(1),
+                        bad_quality_total,
+                        request_timeouts_total,
+                        subscription_fallbacks,
+                        subscription_bad_items,
+                    );
                 }
                 _ = crate::plugin::collect_group::wait_until(poll_deadline) => {
                     poll_group = scheduler.take_due(Instant::now());
@@ -1170,6 +1234,7 @@ impl Source for OpcuaClient {
                     }
                     total_points += dev.points.len();
                     let mut values: BTreeMap<String, SampleValue> = BTreeMap::new();
+                    let mut quality: BTreeMap<String, TagQuality> = BTreeMap::new();
                     let mut dev_good = 0usize;
                     for chunk in chunk_nodes(dev.points.len(), prep.max_nodes_per_read) {
                         let batch = &dev.points[chunk.clone()];
@@ -1216,12 +1281,21 @@ impl Source for OpcuaClient {
                                         good_points += 1;
                                         values.insert(field.clone(), data_value_to_sample(dv));
                                     }
+                                    // 质量与值同步落表：Good → None（缺省语义，不写条目）。
+                                    if let Some(q) = data_value_to_quality(dv) {
+                                        quality.insert(field.clone(), q);
+                                    }
                                 }
                             }
                             Ok(Err(e)) => {
                                 let st = e.status();
                                 if is_transport_status(st) {
-                                    // 传输层错误才拆会话（OPC-2）
+                                    // 传输层错误才拆会话（OPC-2）；60s 限流避免重连风暴刷屏
+                                    if bad_warn.allow("session:read_transport") {
+                                        tracing::warn!(
+                                            "[opcuaClient] inst {inst_id} 传输层读失败，拆会话重连: {e:?}"
+                                        );
+                                    }
                                     round_err = Some(format!("read failed: {e:?}"));
                                     session_lost = true;
                                     break 'read;
@@ -1235,11 +1309,21 @@ impl Source for OpcuaClient {
                                 round_err = Some(format!("read batch failed: {e:?}"));
                                 for (field, _) in batch {
                                     values.insert(field.clone(), SampleValue::Null);
+                                    quality.insert(
+                                        field.clone(),
+                                        TagQuality::with_reason(Quality::Bad, "ReadFailed"),
+                                    );
                                 }
                             }
                             Err(_) => {
-                                // OPC-10：超时视为会话失效（下拍重连）并计数
+                                // OPC-10：超时视为会话失效（下拍重连）并计数；60s 限流日志
                                 request_timeouts_total += 1;
+                                if bad_warn.allow("session:read_timeout") {
+                                    tracing::warn!(
+                                        "[opcuaClient] inst {inst_id} 读超时（{}ms），拆会话重连",
+                                        cfg.request_timeout_ms
+                                    );
+                                }
                                 round_err =
                                     Some(format!("read timeout ({}ms)", cfg.request_timeout_ms));
                                 session_lost = true;
@@ -1247,13 +1331,17 @@ impl Source for OpcuaClient {
                             }
                         }
                     }
-                    // F-9：设备内全部点位坏质量 → 不投递（空/全 Null Sample 无信息量）
+                    // QLY-T-Q5（审查 P0-3）：全部点位坏质量**仍须投递**——本拍 `quality`
+                    // 表携带每个坏点的 bad/reason，是"值不可信"这一事实的载体；旧实现
+                    // （F-9）跳过整设备会让最该报坏的场景在 rtdata/history/SSE 全部静默。
+                    // rtdata 走 RMW 保留旧值 + 更新质量位（D1），history 因值为 `Null`
+                    // 自然跳过（不写坏行），SSE/前端拿到质量。健康信号不受影响——
+                    // `round_status` 仍对全坏拍 tick_fail（本投递不改变 tick 结果）。
                     if dev_good == 0 {
                         tracing::debug!(
-                                    "[opcuaClient] inst {inst_id} dev {} 本拍无有效值（全部坏质量），不投递 Sample",
+                                    "[opcuaClient] inst {inst_id} dev {} 本拍全部点位坏质量，仍投递质量标记（rtdata 保留旧值）",
                                     dev.devid
                                 );
-                        continue;
                     }
                     let sample = Sample {
                         hwid: ctx.hwid.clone(),
@@ -1261,6 +1349,7 @@ impl Source for OpcuaClient {
                         values,
                         // OPC-3：接收时刻（服务端时间戳未请求，客户端时钟即口径）
                         timestamp: chrono::Local::now().timestamp(),
+                        quality,
                     };
                     if tx.send(sample).await.is_err() {
                         send_failed = true;
@@ -1560,5 +1649,6 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "opcuaClient",
         create: || Box::new(OpcuaClient),
+        trace: false,
     }
 }

@@ -607,7 +607,7 @@ transform 专属 extra：`rtdata_points`（on_rtdata 成功回调累计）、`rt
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
-| `ctx:fire_event(key, level, message)` | `true`\|`false`\|`nil, err` | 触发/更新告警。`true`=已上报；`false`=被频控（见下）；`nil, err`=参数违例（不落库） |
+| `ctx:fire_event(key, level, message, devid?)` | `true`\|`false`\|`nil, err` | 触发/更新告警。`true`=已上报；`false`=被频控（见下）；`nil, err`=参数违例（不落库）。**`devid` 可选**（V2G-G8）：须为本实例绑定/运行时设备，宿主校验后随告警落库——设备卡片按 `devid` 聚合告警数；传非本实例设备 → `nil, err`（防伪造归属） |
 | `ctx:clear_event(key)` | `true` | 清除告警（幂等——不存在也成功并恒发 Clear 事件，多客户端视图收敛） |
 
 - **校验**：`key` 非空且 ≤128 字符；`level ∈ {info, warn, error}`（三档字符串，
@@ -666,6 +666,10 @@ end
 
 - **查看**：前端「数据页 → 活跃告警」面板实时展示（SSE `alarm` 帧收敛 + 登录/断线
   重连时全量拉取兜底）；REST `GET /api/v1/alarms`（按 ts 倒序）。
+- **确认**：面板「确认 / 批量确认」= `POST /api/v1/alarms/ack`（ALM-T2）——`ack` 与
+  `clear` 语义分离：**确认 = 人已看到、告警继续活跃**（`count` 继续随 fire 增长，重复
+  fire 不重置确认态）；清除才是结束。仅在**首次**确认时发 `ack` SSE 帧（前端不闪）。
+  脚本无需参与确认——判定归脚本、确认归人。
 - **手动清除**：面板「清除」按钮 = `DELETE /api/v1/alarms?key=<key>`（运维兜底）——
   经 REST 手动清除，宿主发 Clear 事件让**所有**客户端面板同步收敛（不本地乐观移除）。
 - 活跃清单跨网关重启保留（lux 持久）；历史时序/通知渠道明确不做（spec §0——历史走
@@ -705,7 +709,7 @@ end
 ## 传输
 
 - **tcp**（`kind="tcp"`，`endpoint="ip:port"`）：独占 `TcpStream`，懒连接 + 断连重连。**TCP client** 角色。
-- **serial**（`kind="serial"`，`serial_port=...`）：tokio-serial，RTU 帧走串口（Linux 需 libudev-dev）。
+- **serial**（`kind="serial"`，`serial_port=...`）：tokio-serial，RTU 帧走串口。
   串口直连（RS485 主站 / RS232 点对点）。
 - **udp**（`kind="udp"`，`endpoint="ip:port"`）：connected `UdpSocket`，datagram 边界天然保帧。**UDP client** 角色。
 - **mqtt 透传**（`kind="mqtt"`，`endpoint="broker的ip:port"` + `req_topic`/`resp_topic` 必填 +

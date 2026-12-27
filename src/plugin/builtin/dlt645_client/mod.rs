@@ -43,15 +43,15 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub struct Dlt645Client;
 
-const DEFAULT_PERIOD_SECS: u64 = 2;
-const DEFAULT_TIMEOUT_MS: u64 = 1000;
-const DEFAULT_TCP_PORT: u16 = 2404;
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 2;
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 1000;
+pub(crate) const DEFAULT_TCP_PORT: u16 = 2404;
 /// 串口缺省波特率（国标 5.3.5 标准速率，缺省 2400bps）。
-const DEFAULT_BAUD: u32 = 2400;
-const DEFAULT_DATA_BITS: u8 = 8;
-const DEFAULT_STOP_BITS: u8 = 1;
-const DEFAULT_PASSWORD: &str = "00000000";
-const DEFAULT_OPERATOR: &str = "00000000";
+pub(crate) const DEFAULT_BAUD: u32 = 2400;
+pub(crate) const DEFAULT_DATA_BITS: u8 = 8;
+pub(crate) const DEFAULT_STOP_BITS: u8 = 1;
+pub(crate) const DEFAULT_PASSWORD: &str = "00000000";
+pub(crate) const DEFAULT_OPERATOR: &str = "00000000";
 
 /// 传输类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,6 +488,7 @@ async fn send_device_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     tx.send(sample).await.is_ok()
 }
@@ -624,6 +625,8 @@ impl Source for Dlt645Client {
 
         let mut tracker = StatTracker::new(inst.inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let mut link: Option<Dlt645Link> = None;
@@ -667,6 +670,17 @@ impl Source for Dlt645Client {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[dlt645Client] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} reconnects={}",
+                        if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        reconnects,
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
@@ -677,7 +691,9 @@ impl Source for Dlt645Client {
                     let group_interval = scheduler.interval(gi);
                     let tick_started = std::time::Instant::now();
                     if link.is_none() {
-                        match Dlt645Link::connect(&cfg, &token).await {
+                        match Dlt645Link::connect(&cfg, &token, inst_id.as_str(), &ctx.trace_registry)
+                            .await
+                        {
                             Ok(conn) => {
                                 reconnects = reconnects.saturating_add(1);
                                 tracker.extra_insert(
@@ -811,6 +827,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dlt645Client",
         create: || Box::new(Dlt645Client),
+        trace: true,
     }
 }
 

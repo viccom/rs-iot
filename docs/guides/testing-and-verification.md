@@ -77,7 +77,7 @@ python3 scripts/capacity-bench/bench.py run --group extended # Lua 边界/横向
 |---|---|
 | 写路径 / pipeline 出口 | `cargo test -j 2 --features history --test history_dataflow_e2e --test history_write_e2e --test history_kill_recovery_e2e --test history_visibility_e2e` |
 | 读路径 / 订阅读源 | `cargo test -j 2 --features history --test history_read_e2e --test history_bi_e2e` + `--test rtdata_subscribe_e2e --test rtdata_watch_e2e`（双 impl 等价守门） |
-| 治理 / init 路径 | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `npm run test -- --run historyQuery` |
+| 治理 / init 路径 | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `cd frontend-v2 && npx vitest run src/lib/dataModel.test.ts` |
 | 全量 app e2e | `cargo test -j 2 --features history --test history_chronix_full_app_e2e --test history_chronix_app_e2e` |
 | 100k/50 并发手动门禁 | `cargo test -j 2 --features history --test history_chronix_100k_e2e --test history_chronix_read_load_e2e --test history_chronix_mixed_load_e2e -- --ignored` |
 
@@ -93,7 +93,7 @@ RSIOT_BENCH_HISTORY=on RSIOT_BENCH_SUB=poll|ksub cargo run --release --features 
 | 协议 | 前置 | 步骤 |
 |---|---|---|
 | `opcuaClient` | 本机 UA Server `opc.tcp://127.0.0.1:49320`；订阅链路的**跨仓守恒**见 `tests/opcua_client_sim2_e2e.rs`（`../simulator-v2` 作从站，默认 10K 点 × 30 s，`SIM2_SUB_DEVICES`/`SIM2_SECONDS` 可调；断言到达值数 = 源 tick 数 × 订阅点数，D116 回归） | REST 建实例 → `/rtdatas` 见点 → 写命令闭环 |
-| `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备；跨仓对 `../simulator-v2` 的 Modbus TCP 从站见 `tests/modbus_client_sim2_e2e.rs`（多 unit、FC01/02/03/04、u16/i16/f32 双字序、写回读/异常/重启重连；`just check-modbus-sim2`） | 同上；serial 需 `libudev-dev`（Linux） |
+| `modbusClient` | TCP / RTU serial / RTU over TCP-UDP 设备；跨仓对 `../simulator-v2` 的 Modbus TCP 从站见 `tests/modbus_client_sim2_e2e.rs`（多 unit、FC01/02/03/04、u16/i16/f32 双字序、写回读/异常/重启重连；`just check-modbus-sim2`） | 同上 |
 | `iec104Client` | IEC 60870-5-104 从站；跨仓对 `../simulator-v2` 的 IEC104 从站见 `tests/iec104_client_sim2_e2e.rs`（GI/自发、写回执+模型核对、SBO、异常/重启重连；`just check-iec104-sim2`） | REST 建实例 → 采点/写命令 |
 | `s7Client` | 西门子 S7（CI 内 `tests/s7_e2e.rs` 有 mock server 覆盖协议链路） | REST 建实例 → 采点 |
 | `s7ppiClient` | S7-200 PPI 串口（`--features s7ppi`；CI 内 `tests/s7ppi_e2e.rs` 进程内 mock；跨仓对 `../simulator-v2` 的 `s7ppi` 从站见 `tests/s7ppi_sim_e2e.rs`，覆盖区域×类型×读写完整矩阵与异常路径，需 socat + 带 `s7-ppi` 构建的 simulator-v2） | REST 建实例 → 采点/写回读 |
@@ -122,20 +122,36 @@ mosquitto_sub -h broker.emqx.io -t '+/devA/datas' -v   # 北向发布
 #   `redis-cli -p 6390 HGETALL rtdata:devA` 读不到实时值（只会得空），必须走 REST
 ```
 
-### 前端（改 `frontend/` 后）
+### 前端（改 `frontend-v2/` 后）
+
+管理台 v2 是当前主线（独立工程 `frontend-v2/`）；v1 `frontend/` 为 legacy，阶段 B 切换与归档待用户指令，详见 [docs/ops/frontend-v2-cutover.md](../ops/frontend-v2-cutover.md)。
 
 ```bash
-cd frontend && npm ci && npm run test -- --run && npm run build
+cd frontend-v2
+npm ci
+npx vitest run                  # 单元/组件/store（当前 228 用例 / 36 文件）
+npx vue-tsc --noEmit            # 类型检查
+npm run build                   # vue-tsc + vite build → frontend-v2/dist/
+npx playwright test             # e2e（自动起 Vite :5296；先停 5280 dev 防 Vite command lock）
 ```
-**rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 编译期嵌入 `frontend/dist/`，
-仅 `npm run build` 不会更新二进制——必须重编 gateway；且 rust-embed 不感知 dist 内容变化，
-必要时 `touch crates/rsiot-gateway/src/static_assets.rs` 再编译。
+
+- **dev**：`RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npm run dev -- --host 192.168.123.1 --port 5280 --strictPort`（真实后端冒烟指向 :20000；缺省代理 :8080 gateway）。
+- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 当前编译期嵌入 v1 `frontend/dist/`。仅 `npm run build` 不会更新 gateway 二进制；改嵌入目录后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 再重建 gateway。**阶段 B 切换前**，`frontend-v2/dist/` 不会自动进入 gateway `/`；切换步骤/验收/回滚按 [切换预案](../ops/frontend-v2-cutover.md) 执行（待用户指令）。
+- 计划、审查修复与 CLOSE-1 记录：`../designs/2026-12-26-admin-ui-v2-implementation-plan.md`、`../designs/2026-12-27-frontend-v2-review-fix-list.md`。
 
 ## 二、集成测试索引（`tests/`，数量 `ls tests/*.rs | wc -l`，命名规约见下）
 
 命名 `*_e2e.rs` 为端到端，无后缀三篇为早期 M0 遗留（`dataflow` / `api_flow` / `config_load`）。
 `tests/common/mod.rs` 提供 `start_lux`（端口 0 + 独立临时 data_dir）/ `test_data_dir` /
 `register_devices_as_models`，避免测试间端口与数据冲突。
+
+- **真实 vnt2_web 契约冒烟（opt-in）**：
+  `RS_IOT_VNT2_WEB_ADDR=127.0.0.1:59880 cargo test -j 2 --test integration_e2e vnt2_real_web_contract_smoke`
+  ——对本机 `vnt2_web` 做只读探针 + 对**不存在**实例名的 start/stop/restart（真实 handler 在
+  文件存在性校验阶段返回 code=-1，无状态变更），锁定 `start/stop/restart` 用 `Json<FileReq>`、
+  `peers/routes/logs/config` 用 `Query<FileReq>` 的提取器口径；未设环境变量时该用例直接跳过。
+  `integration_e2e` 内的 mock vnt2_web 与真实提取器同形（缺 body/缺 `file_name` 即 415/400），
+  契约回归会在默认 e2e 里失败，而不是被宽松 mock 放过。
 
 ## 三、已知失败与豁免
 

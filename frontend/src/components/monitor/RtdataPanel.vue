@@ -9,6 +9,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useMonitorStore } from '../../stores/monitor'
 import { buildDeviceOwnership } from '../../lib/instRelations'
+import type { RtdataCell } from '../../types'
 
 const monitor = useMonitorStore()
 
@@ -74,7 +75,7 @@ const rows = computed(() => {
       if (tagFilter.value && !tag.toLowerCase().includes(tagFilter.value.toLowerCase())) continue
       const type = devTypes[tag] || ''
       if (typeFilter.value && type !== typeFilter.value) continue
-      const cellArr = cell as [number, string, string | number]
+      const cellArr = cell as RtdataCell
       result.push({ dev, tag, value: String(cellArr[2]), ts: cellArr[1], type, owners })
     }
   }

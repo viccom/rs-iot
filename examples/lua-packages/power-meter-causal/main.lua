@@ -53,7 +53,7 @@ end
 -- 告警状态机：模拟量连续越限 confirm_ms 才 fire；回落即 clear（与 limit-alarm 的 ISA-18.2 延时同口径）。
 local pending, active = {}, {}
 
-local function evaluate(key, level, bad, message, now, confirm_ms)
+local function evaluate(devid, key, level, bad, message, now, confirm_ms)
   if bad then
     if active[key] then return end
     local since = pending[key]
@@ -64,7 +64,7 @@ local function evaluate(key, level, bad, message, now, confirm_ms)
     if now - since >= confirm_ms then
       pending[key] = nil
       active[key] = true
-      ctx:fire_event(key, level, message)
+      ctx:fire_event(key, level, message, devid)
     end
   else
     pending[key] = nil
@@ -142,7 +142,7 @@ function on_timer()
         if p_rep ~= nil and math.abs(p_rep) > 0.01 then
           local dev_pct = math.abs(p_kw - p_rep) / math.abs(p_rep) * 100.0
           out.cx_p_dev_pct = round(dev_pct, 2)
-          evaluate(key_prefix .. "power_mismatch", "warn", dev_pct > cfg(devid, "mismatch_pct", 15),
+          evaluate(devid, key_prefix .. "power_mismatch", "warn", dev_pct > cfg(devid, "mismatch_pct", 15),
             string.format("%s 功率不一致：U·I·PF 推算 %.2f kW，表上报 %.2f kW（偏差 %.1f%%）", devid, p_kw, p_rep, dev_pct),
             now_ms, confirm_ms)
         end
@@ -151,23 +151,23 @@ function on_timer()
           local expected_total = base + energy
           local drift_pct = math.abs(expected_total - e_rep) / math.abs(e_rep) * 100.0
           out.cx_energy_dev_pct = round(drift_pct, 3)
-          evaluate(key_prefix .. "energy_drift", "warn", drift_pct > cfg(devid, "drift_pct", 5),
+          evaluate(devid, key_prefix .. "energy_drift", "warn", drift_pct > cfg(devid, "drift_pct", 5),
             string.format("%s 电能偏差：积分推算 %.1f kWh，表读数 %.1f kWh（偏差 %.2f%%）", devid, expected_total, e_rep, drift_pct),
             now_ms, confirm_ms)
         end
 
-        evaluate(key_prefix .. "voltage_unbalance", "warn", unbal > cfg(devid, "unbalance_pct", 5),
+        evaluate(devid, key_prefix .. "voltage_unbalance", "warn", unbal > cfg(devid, "unbalance_pct", 5),
           string.format("%s 三相电压不平衡 %.1f%%（Ua %.1f Ub %.1f Uc %.1f V）", devid, unbal, ua, ub, uc),
           now_ms, confirm_ms)
 
-        evaluate(key_prefix .. "pf_low", "warn", pf < cfg(devid, "pf_min", 0.9),
+        evaluate(devid, key_prefix .. "pf_low", "warn", pf < cfg(devid, "pf_min", 0.9),
           string.format("%s 功率因数 %.3f 低于 %.2f", devid, pf, cfg(devid, "pf_min", 0.9)),
           now_ms, confirm_ms)
 
         if freq ~= nil then
           local f0 = cfg(devid, "freq_nominal", 50)
           local tol = cfg(devid, "freq_tol", 1)
-          evaluate(key_prefix .. "freq_dev", "warn", math.abs(freq - f0) > tol,
+          evaluate(devid, key_prefix .. "freq_dev", "warn", math.abs(freq - f0) > tol,
             string.format("%s 频率 %.2f Hz 偏离额定 %.1f Hz 超过 %.1f Hz", devid, freq, f0, tol),
             now_ms, confirm_ms)
         end

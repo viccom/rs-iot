@@ -19,10 +19,12 @@ pub(crate) use crate::plugin::lua_core::stdlib_sync::InventoryEntry;
 
 pub(crate) use crate::plugin::lua_core::packages::bundle::import_bundle;
 pub(crate) use crate::plugin::lua_core::packages::install::{install_bytes, validate_bytes};
-pub(crate) use crate::plugin::lua_core::packages::ops::{detach, remove, rollback};
+pub(crate) use crate::plugin::lua_core::packages::ops::{clone_local, detach, remove, rollback};
 pub(crate) use crate::plugin::lua_core::packages::query::{
     capabilities, detail as package_detail, list as package_list, references as package_references,
 };
+#[cfg(feature = "lua-http")]
+pub(crate) use crate::plugin::lua_core::packages::sync::{fetch_catalog, CatalogRequest};
 #[cfg(feature = "lua-http")]
 pub(crate) use crate::plugin::lua_core::packages::sync::{sync_packages, SyncMode, SyncRequest};
 pub(crate) use crate::plugin::lua_core::packages::{
@@ -30,7 +32,25 @@ pub(crate) use crate::plugin::lua_core::packages::{
     RESERVED_SCRIPT_DIRS,
 };
 
+// V2B-15 本地打包：manifest runtime.api_ver 回填当前宿主值。
+pub(crate) use crate::plugin::lua_core::capability::CUR_API_VER;
+
+// ---- 本地脚本编辑器支持面（V2B-7 摘要 / V2B-8 保存前校验）----
+
+pub(crate) use crate::plugin::lua_core::validate::validate_source;
+
+/// 读 main.lua 头部 `-- @role` 原始声明（脚本摘要用；头部解析失败 → None）。
+///
+/// 与 [`validate_source`] 不同：本函数不编译、不校验契约，只取角色徽标；
+/// 未声明返回 None（运行期缺省 collector 由消费方自行标注）。
+pub(crate) fn script_role(source: &str) -> Option<String> {
+    crate::plugin::lua_core::manifest::parse(source)
+        .ok()
+        .and_then(|header| header.role)
+}
+
 /// 目录 URL 归一化：去首尾空白/尾斜杠、去 query/fragment，scheme 与 host 小写，路径保留。
+#[cfg(any(feature = "lua-http", test))]
 pub(crate) fn normalize_catalog_url(url: &str) -> String {
     let trimmed = url.trim();
     let trimmed = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
@@ -53,6 +73,7 @@ pub(crate) fn normalize_catalog_url(url: &str) -> String {
 }
 
 /// 一次 sync 的信任决策：公钥集 + publisher 白名单 + 是否命中专用 trust 条目。
+#[cfg(any(feature = "lua-http", test))]
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogTrustDecision {
     pub(crate) keys: Vec<[u8; 32]>,
@@ -68,6 +89,7 @@ pub(crate) struct CatalogTrustDecision {
 /// - 未命中：回退全局 `lua_package_verify_keys` + 内置官方钥（`trust_bound=false`，
 ///   调用方应回告 warning）。
 /// - 重复 url / 空 keys → `catalog_invalid`。
+#[cfg(any(feature = "lua-http", test))]
 pub(crate) fn catalog_verify_keys(
     catalog_url: &str,
     trust: &[crate::config::CatalogTrust],

@@ -3,8 +3,9 @@
 --
 -- 数据面：subscribe=["*"]，宿主把每个采样点逐点投递到 on_rtdata；不在 RULES 里的
 -- 设备/点位直接返回（rsiot 系统点每秒都在，脚本必须廉价）。
--- 出口：ctx:fire_event/clear_event → lux alarms 表 → SSE alarm 帧 → HMI AlarmStore
+-- 出口：ctx:fire_event(key, level, msg, devid)/clear_event → lux alarms 表 → SSE alarm 帧 → HMI AlarmStore
 --      → 合成点位 __prio/__alarms → 画面报警徽标（hmi-studio lib/synthetic.ts）。
+--      devid（V2G-G8）：随告警落设备维度，设备卡片按 devid 聚合告警数；宿主校验归属。
 --
 -- **阈值与 hmi-studio/src/screen-assets/iot-catalog.ts 的 LIMITS 必须一致**：
 -- 两处是同一套工程限值的"判定端"与"显示端"，改一处必须同步另一处（计划文档 §6 已知取舍）。
@@ -129,8 +130,9 @@ local function hys_of(limit, rule)
   return math.abs(limit) * HYS_REL
 end
 
-local function fire(key, level, msg)
-  local ok = ctx:fire_event(key, level, msg)
+local function fire(devid, key, level, msg)
+  -- V2G-G8：第 4 参传 devid（宿主校验归属），告警落设备维度供设备卡片聚合计数。
+  local ok = ctx:fire_event(key, level, msg, devid)
   if ok then fired[key] = true end
 end
 
@@ -152,7 +154,7 @@ local function eval_hi(devid, tag, v, rule, limit, kind, level)
     local since = pending[key] or ctx:now()
     pending[key] = since
     if ctx:now() - since >= ANALOG_DELAY_S * 1000 then
-      fire(key, level, string.format("%s %s 高限越限 %.3f %s（%s≥%.3f）",
+      fire(devid, key, level, string.format("%s %s 高限越限 %.3f %s（%s≥%.3f）",
         devid, tag, v, rule.unit or "", kind, limit))
       -- fire 成功才清计时。被频控拒收时 fire 不置 fired：保留 since，下一个越限采样
       -- 立即重试（到点条件已满足），不重新等一个延时。
@@ -175,7 +177,7 @@ local function eval_lo(devid, tag, v, rule, limit, kind, level)
     local since = pending[key] or ctx:now()
     pending[key] = since
     if ctx:now() - since >= ANALOG_DELAY_S * 1000 then
-      fire(key, level, string.format("%s %s 低限越限 %.3f %s（%s≤%.3f）",
+      fire(devid, key, level, string.format("%s %s 低限越限 %.3f %s（%s≤%.3f）",
         devid, tag, v, rule.unit or "", kind, limit))
       if fired[key] then pending[key] = nil end -- 同 eval_hi：拒收后下一采样立即重试
     end
@@ -188,7 +190,7 @@ local function eval_bool(devid, tag, v, rule)
   local key = key_of(devid, tag, "alarm")
   if v then
     if not fired[key] then
-      fire(key, rule.level or "error", string.format("%s %s：%s", devid, rule.text or tag, "触发"))
+      fire(devid, key, rule.level or "error", string.format("%s %s：%s", devid, rule.text or tag, "触发"))
     end
   elseif fired[key] then
     clear(key)

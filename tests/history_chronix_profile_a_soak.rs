@@ -301,6 +301,7 @@ fn aggregate_shape_finds_multi_series_measurement() {
                 ts_ms: base + point,
                 value: SampleValue::Float(point as f64),
                 deadband: None,
+                quality: None,
             })
         })
         .collect();
@@ -838,6 +839,7 @@ fn chronix_profile_a_2h_soak() {
                 ts_ms: seed_base + offset as i64,
                 value: SampleValue::Float(offset as f64),
                 deadband: None,
+                quality: None,
             });
         }
     }
@@ -855,6 +857,7 @@ fn chronix_profile_a_2h_soak() {
                     ts_ms: seed_base + offset as i64,
                     value: SampleValue::Float(offset as f64),
                     deadband: None,
+                    quality: None,
                 });
             }
         }
@@ -1022,6 +1025,7 @@ fn chronix_profile_a_2h_soak() {
                         ts_ms,
                         value: SampleValue::Float(tick as f64),
                         deadband: None,
+                        quality: None,
                     };
                     match handle.send(row) {
                         Ok(()) => {

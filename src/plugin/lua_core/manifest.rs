@@ -275,7 +275,7 @@ fn ver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// @stdlib 范围判断：">=X.Y" 下界 + "<X" 上界，空格组合（全部满足才过）；
 /// 未知形式 token 忽略（向前兼容新语法）。
-fn stdlib_range_ok(spec: &str, local: &str) -> bool {
+pub(crate) fn stdlib_range_ok(spec: &str, local: &str) -> bool {
     use std::cmp::Ordering;
     spec.split_whitespace().all(|tok| {
         if let Some(v) = tok.strip_prefix(">=") {

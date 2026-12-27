@@ -23,7 +23,7 @@ use crate::error::RsIotError;
 use crate::types::{Sample, TagProps};
 use lux::EmbeddedClient;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -249,6 +249,7 @@ pub async fn note_rejected(
         devid: devid.to_string(),
         values: rejected,
         timestamp: chrono::Utc::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     if let Err(e) = note_once(
         c,
@@ -454,6 +455,7 @@ mod tests {
             devid: devid.to_string(),
             values,
             timestamp: ts,
+            quality: BTreeMap::new(),
         }
     }
 

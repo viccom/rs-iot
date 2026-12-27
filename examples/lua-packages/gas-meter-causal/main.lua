@@ -54,7 +54,7 @@ end
 
 local pending, active = {}, {}
 
-local function evaluate(key, level, bad, message, now, confirm_ms)
+local function evaluate(devid, key, level, bad, message, now, confirm_ms)
   if bad then
     if active[key] then return end
     local since = pending[key]
@@ -65,7 +65,7 @@ local function evaluate(key, level, bad, message, now, confirm_ms)
     if now - since >= confirm_ms then
       pending[key] = nil
       active[key] = true
-      ctx:fire_event(key, level, message)
+      ctx:fire_event(key, level, message, devid)
     end
   else
     pending[key] = nil
@@ -132,38 +132,38 @@ function on_timer()
           local expected_total = base + total
           local drift = math.abs(expected_total - v_rep) / math.abs(v_rep) * 100.0
           out.cx_drift_pct = round(drift, 3)
-          evaluate(kp .. "volume_drift", "warn", drift > cfg(devid, "drift_pct", 5),
+          evaluate(devid, kp .. "volume_drift", "warn", drift > cfg(devid, "drift_pct", 5),
             string.format("%s 气量偏差：积分推算 %.2f m³，表读数 %.2f m³（偏差 %.2f%%）", devid, expected_total, v_rep, drift),
             now_ms, confirm_ms)
         end
 
         local floor = cfg(devid, "flow_floor", 0.05)
-        evaluate(kp .. "flow_when_closed", "error", (not valve_open) and flow > floor,
+        evaluate(devid, kp .. "flow_when_closed", "error", (not valve_open) and flow > floor,
           string.format("%s 阀门关闭但流量 %.3f m³/h（关阀仍流，疑似旁通/阀门内漏）", devid, flow),
           now_ms, 0)
 
         local pressure = num(d.pressure)
         if pressure ~= nil then
           local p_max = cfg(devid, "p_max", 5)
-          evaluate(kp .. "overpressure", "error", pressure > p_max,
+          evaluate(devid, kp .. "overpressure", "error", pressure > p_max,
             string.format("%s 压力 %.3f 超过 %.3f（超压）", devid, pressure, p_max),
             now_ms, confirm_ms)
         end
 
         local err = num(d.meter_error)
-        evaluate(kp .. "meter_error", "error", err ~= nil and err ~= 0,
+        evaluate(devid, kp .. "meter_error", "error", err ~= nil and err ~= 0,
           string.format("%s 表故障码 %s", devid, tostring(err)),
           now_ms, 0)
 
         local temp = num(d.temp)
         if temp ~= nil then
           local t_min, t_max = cfg(devid, "t_min", -20), cfg(devid, "t_max", 60)
-          evaluate(kp .. "temp_range", "warn", temp < t_min or temp > t_max,
+          evaluate(devid, kp .. "temp_range", "warn", temp < t_min or temp > t_max,
             string.format("%s 计量温度 %.1f°C 超出 [%g, %g]", devid, temp, t_min, t_max),
             now_ms, confirm_ms)
         end
 
-        evaluate(kp .. "low_battery", "info", is_true(d.low_battery),
+        evaluate(devid, kp .. "low_battery", "info", is_true(d.low_battery),
           string.format("%s 电池电量低", devid),
           now_ms, 0)
 

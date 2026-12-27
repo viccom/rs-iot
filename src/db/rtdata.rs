@@ -7,7 +7,7 @@
 //! 直接 HGETALL rtdata runtime、并发交给 lux。
 
 use crate::error::RsIotError;
-use crate::types::SampleValue;
+use crate::types::{SampleValue, TagQuality};
 use lux::EmbeddedClient;
 use std::borrow::Cow;
 
@@ -50,6 +50,110 @@ async fn flush_pending(
     }
 }
 
+/// cell 形状：`[ts, localTime, value]`（长度 3，无质量）或
+/// `[ts, localTime, value, [quality, reason?]]`（长度 4，有质量）。
+///
+/// **ts 语义（R3 裁决，2026-12-26）**：质量位不带独立时间戳——质量与第 1 位 ts
+/// 同源（采集时刻）。前端看到的是"质量值所属采集拍"，不是"质量首次变坏的时刻"。
+///
+/// 设计见 `docs/designs/2026-12-26-quality-flag-design.md` §2 D4。
+fn render_qcell(q: &TagQuality) -> serde_json::Value {
+    match &q.reason {
+        Some(r) => serde_json::json!([q.q.as_str(), r]),
+        None => serde_json::json!([q.q.as_str()]),
+    }
+}
+
+/// 从旧 cell 取 `[ts, localTime, value]` 三元（坏质量 RMW 保留旧值用）。
+/// 旧 cell 非合法三元 → `None`（调用方按"无旧值"处理：不写 RMW，保持现状）。
+fn parse_cell_triple(
+    raw: &str,
+) -> Option<(serde_json::Value, serde_json::Value, serde_json::Value)> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let a = v.as_array()?;
+    if a.len() < 3 {
+        return None;
+    }
+    Some((a[0].clone(), a[1].clone(), a[2].clone()))
+}
+
+/// 坏质量 RMW 待写：`(devid, field) → [quality, reason?]`。
+///
+/// 为什么 RMW：`[ts, localTime, value]` 单 field 同时承载值与质量。坏质量 tick 上
+/// Sample 只有 `Null` + `Some(Bad)`（无值），要让"值 + 新质量"同屏可见（D1 目标），
+/// 必须读回旧 cell 拼四元组。正常点仍走纯 HSET 批量，热路径在健康态零额外往返。
+///
+/// **键含 field**以支持批内后写覆盖：同一 (devid, field) 上更晚的有效值写入会移除
+/// 本键的待写坏质量（见 `write_batch_with_limits`），否则"先坏后好"会被 rmw 回滚成
+/// 旧值+坏质量（2026-12-25 审查 P0-1：rmw 在 pending 之后 flush，固定顺序会把批内
+/// 更晚写入的值覆盖掉）。
+type RmwPairs<'a> = std::collections::HashMap<(&'a str, String), serde_json::Value>;
+
+/// flush 坏质量 RMW 批次：每 devid 一次 `HMGET`（多 field）取旧 cell → 合成四元组 →
+/// 一次 `HSET`（多对）。旧 cell 缺失/畸形 → 跳过该点（不写孤质量，保持现状）。
+async fn flush_rmw(c: &EmbeddedClient, rmw: &mut RmwPairs<'_>, outcome: &mut WriteBatchOutcome) {
+    if rmw.is_empty() {
+        return;
+    }
+    // 按 devid 重新分组（保持每 devid 一次 HMGET / 一次 HSET）。
+    let mut by_dev: std::collections::HashMap<&str, Vec<(String, serde_json::Value)>> =
+        std::collections::HashMap::new();
+    for ((devid, field), qcell) in rmw.drain() {
+        by_dev.entry(devid).or_default().push((field, qcell));
+    }
+    for (devid, pairs) in by_dev {
+        if pairs.is_empty() {
+            continue;
+        }
+        let key = format!("rtdata:{devid}");
+        // 一次 HMGET 取本批全部 field 的旧 cell。
+        let mut get_argv: Vec<&str> = Vec::with_capacity(1 + pairs.len());
+        get_argv.push(&key);
+        for (field, _) in &pairs {
+            get_argv.push(field.as_str());
+        }
+        let old = match c.execute_value("HMGET", &get_argv[..]).await {
+            Ok(lux::EmbeddedValue::Array(a)) => a,
+            _ => {
+                outcome.failed_devids.insert(devid.to_string());
+                continue;
+            }
+        };
+        // 合成四元组 `[ts, localTime, value, [quality, reason?]]`：值与 ts 沿用旧 cell
+        // （D1：坏质量不删值），质量取本拍。仅旧 cell 合法（有值）才写；否则跳过。
+        let mut cells: Vec<(String, String)> = Vec::with_capacity(pairs.len());
+        for (idx, (field, qcell)) in pairs.iter().enumerate() {
+            let raw = match old.get(idx) {
+                Some(lux::EmbeddedValue::Bulk(b)) => String::from_utf8_lossy(b).into_owned(),
+                Some(lux::EmbeddedValue::Simple(s)) => s.clone(),
+                // Nil（无旧 cell）/ 其它类型：无值可保留，跳过。
+                _ => continue,
+            };
+            let Some((ts, lt, val)) = parse_cell_triple(&raw) else {
+                continue;
+            };
+            let cell = serde_json::json!([ts, lt, val, qcell]);
+            cells.push((field.clone(), cell.to_string()));
+        }
+        if cells.is_empty() {
+            continue; // 全部无旧值可保留，无可写
+        }
+        let mut hset_argv: Vec<&str> = Vec::with_capacity(1 + cells.len() * 2);
+        hset_argv.push(&key);
+        for (field, cell) in &cells {
+            hset_argv.push(field.as_str());
+            hset_argv.push(cell.as_str());
+        }
+        let failed = match c.execute("HSET", &hset_argv[..]).await {
+            Ok(resp) => crate::db::resp_error(&resp).is_some(),
+            Err(_) => true,
+        };
+        if failed {
+            outcome.failed_devids.insert(devid.to_string());
+        }
+    }
+}
+
 /// 写入一条 Sample 的所有变量到 `rtdata:<devid>`。
 /// field = `<devid>.<tag>`（若 tag 已含 devid 则不重复），value = JSON `[ts, localTime, value]`。
 ///
@@ -69,6 +173,7 @@ pub async fn write(
         devid: devid.to_string(),
         values: values.clone(),
         timestamp,
+        quality: std::collections::BTreeMap::new(),
     };
     write_batch(c, std::slice::from_ref(&sample))
         .await
@@ -119,12 +224,22 @@ async fn write_batch_with_limits(
     let mut pending: PendingPairs<'_> = PendingPairs::default();
     let mut pending_points = 0usize;
     let mut pending_bytes = 0usize;
+    // 坏质量 RMW 批次（QLY-T-Q3）：值为空但有质量条目时，读回旧 cell 拼四元组。
+    let mut rmw: RmwPairs<'_> = RmwPairs::default();
     let mut outcome = WriteBatchOutcome::default();
     for s in samples {
         for (tag, val) in &s.values {
-            // F-3/F-4：坏质量标记（Null）与非有限浮点（NaN/±Inf）不覆盖实时值——
-            // 保留上次有效值与它的时间戳（ts 不前进即"陈旧"，可据此判活），
-            // 不把 "NaN" 写进实时面冒充新鲜数据。历史侧另有 nonfinite 防线。
+            let field = crate::types::tag_key(&s.devid, tag);
+            // 坏质量点（Null）：值不覆盖（保留上次有效值与旧 ts，F-3/F-4），但若本拍
+            // 带了质量条目，则走 RMW 把"旧值 + 新质量"写进同一 cell（D1 目标）。
+            if matches!(val, SampleValue::Null) {
+                if let Some(q) = s.quality.get(tag) {
+                    rmw.insert((s.devid.as_str(), field), render_qcell(q));
+                }
+                continue;
+            }
+            // F-4：非有限浮点（NaN/±Inf）不覆盖实时值——保留上次有效值，不把 "NaN"
+            // 写进实时面冒充新鲜数据。历史侧另有 nonfinite 防线。
             let val_str: Cow<'_, str> = match val {
                 crate::types::SampleValue::Float(f) => {
                     if !f.is_finite() {
@@ -136,11 +251,25 @@ async fn write_batch_with_limits(
                 crate::types::SampleValue::UInt(u) => Cow::Owned(u.to_string()),
                 crate::types::SampleValue::Bool(b) => Cow::Owned(b.to_string()),
                 crate::types::SampleValue::Str(st) => Cow::Borrowed(st.as_str()),
+                // Null 已在上方分支处理。
                 crate::types::SampleValue::Null => continue,
             };
-            let field = crate::types::tag_key(&s.devid, tag);
-            let cell =
-                serde_json::to_string(&(s.timestamp, local_time.as_str(), val_str.as_ref()))?;
+            // 有效值：若本拍该点带非 Good 质量（罕见——值可信但仍标 uncertain），
+            // 一并写四元组；无质量则保持三元组（长度 3，兼容）。
+            let cell = match s.quality.get(tag) {
+                Some(q) => serde_json::to_string(&(
+                    s.timestamp,
+                    local_time.as_str(),
+                    val_str.as_ref(),
+                    render_qcell(q),
+                ))?,
+                None => {
+                    serde_json::to_string(&(s.timestamp, local_time.as_str(), val_str.as_ref()))?
+                }
+            };
+            // 批内后写覆盖（P0-1）：同一 (devid, field) 早先记为坏质量待写（值为 Null）
+            // 时，本拍有效值须移除该待写项——否则末尾 flush_rmw 会用旧 cell 回滚本值。
+            rmw.remove(&(s.devid.as_str(), field.clone()));
             let pair_bytes = field
                 .len()
                 .saturating_add(cell.len())
@@ -168,6 +297,9 @@ async fn write_batch_with_limits(
     }
     if pending_points > 0 {
         flush_pending(c, &mut pending, &mut outcome).await;
+    }
+    if !rmw.is_empty() {
+        flush_rmw(c, &mut rmw, &mut outcome).await;
     }
     Ok(outcome)
 }
@@ -290,6 +422,7 @@ mod batch_tests {
             devid: devid.into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         }
     }
 
@@ -525,6 +658,177 @@ mod batch_tests {
         assert!(!cells.contains_key("d1.t3"), "Inf 点不落 rtdata");
     }
 
+    /// QLY-T-Q3（方案 A RMW）：坏质量点保留旧值 + 把质量写进 cell 第 4 位。
+    ///
+    /// 场景：先写一次 good 值 → 再发一拍的 `Null 值 + bad 质量` → cell 应为
+    /// `[旧 ts, 旧 localTime, 旧值, ["bad", "BadTimeout"]]`（值与 ts 沿用旧 cell）。
+    #[tokio::test]
+    async fn write_batch_bad_quality_rmw_keeps_value_and_adds_quality() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("rmw_bad").await;
+        let good = sample("d1", &[("t1", 47.6)]);
+        write_batch(&c, std::slice::from_ref(&good)).await.unwrap();
+        // 第二拍：值 Null + bad 质量。
+        let mut bad = sample("d1", &[]);
+        bad.timestamp = 1_700_000_050;
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        write_batch(&c, std::slice::from_ref(&bad)).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1 保留");
+        // 长度 4：值沿用旧 cell（47.6 → "47.6"），ts 不前进。
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(4),
+            "四元组，实际 {t1:?}"
+        );
+        assert_eq!(t1[0], serde_json::json!(1_700_000_000), "ts 沿用旧值");
+        assert_eq!(
+            t1[2],
+            serde_json::json!("47.6"),
+            "值沿用旧值（D1：坏质量不删值）"
+        );
+        assert_eq!(
+            t1[3],
+            serde_json::json!(["bad", "BadTimeout"]),
+            "质量 + 原因"
+        );
+    }
+
+    /// QLY-T-Q3：坏质量但**无旧 cell**（首次即坏）→ 无可保留值，不写孤质量。
+    #[tokio::test]
+    async fn write_batch_bad_quality_without_prior_value_writes_nothing() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("rmw_no_prior").await;
+        let mut bad = sample("d1", &[]);
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality
+            .insert("t1".to_string(), TagQuality::new(Quality::Bad));
+        write_batch(&c, std::slice::from_ref(&bad)).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        assert!(
+            !cells.contains_key("d1.t1"),
+            "无旧值时不写孤质量，实际 {cells:?}"
+        );
+    }
+
+    /// QLY-T-Q3：有效值 + 非 Good 质量 → 直接写四元组（不 RMW）。
+    #[tokio::test]
+    async fn write_batch_good_value_with_uncertain_quality_writes_quad() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("quad_uncertain").await;
+        let mut s = sample("d1", &[("t1", 12.0)]);
+        s.quality
+            .insert("t1".to_string(), TagQuality::new(Quality::Uncertain));
+        write_batch(&c, std::slice::from_ref(&s)).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1 写入");
+        assert_eq!(t1.as_array().map(|a| a.len()), Some(4));
+        assert_eq!(t1[2], serde_json::json!("12"), "有效值原样");
+        assert_eq!(t1[3], serde_json::json!(["uncertain"]), "无原因时质量 1 元");
+    }
+
+    /// QLY-T-Q3：无质量的有效值仍写**三元组**（长度 3，向后兼容——旧消费者正向索引）。
+    #[tokio::test]
+    async fn write_batch_good_value_no_quality_stays_triple() {
+        let (_h, c) = start_lux("triple_compat").await;
+        let good = sample("d1", &[("t1", 1.5)]);
+        write_batch(&c, std::slice::from_ref(&good)).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1 写入");
+        assert_eq!(t1.as_array().map(|a| a.len()), Some(3), "无质量仍是三元组");
+    }
+
+    /// 审查 P0-1 回归：**同一批内先坏后好**——坏质量 RMW 与有效值 HSET 的顺序
+    /// 必须等价于"按输入顺序后写覆盖"。旧实现先 flush_pending 再 flush_rmw，rmw
+    /// 用旧 cell 把本批更晚写入的有效值回滚成"旧值 + 坏质量"（静默数据损坏）。
+    #[tokio::test]
+    async fn write_batch_intra_batch_bad_then_good_keeps_good_value() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("intra_bad_good").await;
+        // 先落一个基线值，确保 rmw 有旧 cell 可读（否则被测路径退化为"跳过"）。
+        write_batch(&c, &[sample("d1", &[("t1", 1.0)])])
+            .await
+            .unwrap();
+        // 同一批：先坏（Null + bad）后好（有效值）——后者必须胜出。
+        let mut bad = sample("d1", &[]);
+        bad.timestamp = 1_700_000_050;
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        let mut good = sample("d1", &[("t1", 9.9)]);
+        good.timestamp = 1_700_000_100;
+        write_batch(&c, &[bad, good]).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(3),
+            "后写的好值应清除本批早先的坏质量（三元组），实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("9.9"), "值取后写的好值");
+        assert_eq!(t1[0], serde_json::json!(1_700_000_100), "ts 取后写好值");
+    }
+
+    /// 审查 P0-1 回归：**同一批内先好后坏**——坏质量在后，应保留旧值 + 写入质量。
+    #[tokio::test]
+    async fn write_batch_intra_batch_good_then_bad_keeps_value_with_quality() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("intra_good_bad").await;
+        let mut good = sample("d1", &[("t1", 5.0)]);
+        good.timestamp = 1_700_000_000;
+        let mut bad = sample("d1", &[]);
+        bad.timestamp = 1_700_000_050;
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality.insert(
+            "t1".to_string(),
+            TagQuality::with_reason(Quality::Bad, "BadTimeout"),
+        );
+        write_batch(&c, &[good, bad]).await.unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(4),
+            "坏质量在后 → 四元组，实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("5"), "保留本批写入的值");
+        assert_eq!(t1[3], serde_json::json!(["bad", "BadTimeout"]));
+    }
+
+    /// 审查 P0-1 回归：**跨分块**先坏后好（rmw 与 pending 分属不同块）仍后写覆盖。
+    /// max_points=1 强制每个点独立成块，暴露固定 flush 顺序的缺陷。
+    #[tokio::test]
+    async fn write_batch_cross_chunk_bad_then_good_keeps_good() {
+        use crate::types::{Quality, TagQuality};
+        let (_h, c) = start_lux("cross_bad_good").await;
+        write_batch_with_limits(&c, &[sample("d1", &[("t1", 1.0)])], 1, usize::MAX)
+            .await
+            .unwrap();
+        let mut bad = sample("d1", &[]);
+        bad.values.insert("t1".to_string(), SampleValue::Null);
+        bad.quality
+            .insert("t1".to_string(), TagQuality::new(Quality::Bad));
+        let mut good = sample("d1", &[("t1", 7.5)]);
+        good.timestamp = 1_700_000_100;
+        write_batch_with_limits(&c, &[bad, good], 1, usize::MAX)
+            .await
+            .unwrap();
+        let cells = cells(&c, "d1").await;
+        let t1 = cells.get("d1.t1").expect("t1");
+        assert_eq!(
+            t1.as_array().map(|a| a.len()),
+            Some(3),
+            "跨块后写好值仍胜出，实际 {t1:?}"
+        );
+        assert_eq!(t1[2], serde_json::json!("7.5"));
+    }
+
     /// 启动迁移 / purge 用：只清 `rtdata:*`，不碰其他表 key。
     #[tokio::test]
     async fn purge_all_removes_only_rtdata_keys() {
@@ -590,6 +894,7 @@ mod batch_tests {
                     .map(|i| (format!("t{i}"), SampleValue::Str(payload.clone())))
                     .collect(),
                 timestamp: 1_700_000_000 + round,
+                quality: BTreeMap::new(),
             };
             let outcome = write_batch(&c, std::slice::from_ref(&s)).await.unwrap();
             if !outcome.all_ok() {
@@ -639,6 +944,7 @@ mod batch_tests {
             devid: "devA".into(),
             values,
             timestamp: 1_700_000_000,
+            quality: BTreeMap::new(),
         };
 
         let before = info_total_commands(&c).await;

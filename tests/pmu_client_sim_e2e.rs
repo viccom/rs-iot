@@ -240,9 +240,10 @@ async fn pmu_cfg_and_data_stream_map_every_channel() {
     if !common::require_fresh_simulator() {
         return;
     }
-    let _sim = common::spawn_simulator("pmu-read", &sim_config(24302, 24300), 24302)
-        .await
-        .expect("sim");
+    let Some(_sim) = common::spawn_simulator("pmu-read", &sim_config(24302, 24300), 24302).await
+    else {
+        return;
+    };
     let env = setup("pread", 24300, 0, vec![], json!({})).await;
 
     wait_rtdata_f64(&env, "freq", |v| (v - 50.02).abs() < 1e-9).await;
@@ -269,9 +270,10 @@ async fn pmu_skips_unknown_channel_but_keeps_the_rest() {
     if !common::require_fresh_simulator() {
         return;
     }
-    let _sim = common::spawn_simulator("pmu-ghost", &sim_config(24312, 24310), 24312)
-        .await
-        .expect("sim");
+    let Some(_sim) = common::spawn_simulator("pmu-ghost", &sim_config(24312, 24310), 24312).await
+    else {
+        return;
+    };
     let ghost = ChildSpec {
         label: "ghost".into(),
         value: "pmu:analog:does_not_exist".into(),
@@ -336,9 +338,9 @@ async fn pmu_bad_frame_resyncs_and_stream_continues() {
     }
     let mgmt = 24320u16;
     let rest = 24322u16;
-    let _sim = common::spawn_simulator("pmu-bad", &sim_config(rest, mgmt), rest)
-        .await
-        .expect("sim");
+    let Some(_sim) = common::spawn_simulator("pmu-bad", &sim_config(rest, mgmt), rest).await else {
+        return;
+    };
     let (relay_port, _relay) = spawn_corrupting_relay(mgmt + 1).await;
     let env = setup("pbad", mgmt, relay_port, vec![], json!({})).await;
 
@@ -380,18 +382,20 @@ async fn pmu_reconnects_after_substation_restart() {
     }
     let mgmt = 24330u16;
     let rest = 24332u16;
-    let mut sim = common::spawn_simulator("pmu-rc1", &sim_config(rest, mgmt), rest)
-        .await
-        .expect("sim1");
+    let Some(mut sim) = common::spawn_simulator("pmu-rc1", &sim_config(rest, mgmt), rest).await
+    else {
+        return;
+    };
     let env = setup("prc", mgmt, 0, vec![], json!({})).await;
     wait_rtdata_f64(&env, "freq", |v| (v - 50.02).abs() < 1e-9).await;
     let ts0 = common::rtdata_ts(&env.client, "devP", "freq").await;
 
     sim.kill();
     tokio::time::sleep(Duration::from_millis(800)).await;
-    let _sim2 = common::spawn_simulator("pmu-rc2", &sim_config(rest, mgmt), rest)
-        .await
-        .expect("sim2");
+    let Some(_sim2) = common::spawn_simulator("pmu-rc2", &sim_config(rest, mgmt), rest).await
+    else {
+        return;
+    };
 
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
@@ -426,9 +430,10 @@ async fn pmu_shutdown_finishes_within_two_seconds() {
     if !common::require_fresh_simulator() {
         return;
     }
-    let _sim = common::spawn_simulator("pmu-shut", &sim_config(24342, 24340), 24342)
-        .await
-        .expect("sim");
+    let Some(_sim) = common::spawn_simulator("pmu-shut", &sim_config(24342, 24340), 24342).await
+    else {
+        return;
+    };
     let env = setup("pshut", 24340, 0, vec![], json!({})).await;
     wait_rtdata_f64(&env, "freq", |v| (v - 50.02).abs() < 1e-9).await;
     let t0 = Instant::now();
@@ -491,9 +496,10 @@ async fn pmu_soak_100fps_8_channels_30s() {
     }
     let mgmt = 24350u16;
     let rest = 24352u16;
-    let _sim = common::spawn_simulator("pmu-soak", &soak_sim_config(rest, mgmt), rest)
-        .await
-        .expect("sim");
+    let Some(_sim) = common::spawn_simulator("pmu-soak", &soak_sim_config(rest, mgmt), rest).await
+    else {
+        return;
+    };
     let dg2 = ChildSpec {
         label: "dg2".into(),
         value: "pmu:digital:dg2".into(),

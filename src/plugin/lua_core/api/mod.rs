@@ -23,6 +23,7 @@ use crate::plugin::lua_core::io_engine::IoEngine;
 use crate::plugin::sample_sender::SampleSender;
 use crate::types::{CtlMessage, InstConfig, InstId, Sample, SampleValue};
 use mlua::{Lua, LuaSerdeExt, LuaString, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// 运行时上报设备集（collect 与 L2 `set_value(s)` 双出口共用；flush 时同步 stat）。
@@ -258,6 +259,7 @@ async fn push_sample(
         devid,
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     match send_with_deadline(tx, sample).await {
         SendOutcome::Sent => {

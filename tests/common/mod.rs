@@ -503,20 +503,34 @@ pub fn relink_pty(link: &std::path::Path, target: &std::path::Path) -> std::io::
     std::os::unix::fs::symlink(target, link)
 }
 
-/// 默认 simulator 二进制是否早于 simulator 仓库 HEAD 的提交时间。
+/// 默认 simulator 二进制是否可用 / 是否早于 simulator 仓库 HEAD 的提交时间。
 ///
 /// e2e 默认 spawn `../simulator/target/release/simulator`；该产物可能是几天前
 /// 构建的（2026-12-14 实测是 12-13 13:02，**不含 S1 命令执行**），直接跑写
-/// e2e 会把旧从站的负确认误判成插件缺陷。仅当走默认路径且仓库可读时检查；
-/// `SIMULATOR_BIN` 由调用方自负其责。
+/// e2e 会把旧从站的负确认误判成插件缺陷。
+///
+/// **二进制不存在也算"不可用"**（2026-12-27 修复）：以前 `metadata(...).ok()?`
+/// 在文件缺失时返回 `None`，调用方误以为"新鲜"，随后 `spawn_simulator` 返回
+/// `None`、测试用 `.expect("sim")` 直接 panic——CI（不检出 ../simulator）与
+/// 本机无产物时必红。现在缺失 → 返回原因，`require_fresh_simulator` 走
+/// `skip_or_fail`（严格模式仍判红，夹具义务不放松）。
 pub fn simulator_stale_reason() -> Option<String> {
-    if std::env::var("SIMULATOR_BIN").is_ok() {
+    let explicit = std::env::var("SIMULATOR_BIN").ok().map(PathBuf::from);
+    let bin = explicit.clone().unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator/target/release/simulator")
+    });
+    let Some(meta) = std::fs::metadata(&bin).ok() else {
+        return Some(format!(
+            "simulator 二进制不存在（{bin:?}）；设置 SIMULATOR_BIN 或先 \
+             `cd ../simulator && cargo build -j 2 --release`"
+        ));
+    };
+    // 显式 `SIMULATOR_BIN`：调用方自负新旧，只查存在性。
+    if explicit.is_some() {
         return None;
     }
-    let bin =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator/target/release/simulator");
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../simulator");
-    let mtime = std::fs::metadata(&bin).ok()?.modified().ok()?;
+    let mtime = meta.modified().ok()?;
     let out = Command::new("git")
         .arg("-C")
         .arg(&repo)

@@ -183,6 +183,7 @@ async fn model_endpoints_require_jwt() {
         ("GET", "/api/v1/devmodels"),
         ("POST", "/api/v1/devmodel/set"),
         ("POST", "/api/v1/devmodel/update"),
+        ("POST", "/api/v1/devmodel/clone"),
         ("POST", "/api/v1/devmodel/delete"),
         ("GET", "/api/v1/devreg"),
         ("POST", "/api/v1/devreg/set"),
@@ -261,8 +262,9 @@ async fn devmodel_duplicate_create_conflict() {
     let token = jwt(&app).await;
     let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_dup")).await;
     assert_eq!(st, StatusCode::CONFLICT, "重名建 409");
+    assert_eq!(v["error"]["code"], "local_collision", "统一错误信封：{v}");
 }
 
 /// 被引用 409 + 引用列表（删除守卫）。
@@ -288,7 +290,8 @@ async fn devmodel_delete_referenced_conflict() {
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "被引用拒删");
-    let refs = v["referenced_by"].as_array().expect("引用列表");
+    assert_eq!(v["error"]["code"], "referenced", "统一错误信封：{v}");
+    let refs = v["error"]["referenced_by"].as_array().expect("引用列表");
     assert!(refs.iter().any(|r| r == "d_ref"), "引用列表含 d_ref：{v}");
 }
 
@@ -299,8 +302,40 @@ async fn devmodel_invalid_create_bad_request() {
     let token = jwt(&app).await;
     let mut bad = model_body("m_bad");
     bad["tags"][1]["name"] = serde_json::json!("ua"); // 重复
-    let (st, _) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"]["code"], "validation_failed", "统一错误信封：{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("重复")));
+}
+
+/// V2B-1：模型扩展元数据（name/protocol/param_specs）落库回显 + param_specs 键约束。
+#[tokio::test]
+async fn devmodel_extended_metadata_roundtrip_and_validated() {
+    let (app, _handle) = test_app("model-meta").await;
+    let token = jwt(&app).await;
+    let mut m = model_body("m_meta");
+    m["name"] = serde_json::json!("三相电表（本地版）");
+    m["protocol"] = serde_json::json!("modbus-tcp");
+    m["param_specs"] = serde_json::json!({
+        "base": {"desc": "起始寄存器地址", "default": "0"}
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", m).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, got) = get_json(&app, &token, "/api/v1/devmodels?model_id=m_meta").await;
+    assert_eq!(got["m_meta"]["name"], "三相电表（本地版）");
+    assert_eq!(got["m_meta"]["protocol"], "modbus-tcp");
+    assert_eq!(got["m_meta"]["param_specs"]["base"]["default"], "0");
+
+    let mut bad = model_body("m_meta_bad");
+    bad["param_specs"] = serde_json::json!({"ghost": {"desc": "未声明"}});
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", bad).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+    assert!(v["error"]["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("ghost")));
 }
 
 /// extra 扩展槽端到端（设计 §4）：合法 `x_` 键（模型级 + tag 级）建模型 200
@@ -358,6 +393,8 @@ async fn devreg_reference_matrix_4xx() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "未知模型 400：{v}");
+    assert_eq!(v["error"]["code"], "validation_failed", "统一错误信封：{v}");
+    assert_eq!(v["error"]["model_id"], "nope");
 
     // 参数不齐 → 400。
     let mut missing = device_body("d1", "m_dev");
@@ -604,7 +641,11 @@ async fn devmodel_update_propagates_and_conflict_guards() {
         .push("extra".into());
     let (st, v) = post_json(&app, &token, "/api/v1/devmodel/update", bad_params).await;
     assert_eq!(st, StatusCode::CONFLICT, "破坏 params 齐套 409：{v}");
-    let conflicts = v["conflicts"].as_array().expect("冲突明细");
+    assert_eq!(
+        v["error"]["code"], "reference_conflict",
+        "统一错误信封：{v}"
+    );
+    let conflicts = v["error"]["conflicts"].as_array().expect("冲突明细");
     assert!(
         conflicts.iter().any(|c| c["devid"] == "d_upd"),
         "冲突列出违规设备：{v}"
@@ -642,6 +683,7 @@ async fn discover(handle: &lux::ServerHandle, devid: &str, tag: &str, times: usi
             devid: devid.to_string(),
             values,
             timestamp: 1_790_000_000 + i as i64,
+            quality: std::collections::BTreeMap::new(),
         };
         rs_iot::model::discovery::note_with_window(
             &client,
@@ -673,30 +715,31 @@ async fn discoveries_api_requires_jwt() {
     common::stop_lux(handle).await;
 }
 
-// 与其它测试文件并行时偶发失败（本文件独立跑 3/3 稳定）：发现引擎是**进程级 OnceLock
-// 单例**（`model/discovery.rs:73 ENGINE`），同进程内多测试共享 discoveries 队列；
-// 单独运行稳定。`just test` 串行化整个 e2e 目标即可规避（cargo test 默认按文件并行）。
+// 发现引擎是**进程级 OnceLock 单例**（`model/discovery.rs:73 ENGINE`），同进程内
+// 多测试共享 pending 计数：**并列的用例若用同一 (devid, tag)，count 会在全局累积**
+// （2026-12-27 CI 实测 list 用例读到 4 而非 3，与 clear 用例并行触发）。
+// 约定：本文件每个发现用例用**测试独占**的 devid/tag，互不污染（勿复用 key）。
 #[tokio::test]
 async fn discovery_list_sorted_by_count_and_filtered_by_dev() {
     let (app, handle) = test_app("m4-disc-list").await;
     let token = jwt(&app).await;
-    discover(&handle, "ddA", "x", 1).await;
-    discover(&handle, "ddB", "y", 3).await;
+    discover(&handle, "ddL1", "xL", 1).await;
+    discover(&handle, "ddL2", "yL", 3).await;
 
     let (st, v) = get_json(&app, &token, "/api/v1/discoveries").await;
     assert_eq!(st, StatusCode::OK, "{v:?}");
     let arr = v.as_array().expect("数组载荷（count 降序）");
     assert_eq!(arr.len(), 2, "{v:?}");
-    assert_eq!(arr[0]["tag"], serde_json::json!("y"), "count 高在前");
+    assert_eq!(arr[0]["tag"], serde_json::json!("yL"), "count 高在前");
     assert_eq!(arr[0]["count"], serde_json::json!(3));
-    assert_eq!(arr[0]["devid"], serde_json::json!("ddB"));
+    assert_eq!(arr[0]["devid"], serde_json::json!("ddL2"));
     assert_eq!(arr[1]["count"], serde_json::json!(1));
 
-    let (st, v) = get_json(&app, &token, "/api/v1/discoveries?dev_id=ddA").await;
+    let (st, v) = get_json(&app, &token, "/api/v1/discoveries?dev_id=ddL1").await;
     assert_eq!(st, StatusCode::OK);
     let arr = v.as_array().unwrap();
     assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["tag"], serde_json::json!("x"));
+    assert_eq!(arr[0]["tag"], serde_json::json!("xL"));
     common::stop_lux(handle).await;
 }
 
@@ -704,14 +747,14 @@ async fn discovery_list_sorted_by_count_and_filtered_by_dev() {
 async fn discovery_clear_scoped_by_device_and_all() {
     let (app, handle) = test_app("m4-disc-clear").await;
     let token = jwt(&app).await;
-    discover(&handle, "ddA", "x", 1).await;
-    discover(&handle, "ddB", "y", 1).await;
+    discover(&handle, "ddK1", "xK", 1).await;
+    discover(&handle, "ddK2", "yK", 1).await;
 
     let (st, v) = post_json(
         &app,
         &token,
         "/api/v1/discovery/clear",
-        serde_json::json!({"dev_id": "ddA"}),
+        serde_json::json!({"dev_id": "ddK1"}),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{v:?}");
@@ -849,5 +892,129 @@ async fn adopt_rejects_unknown_model_and_undeclared_param_addr() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
+    common::stop_lux(handle).await;
+}
+
+// ---------- V2B-6：devreg/batch 整批原子 ----------
+
+/// `POST /api/v1/devreg/batch`：合法整批一次写入（2 台设备）；任一条非法 →
+/// 400 统一信封且**整批不写**（先写入的合法条目也不存在）；空 devices → 400。
+#[tokio::test]
+async fn devreg_batch_atomic_all_or_nothing() {
+    let (app, handle) = test_app("model-batch").await;
+    let token = jwt(&app).await;
+    post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_batch")).await;
+
+    // 合法整批：2 台一次写入。
+    let body = serde_json::json!({
+        "devices": [device_body("devB1", "m_batch"), device_body("devB2", "m_batch")]
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devreg/batch", body).await;
+    assert_eq!(st, StatusCode::OK, "{v:?}");
+    assert_eq!(v["count"], 2);
+    let (_, list) = get_json(&app, &token, "/api/v1/devreg").await;
+    assert!(
+        list.get("devB1").is_some() && list.get("devB2").is_some(),
+        "{list}"
+    );
+
+    // 混批：第 1 台合法 + 第 2 台引用不存在模型 → 400，且第 1 台不落盘。
+    let body = serde_json::json!({
+        "devices": [
+            {"devid": "devB3", "model": "m_batch", "params": {"base": "300"}},
+            {"devid": "devB4", "model": "m_missing", "params": {"base": "1"}}
+        ]
+    });
+    let (st, v) = post_json(&app, &token, "/api/v1/devreg/batch", body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
+    assert_eq!(v["error"]["code"], "validation_failed");
+    let (_, list) = get_json(&app, &token, "/api/v1/devreg").await;
+    assert!(
+        list.get("devB3").is_none(),
+        "整批原子：合法条目也不落盘 {list}"
+    );
+    assert!(list.get("devB4").is_none());
+
+    // 空数组 → 400（防误传静默成功）。
+    let (st, v) = post_json(
+        &app,
+        &token,
+        "/api/v1/devreg/batch",
+        serde_json::json!({"devices": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v:?}");
+
+    // 未鉴权 401。
+    let (st, _) = post_json(
+        &app,
+        "bad",
+        "/api/v1/devreg/batch",
+        serde_json::json!({"devices": []}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    common::stop_lux(handle).await;
+}
+
+// ---------- V2B-15：模型导出 ----------
+
+/// `GET /api/v1/devmodel/{id}/export`：模型 JSON 原样下载（附件头）；404；
+/// 可回投 devmodel/set（导出→重建闭环）。
+#[tokio::test]
+async fn devmodel_export_roundtrip() {
+    let (app, handle) = test_app("model-export").await;
+    let token = jwt(&app).await;
+    post_json(&app, &token, "/api/v1/devmodel/set", model_body("m_exp")).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/devmodel/m_exp/export")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+        "attachment; filename=\"m_exp.model.json\""
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let model: serde_json::Value = serde_json::from_slice(&bytes).expect("导出须为合法 JSON");
+    assert_eq!(model["model_id"], "m_exp");
+    assert_eq!(model["tags"][0]["name"], "ua");
+
+    // 回投闭环：改 id 后可经 devmodel/set 重建（导出物是合法 DeviceModel）。
+    let mut clone = model.clone();
+    clone["model_id"] = serde_json::json!("m_exp2");
+    let (st, v) = post_json(&app, &token, "/api/v1/devmodel/set", clone).await;
+    assert_eq!(st, StatusCode::OK, "{v:?}");
+
+    // 404。
+    let (st, _) = get_json(&app, &token, "/api/v1/devmodel/m_nope/export").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 未鉴权 401。
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/devmodel/m_exp/export")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     common::stop_lux(handle).await;
 }

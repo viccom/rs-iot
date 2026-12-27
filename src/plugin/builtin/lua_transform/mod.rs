@@ -204,6 +204,9 @@ impl Source for LuaTransform {
         // 首条必达，量级看 rtdata_skipped 计数）。
         let mut last_fail_warn: Option<std::time::Instant> = None;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst.inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst.inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
         tracing::info!(
@@ -230,6 +233,17 @@ impl Source for LuaTransform {
                 // flush_ticker 确定性饿死——on_timer 聚合停摆且 stat 不落盘（状态恒
                 // running、计数无变化，完全不可观测）。ticker 每周期至多让出一拍，
                 // 前置不会反过来饿死 event。
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[luaTransform] inst {} 运行状态: health={} ticks={} fails={} consecutive_fail={}",
+                        inst.inst_id,
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        consecutive_fail
+                    );
+                    continue;
+                }
                 _ = flush_ticker.tick() => {
                     core_::budget::sync_runtime_devs(&mut tracker, &runtime_devs);
                     sync_transform_stats(&mut tracker, &dropped, rtdata_points, rtdata_skipped, rtdata_lagged, &alarm);
@@ -599,5 +613,6 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "luaTransform",
         create: || Box::new(LuaTransform),
+        trace: false,
     }
 }

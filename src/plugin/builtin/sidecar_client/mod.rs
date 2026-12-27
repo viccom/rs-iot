@@ -20,7 +20,7 @@ use crate::db::ext_token;
 use crate::host::{BridgeConn, BridgeRegistry, CtlRegistry, HostContext};
 use crate::plugin::sample_sender::SampleSender;
 use crate::plugin::traits::Source;
-use crate::types::{CtlMessage, HostKind, InstConfig, Sample, SampleValue};
+use crate::types::{CtlMessage, HostKind, InstConfig, Quality, Sample, SampleValue, TagQuality};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -90,6 +90,26 @@ struct DataUpSample {
     tag: String,
     value: serde_json::Value,
     ts: i64,
+    /// 可选点级质量（QLY-T-Q6；缺省 = good，旧外部插件不发）。
+    #[serde(default)]
+    q: Option<Quality>,
+    /// 可选质量原因（仅 `q` 非 good 时随 `TagQuality` 透传）。
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl DataUpSample {
+    /// 外部协议 `q`/`reason` → `TagQuality`：`q` 缺省或 `good` → `None`（缺省语义）。
+    fn quality(&self) -> Option<TagQuality> {
+        let q = self.q?;
+        if q == Quality::Good {
+            return None;
+        }
+        Some(match &self.reason {
+            Some(reason) => TagQuality::with_reason(q, reason.clone()),
+            None => TagQuality::new(q),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -422,6 +442,10 @@ impl Source for SidecarClient {
         // M-3 DataUp 校验闸拒绝计数（flush 落 stat `gate_rejected`）。
         let gate_rejected: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
 
+        // 周期运行摘要（§4.8.1）：建在外层——跨外部重连存续，不随每次连接重建。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
+
         'outer: loop {
             let (stream, peer_ver) = tokio::select! {
                 _ = token.cancelled() => break 'outer,
@@ -618,19 +642,30 @@ impl Source for SidecarClient {
                                     // 按 ts 合并同 devid 同时刻的多 tag 到一个 Sample
                                     //（Sample.values 语义=一设备一时刻多变量）。避免逐 tag 拆分成
                                     // 多 Sample 导致 N 次 pipeline/rtdata.write，且破坏下游整 Sample 聚合。
-                                    let mut by_ts: BTreeMap<i64, BTreeMap<String, SampleValue>> = BTreeMap::new();
+                                    let mut by_ts: BTreeMap<
+                                        i64,
+                                        (
+                                            BTreeMap<String, SampleValue>,
+                                            BTreeMap<String, TagQuality>,
+                                        ),
+                                    > = BTreeMap::new();
                                     for samp in kept {
-                                        by_ts
-                                            .entry(samp.ts)
-                                            .or_default()
-                                            .insert(samp.tag.clone(), json_to_sample_value(&samp.value));
+                                        let (values, quality) = by_ts.entry(samp.ts).or_default();
+                                        values.insert(
+                                            samp.tag.clone(),
+                                            json_to_sample_value(&samp.value),
+                                        );
+                                        if let Some(q) = samp.quality() {
+                                            quality.insert(samp.tag.clone(), q);
+                                        }
                                     }
-                                    for (ts, values) in by_ts {
+                                    for (ts, (values, quality)) in by_ts {
                                         let sample = Sample {
                                             hwid: ctx.hwid.clone(),
                                             devid: d.devid.clone(),
                                             values,
                                             timestamp: ts,
+                                            quality,
                                         };
                                         if tx.send(sample).await.is_err() {
                                             break 'outer;
@@ -686,6 +721,18 @@ impl Source for SidecarClient {
                                 break;
                             }
                         }
+                    }
+                    _ = status_log_ticker.tick() => {
+                        // 摘要只在内层（已连接）被轮询，session 恒为 connected。
+                        tracing::info!(
+                            "[sidecarClient] inst {inst_id} 运行状态: session=connected health={} ticks={} fails={} reconnects={} gate_rejected={} pending_acks={}",
+                            tracker.status(),
+                            tracker.tick_count(),
+                            tracker.fail_count(),
+                            reconnects,
+                            gate_rejected.load(std::sync::atomic::Ordering::Relaxed),
+                            pending_acks.len()
+                        );
                     }
                     _ = flush_ticker.tick() => {
                         tracker.flush_if_due().await;
@@ -862,6 +909,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "sidecarClient",
         create: || Box::new(SidecarClient),
+        trace: false,
     }
 }
 
@@ -964,6 +1012,41 @@ mod tests {
     fn decode_rejects_unknown_type_and_empty() {
         assert!(decode(&[200, b'{', b'}']).is_err());
         assert!(decode(&[]).is_err());
+    }
+
+    /// QLY-T-Q6：DataUp 可选 `q`/`reason`（缺省 = good，旧插件不发）。
+    #[test]
+    fn decode_dataup_carries_optional_quality() {
+        let body = r#"{"devid":"d1","samples":[
+            {"tag":"t1","value":1.5,"ts":100},
+            {"tag":"t2","value":2.0,"ts":100,"q":"bad","reason":"BadTimeout"},
+            {"tag":"t3","value":3.0,"ts":100,"q":"uncertain"},
+            {"tag":"t4","value":4.0,"ts":100,"q":"good","reason":"ignored"}
+        ]}"#;
+        let mut payload = vec![T_DATA_UP];
+        payload.extend_from_slice(body.as_bytes());
+        match decode(&payload).unwrap() {
+            Recv::DataUp(d) => {
+                assert_eq!(d.samples[0].quality(), None, "缺省 q = good");
+                let bad = d.samples[1].quality().expect("bad quality");
+                assert_eq!(bad.q, Quality::Bad);
+                assert_eq!(bad.reason.as_deref(), Some("BadTimeout"));
+                let uncertain = d.samples[2].quality().expect("uncertain quality");
+                assert_eq!(uncertain.q, Quality::Uncertain);
+                assert_eq!(uncertain.reason, None);
+                assert_eq!(d.samples[3].quality(), None, "显式 good 不写条目");
+            }
+            _ => panic!("expected DataUp"),
+        }
+    }
+
+    /// 非法 `q` 按协议违例整帧拒收（decode 报错，由循环 warn 记录）。
+    #[test]
+    fn decode_rejects_unknown_quality_token() {
+        let body = r#"{"devid":"d1","samples":[{"tag":"t1","value":1.5,"ts":100,"q":"bogus"}]}"#;
+        let mut payload = vec![T_DATA_UP];
+        payload.extend_from_slice(body.as_bytes());
+        assert!(decode(&payload).is_err(), "非法 q 应整帧拒收");
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod routes_events;
 pub mod routes_group;
 pub mod routes_history;
 pub mod routes_inst;
+pub mod routes_integration;
 pub mod routes_logs;
 pub mod routes_lua;
 #[cfg(feature = "lua")]
@@ -118,6 +119,77 @@ pub(crate) fn error_json(
     (status, axum::Json(serde_json::json!({"error": error}))).into_response()
 }
 
+/// 通用 500 错误信封。
+pub(crate) fn internal_error_json(message: impl Into<String>) -> axum::response::Response {
+    error_json(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        message,
+        serde_json::json!({}),
+    )
+}
+
+/// 模型/设备校验错误 → 400 `validation_failed` 统一信封（字段明细平铺在 error 内）。
+pub(crate) fn model_error_json(error: &crate::error::ModelError) -> axum::response::Response {
+    use crate::error::ModelError;
+    let details = match error {
+        ModelError::InvalidId { what, value } => {
+            serde_json::json!({"field": what, "value": value})
+        }
+        ModelError::DuplicateTag { model, tag } => {
+            serde_json::json!({"model_id": model, "tag": tag})
+        }
+        ModelError::UndeclaredParam { model, tag, param } => {
+            serde_json::json!({"model_id": model, "tag": tag, "param": param})
+        }
+        ModelError::BadAddr { model, tag, reason } => {
+            serde_json::json!({"model_id": model, "tag": tag, "reason": reason})
+        }
+        ModelError::ModelNotFound { devid, model } => {
+            serde_json::json!({"devid": devid, "model_id": model})
+        }
+        ModelError::MissingDeviceParam { devid, param } => {
+            serde_json::json!({"devid": devid, "param": param})
+        }
+        ModelError::UnknownTagOverride { devid, tag } => {
+            serde_json::json!({"devid": devid, "tag": tag})
+        }
+        ModelError::BadExtraKey { model, tag, key } => {
+            serde_json::json!({"model_id": model, "tag": tag, "key": key})
+        }
+        ModelError::InvalidProvenance { model, reason } => {
+            serde_json::json!({"model_id": model, "reason": reason})
+        }
+        ModelError::BadSemantic { model, tag, value } => {
+            serde_json::json!({"model_id": model, "tag": tag, "value": value})
+        }
+        ModelError::InvalidPlatformField {
+            model,
+            field,
+            reason,
+        } => {
+            serde_json::json!({"model_id": model, "field": field, "reason": reason})
+        }
+        ModelError::UndeclaredParamSpec { model, param } => {
+            serde_json::json!({"model_id": model, "param": param})
+        }
+    };
+    error_json(
+        axum::http::StatusCode::BAD_REQUEST,
+        "validation_failed",
+        error.to_string(),
+        details,
+    )
+}
+
+/// 库错误 → 统一信封：模型/设备校验用 400，其余按 500 `internal_error`。
+pub(crate) fn rsiot_error_json(error: crate::error::RsIotError) -> axum::response::Response {
+    match error {
+        crate::error::RsIotError::Model(model) => model_error_json(&model),
+        other => internal_error_json(other.to_string()),
+    }
+}
+
 // ---------- 历史治理快照 helper（供 routes_metrics/routes_sys 复用） ----------
 
 /// 采集历史引擎统计快照（§9）；JoinErr（阻塞任务 panic/取消）→ `Default`
@@ -144,7 +216,7 @@ pub(crate) async fn history_telemetry_snapshot(
 pub(crate) use crate::db::hgetall;
 
 pub fn build_router(state: AppState) -> axum::Router {
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, get, post, put};
     let app = axum::Router::new()
         // Prometheus 抓取端点（免 JWT，机器出口；spec §3）
         .route("/metrics", get(routes_metrics::metrics))
@@ -159,6 +231,8 @@ pub fn build_router(state: AppState) -> axum::Router {
             "/api/v1/alarms",
             get(routes_alarm::list).delete(routes_alarm::delete),
         )
+        // 告警确认（ALM-T2/§3.3：批量、幂等、仅首次发 Ack 帧）
+        .route("/api/v1/alarms/ack", post(routes_alarm::ack))
         // 系统信息与插件实例
         .route("/api/v1/sysinfo", get(routes_sys::sysinfo))
         .route("/api/v1/sysstatus", get(routes_sys::sysstatus))
@@ -175,6 +249,25 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/inst/delete", post(routes_inst::delete))
         .route("/api/v1/purge", post(routes_inst::purge))
         .route("/api/v1/inst/stats", get(routes_stat::stats))
+        // 外部集成注册表（V2B-11；控制面编排壳层，非数据面插件）
+        .route("/api/v1/integrations", get(routes_integration::list))
+        .route("/api/v1/integrations/{id}", get(routes_integration::detail))
+        .route(
+            "/api/v1/integrations/{id}/config",
+            put(routes_integration::put_config),
+        )
+        .route(
+            "/api/v1/integrations/{id}/actions/{action}",
+            post(routes_integration::action),
+        )
+        .route(
+            "/api/v1/integrations/{id}/logs",
+            get(routes_integration::logs),
+        )
+        .route(
+            "/api/v1/integrations/{id}/view/{panel}",
+            get(routes_integration::view),
+        )
         // device CRUD
         .route("/api/v1/tags", get(routes_tag::list))
         .route("/api/v1/tags/legacy-export", get(routes_tag::legacy_export))
@@ -193,6 +286,11 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/devmodels", get(routes_model::list))
         .route("/api/v1/devmodel/set", post(routes_model::set))
         .route("/api/v1/devmodel/update", post(routes_model::update))
+        .route("/api/v1/devmodel/clone", post(routes_model::clone))
+        .route(
+            "/api/v1/devmodel/{model_id}/export",
+            get(routes_model::export),
+        )
         .route("/api/v1/devmodel/delete", post(routes_model::delete))
         // 设备模型平台同步（P1；只增不改 + 只读闸；契约见 docs/decisions/2026-12-22-device-model-platform-sync.md）
         .route("/api/v1/sync/apply", post(routes_sync::apply))
@@ -202,6 +300,7 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/sync/status", get(routes_sync::status))
         .route("/api/v1/devreg", get(routes_devreg::list))
         .route("/api/v1/devreg/set", post(routes_devreg::set))
+        .route("/api/v1/devreg/batch", post(routes_devreg::batch))
         .route("/api/v1/devreg/delete", post(routes_devreg::delete))
         .route("/api/v1/devreg/retarget", post(routes_devreg::retarget))
         .route(
@@ -332,6 +431,8 @@ pub fn build_router(state: AppState) -> axum::Router {
         )
         // 实时数据查询
         .route("/api/v1/rtdatas", get(routes_rtdata::rtdatas))
+        // 总览/设备宫格摘要（V2B-16：每设备点数/last_ts/在线启发/关键值）
+        .route("/api/v1/rtdata/summary", get(routes_rtdata::summary))
         // 实时数据订阅（OPC UA 式：snapshot 全量 + 周期 datachange；
         // 设计 docs/designs/2026-08-23-rtdata-subscribe-plan.md）
         .route(
@@ -356,6 +457,13 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/v1/lua/reload", post(routes_lua::reload))
         .route("/api/v1/lua/stdlib", get(routes_lua::stdlib_list))
         .route(
+            "/api/v1/lua/script/validate",
+            // 放宽提取器 body 上限，让 handler 的 2 MiB 源码上限先给出统一
+            // 413 `payload_too_large` 信封（默认 2 MiB 会在提取器层返回纯文本 413）。
+            post(routes_lua::validate_script)
+                .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/lua/capabilities",
             get(routes_lua_packages::capabilities),
         )
@@ -365,6 +473,7 @@ pub fn build_router(state: AppState) -> axum::Router {
             post(routes_lua_packages::import)
                 .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
         )
+        .route("/api/v1/lua/packages/pack", post(routes_lua_packages::pack))
         .route(
             "/api/v1/lua/packages/{install_name}",
             get(routes_lua_packages::detail),
@@ -378,13 +487,24 @@ pub fn build_router(state: AppState) -> axum::Router {
             post(routes_lua_packages::detach),
         )
         .route(
+            "/api/v1/lua/packages/{install_name}/clone",
+            post(routes_lua_packages::clone_package),
+        )
+        .route(
             "/api/v1/lua/packages/{install_name}/remove",
             post(routes_lua_packages::remove),
         );
     #[cfg(feature = "lua-http")]
     let app = app
+        // 设备模型平台**主动拉取**（V2G-G7 方案 A；出站走 lua-http 的 reqwest）
+        .route("/api/v1/devmodel/catalog", get(routes_sync::catalog))
+        .route("/api/v1/devmodel/pull", post(routes_sync::pull))
         .route("/api/v1/lua/stdlib/sync", post(routes_lua::stdlib_sync))
-        .route("/api/v1/lua/packages/sync", post(routes_lua_packages::sync));
+        .route("/api/v1/lua/packages/sync", post(routes_lua_packages::sync))
+        .route(
+            "/api/v1/lua/packages/catalog",
+            get(routes_lua_packages::catalog),
+        );
     #[cfg(not(feature = "lua-http"))]
     let app = app;
 

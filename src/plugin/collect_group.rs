@@ -32,15 +32,6 @@ pub const MIN_INTERVAL_MS: u64 = 10;
 pub const MAX_INTERVAL_MS: u64 = 86_400_000;
 /// 组名最大字符数。
 const MAX_GROUP_NAME_CHARS: usize = 64;
-/// 支持采集组调度的内置轮询插件（`routes_inst` 保存期校验与前端共用口径）。
-pub const GROUPED_APP_CODES: [&str; 6] = [
-    "modbusClient",
-    "s7Client",
-    "s7ppiClient",
-    "eipClient",
-    "opcuaClient",
-    "dlt645Client",
-];
 
 /// 解析后的采集组（按组名排序，调度顺序确定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,6 +457,35 @@ mod tests {
             serde_json::json!({
                 "g": {"interval_ms": 250, "tick_count": 2, "fail_count": 1, "last_duration_ms": 8}
             })
+        );
+    }
+
+    /// `validate_bindings` 只读 `bind` 的两个保留键，与 app_code 无关——`routes_inst::set`
+    /// 现已对**所有**实例无条件调用它（删除了只校验轮询插件的 `GROUPED_APP_CODES` 白名单，
+    /// 避免新插件漏登记时校验静默失效）。本测试锁两条不变量：
+    /// - bind 无保留键 → 通过（对非轮询插件零副作用，故无条件调用安全）；
+    /// - bind 有非法保留键 → 被拒（保存期即拦，不必等 startinst）。
+    #[test]
+    fn validate_bindings_only_cares_about_reserved_keys() {
+        // 非轮询插件常见的 bind（只有协议参数）→ 空过。
+        assert!(validate_bindings(&[binding("d1", &[("slave_id", "1")])]).is_ok());
+        assert!(validate_bindings(&[binding("d1", &[])]).is_ok());
+        // 非法保留键 → 无条件被拒。
+        assert!(
+            validate_bindings(&[binding("d1", &[("interval_ms", "0")])]).is_err(),
+            "interval_ms 低于下限必须被拒"
+        );
+        assert!(
+            validate_bindings(&[binding("d1", &[("collect_group", "  ")])]).is_err(),
+            "空组名必须被拒"
+        );
+        assert!(
+            validate_bindings(&[
+                binding("d1", &[("collect_group", "g"), ("interval_ms", "100")]),
+                binding("d2", &[("collect_group", "g"), ("interval_ms", "200")]),
+            ])
+            .is_err(),
+            "同组 interval_ms 冲突必须被拒"
         );
     }
 }

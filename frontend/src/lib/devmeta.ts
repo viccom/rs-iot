@@ -44,14 +44,26 @@ export interface Provenance {
   source_url?: string | null
 }
 
+/** 实例化参数说明/默认值（V2B-1 元数据；键须属于 DeviceModel.params）。 */
+export interface DeviceParamSpec {
+  desc?: string | null
+  default?: string | null
+}
+
 /** 设备模型（物模型）。 */
 export interface DeviceModel {
   model_id: string
+  /** 显示名称（可选）。 */
+  name?: string | null
   vendor: string | null
   model_no: string | null
   category: string | null
+  /** 协议族（可选，仅展示元数据）。 */
+  protocol?: string | null
   desc: string | null
   params: string[]
+  /** 参数说明/默认值（按参数名索引）。 */
+  param_specs?: Record<string, DeviceParamSpec> | null
   tags: TagTemplate[]
   /** 平台托管标记；存在 = 只读（同步端点拥有，前端禁编辑/删除）。 */
   provenance?: Provenance | null
@@ -113,6 +125,11 @@ export function validateModel(m: DeviceModel): string[] {
   if (!isValidId(m.model_id)) errs.push('model_id 非法（非空，不含空白与 . * { } ,）')
   const seen = new Set<string>()
   const declared = new Set(m.params)
+  if (m.param_specs) {
+    for (const param of Object.keys(m.param_specs)) {
+      if (!declared.has(param)) errs.push(`param_specs 引用了未声明参数 {${param}}`)
+    }
+  }
   for (const t of m.tags) {
     if (!isValidId(t.name)) errs.push(`tag 名「${t.name || '(空)'}」非法`)
     if (seen.has(t.name)) errs.push(`tag 名「${t.name}」重复`)

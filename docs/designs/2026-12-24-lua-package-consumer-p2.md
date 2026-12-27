@@ -6,7 +6,7 @@
 > **代码**：`src/plugin/lua_core/packages/`（`manifest.rs`/`archive.rs`/`sidecar.rs`/`install.rs`/`ops.rs`/`query.rs`/`index.rs`/`bundle.rs`/`signature.rs`/`sync.rs`）、`src/plugin/lua_core/manage.rs`、`src/plugin/lua_core/reload.rs`、`src/api/routes_lua.rs`、`src/api/routes_lua_packages.rs`、`src/api/mod.rs`、`src/config.rs`
 > **测试**：`src/plugin/lua_core/packages/**` 内 38 单测；`tests/lua_packages_e2e.rs` 2 集成用例（导入/查询/只读闸/回滚/引用守卫/detach + 签名目录 sync/capabilities）；真实 Hub 联调记录见 §七
 > **遗留**：`role_not_applicable` 的实例级运行时强制（当前无 per-instance 安装端点，只在宿主能力预检校验 roles）；生产部署环境联调
-> **关联**：[iot-script-hub API 草案](../../../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md)、[luapkg manifest v1](../../../iot-script-hub/docs/designs/2026-12-24-luapkg-manifest-v1.md)、[服务边界 ADR](../../../iot-script-hub/docs/decisions/2026-12-24-script-hub-service-boundary.md)、[Lua 脚本系统演进](2026-08-18-lua-script-system-evolution-design.md)
+> **关联**：iot-script-hub API 草案 `../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md`、luapkg manifest v1 `../iot-script-hub/docs/designs/2026-12-24-luapkg-manifest-v1.md`、服务边界 ADR `../iot-script-hub/docs/decisions/2026-12-24-script-hub-service-boundary.md`（以上三条为工作区同级跨仓引用，按规范以行内代码标注、不做 Markdown 链接——CI 只检出本仓）、[Lua 脚本系统演进](2026-08-18-lua-script-system-evolution-design.md)
 
 **Goal:** rs-iot 能消费 iot-script-hub 的 `.luapkg`（在线签名目录 / 离线单包 / 离线 bundle），同时保留本地脚本的编写与运行；平台托管包只读，detach 后回到本地资产。
 

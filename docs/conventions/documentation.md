@@ -57,6 +57,7 @@
 | 上游补丁清单 | `ops/lux-upstream-sync-strategy.md` §四 | "清单见 §四"，不复制条数 |
 | 协议/插件清单 | 代码 `name()` + 根 `README` 特性节（穷举的唯一允许处） | 示意性列表须注明"（示意）" |
 | 发布内容 | `ops/releases/`（不可变档案） | 不重复罗列 |
+| 任务状态与待办 | 该文档头部 `**状态**`/`**遗留**` + `docs/README.md` 状态列 | `AGENTS.md`「当前未完成工作」只放指针（≤8 条）——详见 [task-tracking.md](task-tracking.md) |
 
 **防腐三条**（本节是文档类改动的评审依据）：
 
@@ -96,6 +97,7 @@
 > **代码**：落地代码位置（`src/...` / `crates/...`）
 > **测试**：测试位置（`tests/...` / crate 内单测）
 > **遗留**：未实施部分；全部实施写"无"
+> **任务前缀**：可选，`^[A-Z][A-Z0-9]{1,5}$` 且全仓唯一（用于跨文档短号引用，见 [task-tracking.md](task-tracking.md) §2.3）
 ```
 
 **guides / reference / conventions / ops（活文档）用简块**：
@@ -122,6 +124,9 @@
 
 与代码冲突时以代码为准，并回改文档（既有约定，见 designs 文档）。
 
+**任务视角的补充**（登记→评审→实施→回写→归档、任务号与跨文档引用、Agent 30 秒入口）见
+[task-tracking.md](task-tracking.md)；本节只定义状态机与实施块格式，不复述其流程。
+
 ## 4. 索引义务
 
 `docs/README.md` 是文档体系的唯一索引，含两个视图：
@@ -135,6 +140,7 @@
 
 - 文档互链用**相对路径**（如 `guides/lua-script-guide.md` 链接 `../reference/rest-api.md`）。
 - 禁止链接仓库外绝对路径（`E:\MyCode\...`）——外部资料以文字注明出处（如 eip 设计引用《RUST生态-工业协议研究报告》）。
+- **跨仓引用用行内代码、不做 Markdown 链接**：工作区同级仓库（如 `../iot-script-hub/docs/...`、`../networking/vnt2/docs/...`）的文档在本地存在、但 CI 只检出本仓，做成相对链接会让 `check_docs.py` 在 CI 判红。统一写 `` `../<repo>/<path>` ``（可选在括号里注明"跨仓"）。`check_docs.py` 的链接校验只覆盖仓内目标。
 - **单一权威源**：一个主题一个权威文档，其他文档只链接不复制。协议细节以 `reference/external-plugin-protocol.md` 为准，指南不复述字段表。
 - 引用已归档文档时写明「已归档，git 历史 66945dd 可溯」式标注，不留死链接。
 - **文档 ↔ 代码双向链接**：设计文档头部 `**代码**` 字段指向落地代码（doc → code）；落地代码的模块头 `//!` doc 注释注明设计文档路径（code → doc，如 `src/io_trace.rs:3`）。新模块/子系统落地时必须补反向链接，让追溯双向可走。

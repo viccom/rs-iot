@@ -66,6 +66,16 @@ pub fn validate_model(m: &DeviceModel) -> Result<(), ModelError> {
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let declared: BTreeSet<&str> = m.params.iter().map(String::as_str).collect();
+    if let Some(specs) = &m.param_specs {
+        for param in specs.keys() {
+            if !declared.contains(param.as_str()) {
+                return Err(ModelError::UndeclaredParamSpec {
+                    model: m.model_id.clone(),
+                    param: param.clone(),
+                });
+            }
+        }
+    }
     for t in &m.tags {
         if !valid_id(&t.name) {
             return Err(ModelError::InvalidId {
@@ -432,6 +442,35 @@ mod tests {
         let mut m = ok_model();
         m.params.push("spare".into());
         assert_eq!(validate_model(&m), Ok(()));
+    }
+
+    #[test]
+    fn param_specs_must_reference_declared_params() {
+        let mut m = ok_model();
+        m.param_specs = Some(
+            [(
+                "base".to_string(),
+                crate::model::types::DeviceParamSpec {
+                    desc: Some("起始地址".into()),
+                    default: Some("0".into()),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(validate_model(&m), Ok(()));
+
+        m.param_specs.as_mut().unwrap().insert(
+            "ghost".into(),
+            crate::model::types::DeviceParamSpec::default(),
+        );
+        assert_eq!(
+            validate_model(&m),
+            Err(ModelError::UndeclaredParamSpec {
+                model: "vx_dtz341".into(),
+                param: "ghost".into(),
+            })
+        );
     }
 
     #[test]

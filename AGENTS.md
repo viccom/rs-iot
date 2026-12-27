@@ -48,13 +48,13 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 子 crate 与主 crate 的耦合边界：gateway 只透传主 crate REST（零改动）；rsiot-mcp 调主 crate REST，主 crate 已补 2 端点（`POST /api/v1/lua/script/save` 路径白名单 + `GET /api/v1/config` 脱敏，属主 crate 自身能力补全，已实现）。
 
-**前端工程**（`frontend/`，M1 起）：Vue3 + Vite + TypeScript SPA（工业监控界面 + AI 面板）。`src/views/`：Login 登录 / Overview 总览 / Telemetry 实时遥测（+ 历史趋势面板：HistoryQuery raw+六聚合/手写 SVG min-max 抽稀曲线/503 文案归一，消费 `GET /api/v1/history`；dev_id 随选中设备 chip 预填、tag 挂实时点位 datalist；实时点位表「操作」列行级「趋势」按钮预填直达（ad-hoc trend 惯例，RtdataPanel emit history 事件）——2026-08-26 自模型页迁入，历史查询属监控关注点，模型页回归纯元数据管理；纯函数 `frontend/src/lib/historyQuery.ts`）/ Collectors 采集实例 / **DeviceModels 设备模型注册表（四面板：设备模型/设备注册表/标签总览 effective/发现队列）** / Diagnostics 诊断 / Control 控制 / Lua 脚本；复用组件 `src/components/monitor/`（九面板：RtdataPanel/CollectorList/CommandPanel/LogStream/PacketTrace/AlarmPanel/SecretPanel/SystemStatus/InstanceForm）+ `src/components/devmeta/`（ModelForm/DeviceForm 表单 + HistoryQuery 历史查询面板）；基建 `frontend/src/api/client.ts` fetch 封装（自动带 JWT、401 区分已登录态 token 失效 vs 登录中业务 401）、`src/stores/`（Pinia：auth/monitor/agent/devreg/lua/secrets/workspace）、`frontend/src/router.ts`（history 模式 + 守卫）。**构建产物 `dist/` 经 rust-embed 嵌入 `crates/rsiot-gateway`**（gateway `static_assets.rs` 服务静态资源 + SPA fallback），`dist/` 不入库（`.gitignore`）。dev：`cd frontend && npm run dev`（Vite :5173，proxy `/api` → gateway :8080 同源无 CORS）；build：`npm run build`（产 `dist/` 后重编 gateway 才嵌入新前端）；单测基线 **17 文件 207 测**（`npm run test -- --run`，vitest；2026-10-28 实测）。
+**前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（与 v1 `frontend/` 平级，v1 不再新增功能）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**：Vitest **244 测（36 文件）** + Playwright **82 例** + `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档待用户指令，预案见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)；**当前 gateway 仍编译期嵌入 v1 `frontend/dist`**。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
 
 **设备模型平台协同（P0–P2 + P3 契约级已实施，T3.3 现场验收待）**：平台已独立建仓 `../device-model-platform`（Rust），定位为**型号库**（型号 + 年款版本，不是设备资产库），**同步契约权威源**在其 `docs/designs/2026-12-22-platform-architecture.md` §四。rs-iot 侧——`devmodels` 可被平台托管为只读、`devreg` 永远全本地（rs-iot 独立可用，不依赖平台）；平台版本物化为 `model_code@revision` 且**同步只增不改**（同一 `model_code` 的多版本并存）；设备默认 **pin** 具体版本、新建取最新已发布 revision，升级走显式批量 retarget；rs-iot 只消费平台侧**命名投影**的编译产物（不消费平台 schema）。新增 `provenance`/`semantic`/`comm_profiles`/`business_fields` 全可选，存量配置零迁移；P3 用平台实际 bundle 快照锁定 `tests/model_sync_projection_e2e.rs` golden，MCP 原样透传平台元数据。消费侧决策与分期见 [决策](docs/decisions/2026-12-22-device-model-platform-sync.md) / [计划](docs/designs/2026-12-22-device-model-platform-sync-plan.md)。
 
 **Lua 托管包消费端（P2，2026-12-24 已实施）**：`src/plugin/lua_core/packages/` 消费 `iot-script-hub` 的 `.luapkg`——在线签名目录 `sync`、离线单包/签名 bundle `import`、`packages` 查询、`rollback`/`detach`/`remove` 与 `capabilities`。安装物化 `scripts/<publisher>__<name>/` + 权威 sidecar `.package.json`；`_packages/` 缓存默认保留 3 版，回滚从缓存恢复。托管包对 `save_script`/`rollback_script` 只读（409 `package_managed`），被实例引用时 `remove` 409 `referenced`；`detach` 后转为本地脚本。目录验签公钥与 stdlib 公钥隔离，自建 Hub 用 `lua_package_verify_keys` 注入。设计见 [P2 消费端](docs/designs/2026-12-24-lua-package-consumer-p2.md)，API 权威源在 `../iot-script-hub/docs/designs/2026-12-24-script-hub-api-draft.md`。
 
-**统一会话与主题（2026-10-28，与 hmi-studio 共享）**：两套同源 SPA（gateway `/` 控制台 + `/hmi` 组态）共享登录态——权威凭证是 login 下发的 HttpOnly cookie `token=<jwt>`（gateway `/api/gw/login` 透传 rs-iot Set-Cookie，auth 中间件三通道 Bearer/?token=/Cookie），SSE 靠同源 cookie 免 query token；localStorage 镜像键 `webhmi_token`/`webhmi_user`（旧 `rsiot_*`/`hmi_*` 一次性迁移）只做守卫判据与 Bearer；主题键 `webhmi_theme`，**默认工业深色**（暗色选择器统一 `html.dark` class，密度仍 `data-density`）。前端工具链对齐 hmi-studio：Vite 8 / TS 5.9 / vitest 5 / vue-router 5 / pinia 3 / vue-tsc 3（CI node 22）。
+**统一会话与主题（2026-10-28，与 hmi-studio 共享；管理台 v2 见下）**：gateway `/` 管理台与 `/hmi` 组态共享登录态——权威凭证是 login 下发的 HttpOnly cookie `token=<jwt>`（gateway `/api/gw/login` 透传 rs-iot Set-Cookie，auth 中间件三通道 Bearer/?token=/Cookie），SSE 靠同源 cookie 免 query token；localStorage 镜像键 `webhmi_token`/`webhmi_user`（旧 `rsiot_*`/`hmi_*` 一次性迁移）只做守卫判据与 Bearer。**v1/hmi 主题键 `webhmi_theme` 默认工业深色（`html.dark`）；管理台 v2 独立键 `rsiot_admin_v2_theme` 默认 light**。工具链：Vite 8 / TS 5.9 / vitest 5 / vue-router 5 / pinia 3 / vue-tsc 3（CI node 22）。
 
 **历史引擎 Chronix（2026-12-04，P5 + 批 B）**：`history` feature 已从 tsink 切到同级 `../chronix-fork`（本地 fork，精确版本 `=0.11.0` + `sql`）。写路径保留 fan-out/有界 channel/N writer/deadband/lane/去重；末端走 Chronix `insert_batch`（PerBatch）并逐点记账 `accepted/ts_rejected/stale_ts_dropped/other_rejected`。读路径 `HistoryReader` 保持同步 trait，Chronix SQL raw + 六聚合（`time_bucket` origin=query start）；schema 不存在返回空，SQL 标识符/字面量统一转义。遥测为 §9 的 `HistoryEngineStats`，`/metrics` 输出应用层 17 + `engine_*` 11 family（共 28）；批 B 新增 `rs_iot_history_engine_compaction_backpressure_active`，并让 aged flush 在反压期间让位（10× 年龄硬上限兜底）；`/sysstatus.history` 含 `engine_stats`。旧 tsink 配置键/指标 family/代码路径已删除；新增 `flush_threshold_percent`（默认 10，目标高压档 25）用于降低 measurement 段数。详见 `docs/designs/2026-12-03-history-chronix-migration-design.md` §20。
 
@@ -73,6 +73,20 @@ history,proto-extra,ethercat,s7,eip`）。旧 tsink 历史库不做导入器、�
 
 **存储布局与环境依赖**：双 lux runtime（配置库：users/passwords/devmodels/devreg/alarms/discoveries…，Tiered+EverySecond/250ms；rtdata 内存库：`rtdata:*`，Memory+Ephemeral 不落盘）、
 path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详见 [docs/architecture.md](docs/architecture.md) §三**。
+
+## 当前未完成工作（Agent 入口）
+
+按优先级排列的**指针**，不是权威源——每条的状态与细节以目标文档头部块为准；完整清单见 `docs/README.md` 状态列。
+任务登记/跟踪/执行规范：[docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)。
+
+1. **管理台 v2 阶段 B 切换与 v1 归档**——v1 可归档，**切换等用户明确指令**；v1 dist 回退备份已落 `bin-backup/frontend-v1/20261227/`；CLOSE-1 已完成日志窗口/文档回写/归档准备，CLOSE-2 预案见 [frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)（当前 gateway 仍嵌入 v1 `frontend/dist`）
+2. **前端多语言 i18n**——尚未实施；仅完成评估（UI 双语约 8–14 人天、端到端含后端/数据约 3–5 周），需先确认是否立项；不在原 AUV2 范围
+3. **前端 v2 二轮后端适配剩余 blocked**——V2B-15 云端发布流（Hub/DMP 账户）、V2B-14 mole 外部 delegated client 日志采集（无 API）；其余 P0–P2 与 AUV2 前端页面已落地 → [frontend-v2-round2-backend-adaptation.md](docs/designs/2026-12-26-frontend-v2-round2-backend-adaptation.md)
+4. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成；DMP 已发布 4 个真实设备型号并接通市场） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
+5. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
+6. **Chronix compaction 收敛 T0–T8**——已批准（S+C+A、R=4），未动代码 → [history-chronix-compaction-convergence-plan.md](docs/designs/2026-12-11-history-chronix-compaction-convergence-plan.md)
+7. **Lua 单实例多 VM（T-L1–T-L4）**——待实施，收益最大的是 `vm_shards` 分片并行 → [lua-capacity-and-multi-vm-todo.md](docs/designs/2026-12-18-lua-capacity-and-multi-vm-todo.md)
+8. **多系统网关分层**——`accepted` 待实施，workspace 拆 crate + 配置 v2 → [multi-system-gateway-design.md](docs/designs/2026-08-18-multi-system-gateway-design.md)
 
 ## 架构原则
 
@@ -119,36 +133,34 @@ RSIOT_BASE=http://127.0.0.1:8790 RSIOT_JWT=<token> ./target/debug/rsiot-mcp   # 
 ./target/debug/rsiot-gateway gateway.toml      # gateway 前台运行
 RSIOT_GW_CONFIG=gateway.toml ./target/debug/rsiot-gateway   # gateway 配置走环境变量
 
-cd frontend && npm run dev       # 前端 dev（Vite :5173 HMR，proxy /api → gateway :8080）
-cd frontend && npm run build     # 前端 build（产 dist/，需重编 gateway -p rsiot-gateway 才嵌入新前端）
-cd frontend && npm run test      # 前端单测（vitest，加 -- --run 单次跑完退出）
+cd frontend-v2 && npm run dev            # 管理台 v2 dev（Vite :5280 HMR；RSIOT_PROXY_TARGET 缺省 :8080）
+cd frontend-v2 && npm run build          # 管理台 v2 build（vue-tsc + vite → frontend-v2/dist/）
+cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 用例）
+# 阶段 B 切换前：gateway 仍嵌入 v1 frontend/dist；切换步骤见 docs/ops/frontend-v2-cutover.md
 ```
 
-> **本机生产运行由 warden 进程监护托管**（2026-10-29 起；HTTP API/Web UI :8789）：rs-iot / rsiot-gateway
-> 的启停/重启/状态/日志一律走 warden（`curl 127.0.0.1:8789/api/v1/services/{name}/restart`，托管清单
-> `../dist/run/dev/config/services.toml`），**禁止手工 nohup/systemd 双轨**。rs-iot 托管启动
+> **本机生产运行由 warden-iot 进程监护托管**（HTTP API :8791）：rs-iot / rsiot-gateway
+> 的启停/重启/状态/日志一律走 warden（`curl 127.0.0.1:8791/api/v1/services/{name}/restart`，托管清单
+> `../warden/config/services.toml`），**禁止手工 nohup/systemd 双轨**。rs-iot 托管启动
 > 带 `--config config.toml`、working_dir = 仓库根；操作服务前后 `pgrep` 清点实例防僵尸并存。
 
-### 前端开发流程（frontend/）
+### 前端开发流程（frontend-v2/，管理台 v2）
 
-两种开发模式，按场景选：
-
-- **dev 模式（改前端代码调试）**：`cd frontend && npm run dev` 起 Vite :5173（HMR 热替换）；另起 gateway（:8080）+ rs-iot + reasonix serve 三件套。浏览器访问 `http://localhost:5173`，`/api` 经 vite proxy 到 gateway（同源无 CORS）。改 Vue/TS 代码即时热替换，无需重编 gateway。**注意**：dev 走 vite proxy，prod 走 gateway rust-embed 直连——两者代理路径不同，SSE 行为可能有差异（prod 已验证实时，dev 若缓冲见 `vite.config.ts` 注释）。
-- **prod 模式（验真实嵌入）**：`cd frontend && npm run build` 产 `dist/` → `cargo build -j 2 -p rsiot-gateway` 重编嵌入 → 起三件套，浏览器访问 gateway :8080。**验前端改动必须走此模式**（dev 模式验不到 rust-embed 嵌入 + SPA fallback）。
-
-**rust-embed 重建陷阱**（必读）：`crates/rsiot-gateway/src/static_assets.rs` 用 `rust-embed` 在编译期把 `frontend/dist/` 嵌入二进制。改 `frontend/dist/` 后 **rust-embed 不会自动感知**（它按 cargo 的 crate 重编触发，不监听 dist 文件变化）——必须 `touch crates/rsiot-gateway/src/static_assets.rs`（或改任意 gateway .rs 文件）强制重编 gateway，否则跑的是旧前端。症状：`npm run build` 成功但浏览器看不到改动。一行修复：`touch crates/rsiot-gateway/src/static_assets.rs && cargo build -j 2 -p rsiot-gateway`。
-
-**前端验证规则**（改 frontend/ 后）：
-- `cd frontend && npm run build`（vue-tsc 类型检查 + vite 构建，TS 类型错误会 fail）
-- `cd frontend && npm run test -- --run`（vitest 单测，17 文件 207 测，2026-10-28 实测）
-- 验嵌入：`touch crates/rsiot-gateway/src/static_assets.rs && cargo build -j 2 -p rsiot-gateway`（强制重嵌入）+ 起三件套浏览器验
-- 前端改动**不碰**主 crate / rsiot-mcp（硬约束：gateway 是唯一对接点，经 REST 反代 + rust-embed 静态资源）
+- **dev 模式（改前端代码调试）**：`cd frontend-v2 && RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npm run dev -- --host 192.168.123.1 --port 5280 --strictPort`（Vite :5280 HMR；本机真实后端走 :20000，缺省 proxy 指向 :8080 gateway）。改 Vue/TS 代码即时热替换；dev 走 vite proxy，prod 走 gateway rust-embed 直连，SSE 行为可能有差异。
+- **e2e**：`cd frontend-v2 && npx playwright test`（自动起 Vite :5296；**若 5280 dev 在跑先停掉**，Vite command lock 会阻止 5296；Chromium `/home/ncpe/.local/bin/chromium`）。
+- **prod 模式（验真实嵌入）**：阶段 B 切换前，gateway 仍编译期嵌入 v1 `frontend/dist`；**管理台 v2 切换待用户指令**，按 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md) 执行（修改 `crates/rsiot-gateway/src/static_assets.rs` 嵌入路径 `/v2 dist` 或按预案替换 dist → `touch` 后重建 gateway）。在切换未执行前，改 `frontend-v2/` 后验 v2 请用 dev :5280 或 `frontend-v2/dist`；不要误以为改 v1 dist 会生效。
+- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 用 `rust-embed` 编译期嵌入静态目录（当前 `frontend/dist`）——改 dist 后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 并重建 gateway；仅在切换后对 v2 路径适用。
+- **前端验证规则（改 `frontend-v2/` 后）**：
+  - `cd frontend-v2 && npx vue-tsc --noEmit && npm run build`
+  - `cd frontend-v2 && npm run test -- --run`（Vitest 244 用例 / 36 文件）
+  - `cd frontend-v2 && npx playwright test`（82 例；先停 5280）
+  - 前端改动不碰 v1 `frontend/`（legacy，待切换后归档）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
 
 ### Feature 裁剪（内置协议可选）
 
 默认编译面（2026-08-26 用户裁决，见 decisions/2026-08-26-default-compile-surface.md）：
 **默认 = `lua` + `lua-http` + `opcua` + `modbus`**；`s7`/`eip`/`transform`/`history` **出默认**，需显式 `--features`。
-未编译某协议时建该 `app_code` 实例返回 "source plugin not found"（优雅降级，非崩溃）。现场可按需裁剪——减二进制体积、省系统依赖（如不跑 Modbus RTU 的 Linux 机器可不装 `libudev-dev`）：
+未编译某协议时建该 `app_code` 实例返回 "source plugin not found"（优雅降级，非崩溃）。现场可按需裁剪——减二进制体积 / 省编译时间（`tokio-serial` 对 `serialport` 用 `default-features=false`，实测不链接 `libudev`，故裁剪**不涉及**系统库）：
 
 ```bash
 cargo build --no-default-features --features lua                     # 最小现场（仅 lua 脚本采集）
@@ -231,6 +243,7 @@ cargo build --features "s7,eip"                                      # 加装西
 - **职责与详略基准**：同一事实只有一个权威源，门面/索引类文档精炼（结论 + 指针），
   权威源细化（可照抄执行）——见规范 §1.5 职责矩阵与同步义务清单。
 - **取代回写**：架构级替换（模块搬迁/机制换型）后旧文档必须回写 `superseded` + `**取代者**` 指针，禁止旧文档与新事实并存。
+- **任务视角**：登记→评审→实施→回写→归档、任务号（文档局部，跨文档写 `<文档名>#T3` 或声明唯一前缀）、Agent 30 秒入口见 [docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)；**不建 TODO.md 之类第二份台账**。
 - **归档**：过时文档 `git rm`（git 历史即归档），提交注明 `chore(docs): 归档…`；**归档/移动前必须清理全部引用**（CLAUDE.md、README.md、docs/README.md、源码 `//!`、examples、Cargo.toml 注释）。
 
 ## 安全边界

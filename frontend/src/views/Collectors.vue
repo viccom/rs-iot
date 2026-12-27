@@ -114,10 +114,10 @@ async function onSave(cfg: InstConfig) {
   const wasRunning = selectedStat.value?.state === 'running'
   saving.value = true
   opError.value = ''
-  const ok = await monitor.saveInstance(cfg)
+  const saveError = await monitor.saveInstanceWithError(cfg)
   saving.value = false
-  if (!ok) {
-    opError.value = '保存失败（检查 inst_id 是否冲突或字段是否合法）'
+  if (saveError) {
+    opError.value = saveError
     return
   }
   showForm.value = false

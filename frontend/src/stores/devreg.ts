@@ -9,6 +9,7 @@ import { useAuthStore } from './auth'
 import { apiFetch } from '../api/fetch'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 import type { EffectiveProps } from '../lib/tagops'
+import type { TagRw } from '../lib/devmeta'
 
 /** 迁移结果（POST /migrate/inline-devices）。 */
 export interface MigrateResult {
@@ -16,13 +17,6 @@ export interface MigrateResult {
   converted_devices: number
   converted_instances: number
   failures: string[]
-}
-
-/** 后端 409 载荷：模型删除被引用 / 更新引用完整性冲突。 */
-export interface ConflictInfo {
-  status: string
-  referenced_by?: string[]
-  conflicts?: { devid: string; reason: string }[]
 }
 
 interface ApiErrorEnvelope {
@@ -43,7 +37,7 @@ interface ParsedApiError {
   referencedBy: string[]
 }
 
-/** 统一错误体 `{error:{code,message}}` 与旧 `ConflictInfo` 兼容解析。 */
+/** 统一错误体 `{error:{code,message,...details}}` 与旧顶层字段兼容解析。 */
 async function parseErrorResponse(r: Response): Promise<ParsedApiError> {
   let text = ''
   try {
@@ -113,6 +107,9 @@ export interface AdoptTagReq {
  *  形状源 src/api/routes_tag.rs EffectiveView——serde 无 skip 四属性恒在）。 */
 export interface EffectiveTag extends EffectiveProps {
   owner_inst?: string
+  /** 读写声明（G3）：取自模型模板 TagTemplate.rw（"r"/"rw"）——前端据此禁用只读点
+   *  的「下置」；后端写路径仍二次校验（双保险）。 */
+  rw: TagRw
   /** "model"=纯模板派生 / "override"=含设备覆盖。 */
   _source: 'model' | 'override'
 }
@@ -188,7 +185,10 @@ export const useDevregStore = defineStore('devreg', () => {
     const r = await postJson('/api/rsiot/api/v1/devmodel/set', m)
     if (!r) return false
     if (!r.ok) {
-      error.value = r.status === 409 ? `模型 ${m.model_id} 已存在` : await r.text()
+      const info = await parseErrorResponse(r)
+      error.value = info.code === 'local_collision' || r.status === 409
+        ? `模型 ${m.model_id} 已存在`
+        : (info.message || `创建失败 (${r.status})`)
       return false
     }
     await loadAll()
@@ -251,7 +251,8 @@ export const useDevregStore = defineStore('devreg', () => {
     const r = await postJson('/api/rsiot/api/v1/devreg/set', d)
     if (!r) return false
     if (!r.ok) {
-      error.value = r.status === 400 ? await r.text() : `保存失败 (${r.status})`
+      const info = await parseErrorResponse(r)
+      error.value = info.message || `保存失败 (${r.status})`
       return false
     }
     await loadAll()
@@ -262,7 +263,12 @@ export const useDevregStore = defineStore('devreg', () => {
   async function deleteDevice(devid: string): Promise<boolean> {
     const r = await postJson('/api/rsiot/api/v1/devreg/delete', { devid })
     if (!r || !r.ok) {
-      error.value = r ? `删除失败 (${r.status})` : '网络错误'
+      if (!r) {
+        error.value = '网络错误'
+      } else {
+        const info = await parseErrorResponse(r)
+        error.value = info.message || `删除失败 (${r.status})`
+      }
       return false
     }
     await loadAll()
@@ -275,17 +281,17 @@ export const useDevregStore = defineStore('devreg', () => {
     if (!r) return null
     if (!r.ok) {
       if (r.status === 409) {
-        try {
-          const info = (await r.json()) as ConflictInfo
-          const lines = (info.conflicts ?? []).map(c => `${c.devid}: ${c.reason}`)
-          error.value = `升级被拒绝——${lines.join('；')}`
-        } catch {
-          error.value = '升级与设备冲突'
-        }
+        const info = await parseErrorResponse(r)
+        const lines = info.conflicts.map(c => `${c.devid}: ${c.reason}`)
+        error.value = lines.length
+          ? `升级被拒绝——${lines.join('；')}`
+          : (info.message || '升级与设备冲突')
       } else if (r.status === 404) {
-        error.value = `目标模型 ${body.to_model} 不存在`
+        const info = await parseErrorResponse(r)
+        error.value = info.message || `目标模型 ${body.to_model} 不存在`
       } else {
-        error.value = await r.text()
+        const info = await parseErrorResponse(r)
+        error.value = info.message || `升级失败 (${r.status})`
       }
       return null
     }

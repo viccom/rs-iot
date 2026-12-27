@@ -255,6 +255,9 @@ impl Source for SelfMonitor {
             ctx.lux.clone(),
         );
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst.inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst.inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -337,6 +340,15 @@ impl Source for SelfMonitor {
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[selfMonitor] inst {} 运行状态: health={} ticks={} fails={}",
+                        inst.inst_id,
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count()
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
@@ -363,6 +375,7 @@ impl Source for SelfMonitor {
                         devid: DEVID.to_string(),
                         values: collect(&obs),
                         timestamp: chrono::Local::now().timestamp(),
+                            quality: BTreeMap::new(),
                     };
                     if tx.send(sample).await.is_err() {
                         break; // pipeline 已关闭
@@ -386,6 +399,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "selfMonitor",
         create: || Box::new(SelfMonitor),
+        trace: false,
     }
 }
 

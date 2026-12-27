@@ -159,9 +159,11 @@ const S7_PORT: u16 = 102;
 
 /// 从 `app_config` JSON 解析插件配置。
 // 表单默认值常量（审计 C1；前端 pluginSchemas.ts s7Client 镜像契约）。
-const DEFAULT_PLC_TYPE: &str = "s1200";
-const DEFAULT_PERIOD_SECS: u64 = 2;
-const DEFAULT_TIMEOUT_MS: u64 = 5000;
+pub(crate) const DEFAULT_PLC_TYPE: &str = "s1200";
+pub(crate) const DEFAULT_PERIOD_SECS: u64 = 2;
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 5000;
+/// 写后读回校验缺省值（S-1）：开启（tokio-s7 丢弃写应答细节，靠读回确认）。
+pub(crate) const DEFAULT_VERIFY_WRITE: bool = true;
 
 fn parse_cfg(app: &serde_json::Value) -> Result<S7Cfg, String> {
     let endpoint_raw = app
@@ -263,7 +265,7 @@ fn parse_cfg(app: &serde_json::Value) -> Result<S7Cfg, String> {
     let verify_write = app
         .get("verify_write")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(DEFAULT_VERIFY_WRITE);
     Ok(S7Cfg {
         endpoint,
         port,
@@ -1533,6 +1535,7 @@ async fn send_device_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     tx.send(sample).await.is_ok()
 }
@@ -1674,6 +1677,8 @@ impl Source for S7Client {
         let io_timeout = io_timeout(&cfg);
         let mut consec_read_fails: u32 = 0;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -1733,6 +1738,19 @@ impl Source for S7Client {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[s7Client] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} items/req={}",
+                        // shutdown_pending 期间 client 仍在（等 disconnect 收尾），但旧连接
+                        // 已不可用（S-2）——不算 connected。
+                        if client.is_some() && !shutdown_pending { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        items_per_request,
+                    );
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
@@ -2207,6 +2225,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "s7Client",
         create: || Box::new(S7Client),
+        trace: false,
     }
 }
 

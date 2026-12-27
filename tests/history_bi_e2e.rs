@@ -77,6 +77,7 @@ impl HistoryReader for ScriptedReader {
                 .map(|(k, vs)| HistoryPoint {
                     ts_ms: k,
                     value: SampleValue::Float(vs.iter().sum::<f64>() / vs.len() as f64),
+                    quality: None,
                 })
                 .collect());
         }
@@ -85,6 +86,7 @@ impl HistoryReader for ScriptedReader {
             .map(|(ts, v)| HistoryPoint {
                 ts_ms: ts,
                 value: SampleValue::Float(v),
+                quality: None,
             })
             .collect())
     }
@@ -97,6 +99,7 @@ impl HistoryReader for ScriptedReader {
             .map(|(ts, value)| HistoryPoint {
                 ts_ms: *ts,
                 value: SampleValue::Float(*value),
+                quality: None,
             }))
     }
 }
@@ -246,6 +249,7 @@ async fn stats_marks_truncation_at_raw_read_limit() {
                 .map(|i| HistoryPoint {
                     ts_ms: 1000 + i as i64,
                     value: SampleValue::Float(i as f64),
+                    quality: None,
                 })
                 .collect())
         }
@@ -254,6 +258,7 @@ async fn stats_marks_truncation_at_raw_read_limit() {
             Ok((self.n > 0).then(|| HistoryPoint {
                 ts_ms: 1000 + self.n as i64 - 1,
                 value: SampleValue::Float(self.n as f64 - 1.0),
+                quality: None,
             }))
         }
     }
@@ -423,5 +428,132 @@ async fn batch_400_on_empty_or_over_limit() {
     let body = format!(r#"{{"queries":[{}]}}"#, over.join(","));
     let resp = req(&app, &token, "POST", "/api/v1/history/batch", &body).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "33 条超限 400");
+    common::stop_lux(handle).await;
+}
+
+// ── quality（QLY-T-Q5） ────────────────────────────────────────────
+
+/// 质量透传 stub：`q1` = good / bad:BadTimeout / uncertain；`q2` = 单点 bad；
+/// `q3` = 单点 good。
+struct QualityReader;
+
+impl HistoryReader for QualityReader {
+    fn select(
+        &self,
+        metric: &str,
+        devid: &str,
+        _q: &HistoryQuery,
+    ) -> Result<Vec<HistoryPoint>, String> {
+        if devid != "d1" {
+            return Ok(Vec::new());
+        }
+        Ok(match metric {
+            "q1" => vec![
+                HistoryPoint {
+                    ts_ms: 1_000,
+                    value: SampleValue::Float(1.0),
+                    quality: None,
+                },
+                HistoryPoint {
+                    ts_ms: 2_000,
+                    value: SampleValue::Float(2.0),
+                    quality: Some("bad:BadTimeout".into()),
+                },
+                HistoryPoint {
+                    ts_ms: 3_000,
+                    value: SampleValue::Float(3.0),
+                    quality: Some("uncertain".into()),
+                },
+            ],
+            "q2" => vec![HistoryPoint {
+                ts_ms: 4_000,
+                value: SampleValue::Float(4.0),
+                quality: Some("bad".into()),
+            }],
+            "q3" => vec![HistoryPoint {
+                ts_ms: 1_000,
+                value: SampleValue::Float(9.0),
+                quality: None,
+            }],
+            _ => Vec::new(),
+        })
+    }
+
+    fn last_value(&self, metric: &str, devid: &str) -> Result<Option<HistoryPoint>, String> {
+        let q = HistoryQuery {
+            start_ms: 0,
+            end_ms: i64::MAX,
+            downsample: None,
+            limit: 1,
+        };
+        Ok(self.select(metric, devid, &q)?.pop())
+    }
+}
+
+/// `/history`、`/history/batch` 的 `quality` 是可选键（None 省略）；`stats`
+/// 的 `last_quality` 为末点质量（good → null），`last` 仍是纯数值。
+#[tokio::test]
+async fn history_batch_and_stats_expose_optional_quality() {
+    let (app, handle) = test_app(Some(Arc::new(QualityReader))).await;
+    let token = login_token(&app).await;
+
+    let resp = req(
+        &app,
+        &token,
+        "GET",
+        "/api/v1/history?dev_id=d1&tag=q1&start=0&end=10",
+        "",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK, "history 200");
+    let json = body_json(resp).await;
+    let points = json["points"].as_array().expect("points");
+    assert_eq!(points.len(), 3);
+    assert!(
+        points[0].get("quality").is_none(),
+        "good 省略 quality 键：{}",
+        points[0]
+    );
+    assert_eq!(points[1]["value"], 2.0, "值不被质量串污染");
+    assert_eq!(points[1]["quality"], "bad:BadTimeout");
+    assert_eq!(points[2]["quality"], "uncertain");
+
+    let resp = req(
+        &app,
+        &token,
+        "GET",
+        "/api/v1/history/stats?dev_id=d1&tag=q1&start=0&end=10",
+        "",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK, "stats 200");
+    let json = body_json(resp).await;
+    assert_eq!(json["stats"]["last"], 3.0, "last 保持纯数值");
+    assert_eq!(json["stats"]["last_quality"], "uncertain");
+
+    let resp = req(
+        &app,
+        &token,
+        "GET",
+        "/api/v1/history/stats?dev_id=d1&tag=q3&start=0&end=10",
+        "",
+    )
+    .await;
+    let json = body_json(resp).await;
+    assert!(json["stats"]["last_quality"].is_null(), "good → null");
+
+    let resp = req(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/history/batch",
+        r#"{"queries":[{"dev_id":"d1","tag":"q2","start":0,"end":10}]}"#,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK, "batch 200");
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["points"][0]["value"], 4.0);
+    assert_eq!(json["results"][0]["points"][0]["quality"], "bad");
+
     common::stop_lux(handle).await;
 }

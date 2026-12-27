@@ -37,6 +37,9 @@ pub struct DeviceModel {
     /// 全局唯一模型 id（如 "vx_dtz341"；内置隐式模型 "_sys_rsiot"、迁移生成
     /// "_inline_&lt;inst&gt;_&lt;dev&gt;"）。
     pub model_id: String,
+    /// 显示名称（可选；原型模型卡片/表单使用，不参与运行时装配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// 厂商。
     #[serde(default)]
     pub vendor: Option<String>,
@@ -46,12 +49,18 @@ pub struct DeviceModel {
     /// 类别（电表/PLC/变频器…）。
     #[serde(default)]
     pub category: Option<String>,
+    /// 协议族（可选，如 `modbus-tcp` / `opcua`；仅元数据，不驱动插件选择）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
     /// 描述。
     #[serde(default)]
     pub desc: Option<String>,
     /// 声明的实例化参数名（如 `["base"]`；设备 params 按此齐套）。
     #[serde(default)]
     pub params: Vec<String>,
+    /// 实例化参数说明/默认值（按参数名索引；键必须 ⊆ `params`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_specs: Option<BTreeMap<String, DeviceParamSpec>>,
     /// 标签模板集合（name 模型内唯一）。
     #[serde(default)]
     pub tags: Vec<TagTemplate>,
@@ -70,6 +79,20 @@ pub struct DeviceModel {
     /// wire 逐字节不变。
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// 模型实例化参数的说明与默认值（V2B-1 元数据扩展）。
+///
+/// 仅用于建模/设备创建表单展示与缺省提示；实际地址解析仍以设备
+/// `DeviceEntry.params` 为准（模型 `params` 声明 ⊆ 设备 params）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct DeviceParamSpec {
+    /// 参数说明（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    /// 默认值（可选；字符串形态，与 `DeviceEntry.params` 的 `String` 值一致）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// 标签模板（乐高最小对象）。
@@ -222,11 +245,24 @@ mod tests {
         // 全字段往返。
         let full = DeviceModel {
             model_id: "vx_dtz341".into(),
+            name: Some("三相电能表".into()),
             vendor: Some("威胜".into()),
             model_no: Some("DTZ34Z".into()),
             category: Some("电表".into()),
+            protocol: Some("modbus-tcp".into()),
             desc: Some("三相电能表".into()),
             params: vec!["base".into()],
+            param_specs: Some(
+                [(
+                    "base".to_string(),
+                    DeviceParamSpec {
+                        desc: Some("起始寄存器地址".into()),
+                        default: Some("0".into()),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
             tags: vec![TagTemplate {
                 name: "ua".into(),
                 data_type: "f32".into(),
@@ -310,6 +346,29 @@ mod tests {
         let local_json = serde_json::to_value(&local).unwrap();
         for key in ["provenance", "comm_profiles", "business_fields"] {
             assert!(local_json.get(key).is_none(), "{key} must be omitted");
+        }
+    }
+
+    #[test]
+    fn model_metadata_fields_roundtrip_and_legacy_wire_omits_them() {
+        let raw = r#"{"model_id":"m_meta","name":"水表（本地版）","protocol":"modbus-tcp","desc":null,"params":["hbase"],"param_specs":{"hbase":{"desc":"起始寄存器","default":"0"}},"tags":[]}"#;
+        let m: DeviceModel = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.name.as_deref(), Some("水表（本地版）"));
+        assert_eq!(m.protocol.as_deref(), Some("modbus-tcp"));
+        assert_eq!(
+            m.param_specs
+                .as_ref()
+                .and_then(|s| s.get("hbase"))
+                .and_then(|s| s.default.as_deref()),
+            Some("0")
+        );
+        let back: DeviceModel = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+
+        let legacy: DeviceModel = serde_json::from_str(r#"{"model_id":"m1"}"#).unwrap();
+        let v = serde_json::to_value(&legacy).unwrap();
+        for key in ["name", "protocol", "param_specs"] {
+            assert!(v.get(key).is_none(), "None 字段不得写入 wire：{key}");
         }
     }
 

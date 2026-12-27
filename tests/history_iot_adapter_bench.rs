@@ -250,6 +250,7 @@ fn build_samples(hwid: &Hwid) -> Vec<Vec<Sample>> {
                 devid: dev_name(device),
                 values,
                 timestamp: 0,
+                quality: BTreeMap::new(),
             });
         }
         out.push(owned);

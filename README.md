@@ -15,8 +15,8 @@
   - L3 WASM 扩展：v2 路线
 - **数据流（hub + 双总线）**：数据上行 `N × Source → hub(mpsc 512) → pipeline(Processor) → rtdata 内存 runtime`；控制下行 `写入口 → CtlRegistry → 实例 cmd_rx`。南向采集与北向发布完全解耦（`rtdata:*` 单一交汇点）；单 Source 启停不影响管道。
 - **北向发布 + 写入口多源**：默认 luaNorth 实例 `mqtt-pub-default` 独立常驻周期从 lux 抽取发布（pull 模式）；写命令入口：MQTT `<hwid>/command` 订阅 + REST `POST /api/v1/command/send`（经 CtlRegistry 路由到实例，opcua/modbus 即时下行）。
-- **Feature 裁剪**：`opcua`/`modbus`/`s7`/`s7ppi`/`eip`/`iec104`/`iec101`/`melsec`/`dlms`/`fins`/`ethercat`/`pmu`/`dlt645`/`lua` 均为可选 Cargo feature（`opcua`/`modbus`/`lua` 默认开；其余需显式 `--features`，或四协议合并开关 `proto-extra`、联调开关 `proto-extra-all`；`ethercat`/`dlt645` 保持独立、不并入 `proto-extra`），现场可 `--no-default-features --features "lua,modbus"` 按需裁剪（减体积/省系统依赖，如不跑 Modbus RTU 的 Linux 机可不装 libudev-dev）。详见 `docs/decisions/2026-08-07-feature-gating-protocols.md`。
-- **REST 管理 API**（默认 `:8790`，本机实例配置见 gitignore 的 `config.toml`，模板 `config.example.toml`）：JWT 中间件 + 白名单 + `X-Access-Key`；对标 Lite_IOT 路由（sysinfo/plugins/inst/user/group/accesskey/inst 启停 + `/rtdatas` 实时数据查询 + `/command/send` 写命令）；`apiTest` 静态前端（rust-embed 嵌入）。端点契约以 [docs/reference/rest-api.md](docs/reference/rest-api.md) 为唯一权威源。
+- **Feature 裁剪**：`opcua`/`modbus`/`s7`/`s7ppi`/`eip`/`iec104`/`iec101`/`melsec`/`dlms`/`fins`/`ethercat`/`pmu`/`dlt645`/`lua` 均为可选 Cargo feature（`opcua`/`modbus`/`lua` 默认开；其余需显式 `--features`，或四协议合并开关 `proto-extra`、联调开关 `proto-extra-all`；`ethercat`/`dlt645` 保持独立、不并入 `proto-extra`），现场可 `--no-default-features --features "lua,modbus"` 按需裁剪（减二进制体积 / 省编译时间）。详见 `docs/decisions/2026-08-07-feature-gating-protocols.md`。
+- **REST 管理 API**（默认 `:8790`，本机实例配置见 gitignore 的 `config.toml`，模板 `config.example.toml`）：JWT 中间件 + 白名单 + `X-Access-Key`；对标 Lite_IOT 路由（sysinfo/plugins/inst/user/group/accesskey/inst 启停 + `/rtdatas` 实时数据查询 + `/command/send` 写命令）；管理台 v2 独立工程 `frontend-v2/`（12 业务路由 + 登录/404；阶段 B 切换与 v1 归档待用户指令，见 [切换预案](docs/ops/frontend-v2-cutover.md)；当前 gateway 仍 rust-embed 嵌入 v1 `frontend/dist`）。端点契约以 [docs/reference/rest-api.md](docs/reference/rest-api.md) 为唯一权威源。
 - **实例动态启停**：REST `startinst`/`stopinst` 从 lux `instances` 读配置动态启停 Source。
 - **服务化**：Windows Service（`windows-service` crate dispatch）/ Linux systemd unit 生成；SCM stop 触发 `CancellationToken` → 优雅关闭：**先关 rtdata 内存 runtime（不得 SAVE——Ephemeral 下 SAVE 仍会写 `lux.dat`，破坏不落盘约束），再 SAVE + 关闭配置 runtime**。
 - **文件日志（M3）**：`tracing-appender` daily 轮转，`[log].dir` 默认 `./logs`（开箱即落盘）+ `max_days`/`max_size_mb` 保留期清理（按天/按总大小删旧，跳过当天活动日志）+ 退出 `WorkerGuard` flush（不再 `mem::forget`，保故障末尾日志）。
@@ -181,6 +181,7 @@ job 清单与档位以 `.github/workflows/ci.yml` 为**唯一事实源**（本�
 - M14 iec101Client + pmuClient；后续补 `dlt645Client`（DL/T 645-2007）、`s7ppiClient`（S7-200 PPI/MPI 串口）
 - M7 外部插件 bridge（sidecarClient，任意语言接入，外部不触碰 lux）
 - M11 Feature 裁剪（协议可选编译 + CI minimal 档守护裁剪组合可编译）
+- 管理台 v2（AUV2，2026-12-26/27）：独立 `frontend-v2/`（Vue3/TS/Pinia/Vitest/Playwright）完成 12 业务路由与 A–J 能力面、审查修复 RV-01–RV-40、CLOSE-1 收尾；阶段 B 切换与 v1 归档待用户指令
 
 **现场可用性与可观测性**
 

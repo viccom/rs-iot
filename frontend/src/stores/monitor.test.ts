@@ -233,6 +233,72 @@ describe('monitor store', () => {
     s.stop()
   })
 
+  it('onRtdataNotify 带 quality 时 cell 扩为四元组（QLY：仅非 good 写第 4 位）', () => {
+    // 锁的不变量：与后端 db::rtdata 四元组同构——cell[3] = [quality, reason?]，
+    // good / 缺失 quality 保持三元组；质量与 cell[0] ts 同源（R3 裁决）。
+    const s = useMonitorStore()
+    s.onRtdataNotify({
+      dev_ids: ['devQ'], count: 2, ts: 't',
+      samples: [{
+        devid: 'devQ',
+        values: { temp: 1.5, ok: true, uq: 2.5 },
+        ts: 1700000000,
+        quality: {
+          temp: { q: 'bad', reason: 'BadTimeout' },
+          uq: { q: 'uncertain' },
+          ok: { q: 'good' },
+        },
+      }],
+    })
+    const dev = s.rtdata['devQ']
+    expect(dev['devQ.temp']).toEqual([1700000000, expect.any(String), '1.5', ['bad', 'BadTimeout']])
+    expect(dev['devQ.uq']).toEqual([1700000000, expect.any(String), '2.5', ['uncertain']])
+    // good 不写第 4 位（与后端三元组一致）
+    expect(dev['devQ.ok']).toEqual([1700000000, expect.any(String), 'true'])
+    s.stop()
+  })
+
+  it('onRtdataNotify null 值（坏质量点）不覆盖有效值，只更新质量位（审查 P0-2）', () => {
+    // 锁的不变量：后端坏质量走 RMW 保留旧值（D1），前端 SSE 直合入必须同口径——
+    // 用 "null" 覆盖 cell[2] 会让有效值从界面消失；无旧值时不写孤质量。
+    const s = useMonitorStore()
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{ devid: 'devN', values: { temp: 1.5 }, ts: 1700000000 }],
+    })
+    // 坏质量拍：值 null + quality bad → 保留 "1.5" 与旧 ts/时间，追加质量位。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{
+        devid: 'devN',
+        values: { temp: null },
+        ts: 1700000010,
+        quality: { temp: { q: 'bad', reason: 'BadTimeout' } },
+      }],
+    })
+    expect(s.rtdata['devN']['devN.temp']).toEqual([
+      1700000000, expect.any(String), '1.5', ['bad', 'BadTimeout'],
+    ])
+    // 质量恢复 good（值仍 null）→ 清质量位，保留值。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{ devid: 'devN', values: { temp: null }, ts: 1700000020 }],
+    })
+    expect(s.rtdata['devN']['devN.temp']).toEqual([1700000000, expect.any(String), '1.5'])
+    // 无旧值的坏质量点 → 跳过（不写孤质量 / 不写 "null" 值）。
+    s.onRtdataNotify({
+      dev_ids: ['devN'], count: 1, ts: 't',
+      samples: [{
+        devid: 'devN',
+        values: { ghost: null },
+        ts: 1700000030,
+        quality: { ghost: { q: 'bad' } },
+      }],
+    })
+    expect(s.rtdata['devN']['devN.ghost']).toBeUndefined()
+    s.stop()
+  })
+
   it('subscribeLog 激活日志 SSE + 初始拉取 logs/recent（M3 按需订阅）', async () => {
     // 锁的不变量：诊断 Tab 调 subscribeLog 后才建日志 SSE + 拉 logs/recent 历史。
     // start() 不再自动订日志——日志 Tab 不激活时 LogStream 永远空（用户要求"默认不激活"）。
@@ -470,6 +536,25 @@ describe('monitor store', () => {
     fetchSpy.mockRestore()
   })
 
+  it('saveInstanceWithError 400 解析统一错误信封（V2B-5）', async () => {
+    const auth = useAuthStore()
+    auth.setAuth('tok', 'admin')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({ error: { code: 'validation_failed', message: 'invalid instance config: 缺 app_type' } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    const s = useMonitorStore()
+    const err = await s.saveInstanceWithError({
+      inst_id: 'bad-1', inst_name: '', app_code: 'dataSim', app_type: 'south',
+      auto_start: false, app_config: {}, devices: [], host_kind: 'builtin',
+    })
+    expect(err).toContain('invalid instance config')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    fetchSpy.mockRestore()
+  })
+
   it('deleteInstance POST /inst/delete + 重拉', async () => {
     const auth = useAuthStore()
     auth.setAuth('tok', 'admin')
@@ -582,7 +667,7 @@ describe('monitor store', () => {
   // ---- 告警（Q12 最小闭环 T5：SSE alarm 帧收敛 + REST 拉取/手动清除）----
 
   /** 构造一条 alarm 事件的简写。 */
-  function alarmEvt(action: 'fire' | 'clear', key: string, extra: Partial<AlarmEvent> = {}): AlarmEvent {
+  function alarmEvt(action: 'fire' | 'clear' | 'ack', key: string, extra: Partial<AlarmEvent> = {}): AlarmEvent {
     return { action, key, level: 'warn', source: 'inst-a', message: `msg-${key}`, ts: `2026-08-21T0${key.length}:00:00+00:00`, ...extra }
   }
 
@@ -626,14 +711,38 @@ describe('monitor store', () => {
     expect(s.alarms.map(a => a.key)).toEqual(['k1'])
   })
 
+  it('onAlarm ack 帧（ALM-T4）：只更新确认态，不 upsert/置顶；未知动作忽略', () => {
+    // 锁的不变量：新增 ack 动作若被"clear 之外全按 fire"误处理，会把该 key 重新
+    // 置顶（面板闪）。正确行为 = 更新 ack_by/ack_ts，不动位置/不动 count；未知动
+    // 作（未来扩展）一律忽略。
+    const s = useMonitorStore()
+    s.onAlarm(alarmEvt('fire', 'k1'))
+    s.onAlarm(alarmEvt('fire', 'k2'))
+    const before = s.alarms.map(a => a.key)
+    s.onAlarm(alarmEvt('ack', 'k1', { ack_by: 'admin', ack_ts: '2026-08-21T09:00:00+00:00' }))
+    expect(s.alarms.map(a => a.key)).toEqual(before)  // ack 不置顶
+    const k1 = s.alarms.find(a => a.key === 'k1')!
+    expect(k1.ack_by).toBe('admin')
+    expect(k1.ack_ts).toBe('2026-08-21T09:00:00+00:00')
+    // ack 未知 key 无害（不新增条目）。
+    s.onAlarm(alarmEvt('ack', 'ghost', { ack_by: 'admin' }))
+    expect(s.alarms.find(a => a.key === 'ghost')).toBeUndefined()
+    // V2G-G8：fire 帧带 devid → 条目携带设备维度（设备卡片按 devid 聚合告警数）。
+    s.onAlarm(alarmEvt('fire', 'd1.temp', { devid: 'd1' }))
+    expect(s.alarms.find(a => a.key === 'd1.temp')!.devid).toBe('d1')
+    // 不带 devid 的 fire → null（内建系统告警）。
+    s.onAlarm(alarmEvt('fire', 'sys.x'))
+    expect(s.alarms.find(a => a.key === 'sys.x')!.devid).toBeNull()
+  })
+
   it('loadAlarms GET /alarms 全量替换（旧条目不残留）', async () => {
     // 锁的不变量：全量替换（后端清单是活跃清单的事实源——被外部 REST 清除/其他端
     // 收敛的条目以拉取为准，不做合并）；携带 Bearer 鉴权（照 loadRtdata 模式）。
     const auth = useAuthStore()
     auth.setAuth('tok', 'admin')
     const items: AlarmItem[] = [
-      { key: 'b', level: 'warn', source: 'inst-b', message: 'm2', ts: '2026-08-21T02:00:00+00:00', count: 3 },
-      { key: 'a', level: 'info', source: 'inst-a', message: 'm1', ts: '2026-08-21T01:00:00+00:00', count: 1 },
+      { key: 'b', level: 'warn', source: 'inst-b', message: 'm2', first_ts: '2026-08-21T02:00:00+00:00', ts: '2026-08-21T02:00:00+00:00', count: 3 },
+      { key: 'a', level: 'info', source: 'inst-a', message: 'm1', first_ts: '2026-08-21T01:00:00+00:00', ts: '2026-08-21T01:00:00+00:00', count: 1 },
     ]
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify(items), { status: 200 }),

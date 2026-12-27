@@ -21,7 +21,7 @@
 //! 生命周期约定：会话关闭时服务端自动清理订阅与 monitored items（规范行为），
 //! 插件不显式 delete；重连后重建订阅与 handle 映射，通知通道（unbounded）复用。
 
-use crate::types::SampleValue;
+use crate::types::{SampleValue, TagQuality};
 use opcua::client::{OnSubscriptionNotificationCore, Session};
 use opcua::types::{
     match_extension_object_owned, DataChangeNotification, DataValue, Error, EventNotificationList,
@@ -234,18 +234,27 @@ pub(super) fn build_monitored_items(
 
 // ---------- 聚合 ----------
 
+/// 值表类型：`devid` 映射到该设备的 `field` 值。
+pub(super) type DevValueMap = BTreeMap<String, BTreeMap<String, SampleValue>>;
+
+/// 质量表类型：`devid` 映射到该设备的 `field` 质量。
+pub(super) type DevQualityMap = BTreeMap<String, BTreeMap<String, TagQuality>>;
+
 /// 一批通知（已 drain）按 devid 聚合。
 ///
 /// - 同点多次通知后到覆盖（queue>1 或跨 publish 时"最新值胜出"）
 /// - 值转换走 [`super::convert::data_value_to_sample`]：坏质量/无值 → `Null`
 ///   （OPC-1 语义），`bad_keys`（"devid.field"）供 run 循环限流 warn + 计数
+/// - 返回 `(值表, 质量表, bad_keys)`：质量表仅含非 Good 点位（Good 缺省不写），
+///   与值表同 devid/field 口径，供 run 循环组装 `Sample.quality`（QLY-T-Q2）
 /// - 未知 handle（上一连接残留通知）丢弃：重连后 handle 数字可能复用，
 ///   映射以本连接为准
 pub(super) fn aggregate_notifications(
     batch: Vec<(u32, DataValue)>,
     handles: &HashMap<u32, (String, String)>,
-) -> (BTreeMap<String, BTreeMap<String, SampleValue>>, Vec<String>) {
-    let mut by_dev: BTreeMap<String, BTreeMap<String, SampleValue>> = BTreeMap::new();
+) -> (DevValueMap, DevQualityMap, Vec<String>) {
+    let mut by_dev: DevValueMap = BTreeMap::new();
+    let mut qual_by_dev: DevQualityMap = BTreeMap::new();
     let mut bad_keys = Vec::new();
     for (handle, dv) in batch {
         let Some((devid, field)) = handles.get(&handle) else {
@@ -260,8 +269,15 @@ pub(super) fn aggregate_notifications(
             .entry(devid.clone())
             .or_default()
             .insert(field.clone(), value);
+        // 质量与值同步落表：Good → None（缺省语义，不写条目）。
+        if let Some(q) = super::convert::data_value_to_quality(&dv) {
+            qual_by_dev
+                .entry(devid.clone())
+                .or_default()
+                .insert(field.clone(), q);
+        }
     }
-    (by_dev, bad_keys)
+    (by_dev, qual_by_dev, bad_keys)
 }
 
 // ---------- 判定纯函数 ----------

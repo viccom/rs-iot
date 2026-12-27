@@ -76,8 +76,9 @@ export interface StateEvent {
   ts: string
 }
 
-/** 告警动作（SSE `alarm` 事件 action 字段，后端 AlarmAction serde 小写）。 */
-export type AlarmAction = 'fire' | 'clear'
+/** 告警动作（SSE `alarm` 事件 action 字段，后端 AlarmAction serde 小写）。
+ *  ack = 已确认（告警仍活跃，ALM-T3）。 */
+export type AlarmAction = 'fire' | 'clear' | 'ack'
 
 /**
  * SSE `alarm` 事件 payload（Q12 告警最小闭环，spec §1.1）。
@@ -92,7 +93,15 @@ export interface AlarmEvent {
   key: string
   level: string
   source: string
+  /** 关联设备 ID（V2G-G8；脚本显式传入且宿主校验归属。内建系统告警 → null）。 */
+  devid?: string | null
   message: string
+  /** 首次触发（ALM-T3；旧后端缺失时回退 ts）。 */
+  first_ts?: string
+  /** 确认人（未确认 → 缺失/undefined）。 */
+  ack_by?: string | null
+  /** 首次确认时间。 */
+  ack_ts?: string | null
   ts: string
 }
 
@@ -101,21 +110,45 @@ export interface AlarmItem {
   key: string
   level: string
   source: string
+  /** 关联设备 ID（V2G-G8；未关联 → null）。 */
+  devid?: string | null
   message: string
+  /** 首次触发（ALM-T1）。 */
+  first_ts: string
   ts: string
   count: number
+  /** 确认人（未确认 → null）。 */
+  ack_by?: string | null
+  /** 首次确认时间（未确认 → null）。 */
+  ack_ts?: string | null
 }
 
-/** rtdata cell：`[ts, localTime, value]`（经 lux JSON 序列化，数值可能是字符串）。 */
-export type RtdataCell = [number, string, string | number]
+/** 点级质量档（QLY；对齐后端 `Quality` serde lowercase）。 */
+export type QualityLevel = 'good' | 'uncertain' | 'bad'
+
+/** rtdata cell 第 4 位（QLY）：`[quality, reason?]`——质量与 cell[0] ts 同源（R3 裁决）。 */
+export type QualityCell = [QualityLevel, string?]
+
+/** rtdata cell：`[ts, localTime, value]` 或 `[ts, localTime, value, [quality, reason?]]`
+ *  （经 lux JSON 序列化，数值可能是字符串；无质量点保持三元组）。 */
+export type RtdataCell = [number, string, string | number, QualityCell?]
+
+/** 点级质量（SSE `rtdata` 帧 `quality` 值；后端只发非 good 条目）。 */
+export interface TagQuality {
+  q: QualityLevel
+  reason?: string
+}
 
 /** rtdata 事件带的单设备最新值（后端 RtdataSample，pipeline 按 dev 聚合）。
- *  values 值对标 SampleValue serde untagged：直接是数字/布尔/字符串。 */
+ *  values 值对标 SampleValue serde untagged：数字/布尔/字符串；**`null` = 坏质量点**
+ *  （后端 `SampleValue::Null`——值不可信，质量见同 tag 的 `quality`，前端不覆盖有效值）。 */
 export interface RtdataSample {
   devid: string
-  values: Record<string, string | number | boolean>
+  values: Record<string, string | number | boolean | null>
   /** 该 dev 本批最后一笔的 Unix 秒时间戳。 */
   ts: number
+  /** 可选点级质量（QLY-T-Q4；缺失 = 全 good）。key 同 `values`（tag）。 */
+  quality?: Record<string, TagQuality>
 }
 
 /** rtdata 变更通知事件（SSE `rtdata` kind，pipeline flush_batch 批次级聚合）。

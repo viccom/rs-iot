@@ -340,6 +340,9 @@ impl Source for LuaClient {
         // 连续失败计数（内存，不落 lux；驱动 cfg.fail_threshold 的 degraded 判定）。
         let mut consecutive_fail: u32 = 0;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst.inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst.inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -355,6 +358,19 @@ impl Source for LuaClient {
                 },
                 Some(frame) = data_rx.recv() => Evt::Data(frame),
                 Some(()) = reload_rx.recv() => Evt::Reload, // None（watcher 退出/失败）忽略，不忙循环
+                _ = status_log_ticker.tick() => {
+                    // lua 无长连接会话态（链路由宿主 IO task 按请求建立），摘要不含 session。
+                    tracing::info!(
+                        "[luaClient] inst {} 运行状态: health={} ticks={} fails={} consecutive_fail={} vm_restarts={}",
+                        inst.inst_id,
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        consecutive_fail,
+                        vm_restarts
+                    );
+                    continue;
+                }
                 _ = flush_ticker.tick() => { core_::budget::sync_runtime_devs(&mut tracker, &runtime_devs); sync_dropped_samples(&mut tracker, &dropped, &dropped_frames, &alarm, &gate_rejected); tracker.flush_if_due().await; continue; }
                 _ = ticker.tick() => Evt::Tick,
             };
@@ -463,6 +479,7 @@ impl Source for LuaClient {
                                     devid,
                                     values,
                                     timestamp: now,
+                                    quality: BTreeMap::new(),
                                 };
                                 let outcome = if hub_stalled {
                                     core_::api::try_send_outcome(&tx, sample)
@@ -744,6 +761,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "luaClient",
         create: || Box::new(LuaClient),
+        trace: true,
     }
 }
 

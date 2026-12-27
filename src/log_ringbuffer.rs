@@ -23,6 +23,23 @@ fn level_num(s: &str) -> u8 {
     }
 }
 
+/// `LogRingBuffer::query` 的过滤条件(全部可选)。
+///
+/// `inst_id` 匹配 `LogEntry.fields["inst_id"]`:实例任务在 `instance.rs` spawn 时包
+/// `info_span!("plugin_instance", inst_id = ..)`,本层 `on_event` 注入该字段(2026-10-28)。
+/// 这是「按实例看日志」的唯一可靠依据——同插件多实例共用 target,无法靠 target 精分。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LogQuery<'a> {
+    /// 级别下限:Some("warn") → 仅 error + warn。
+    pub level: Option<&'a str>,
+    /// 精确级别(V2B-17):Some("warn") → 仅 warn;与 `level` 同给时以本字段为准。
+    pub level_exact: Option<&'a str>,
+    /// target 精确匹配(如 "io_trace")。
+    pub target: Option<&'a str>,
+    /// 实例 ID 精确匹配(`fields.inst_id`);系统级日志(无实例)不匹配。
+    pub inst_id: Option<&'a str>,
+}
+
 /// 进程级日志 ring buffer(VecDeque + Mutex,容量 N)。
 #[derive(Debug)]
 pub struct LogRingBuffer {
@@ -50,13 +67,39 @@ impl LogRingBuffer {
 
     /// 取最近条目(按 level>=/target 精确/limit 过滤;最近在前)。
     /// level=Some("warn") → 仅 error+warn;target=Some("io_trace") → 精确匹配;limit 上限数量。
+    ///
+    /// 兼容入口:等价于 `query(LogQuery { level, target, inst_id: None }, limit)`。
     pub fn recent(&self, level: Option<&str>, target: Option<&str>, limit: usize) -> Vec<LogEntry> {
+        self.query(
+            LogQuery {
+                level,
+                level_exact: None,
+                target,
+                inst_id: None,
+            },
+            limit,
+        )
+    }
+
+    /// 按 [`LogQuery`] 过滤后取最近 `limit` 条。
+    ///
+    /// **过滤先于 limit**——若先截断再过滤,`?inst_id=` 会因为别的实例占满窗口而漏条目。
+    pub fn query(&self, q: LogQuery<'_>, limit: usize) -> Vec<LogEntry> {
         let e = self.entries.lock().expect("ring buffer mutex poisoned");
-        let threshold = level.map(level_num);
+        let threshold = q.level.map(level_num);
+        // V2B-17：精确级别（`level_exact` 优先——同给时忽略 `level` 阈值；未知级别串
+        // 当 INFO(3)，与 level_num 同口径——不给错误响应,避免前端 chips 打错字拿到 500）。
+        let exact = q.level_exact.map(level_num);
+        let threshold = if exact.is_some() { None } else { threshold };
         e.iter()
             .rev()
             .filter(|en| threshold.is_none_or(|t| level_num(&en.level) <= t))
-            .filter(|en| target.is_none_or(|tg| en.target == tg))
+            .filter(|en| exact.is_none_or(|t| level_num(&en.level) == t))
+            .filter(|en| q.target.is_none_or(|tg| en.target == tg))
+            .filter(|en| {
+                q.inst_id
+                    .is_none_or(|id| en.fields.get("inst_id").map(String::as_str) == Some(id))
+            })
             .take(limit)
             .cloned()
             .collect()
@@ -256,6 +299,54 @@ mod tests {
         assert!(r.iter().all(|e| e.level == "ERROR" || e.level == "WARN"));
     }
 
+    /// V2B-17：`level_exact` 精确级别——只取该级别,不向下含。
+    #[test]
+    fn query_level_exact_matches_only_that_level() {
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry("ERROR", "a", "e"));
+        buf.push(entry("WARN", "a", "w1"));
+        buf.push(entry("WARN", "b", "w2"));
+        buf.push(entry("INFO", "a", "i"));
+        let r = buf.query(
+            LogQuery {
+                level_exact: Some("warn"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 2, "精确 warn 只含两条 WARN：{r:?}");
+        assert!(r.iter().all(|e| e.level == "WARN"));
+        // 阈值语义不受影响（对照）。
+        let r = buf.query(
+            LogQuery {
+                level: Some("warn"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 3, "阈值 warn = error+warn");
+        // 未知级别串当 INFO(3)（与 level_num 同口径,不报错）。
+        let r = buf.query(
+            LogQuery {
+                level_exact: Some("verbose"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 1, "未知级别按 INFO 匹配：{r:?}");
+        // level 与 level_exact 同给 → exact 优先。
+        let r = buf.query(
+            LogQuery {
+                level: Some("error"),
+                level_exact: Some("info"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].level, "INFO");
+    }
+
     #[test]
     fn recent_filters_target_exact() {
         let buf = LogRingBuffer::new(100);
@@ -264,6 +355,83 @@ mod tests {
         let r = buf.recent(None, Some("io_trace"), 100);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].message, "trace1");
+    }
+
+    fn entry_with_inst(level: &str, inst: &str, message: &str) -> LogEntry {
+        let mut e = entry(level, "plugin_instance", message);
+        e.fields.insert("inst_id".into(), inst.into());
+        e
+    }
+
+    #[test]
+    fn query_filters_inst_id() {
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry_with_inst("INFO", "inst_a", "a1"));
+        buf.push(entry_with_inst("INFO", "inst_b", "b1"));
+        buf.push(entry_with_inst("INFO", "inst_a", "a2"));
+        let r = buf.query(
+            LogQuery {
+                inst_id: Some("inst_a"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 2, "只返回 inst_a 的条目");
+        assert!(r
+            .iter()
+            .all(|e| e.fields.get("inst_id").map(String::as_str) == Some("inst_a")));
+    }
+
+    #[test]
+    fn query_inst_filter_precedes_limit() {
+        // 关键回归：若先 take(limit) 再过滤，limit=1 会取到别的实例，返回空。
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry_with_inst("INFO", "inst_a", "target"));
+        for i in 0..5 {
+            buf.push(entry_with_inst("INFO", "inst_b", &format!("noise{i}")));
+        }
+        let r = buf.query(
+            LogQuery {
+                inst_id: Some("inst_a"),
+                ..Default::default()
+            },
+            1,
+        );
+        assert_eq!(r.len(), 1, "过滤先于 limit：仍能取到窗口外的 inst_a");
+        assert_eq!(r[0].message, "target");
+    }
+
+    #[test]
+    fn query_inst_id_absent_matches_nothing() {
+        // 系统级日志没有 inst_id 字段，按实例过滤时不应被误收。
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry("INFO", "rs_iot", "system log"));
+        let r = buf.query(
+            LogQuery {
+                inst_id: Some("inst_a"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert!(r.is_empty(), "无 inst_id 的条目不属于任何实例");
+    }
+
+    #[test]
+    fn query_combines_level_and_inst() {
+        let buf = LogRingBuffer::new(100);
+        buf.push(entry_with_inst("INFO", "inst_a", "i"));
+        buf.push(entry_with_inst("ERROR", "inst_a", "e"));
+        buf.push(entry_with_inst("ERROR", "inst_b", "e2"));
+        let r = buf.query(
+            LogQuery {
+                level: Some("warn"),
+                inst_id: Some("inst_a"),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].message, "e");
     }
 
     #[test]

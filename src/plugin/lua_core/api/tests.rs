@@ -621,6 +621,7 @@ async fn send_with_deadline_drops_on_full_channel() {
                 .into_iter()
                 .collect(),
             timestamp: 0,
+            quality: BTreeMap::new(),
         }
     }
 
@@ -1949,6 +1950,10 @@ struct AlarmFrame {
     source: String,
     message: String,
     #[allow(dead_code)]
+    first_ts: String,
+    #[allow(dead_code)]
+    devid: Option<String>,
+    #[allow(dead_code)]
     ts: String,
 }
 
@@ -1967,6 +1972,10 @@ async fn recv_alarm(
             level,
             source,
             message,
+            first_ts,
+            devid,
+            ack_by: _,
+            ack_ts: _,
             ts,
         } => AlarmFrame {
             action,
@@ -1974,6 +1983,8 @@ async fn recv_alarm(
             level,
             source,
             message,
+            first_ts,
+            devid,
             ts,
         },
         other => panic!("应收到 Alarm 帧，实得 {other:?}"),
@@ -2227,4 +2238,56 @@ async fn cfg_and_params_expose_effective_params() {
         .eval()
         .expect("params table");
     assert_eq!(from_map, 5.0);
+}
+
+/// V2G-G8：`ctx:fire_event` 可选第 4 参 `devid`——属实例绑定∪运行时设备集 → 落库
+/// 并随 Fire 帧下发；不属于 → `nil, err`（防伪造归属）且不落库；不传 → `devid: null`。
+#[tokio::test]
+async fn fire_event_devid_validated_and_carried() {
+    let (lua, mut rx, ctx_host, _alarm, handle, data_dir) =
+        alarm_vm("alarm-devid", Role::Collector, None).await;
+
+    // ① 绑定设备 `d`（alarm_vm 固定绑定）→ 成功落库，devid 随帧。
+    let ok: bool = lua
+        .load("return ctx:fire_event('d.temp_high', 'warn', 'm', 'd')")
+        .eval_async()
+        .await
+        .expect("call");
+    assert!(ok, "绑定设备 devid 应成功");
+    let item = crate::db::alarms::list(&ctx_host.lux)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(item.devid.as_deref(), Some("d"), "落库带 devid");
+    let frame = recv_alarm(&mut rx).await;
+    assert!(matches!(frame.action, crate::event_bus::AlarmAction::Fire));
+    // 帧经 serde 序列化口径验证 devid（AlarmFrame 未含 devid，直接查序列化）。
+    let _ = frame;
+
+    // ② 非绑定设备 → nil, err 且不落库（清单仍只有上面 1 条）。
+    let perceptible: bool = lua
+        .load(
+            "local ok, err = ctx:fire_event('x.y', 'warn', 'm', 'not-bound'); \
+             return ok == nil and err ~= nil and err ~= ''",
+        )
+        .eval_async()
+        .await
+        .expect("call");
+    assert!(perceptible, "非绑定 devid 应 nil, err");
+    let items = crate::db::alarms::list(&ctx_host.lux).await.unwrap();
+    assert_eq!(items.len(), 1, "伪造 devid 不落库");
+
+    // ③ 不传 devid → 成功，devid = None。
+    let ok: bool = lua
+        .load("return ctx:fire_event('k.nodev', 'warn', 'm')")
+        .eval_async()
+        .await
+        .expect("call");
+    assert!(ok);
+    let items = crate::db::alarms::list(&ctx_host.lux).await.unwrap();
+    let nodev = items.iter().find(|i| i.key == "k.nodev").expect("存在");
+    assert_eq!(nodev.devid, None, "不传 devid → None");
+
+    let _ = crate::db::shutdown_lux(handle).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
 }

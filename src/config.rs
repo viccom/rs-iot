@@ -101,6 +101,20 @@ pub struct AppConfig {
     pub lua_package_catalog_trust: Vec<CatalogTrust>,
     /// 每个包本地缓存保留的版本数（默认 3；当前安装版本永不淘汰）。
     pub lua_package_cache_versions: usize,
+    /// 设备模型平台基址（V2G-G7 主动拉取，如 `https://models.px.metme.top`）。
+    /// 省略时 `GET /devmodel/catalog` 与 `POST /devmodel/pull` 必须显式传 `catalog_url`。
+    /// 复用 `lua-http` 的 reqwest 出站栈。
+    pub devmodel_catalog_url: Option<String>,
+    /// 设备模型平台 Bearer token（可选；绝不回显/落日志）。
+    pub devmodel_catalog_token: Option<String>,
+    /// 设备模型平台消费投影默认值（`catalog`/`pull` 未显式传 `projection` 时使用）。
+    pub devmodel_projection: String,
+    /// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径；默认关，存量配置零变化）。
+    #[serde(default)]
+    pub networking: NetworkingConfig,
+    /// `[vnt2]` vnt2 组网编排配置（V2B-13；默认关，存量配置零变化）。
+    #[serde(default)]
+    pub vnt2: Vnt2Config,
     /// EventBus broadcast 容量（R6/C 阶段 T2）。Rtdata 载荷带 samples 后事件
     /// 变大，慢 SSE 消费者更易 lagged 丢帧；持续增长 `rs_iot_sse_lagged_total`
     /// 时可调大此值（默认 256 对标 hub）。**内存口径**：Rtdata 通知已按点数/字节
@@ -178,6 +192,11 @@ impl Default for AppConfig {
             lua_package_verify_keys: Vec::new(),
             lua_package_catalog_trust: Vec::new(),
             lua_package_cache_versions: 3,
+            devmodel_catalog_url: None,
+            devmodel_catalog_token: None,
+            devmodel_projection: "rs-iot-edge@3".into(),
+            networking: NetworkingConfig::default(),
+            vnt2: Vnt2Config::default(),
             event_bus_capacity: DEFAULT_EVENT_BUS_CAPACITY,
             hwid: String::new(),
         }
@@ -204,6 +223,100 @@ impl Default for MqttConfig {
             username: None,
             password: None,
             publish_interval_secs: 5,
+        }
+    }
+}
+
+/// `[networking]` mole 反代编排配置（RPX P0 只读 + P1 写路径 + T3 受管进程/auto_start）。
+///
+/// **默认关**：`enabled=false` 时 `netop` 不发任何出站请求、不 spawn 进程，
+/// `sysstatus`/`/integrations` 只报「未启用」，存量部署逐字段不变。
+/// `server_token` 推荐 `secret:<ref>`（经 `db/secrets` 解析，不入日志/响应）；
+/// `node_token` 同理；字面值仅开发验证用。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkingConfig {
+    /// 是否启用反代编排（默认 false）。
+    pub enabled: bool,
+    /// mole server 基址（如 `https://mole.example`）；None = 未配置。
+    pub server_url: Option<String>,
+    /// mole 节点 ID（= server `clientId`；8 位小写字母数字且首字符为字母）。
+    /// 部署期显式配置；缺省仅当 `hwid` 本身是合法节点 ID 时回退，否则视为未配置。
+    pub client_id: Option<String>,
+    /// mole server **API** 访问令牌（JWT 或全局 AccessKey；`secret:<ref>` 或字面值；绝不回显）。
+    pub server_token: Option<String>,
+    /// mole client 节点接入令牌（`-token`，用户级 `mat_...` 或兼容 nodetoken；仅 managed 需要）。
+    pub node_token: Option<String>,
+    /// 隧道名 / mappingName（小写字母数字，默认 `rsiot`）；对外子域名为 `<mapping>-<nodeId>`。
+    pub mapping_name: String,
+    /// mole client 内置 REST 地址（默认 `127.0.0.1:59870`，无鉴权仅本机，只作回读）。
+    pub client_rest: String,
+    /// 受管 client 连接 server 控制口的地址（`host:port` / `tcp://` / `tls://` / `ws://` / `wss://`）；
+    /// None = 从 `server_url` 主机名 + `:9981` 推导。
+    pub client_server: Option<String>,
+    /// 受管 mole client 可执行文件路径或命令名（None = `moleagent-client`）。
+    pub client_binary: Option<String>,
+    /// 反代目标（默认本机 rs-iot API `127.0.0.1:20000`）。
+    pub target: String,
+    /// 运行方式：`delegated`（warden/systemd 已管，只探测）| `managed`（rs-iot 拉起并监督）。
+    pub runtime_mode: String,
+    /// 探针周期秒（P0 仅供前端轮询参考；服务端不后台定时探测）。
+    pub probe_secs: u64,
+    /// 是否随 rs-iot 启动自动拉起（managed）并建隧道。
+    pub auto_start: bool,
+}
+
+impl Default for NetworkingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: None,
+            client_id: None,
+            server_token: None,
+            node_token: None,
+            mapping_name: "rsiot".into(),
+            client_rest: "127.0.0.1:59870".into(),
+            client_server: None,
+            client_binary: None,
+            target: "127.0.0.1:20000".into(),
+            runtime_mode: "delegated".into(),
+            probe_secs: 30,
+            auto_start: false,
+        }
+    }
+}
+
+/// `[vnt2]` vnt2 组网编排配置（V2B-13；ADR `2026-12-26-vnt2-integration.md` D2）。
+///
+/// rs-iot 只做编排壳层（薄委托 `vnt2_web` 本地管理 API），组网数据面全在
+/// `vnt2_web`/`vnt-core`。默认关（`enabled=false`）零出网；存量 toml 无此段
+/// 走 Default，序列化兼容。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vnt2Config {
+    /// 是否启用 vnt2 编排（默认 false）。
+    pub enabled: bool,
+    /// `vnt2_web` 管理面地址（默认 `127.0.0.1:19099`；**必须 loopback**——
+    /// Bearer 是本机管理面凭据，非 loopback 探针 unavailable、动作 409）。
+    pub web_addr: String,
+    /// `vnt2_web` Bearer token（`secret:<ref>` 或字面值；绝不回显；loopback
+    /// 无 token 部署可不配——对齐 vnt2_web 自身 `--auth-strict` 语义）。
+    pub web_token: Option<String>,
+    /// 编排目标实例（vnt2_web 配置文件名，如 `default.toml`；多实例 v0 只编排
+    /// 一个，其余实例在面板只读可见）。
+    pub instance: String,
+    /// 探针周期秒（前端轮询参考；服务端不后台定时探测）。
+    pub probe_secs: u64,
+}
+
+impl Default for Vnt2Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            web_addr: "127.0.0.1:19099".into(),
+            web_token: None,
+            instance: "default.toml".into(),
+            probe_secs: 30,
         }
     }
 }
@@ -947,6 +1060,49 @@ lua_package_cache_versions = 5
         );
         assert_eq!(cfg.lua_package_verify_keys.len(), 1);
         assert_eq!(cfg.lua_package_cache_versions, 5);
+    }
+
+    #[test]
+    fn devmodel_projection_default_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.devmodel_projection, "rs-iot-edge@3");
+
+        let cfg: AppConfig = toml::from_str(r#"devmodel_projection = "rs-iot-edge@4""#).unwrap();
+        assert_eq!(cfg.devmodel_projection, "rs-iot-edge@4");
+    }
+
+    /// `[networking]` 默认关 + 缺省值；存量 toml 无该段照常解析（零变化）。
+    #[test]
+    fn networking_default_off_and_override() {
+        let cfg: AppConfig = toml::from_str("").unwrap();
+        assert!(!cfg.networking.enabled, "默认关");
+        assert_eq!(cfg.networking.server_url, None);
+        assert_eq!(cfg.networking.client_rest, "127.0.0.1:59870");
+        assert_eq!(cfg.networking.target, "127.0.0.1:20000");
+        assert_eq!(cfg.networking.runtime_mode, "delegated");
+
+        let cfg: AppConfig = toml::from_str(
+            r#"[networking]
+enabled = true
+server_url = "https://mole.example"
+client_id = "gw-001"
+server_token = "secret:mole_token"
+mapping_name = "iot"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.networking.enabled);
+        assert_eq!(
+            cfg.networking.server_url.as_deref(),
+            Some("https://mole.example")
+        );
+        assert_eq!(cfg.networking.client_id.as_deref(), Some("gw-001"));
+        assert_eq!(
+            cfg.networking.server_token.as_deref(),
+            Some("secret:mole_token")
+        );
+        assert_eq!(cfg.networking.mapping_name, "iot");
+        assert_eq!(cfg.networking.probe_secs, 30, "未设字段走默认");
     }
 
     /// EventBus 容量配置化（C 阶段 T2 / R6）：缺省 256，显式配置覆盖。

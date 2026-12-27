@@ -200,7 +200,8 @@ export const useMonitorStore = defineStore('monitor', () => {
   /**
    * SSE samples 直合入 rtdata store（Q6 带值直用，C 阶段 T1）。
    *
-   * 值形状严格对齐 loadRtdata 产物：cell `[ts, localTime, value]`——
+   * 值形状严格对齐 loadRtdata 产物：cell `[ts, localTime, value]` 或
+   * `[ts, localTime, value, [quality, reason?]]`（QLY：仅非 good 带第 4 位）——
    * - ts 用样本自身时间戳（Unix 秒）；
    * - localTime 按后端 write_batch 同格式（chrono "%Y-%m-%d %H:%M:%S" 本地时间）生成；
    * - value 字符串化（对齐 lux cell 的 valStr——数字/布尔经 String()，字符串原样）；
@@ -221,7 +222,24 @@ export const useMonitorStore = defineStore('monitor', () => {
         // 交叉，无条件覆盖会短暂倒退显示——ts 不新于现值时跳过（轮询兜底不变）。
         const cur = dev[field]
         if (cur && s.ts < cur[0]) continue
-        dev[field] = [s.ts, localTime, typeof v === 'string' ? v : String(v)]
+        const q = s.quality?.[tag]
+        // 坏质量点（值 null）：后端不删值、只更新质量位（D1 RMW）。前端 SSE 直合入
+        // 必须同口径——用 "null" 覆盖 cell[2] 会让有效值从界面消失（审查 P0-2）。
+        // 无旧值时无值可保留 → 跳过（对齐后端 flush_rmw「不写孤质量」）。
+        if (v === null) {
+          if (!cur) continue
+          if (q && q.q !== 'good') {
+            dev[field] = [cur[0], cur[1], cur[2], q.reason ? [q.q, q.reason] : [q.q]]
+          } else if (cur.length >= 4) {
+            // 质量恢复为 good：清第 4 位，保留值与旧 ts。
+            dev[field] = [cur[0], cur[1], cur[2]]
+          }
+          continue
+        }
+        const valueStr = typeof v === 'string' ? v : String(v)
+        dev[field] = q && q.q !== 'good'
+          ? [s.ts, localTime, valueStr, q.reason ? [q.q, q.reason] : [q.q]]
+          : [s.ts, localTime, valueStr]
       }
     }
   }
@@ -254,9 +272,30 @@ export const useMonitorStore = defineStore('monitor', () => {
       alarms.value = alarms.value.filter(a => a.key !== e.key)
       return
     }
+    // ALM-T4 兼容修复：新增 ack 动作只更新确认态，**不 upsert/置顶**（此前
+    // 「clear 之外全按 fire」会把 ack 帧当 fire 重新置顶 → 面板闪）。未知动作
+    // （未来扩展）同样忽略，避免误报。
+    if (e.action === 'ack') {
+      alarms.value = alarms.value.map(a =>
+        a.key === e.key ? { ...a, ack_by: e.ack_by ?? a.ack_by, ack_ts: e.ack_ts ?? a.ack_ts } : a,
+      )
+      return
+    }
+    if (e.action !== 'fire') return
     const cur = alarms.value.find(a => a.key === e.key)
     alarms.value = [
-      { key: e.key, level: e.level, source: e.source, message: e.message, ts: e.ts, count: cur?.count ?? 1 },
+      {
+        key: e.key,
+        level: e.level,
+        source: e.source,
+        devid: e.devid ?? cur?.devid ?? null,
+        message: e.message,
+        first_ts: e.first_ts ?? cur?.first_ts ?? e.ts,
+        ts: e.ts,
+        count: cur?.count ?? 1,
+        ack_by: cur?.ack_by ?? null,
+        ack_ts: cur?.ack_ts ?? null,
+      },
       ...alarms.value.filter(a => a.key !== e.key),
     ]
   }
@@ -411,6 +450,26 @@ export const useMonitorStore = defineStore('monitor', () => {
     await loadInstanceConfigs()
     await loadInstances()
     return true
+  }
+
+  /** 保存实例并返回后端统一错误信封（V2B-5）：`{error:{code,message}}`。
+   *  成功返回 null；失败返回可读文案（网络/HTTP/业务校验）。供表单直接展示。 */
+  async function saveInstanceWithError(cfg: InstConfig): Promise<string | null> {
+    const r = await postJson('/api/rsiot/api/v1/inst/set', { inst_id: cfg.inst_id, object: cfg })
+    if (!r) return '网络错误'
+    if (!r.ok) {
+      let message = ''
+      try {
+        const body = await r.json() as { error?: { message?: string } }
+        message = body?.error?.message ?? ''
+      } catch {
+        try { message = await r.text() } catch { message = '' }
+      }
+      return message || `保存失败 (${r.status})`
+    }
+    await loadInstanceConfigs()
+    await loadInstances()
+    return null
   }
 
   /** 删除实例（POST /inst/delete，后端级联清 rtdata/stat/trace/运行 task）。删后重拉。 */
@@ -693,6 +752,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     loadAlarms,
     clearAlarm,
     saveInstance,
+    saveInstanceWithError,
     deleteInstance,
     purge,
     startInstance,

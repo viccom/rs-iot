@@ -11,6 +11,13 @@ pub struct SourceEntry {
     pub name: &'static str,
     /// 工厂函数：构造插件实例。
     pub create: fn() -> Box<dyn Source>,
+    /// 是否接入报文 trace（`io_trace`，§4.12）。
+    ///
+    /// **单一事实源**：`GET /api/v1/inst/roster` 的 `trace_capable` 字段由它派生，
+    /// 前端据此决定是否开放「激活 trace」入口。插件底层 IO 包了 `TraceIo<T>`
+    /// （或直接调 `io_trace::dump`）就应置 `true`；豁免面（库自管 socket / 非裸
+    /// 报文）置 `false`。新插件接入 trace 后必须同步此字段。
+    pub trace: bool,
 }
 collect!(SourceEntry);
 
@@ -38,6 +45,15 @@ pub fn find_sink(name: &str) -> Option<fn() -> Box<dyn Sink>> {
     iter::<SinkEntry>()
         .find(|e| e.name == name)
         .map(|e| e.create)
+}
+
+/// 该 `app_code` 的 Source 插件是否接入报文 trace（见 [`SourceEntry::trace`]）。
+/// 未注册的名字返回 `false`。
+#[must_use]
+pub fn source_trace_capable(name: &str) -> bool {
+    iter::<SourceEntry>()
+        .find(|e| e.name == name)
+        .is_some_and(|e| e.trace)
 }
 
 /// 所有已注册 Source 名（供 `/api/v1/plugins` 展示）。

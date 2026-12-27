@@ -1,6 +1,6 @@
 # 历史时序存储（tsink 内嵌）总设计与路线图
 
-> **状态**：partially-implemented（Phase 1a/1b/2/3 已落地；Phase 4 压测收尾/Phase 5 演进待）
+> **状态**：superseded（历史文档：tsink 引擎已由 Chronix 取代，见 2026-12-03-history-chronix-migration-design.md；保留 Phase 1b–3 实施记录）
 > **日期**：2026-08-24
 > **实施**：Phase 1a `bd8e027`（Tag Registry）→ Phase 1b `aedd1cf`（写路径）→ Phase 2 `feat/history-read-sub`（读+订阅）→ Phase 3 `feat/history-phase3`（治理收口，2026-08-26）
 > **代码**：`src/history/`、`src/api/routes_history.rs`、`src/rtdata_watch.rs`、`src/model/cache.rs`

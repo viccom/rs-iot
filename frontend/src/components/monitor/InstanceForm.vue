@@ -8,11 +8,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { InstConfig, AppType, HostKind } from '../../types'
 import { SOUTH_APP_CODES, schemaFor, defaultAppConfig } from '../../lib/pluginSchemas'
 import { useDevregStore } from '../../stores/devreg'
+import { usePluginSchemaStore } from '../../stores/pluginSchema'
 
 const props = defineProps<{
   /** 编辑的实例配置；null 表示新建（用默认空配置）。 */
   modelValue: InstConfig | null
 }>()
+const schemaStore = usePluginSchemaStore()
 const emit = defineEmits<{
   /** 关闭弹窗。 */
   (e: 'close'): void
@@ -60,12 +62,15 @@ function cloneOrEmpty(src: InstConfig | null): InstConfig {
   }
 }
 
-/** 当前 app_code 的 schema（决定运行参数表单渲染）。 */
-const fields = computed(() => schemaFor(form.value.app_code))
+/** 当前 app_code 的 schema（决定运行参数表单渲染）。**后端 schema 优先**
+ *  （V2G-G5；旧后端无 schemas 时回落本地镜像，行为与改造前一致）。 */
+const fields = computed(() =>
+  schemaFor(form.value.app_code, schemaStore.remote),
+)
 
 /** app_code 切换时，重置 app_config 为该插件默认值（避免残留旧插件字段）。 */
 function onAppCodeChange() {
-  form.value.app_config = defaultAppConfig(form.value.app_code)
+  form.value.app_config = defaultAppConfig(form.value.app_code, schemaStore.remote)
   resetJsonText()
 }
 
@@ -94,7 +99,10 @@ function setField(key: string, type: string, raw: string) {
 // ---- 设备绑定（M-2：实例只绑定 devreg 全局设备，点表来自设备模型）----
 
 const devreg = useDevregStore()
-onMounted(() => { void devreg.loadAll() })
+onMounted(() => {
+  void devreg.loadAll()
+  void schemaStore.load() // V2G-G5：后端 schema（旧后端无 schemas → 回落本地镜像）
+})
 
 /** devreg 设备清单（下拉候选；含 model 便于识别）。 */
 const registryDevices = computed(() =>

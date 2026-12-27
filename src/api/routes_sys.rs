@@ -192,6 +192,9 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "dbsize": dbsize,
         "instances": st.mgr.status(),
+        // RPX R0.6：反代编排配置态摘要（**不做网络探测**——热路径不出网；
+        // 实时探针见 GET /api/v1/integrations/mole-reverse-proxy）。
+        "netop": crate::netop::config_summary(&st.config.networking, st.hwid.as_ref(), &st.lux).await,
         "metrics": {
             "ctl_send_count": m.ctl_send_count.load(std::sync::atomic::Ordering::Relaxed),
             "ctl_dropped_count": m.ctl_dropped_count.load(std::sync::atomic::Ordering::Relaxed),
@@ -228,11 +231,44 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
+/// `GET /api/v1/plugins`：插件清单 + **app_config 字段 schema**（V2G-G5）。
+///
+/// - `sources`/`sinks`：注册表（编入的插件名）。
+/// - `schemas`：各插件 `app_config` 字段表（默认值引用各 config 常量，单一事实源）；
+///   前端优先用本表渲染表单，未登记的 `app_code`（`schemas` 无条目）回退 JSON
+///   文本框——与旧前端镜像行为一致（非回归）。
+/// - `schema_version`：形状版本；前端遇不识别版本整体回退本地镜像/JSON 文本框。
 pub async fn plugins(State(_st): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+    Json(plugins_payload())
+}
+
+/// `GET /api/v1/plugins` 响应体（纯函数，便于单测形状）。
+#[must_use]
+pub fn plugins_payload() -> serde_json::Value {
+    serde_json::json!({
         "sources": crate::plugin::registry::source_names(),
         "sinks": crate::plugin::registry::sink_names(),
-    }))
+        "schema_version": crate::plugin::schema::SCHEMA_VERSION,
+        "schemas": crate::plugin::schema::schemas(),
+        // 能力位（V2B 裁剪构建 404 问题的最小改动解）：feature 缺席时市场类端点
+        // `/devmodel/{catalog,pull}`、`/lua/packages/{catalog,sync}` 随编译缺席（404），
+        // 前端按能力位显示「市场不可用」而不是把 404 当空目录。
+        "capabilities": capabilities_payload(),
+    })
+}
+
+/// 当前编译面能力位（feature 门控端点的稳定探针）。
+///
+/// 纯函数；`lua-http` 缺席时对应能力为 false——前端据此禁用市场/同步入口。
+#[must_use]
+pub fn capabilities_payload() -> serde_json::Value {
+    serde_json::json!({
+        "devmodel_market": cfg!(feature = "lua-http"),
+        "lua_package_market": cfg!(feature = "lua-http"),
+        "lua_stdlib_sync": cfg!(feature = "lua-http"),
+        "history": cfg!(feature = "history"),
+        "integrations_actions": cfg!(feature = "lua-http"),
+    })
 }
 
 /// `GET /api/v1/config`：返回脱敏后的配置快照。
@@ -242,7 +278,53 @@ pub async fn plugins(State(_st): State<AppState>) -> Json<serde_json::Value> {
 /// 结构保留便于 agent 理解配置形态。
 /// 对标 v1 §六安全边界"遮 jwt_secret/password/mqtt.password"。
 pub async fn config(State(st): State<AppState>) -> Json<serde_json::Value> {
-    Json(redact_config(&st.config))
+    let mut v = redact_config(&st.config);
+    // `/config` 反映**生效配置**：把 lux `integration_config` 覆盖层并入
+    // `[networking]` / `[vnt2]`（否则只在覆盖层里配的 token 会显示成 null，
+    // 与「GET /config 对 token 脱敏为 ***」的文档口径不符）。
+    merge_integration_overlays(&st, &mut v).await;
+    Json(v)
+}
+
+/// 把 `integration_config` 覆盖层并入 `/config` 快照并再次脱敏。
+///
+/// field=`mole-reverse-proxy` → `networking`，field=`vnt2` → `vnt2`；覆盖层里的
+/// secret 是 `secret:<ref>` 字符串，合并后统一掩码为 `***`（未配置保持 null）。
+async fn merge_integration_overlays(st: &AppState, v: &mut serde_json::Value) {
+    let Ok(lux::EmbeddedValue::Array(arr)) = st
+        .lux
+        .execute_value("HGETALL", &[crate::netop::config::HASH])
+        .await
+    else {
+        return;
+    };
+    let mut i = 0;
+    while i + 1 < arr.len() {
+        let field = crate::db::embedded_to_string(arr[i].clone()).unwrap_or_default();
+        let raw = crate::db::embedded_to_string(arr[i + 1].clone()).unwrap_or_default();
+        i += 2;
+        let target = match field.as_str() {
+            "mole-reverse-proxy" => "networking",
+            "vnt2" => "vnt2",
+            _ => continue,
+        };
+        let Ok(serde_json::Value::Object(over)) = serde_json::from_str::<serde_json::Value>(&raw)
+        else {
+            continue;
+        };
+        if let Some(serde_json::Value::Object(section)) = v.get_mut(target) {
+            for (key, value) in over {
+                section.insert(key, value);
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(networking)) = v.get_mut("networking") {
+        mask_secret_if_set(networking, "server_token");
+        mask_secret_if_set(networking, "node_token");
+    }
+    if let Some(serde_json::Value::Object(vnt2)) = v.get_mut("vnt2") {
+        mask_secret_if_set(vnt2, "web_token");
+    }
 }
 
 /// 配置脱敏：深拷贝后遮蔽敏感字段（保留键、替换值为 `"***"`）。
@@ -257,8 +339,14 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         if obj.contains_key("jwt_secret") {
             obj.insert("jwt_secret".into(), serde_json::json!("***"));
         }
-        if obj.contains_key("lua_package_catalog_token") {
-            obj.insert("lua_package_catalog_token".into(), serde_json::json!("***"));
+        mask_secret_if_set(obj, "lua_package_catalog_token");
+        mask_secret_if_set(obj, "devmodel_catalog_token");
+        if let Some(serde_json::Value::Object(networking)) = obj.get_mut("networking") {
+            mask_secret_if_set(networking, "server_token");
+            mask_secret_if_set(networking, "node_token");
+        }
+        if let Some(serde_json::Value::Object(vnt2)) = obj.get_mut("vnt2") {
+            mask_secret_if_set(vnt2, "web_token");
         }
         if let Some(serde_json::Value::Object(lux)) = obj.get_mut("lux") {
             if lux.contains_key("password") {
@@ -275,6 +363,14 @@ pub fn redact_config(cfg: &crate::config::AppConfig) -> serde_json::Value {
         }
     }
     v
+}
+
+/// 遮蔽对象里的字符串型密钥；值为 `null`（未配置）时**保持 null**——`***` 只表示
+/// "有值但不回显"，不能让未配置的 token 伪装成已配置。
+fn mask_secret_if_set(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    if obj.get(key).is_some_and(serde_json::Value::is_string) {
+        obj.insert(key.into(), serde_json::json!("***"));
+    }
 }
 
 pub async fn inststatus(State(st): State<AppState>) -> Json<serde_json::Value> {
@@ -360,12 +456,57 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
 
+    /// V2G-G5：`/plugins` 下发 schema（形状版本 + 各插件字段表）。
+    #[test]
+    fn plugins_payload_includes_schema_version_and_schemas() {
+        let v = plugins_payload();
+        assert_eq!(
+            v["schema_version"],
+            serde_json::json!(crate::plugin::schema::SCHEMA_VERSION)
+        );
+        assert!(v["sources"].is_array());
+        assert!(v["schemas"].is_array(), "schemas 应为数组: {v}");
+        // V2B 能力位：默认构建（lua + lua-http）下市场能力开启；history 出默认面。
+        assert_eq!(
+            v["capabilities"]["devmodel_market"],
+            cfg!(feature = "lua-http")
+        );
+        assert_eq!(
+            v["capabilities"]["lua_package_market"],
+            cfg!(feature = "lua-http")
+        );
+        assert_eq!(v["capabilities"]["history"], cfg!(feature = "history"));
+        // 每条 schema 有 app_code 与 fields 数组（前端按 app_code 选表单）。
+        for s in v["schemas"].as_array().expect("schemas array") {
+            assert!(s["app_code"].is_string(), "{s}");
+            assert!(s["fields"].is_array(), "{s}");
+        }
+        // 已登记 schema 的 app_code 必在 sources 里（否则前端无法建该实例）。
+        let sources: Vec<&str> = v["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        for s in v["schemas"].as_array().unwrap() {
+            let code = s["app_code"].as_str().unwrap();
+            assert!(
+                sources.contains(&code) || code == "dataSim",
+                "schema app_code {code} 应在 sources 中（dataSim 特例：无链路 Source）"
+            );
+        }
+    }
+
     /// 敏感字段遮蔽，非敏感保留（规则7：业务逻辑变化时测试要失败——这里锁"绝不泄露密钥"）。
     #[test]
     fn redact_masks_secrets_keeps_structure() {
         // 用 toml 构造带敏感值的配置（避免 field_reassign_with_default lint）。
         let toml_str = r#"
 jwt_secret = "real-secret-32-bytes-aaaaaaaaaaaaa"
+lua_package_catalog_token = "hub-catalog-tok"
+devmodel_catalog_token = "dmp-catalog-tok"
+[networking]
+server_token = "secret:mole_tok"
 [lux]
 password = "resp-pass"
 port = 6390
@@ -384,6 +525,18 @@ port = 1883
             v["lua_package_catalog_token"], "***",
             "lua package catalog token must be masked"
         );
+        assert_eq!(
+            v["devmodel_catalog_token"], "***",
+            "dmp token must be masked"
+        );
+        assert_eq!(
+            v["networking"]["server_token"], "***",
+            "mole token must be masked"
+        );
+        assert!(
+            !v.to_string().contains("catalog-tok") && !v.to_string().contains("mole_tok"),
+            "token 明文/ref 不得出现"
+        );
         assert_eq!(v["mqtt"]["username"], "***", "mqtt username must be masked");
         assert_eq!(v["mqtt"]["password"], "***", "mqtt password must be masked");
         assert_eq!(
@@ -399,12 +552,59 @@ port = 1883
         assert_eq!(v["lux"]["port"], 6390, "lux port preserved");
     }
 
+    /// `[vnt2].web_token`（V2B-13/V2B-14）必须脱敏——ref 也不回显；未配置保持 null。
+    #[test]
+    fn redact_masks_vnt2_web_token() {
+        let cfg = AppConfig {
+            vnt2: crate::config::Vnt2Config {
+                web_token: Some("secret:vnt2_web_token".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let v = redact_config(&cfg);
+        assert_eq!(v["vnt2"]["web_token"], "***");
+        assert!(!v.to_string().contains("vnt2_web_token"));
+        assert_eq!(
+            v["vnt2"]["web_addr"], "127.0.0.1:19099",
+            "非 token 字段保留"
+        );
+        let v = redact_config(&AppConfig::default());
+        assert!(v["vnt2"]["web_token"].is_null(), "未配置不得伪装成 ***");
+    }
+
     /// 无密码的 broker（匿名）也不应泄露 username 结构。
     #[test]
     fn redact_handles_none_credentials() {
         let cfg = AppConfig::default(); // mqtt.username/password 默认 None
         let v = redact_config(&cfg);
         assert_eq!(v["jwt_secret"], "***");
+    }
+
+    /// `[networking].server_token` / `node_token`（`secret:<ref>` 或字面值）必须脱敏——ref 也不回显。
+    #[test]
+    fn redact_masks_networking_server_token() {
+        let cfg = AppConfig {
+            networking: crate::config::NetworkingConfig {
+                server_token: Some("secret:mole_token".into()),
+                node_token: Some("secret:mole_node_token".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let v = redact_config(&cfg);
+        assert_eq!(v["networking"]["server_token"], "***");
+        assert_eq!(v["networking"]["node_token"], "***");
+        assert!(!v.to_string().contains("mole_token"));
+        assert!(!v.to_string().contains("mole_node_token"));
+        // 非 token 字段保留（前端只读配置页需要看形态）。
+        assert_eq!(v["networking"]["client_rest"], "127.0.0.1:59870");
+        // 未配置（null）不得伪装成 "***"。
+        let cfg = AppConfig::default();
+        let v = redact_config(&cfg);
+        assert!(v["networking"]["server_token"].is_null(), "{v}");
+        assert!(v["networking"]["node_token"].is_null(), "{v}");
+        assert!(v["devmodel_catalog_token"].is_null(), "{v}");
     }
 
     // ---- Task 17：history.health 三档判档（累计占比口径，纯函数；

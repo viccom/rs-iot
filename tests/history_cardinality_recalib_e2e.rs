@@ -52,6 +52,7 @@ fn row(tag: &str, ts_ms: i64) -> HistoryRow {
         ts_ms,
         value: SampleValue::Float(1.0),
         deadband: None,
+        quality: None,
     }
 }
 

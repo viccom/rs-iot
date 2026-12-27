@@ -67,6 +67,7 @@ fn crash_rows() -> Vec<HistoryRow> {
                 ts_ms: base + seq,
                 value: SampleValue::Float(seq as f64),
                 deadband: None,
+                quality: None,
             });
         }
     }

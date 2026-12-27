@@ -32,6 +32,8 @@ pub mod history;
 pub mod host;
 /// 硬件 ID 生成。
 pub mod hwid;
+/// 外部集成注册表（V2B-11）：声明式清单 + 状态聚合（控制面，非数据面）。
+pub mod integration;
 /// 报文 trace：per-instance 运行时开关 + 字节 dump（裸报文调试）。
 pub mod io_trace;
 /// 日志保留期清理（按天/按总大小 + 周期 cleanup task）。
@@ -40,6 +42,8 @@ mod log_cleanup;
 pub mod log_ringbuffer;
 /// 设备模型注册表（物模型）域：地址参数化/属性合并/类型校验/存储/迁移。
 pub mod model;
+/// mole 反代编排域（RPX P0 只读）：client/server 探针，默认关零出网。
+pub mod netop;
 pub mod pipeline;
 /// 插件系统（trait 契约、注册表、实例管理、内置实现）。
 pub mod plugin;
@@ -461,6 +465,7 @@ pub async fn run_app_with_shutdown(
         shutdown.clone(),
     );
 
+    let config_arc = std::sync::Arc::new(cfg.clone());
     // REST :api_port（bind 失败仅告警，不中断数据流）
     let state = api::AppState {
         lux: client.clone(),
@@ -473,7 +478,7 @@ pub async fn run_app_with_shutdown(
         trace_registry: trace_registry.clone(),
         log_ringbuffer,
         event_bus,
-        config: std::sync::Arc::new(cfg.clone()),
+        config: config_arc.clone(),
         history_stats,
         history_engine_state,
         history_reader,
@@ -538,6 +543,17 @@ pub async fn run_app_with_shutdown(
         }
     }
 
+    // RPX T3 / auto_start：按生效配置（文件 ⊕ lux 覆盖层）在后台自动 enable；
+    // managed 模式会拉起并监督 moleagent-client，delegated 只等待外部 client 注册。
+    #[cfg(feature = "lua-http")]
+    let netop_auto_start = crate::netop::lifecycle::spawn_auto_start(
+        config_arc,
+        hwid.as_str(),
+        client.clone(),
+        shutdown.clone(),
+    )
+    .await;
+
     tracing::info!("rs-iot ready. shutdown signal will stop all components.");
 
     // N10：API bind 失败与外部停机信号同等待（任一先到即走优雅停机序）；
@@ -550,6 +566,14 @@ pub async fn run_app_with_shutdown(
     // `!shutdown.is_cancelled()` 区分路径——drain 期补发 SIGTERM 曾把 bind 失败
     // 翻转成退出码 0。用显式布尔钉住"本次停机由 bind 失败引发"。
     let bind_failed = bind_fail.is_cancelled();
+    #[cfg(feature = "lua-http")]
+    if let Some(handle) = netop_auto_start {
+        handle.abort();
+    }
+    // 反代暴露面先收敛：在等待 pipeline drain / history 关闭之前停止受管 mole client，
+    // 避免停机窗口内隧道仍指向本机 API。
+    #[cfg(feature = "lua-http")]
+    crate::netop::managed::shutdown_all().await;
 
     // 等 dispatcher 走完退出路径(token.cancel 级联 + drop worker_txs + join worker),
     // 让 worker 的 best-effort flush 在 shutdown_lux 前完成(防丢最后 ≤50ms 数据)。

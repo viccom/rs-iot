@@ -66,12 +66,13 @@ impl VerifyMetrics {
         self.dirty = true;
     }
 
-    /// 累计失败次数（含超时），供写回执错误文本使用。
+    /// 累计失败次数（含超时），供写回执错误文本与周期运行摘要（§4.8.1）使用。
     #[cfg(any(
         feature = "s7",
         feature = "s7ppi",
         feature = "dlt645",
         feature = "melsec",
+        feature = "modbus",
         test
     ))]
     pub(crate) fn fail_count(&self) -> u64 {

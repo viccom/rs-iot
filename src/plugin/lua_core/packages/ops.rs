@@ -1,10 +1,20 @@
-//! 托管包 rollback / detach / remove。
+//! 托管包 rollback / detach / clone / remove。
 
 use std::path::Path;
 
 use super::install::{self, InstallOutcome};
 use super::sidecar;
 use super::PackageError;
+
+/// 本地脚本目录名白名单（与 `routes_lua::resolve_script_path_under` 同口径）：
+/// 非空、仅 `[A-Za-z0-9_-]`、不得占用保留目录。
+fn valid_local_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !super::RESERVED_SCRIPT_DIRS.contains(&name)
+}
 
 /// 从本地缓存恢复指定版本。
 pub(crate) fn rollback(
@@ -60,6 +70,78 @@ pub(crate) fn detach(scripts_root: &Path, install_name: &str) -> Result<(), Pack
     }
     std::fs::remove_file(sidecar::sidecar_path(&dir))
         .map_err(|e| PackageError::internal(format!("删除 sidecar 失败: {e}")))?;
+    Ok(())
+}
+
+/// 复刻托管包为本地脚本：复制整包目录、移除 `.package.json`，原托管包保留。
+///
+/// 目标 `new_name` 按本地脚本目录名白名单校验；目标已存在返回 409
+/// `local_collision`；源必须是托管包（无 sidecar → 409 `not_package_managed`）。
+/// 复制先在 `_packages.tmp` 临时目录完成，再 rename 到位；任一步失败清理临时目录。
+pub(crate) fn clone_local(
+    scripts_root: &Path,
+    install_name: &str,
+    new_name: &str,
+) -> Result<(), PackageError> {
+    super::parse_install_name(install_name).ok_or_else(|| {
+        PackageError::bad_request("invalid_id", format!("install_name={install_name:?} 非法"))
+    })?;
+    if !valid_local_name(new_name) {
+        return Err(PackageError::bad_request(
+            "invalid_id",
+            format!("new_name={new_name:?} 非法（仅允许 [A-Za-z0-9_-]，且不得使用保留目录名）"),
+        ));
+    }
+    let _guard = install::write_lock();
+    let source = scripts_root.join(install_name);
+    if !source.is_dir() {
+        return Err(PackageError::not_found(
+            "not_found",
+            format!("托管包 {install_name} 不存在"),
+        ));
+    }
+    if !sidecar::is_managed(&source) {
+        return Err(PackageError::conflict(
+            "not_package_managed",
+            format!("{install_name} 不是托管包（无 .package.json）"),
+        ));
+    }
+    let target = scripts_root.join(new_name);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Err(PackageError::conflict(
+            "local_collision",
+            format!("目标脚本名 {new_name} 已存在"),
+        ));
+    }
+
+    let tmp_root = scripts_root.join("_packages.tmp");
+    std::fs::create_dir_all(&tmp_root)
+        .map_err(|e| PackageError::internal(format!("创建 _packages.tmp 失败: {e}")))?;
+    let tmp = tmp_root.join(format!(
+        "clone-{new_name}-{}-{}",
+        std::process::id(),
+        super::now_unix()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let copied = install::copy_dir(&source, &tmp).and_then(|()| {
+        std::fs::remove_file(tmp.join(super::SIDECAR_FILE))
+            .map_err(|e| std::io::Error::new(e.kind(), format!("移除克隆副本 sidecar 失败: {e}")))
+    });
+    if let Err(e) = copied {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(PackageError::internal(format!("复制整包目录失败: {e}")));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return if std::fs::symlink_metadata(&target).is_ok() {
+            Err(PackageError::conflict(
+                "local_collision",
+                format!("目标脚本名 {new_name} 已存在"),
+            ))
+        } else {
+            Err(PackageError::internal(format!("克隆目录落盘失败: {e}")))
+        };
+    }
     Ok(())
 }
 
@@ -183,6 +265,41 @@ mod tests {
             remove(&root, "viccom__demo", false, &[]).unwrap_err().code,
             "not_package_managed"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clone_copies_whole_package_without_sidecar_and_keeps_source() {
+        let root = tmp("clone");
+        install(&root, "1.0.0");
+        let source = root.join("viccom__demo");
+        std::fs::write(source.join("README.md"), b"docs").unwrap();
+        std::fs::create_dir_all(source.join("lib")).unwrap();
+        std::fs::write(source.join("lib/helper.lua"), b"return {}").unwrap();
+
+        clone_local(&root, "viccom__demo", "demo-local").unwrap();
+        let cloned = root.join("demo-local");
+        assert!(cloned.join("main.lua").is_file());
+        assert!(cloned.join("manifest.json").is_file());
+        assert_eq!(std::fs::read(cloned.join("README.md")).unwrap(), b"docs");
+        assert!(cloned.join("lib/helper.lua").is_file());
+        assert!(!sidecar::is_managed(&cloned), "副本不得带 .package.json");
+        assert!(sidecar::is_managed(&source), "原托管包保留 sidecar");
+
+        let err = clone_local(&root, "viccom__demo", "demo-local").unwrap_err();
+        assert_eq!(err.code, "local_collision");
+        let err = clone_local(&root, "viccom__demo", "../escape").unwrap_err();
+        assert_eq!(err.code, "invalid_id");
+        let err = clone_local(&root, "missing__pkg", "x-local").unwrap_err();
+        assert_eq!(err.code, "not_found");
+        std::fs::create_dir_all(root.join("other__local")).unwrap();
+        std::fs::write(
+            root.join("other__local/main.lua"),
+            b"function collect() end",
+        )
+        .unwrap();
+        let err = clone_local(&root, "other__local", "another").unwrap_err();
+        assert_eq!(err.code, "not_package_managed");
         let _ = std::fs::remove_dir_all(&root);
     }
 

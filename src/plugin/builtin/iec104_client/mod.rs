@@ -35,7 +35,6 @@ pub(crate) struct Iec104Cfg {
     port: u16,
     ca: u16,
     originator: u8,
-    period_secs: u64,
     timeout_ms: u64,
     t0_secs: u64,
     t1_secs: u64,
@@ -78,11 +77,6 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<Iec104Cfg, String> {
     if originator > 255 {
         return Err(format!("originator_address={originator} 超出 u8"));
     }
-    let period_secs = app
-        .get("period")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(2)
-        .max(1);
     let timeout_ms = app
         .get("timeout_ms")
         .and_then(serde_json::Value::as_u64)
@@ -128,7 +122,6 @@ pub(crate) fn parse_cfg(app: &serde_json::Value) -> Result<Iec104Cfg, String> {
         port,
         ca: ca as u16,
         originator: originator as u8,
-        period_secs,
         timeout_ms,
         t0_secs,
         t1_secs,
@@ -287,6 +280,11 @@ impl Bridge {
         }
     }
 
+    /// 连接是否处于 STARTDT 已启动且其后未停运的状态（周期摘要 `session=` 用）。
+    pub(crate) fn link_up(&self) -> bool {
+        *self.started.borrow() && !*self.stopped.borrow()
+    }
+
     pub(crate) fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
     }
@@ -346,6 +344,9 @@ impl ClientCallback for Bridge {
 
     async fn on_connection_started(&self) {
         self.started.send_replace(true);
+        // 重连成功即清停运标记：`link_up()` 与停机时的 `wait_stopped` 都以最近一次
+        // 状态为准（此前 stopped 置位后永不复位）。
+        self.stopped.send_replace(false);
         tracing::info!("[iec104Client] connection started");
     }
 
@@ -389,6 +390,7 @@ async fn send_device_sample(
         devid: devid.to_string(),
         values,
         timestamp: chrono::Local::now().timestamp(),
+        quality: BTreeMap::new(),
     };
     tx.send(sample).await.is_ok()
 }
@@ -979,8 +981,9 @@ impl Source for Iec104Client {
             tracing::warn!("[iec104Client] inst {inst_id} STARTDT 未在期限内就绪（等待重连）");
         }
 
-        let mut status_ticker = tokio::time::interval(Duration::from_secs(cfg.period_secs));
-        status_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 周期运行摘要（§4.8.1 helper：60s 周期、首拍在 60s 后、按 inst_id 散相）。
+        // 注：`app_config.period`（原 debug 状 ticker 节拍）已不再影响日志节奏，忽略。
+        let mut status_ticker = crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         let gi_period = Duration::from_secs(cfg.gi_interval_secs.max(1));
         let mut gi_ticker =
             tokio::time::interval_at(tokio::time::Instant::now() + gi_period, gi_period);
@@ -1068,9 +1071,16 @@ impl Source for Iec104Client {
                     }
                 }
                 _ = status_ticker.tick() => {
-                    tracing::debug!(
-                        "[iec104Client] inst {inst_id} gi={gi_count} hits={} dropped={} unknown={unknown_updates}",
-                        bridge.hits(), bridge.dropped()
+                    // 周期运行摘要（§4.8.1）：info 级，稳态期实例详情「运行日志」不能长期为空。
+                    tracing::info!(
+                        "[iec104Client] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} gi={} hits={} dropped={} unknown={unknown_updates}",
+                        if bridge.link_up() { "started" } else { "stopped" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        gi_count,
+                        bridge.hits(),
+                        bridge.dropped()
                     );
                 }
                 _ = flush_ticker.tick() => {
@@ -1106,6 +1116,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "iec104Client",
         create: || Box::new(Iec104Client),
+        trace: false,
     }
 }
 
