@@ -1,11 +1,11 @@
 # rs-iot 管理台 v2 前端实现计划（AUV2）
 
-> **状态**：implemented（2026-12-26 T0–T14 全部完成 + 审计缺陷 A1–A6 修复（FIX1）+ 原型功能跑通 FIX2–FIX4；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
+> **状态**：implemented（2026-12-26 T0–T14 全部完成 + 审计缺陷 A1–A6 修复（FIX1）+ 原型功能跑通 FIX2–FIX4 + 真实后端自测 FIX5–FIX6 + 后端已具备能力 A–J 补齐（AUV2-A–J）；阶段 B 切换为 gateway 部署动作，见 §11 D-04）
 > **日期**：2026-12-26
-> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；审计修复 `df96e01`（FIX1 A1–A6）；原型跑通 `c02b6ec`（FIX2 契约/实时/能力位/实例详情）、`babbee8`（FIX3 实例表单/数据/控制/日志/规范）、`aca26e4`（FIX4 模型/脚本/市场/集成）；真实后端逐页自测 `6cfac42`（FIX5 self 实例渲染崩溃）、`49b8068`（FIX6 数据格式化/配置映射/脚本本地Tab/市场按需/双列布局/favicon）
+> **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；审计修复 `df96e01`（FIX1 A1–A6）；原型跑通 `c02b6ec`（FIX2 契约/实时/能力位/实例详情）、`babbee8`（FIX3 实例表单/数据/控制/日志/规范）、`aca26e4`（FIX4 模型/脚本/市场/集成）；真实后端逐页自测 `6cfac42`（FIX5 self 实例渲染崩溃）、`49b8068`（FIX6 数据格式化/配置映射/脚本本地Tab/市场按需/双列布局/favicon）；后端能力 A–J 原型增补 `1ef2fee`、实现 `2709a9d`
 > **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
-> **测试**：Vitest 185 用例 + Playwright 70 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-27）；视觉以像素/DOM 程序化核验（D-03）+ Chromium 对真实后端（rs-iot 20000）逐页只读/交互自测
-> **遗留**：原型内功能已全部跑通（FIX2–FIX6，见 §11.1）；「后端已就绪、未在原型内」的能力（发现队列/secret 管理/Lua stdlib 管理/包 import·remove/sync adopt·retire/devreg batch/history stats/trace 管理）待排期（§11.1 末）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
+> **测试**：Vitest 201 用例 + Playwright 80 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-27）；视觉以像素/DOM 程序化核验（D-03）+ Chromium 对真实后端（rs-iot 20000）逐页只读/交互自测
+> **遗留**：原型内功能已全部跑通（FIX2–FIX6）+ 后端已具备能力 A–J（发现队列/secret/stdlib/包导入移除/adopt·retire/devreg batch/history stats/trace 开关/版本/checktoken）已补齐（AUV2-A–J，见 §11.1）；仅余审计 B 级小项（§11.1 末）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -475,7 +475,26 @@ cd ../rs-iot-auv2-T<n>
 - **FIX5 `6cfac42`**：真实 roster 内置 `self` 实例无 `app_code/app_type/host_kind` → 实例页渲染崩溃（`familyOf(undefined)` TypeError）；`roleOf/familyOf/buildRows/targetOf` 兼容并补单测。
 - **FIX6 `49b8068`**：真实后端（20000，`rtdata/summary` 11 设备在线 / 7 实例运行）逐页 Chromium 自测发现并修复——数据页实时值为全精度字符串（`fmtValue` 收敛 + true/false→是/否，数据卡/抽屉共用）、设备卡模型行去重并显示品类；系统配置按真实 `/config` 扁平字段映射（lux bind:port、`history.memory_limit_mb`、`lua_scripts_root`/`lua_package_catalog_url`/`lua_package_catalog_trust` publishers）；脚本本地 Tab 排除托管包目录（6 本地 + 3 托管包，表头 快照数/最近快照）、脚本编辑器关联实例对无 `app_code` 的 self 空安全（修复 `/scripts` pageerror）；市场 DMP 目录按需加载（脚本 Tab 落地不再 400）、`catalog_invalid` 给未配置说明；模型表名称与 id 相同不重复；实例「本进程 · Ns」仅限内置 selfMonitor（dataSim 不误标）；控制页默认选中首个运行中采集实例；`.two` 双列基础规则补齐（系统配置等桌面一行两卡）；`index.html` 内联 favicon 消除 404 噪声。自测证据：12 路由 0 溢出/0 pageerror，交互探测（实例详情、设备抽屉、历史查询 818 点、脚本编辑器、包详情、模型详情、集成抽屉、系统日志订阅、市场模型 Tab）通过；deployed rs-iot 更新为 `bin-backup/rs-iot/20261227-6cfac42/`（含 `history,proto-extra,ethercat,s7,eip,lua-http`）。
 
-**仍待排期（后端已就绪但不在原型 UI 内）**：见 2026-12-26 二次审计（后端能力差集）：发现队列 `GET /discoveries` + `discovery/adopt|clear`（v1 有）、secret 管理 `GET /secret/list` + `POST /secret/set` + `DELETE /secret`（v1 有）、Lua stdlib `GET /lua/stdlib` + `POST /lua/stdlib/sync`（v1 有）、包 `POST /lua/packages/import` 与 `POST /lua/packages/{name}/remove`、`POST /sync/adopt|retire`、`POST /devreg/batch`、`GET /history/stats`（`fetchHistoryStats` 已封装未接 UI）、`GET/DELETE /inst/trace`（active 列表/提前关闭）、`GET /sysinfo`（版本展示）、`GET /user/checktoken`（启动校验）。以及审计 B 级里未做的小项：`/alarms` 与 `/logs/recent` 仍用客户端过滤（>200 条窗口不完整）、市场排序「引用最多」无数据源、市场「已转本地」状态无可靠判据。
+**后端能力 A–J 补齐（2026-12-27，已修）**
+
+原型先增补 `1ef2fee`（`2026-12-24-admin-ui-redesign-prototype.html`，用户确认），实现 `2709a9d`（不改导航，全部落进既有页面壳）：
+
+| 项 | 后端端点 | 前端落点 |
+|---|---|---|
+| A 发现队列 | `GET /discoveries` · `POST /discovery/adopt` · `POST /discovery/clear` | 设备模型新 Tab「发现队列」（`DiscoveryPanel.vue`）：未建模标签列表/设备过滤/勾选/采纳弹窗（已有本地模型或新建模型骨架 `devmodel/set`→`adopt`）/清空确认 |
+| B 密钥库 | `GET /secret/list` · `POST /secret/set` · `DELETE /secret?ref=` | 系统配置新卡片「密钥库（secrets）」：掩码列表/新增/轮换/删除确认（只写不回显） |
+| C Lua 标准库 | `GET /lua/stdlib` · `POST /lua/stdlib/sync` | 脚本新 Tab「标准库 stdlib」：文件来源 seed/synced、pin 选择、同步结果摘要、能力位 `lua_stdlib_sync` 门禁 |
+| D 包导入/移除 | `POST /lua/packages/import` · `POST /lua/packages/{install_name}/remove` | 已安装托管包：导入本地包弹窗（.luapkg/.luabundle raw 上传 + packages 子集/overwrite_modified）、行内移除（409 referenced 阻断说明/二次确认） |
+| E adopt/retire | `POST /sync/adopt` · `POST /sync/retire` | 设备模型：导入平台模型弹窗（JSON 前置校验）、托管模型行「退役」（被引用阻断/确认） |
+| F devreg/batch | `POST /devreg/batch` | 设备注册 Tab「批量登记」行编辑 + 整批原子校验/提交 |
+| G history/stats | `GET /history/stats` | 历史数据「窗口统计」卡片（同窗口 count/last/last_ts·质量/avg/min/max/sum/truncated） |
+| H inst/trace | `GET/POST/DELETE /inst/trace` | 实例详情通讯报文 trace 开关（deadline 倒计时/提前关闭）+ 实例表 trace 徽标；`stores/trace.ts` 共享 |
+| I sysinfo | `GET /sysinfo` | 顶栏版本 + 系统配置「服务」卡片版本字段 |
+| J checktoken | `GET /user/checktoken`（裸 Authorization） | AppShell 启动会话校验；明确 401 → 清会话回登录页（带 redirect） |
+
+证据：Vitest 201（新增 discovery/secret/stdlib/models/instances/config/http 用例）+ Playwright 80（新增 `e2e/capabilities.spec.ts`；data/config-design/instances 同步）+ `vue-tsc`/`vite build` 全绿；真实后端浏览器自测（发现队列 32 条与采纳弹窗、密钥新增→掩码→删除清理、stdlib 9 文件、包移除 409 referenced 阻断、历史窗口统计 850 点、trace 激活/倒计时/关闭闭环、版本 `20250123`、无效 token 401 回登录）0 pageerror；`GET /inst/trace` 与 `GET /secret/list` 清理后为空。
+
+**仍待排期（审计 B 级小项）**：`/alarms` 与 `/logs/recent` 仍用客户端过滤（>200 条窗口不完整）、市场排序「引用最多」无数据源、市场「已转本地」状态无可靠判据。
 
 ---
 
