@@ -545,6 +545,7 @@ pipeline/mqtt/opcua/modbus/s7 既有约定）。panic 会拖垮整个 task 甚�
   - `warn!`：连接失败、读/写失败、坏配置、坏帧、丢命令（降级继续类）
   - `error!`：罕见（一般用 warn，error 留给致命）
 - **不输出敏感信息**：bcrypt 哈希、JWT 明文、lux passwords 表、外部 token 明文。`hwid` 可输出
+- **稳态可观测性**：长驻采集/发布插件不能只在连接与异常时打日志；`info!` 除启停/连接外应含周期性运行摘要（如 60s 一次 session/mode/points/bad_quality/errors），否则实例详情「运行日志」在稳态长期为空（`opcuaClient` 2026-12-27 起按此约定）。
 
 ### 4.9 异步生命周期与取消
 

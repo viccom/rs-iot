@@ -1,11 +1,11 @@
 # 告警 P0：确认态、首次触发与查询过滤 TODO
 
-> **状态**：partially-implemented（T1–T4 已落地；T5 随 v2 前端排期）
+> **状态**：implemented（T1–T5 全部落地；T5 v2 前端告警页对接 2026-12-27）
 > **日期**：2026-12-25
-> **实施**：ALM-T1–T4（2026-12-25）——数据层（`first_ts` + `alarm_acks`）、REST（过滤 + `/alarms/ack`）、事件（`AlarmAction::Ack` + 帧字段）、兼容与文档（含 v1 `onAlarm` 修 ack 误判）
-> **代码**：`src/db/alarms.rs`（`AlarmRecord.first_ts`/`AlarmAck`/`ack`/`list_acks`/clear 级联）、`src/api/routes_alarm.rs`（`ListQuery` 过滤 + `ack` handler）、`src/event_bus.rs`（`AlarmAction::Ack` + `first_ts`/`ack_by`/`ack_ts`）、`src/history/alarm.rs`（帧回填）、`src/plugin/lua_core/api/alarm.rs`、`src/api/mod.rs`（路由）、`frontend/src/{types.ts,stores/monitor.ts}`
-> **测试**：`src/db/alarms.rs` 3 例（first_ts 稳定/旧记录回退/ack 幂等+级联）；`tests/alarm_e2e.rs` 4 例（过滤矩阵、非法参数 400、ack 端点 + ack 过滤、SSE 仅首次 ack 发帧）；前端 vitest `onAlarm ack 帧` 1 例
-> **遗留**：T5（v2 前端对接）随 v2 排期；告警历史表、规则引擎、通知渠道不在本篇范围（见 §7 非目标）
+> **实施**：ALM-T1–T4（2026-12-25）——数据层（`first_ts` + `alarm_acks`）、REST（过滤 + `/alarms/ack`）、事件（`AlarmAction::Ack` + 帧字段）、兼容与文档（含 v1 `onAlarm` 修 ack 误判）；ALM-T5（2026-12-27）——`frontend-v2` 告警页 ack/批量确认/first_ts/等级与确认态筛选/SSE 增量
+> **代码**：`src/db/alarms.rs`（`AlarmRecord.first_ts`/`AlarmAck`/`ack`/`list_acks`/clear 级联）、`src/api/routes_alarm.rs`（`ListQuery` 过滤 + `ack` handler）、`src/event_bus.rs`（`AlarmAction::Ack` + `first_ts`/`ack_by`/`ack_ts`）、`src/history/alarm.rs`（帧回填）、`src/plugin/lua_core/api/alarm.rs`、`src/api/mod.rs`（路由）；T5：`frontend-v2/src/views/AlarmsView.vue`、`frontend-v2/src/lib/alarmsModel.ts`、`frontend-v2/src/api/alarms.ts`
+> **测试**：`src/db/alarms.rs` 3 例（first_ts 稳定/旧记录回退/ack 幂等+级联）；`tests/alarm_e2e.rs` 4 例（过滤矩阵、非法参数 400、ack 端点 + ack 过滤、SSE 仅首次 ack 发帧）；前端 vitest `onAlarm ack 帧` 1 例 + `frontend-v2` `alarmsModel.test.ts` / `e2e/alarms.spec.ts`
+> **遗留**：无（告警历史表、规则引擎、通知渠道不在本篇范围，见 §7 非目标）
 > **任务前缀**：ALM
 
 ## 0. 结论（TL;DR）

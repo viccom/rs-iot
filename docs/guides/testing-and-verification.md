@@ -77,7 +77,7 @@ python3 scripts/capacity-bench/bench.py run --group extended # Lua 边界/横向
 |---|---|
 | 写路径 / pipeline 出口 | `cargo test -j 2 --features history --test history_dataflow_e2e --test history_write_e2e --test history_kill_recovery_e2e --test history_visibility_e2e` |
 | 读路径 / 订阅读源 | `cargo test -j 2 --features history --test history_read_e2e --test history_bi_e2e` + `--test rtdata_subscribe_e2e --test rtdata_watch_e2e`（双 impl 等价守门） |
-| 治理 / init 路径 | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `npm run test -- --run historyQuery` |
+| 治理 / init 路径 | `cargo test -j 2 --features history --test history_visibility_e2e --test history_init_failed_e2e --test history_init_stack_e2e` + 前端 `cd frontend-v2 && npx vitest run src/lib/dataModel.test.ts` |
 | 全量 app e2e | `cargo test -j 2 --features history --test history_chronix_full_app_e2e --test history_chronix_app_e2e` |
 | 100k/50 并发手动门禁 | `cargo test -j 2 --features history --test history_chronix_100k_e2e --test history_chronix_read_load_e2e --test history_chronix_mixed_load_e2e -- --ignored` |
 
@@ -122,29 +122,22 @@ mosquitto_sub -h broker.emqx.io -t '+/devA/datas' -v   # 北向发布
 #   `redis-cli -p 6390 HGETALL rtdata:devA` 读不到实时值（只会得空），必须走 REST
 ```
 
-### 前端（改 `frontend/` 后）
+### 前端（改 `frontend-v2/` 后）
+
+管理台 v2 是当前主线（独立工程 `frontend-v2/`）；v1 `frontend/` 为 legacy，阶段 B 切换与归档待用户指令，详见 [docs/ops/frontend-v2-cutover.md](../ops/frontend-v2-cutover.md)。
 
 ```bash
-cd frontend && npm ci && npm run test -- --run && npm run build
-```
-**rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 编译期嵌入 `frontend/dist/`，
-仅 `npm run build` 不会更新二进制——必须重编 gateway；且 rust-embed 不感知 dist 内容变化，
-必要时 `touch crates/rsiot-gateway/src/static_assets.rs` 再编译。
-
-**管理台 v2（AUV2，阶段 A 并行入口）**：计划与任务门禁见
-[admin-ui-v2-implementation-plan.md](../designs/2026-12-26-admin-ui-v2-implementation-plan.md) §6–§7。
-
-```bash
-cd frontend
-npm run test -- --run                 # 单元/组件/store（Vitest + jsdom）
-npx vue-tsc --noEmit                  # 类型检查
-npm run build                         # 生产构建
-npx playwright test                   # e2e + 视觉 + a11y（自动起 Vite :5296）
-RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npx playwright test e2e/real-api.spec.ts
-                                      # 真实 API 只读冒烟（不写数据；无后端时 skip）
+cd frontend-v2
+npm ci
+npx vitest run                  # 单元/组件/store（当前 228 用例 / 36 文件）
+npx vue-tsc --noEmit            # 类型检查
+npm run build                   # vue-tsc + vite build → frontend-v2/dist/
+npx playwright test             # e2e（自动起 Vite :5296；先停 5280 dev 防 Vite command lock）
 ```
 
-阶段 B 切换默认入口后，`/` 即 v2；`v2.html` 可保留一个版本作为回退入口，随后删除。
+- **dev**：`RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npm run dev -- --host 192.168.123.1 --port 5280 --strictPort`（真实后端冒烟指向 :20000；缺省代理 :8080 gateway）。
+- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 当前编译期嵌入 v1 `frontend/dist/`。仅 `npm run build` 不会更新 gateway 二进制；改嵌入目录后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 再重建 gateway。**阶段 B 切换前**，`frontend-v2/dist/` 不会自动进入 gateway `/`；切换步骤/验收/回滚按 [切换预案](../ops/frontend-v2-cutover.md) 执行（待用户指令）。
+- 计划、审查修复与 CLOSE-1 记录：`../designs/2026-12-26-admin-ui-v2-implementation-plan.md`、`../designs/2026-12-27-frontend-v2-review-fix-list.md`。
 
 ## 二、集成测试索引（`tests/`，数量 `ls tests/*.rs | wc -l`，命名规约见下）
 

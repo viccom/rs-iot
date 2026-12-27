@@ -1,7 +1,11 @@
 # rs-iot 体系前端设计标准 v1（Design System）
 
-> **状态**：accepted（2026-12-26 实施基线：D1–D10 采纳；§10 待裁决项由 AUV2 计划锁定；原 in-review 评审完成）
+> **状态**：implemented（2026-12-26 由 AUV2 落地；2026-12-27 RV-01–RV-40 与 CLOSE-1 收口）
 > **日期**：2026-12-24
+> **实施**：AUV2 T0–T14（2026-12-26，见计划）；审查修复 RV-01–RV-40（2026-12-27）；CLOSE-1（2026-12-27）
+> **代码**：`frontend-v2/`（独立工程，入口 `frontend-v2/src/main.ts`）
+> **测试**：Vitest 228 / Playwright 82；视觉以像素/DOM 程序化核验（D-03）
+> **遗留**：阶段 B 切换与 v1 归档待用户指令（`docs/ops/frontend-v2-cutover.md`）
 > **实施计划**：[AUV2 管理台 v2 前端实现计划](2026-12-26-admin-ui-v2-implementation-plan.md)
 > **关联**：[rs-iot 管理台重构原型](2026-12-24-admin-ui-redesign-prototype.html)、[设备模型平台消费侧决策](../decisions/2026-12-22-device-model-platform-sync.md)、[托管包 P0 决策](../decisions/2026-12-24-lua-package-p0-trust-params.md)、[前端 v2 后端适配缺口 TODO](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）
 

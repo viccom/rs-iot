@@ -3,7 +3,7 @@
 > **状态**：活文档（随脚本阈值与报警规则演进；2026-11-24 落地）
 >
 > 2026-11-24 落地。脚本：`scripts/limit-alarm/main.lua`；实例：`limit_alarm`
-> （`app_code=luaTransform`，`auto_start=true`）；HMI 侧消费：`hmi-studio/src/lib/synthetic.ts`。
+> （`app_code=luaTransform`，`auto_start=true`）；HMI 侧消费（旧归档仓）：`archive/hmi-studio/src/lib/synthetic.ts`（工作区归档仓库；当前 HMI 主前端见 `hmi-studio-v2`）。
 > 定位：把"点位越限"变成 rs-iot 活动告警，喂给 HMI 报警徽标/区域计数/报警抽屉。
 
 ## 1. 数据流
@@ -11,7 +11,7 @@
 ```
 simulator 采样 → rs-iot pipeline → EventBus Rtdata → limit_alarm(transform on_rtdata)
    → ctx:fire_event(key, level, msg, devid)/clear_event → lux alarms 哈希 → SSE alarm 帧
-   → hmi-studio AlarmStore → 合成点位（__prio/__alarms/__area/__sys）→ 画面
+   → 旧 hmi-studio AlarmStore → 合成点位（__prio/__alarms/__area/__sys）→ 画面
 ```
 
 - 判定在**服务端**（脚本内阈值/回差），HMI 不做阈值计算，只显示结果。
@@ -20,7 +20,7 @@ simulator 采样 → rs-iot pipeline → EventBus Rtdata → limit_alarm(transfo
   前两段取点字段（`dev_wm1.flow_rate.__prio`）。
 - **设备维度**（V2G-G8）：`fire_event` 第 4 参传 `devid`，告警落库带设备 id（`GET /alarms` 输出 `devid`，可按 `?devid=` 过滤）；设备卡片据此聚合告警数。
 
-## 2. 阈值（与 `hmi-studio/src/screen-assets/iot-catalog.ts` 的 LIMITS **必须一致**）
+## 2. 阈值（与工作区归档仓 `archive/hmi-studio/src/screen-assets/iot-catalog.ts` 的 LIMITS **必须一致**）
 
 | 设备 | 点位 | 规则 | 级别 |
 |---|---|---|---|

@@ -110,7 +110,7 @@ ADR、接口草案、分期与验收均在 [2026-12-25-alarm-p0-ack-and-query-to
 - 后端 `sync.rs` 增 `fetch_catalog`/`fetch_catalog_with_fetcher`（fetcher 可注入便于测试）+ `CatalogListing`/`CatalogEntry`：拉 `index.json` + 验签（与 sync 同信任口径），**不下载 artifact**；每 id 取渠道内最高版本，标 `installed`/`installed_version`/`allowed`（publisher 白名单判定）。
 - REST：`GET /api/v1/lua/packages/catalog`（`?catalog_url=&catalog_token=&channel=`，缺省用配置）——Hub 不可达 502 `catalog_unreachable`，缺 URL 400 `catalog_invalid`（`lua-http` feature 门控，与 `sync` 同档）。
 - 安装仍复用 `POST /lua/packages/sync`（未改）。
-- 前端 `stores/lua.ts` 增 `loadCatalog`/`loadInstalledPackages`/`syncPackage` 与 `CatalogEntry`/`InstalledPackage` 类型（v1 store 面；v2 市场页 UI 随 v2 前端排期）。
+- 前端 `stores/lua.ts` 增 `loadCatalog`/`loadInstalledPackages`/`syncPackage` 与 `CatalogEntry`/`InstalledPackage` 类型（v1 store 面；v2 市场页 UI 已随 AUV2 落地 2026-12-26）。
 - 验收：后端 `packages::sync::tests::{catalog_projects_latest_per_id_with_installed_and_allowed, catalog_empty_whitelist_allows_all_and_beta_channel}`；前端 `lua.test.ts` 4 例（目录解析/失败/安装 body/已安装）。
 
 ### G7 设备模型目录浏览与拉取
