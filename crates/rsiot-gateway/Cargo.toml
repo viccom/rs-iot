@@ -40,7 +40,7 @@ anyhow = "1"
 bytes = "1"
 futures-util = "0.3"
 # 静态前端嵌入（与 rs-iot 主 crate 同栈，对标 src/api/frontend.rs）。
-# rust-embed 编译时把 frontend/dist 嵌入二进制，gateway 独立部署不需随附静态文件。
+# rust-embed 编译时把 frontend-v2/dist 嵌入二进制，gateway 独立部署不需随附静态文件。
 rust-embed = { version = "8", features = ["mime-guess"] }
 mime_guess = "2"
 # 附件落盘文件名的时间戳部分（与 reasonix clipboard-* 命名同款可读格式）。

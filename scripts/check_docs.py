@@ -157,7 +157,14 @@ def check_links(files: list[Path]) -> None:
 
 
 # 文档中反引号包裹的仓库内路径（src/... tests/... crates/... frontend/src/...）
-CODE_PATH_RE = re.compile(r"`((?:src|tests|crates|frontend/src|frontend)/[A-Za-z0-9_./{}\-]+\.(?:rs|ts|vue|toml|md))`")
+CODE_PATH_RE = re.compile(r"`((?:src|tests|crates|frontend/src|frontend|frontend-v1|frontend-v2)/[A-Za-z0-9_./{}\-]+\.(?:rs|ts|vue|toml|md))`")
+
+# 归档目录别名（规范 §6）：目录整体归档改名后，历史文档（designs/decisions 冻结、
+# 不改写正文）里的旧路径按别名解析到归档位置——旧路径或归档路径任一存在即视为有效。
+# 登记项 = (旧前缀, 归档前缀, 归档日期)；新增整目录归档时在此加一行，不要去改冻结文档。
+ARCHIVED_PREFIXES = {
+    "frontend/": ("frontend-v1/", "2026-12-28"),  # 管理台 v1，阶段 B 切换后归档
+}
 
 # tsink fork 的源码目录特征（本仓 src/ 下不存在这些顶层目录）
 TSINK_TOPS = ("src/engine/", "src/storage", "src/segment", "src/wal", "src/compactor", "src/l0")
@@ -212,8 +219,17 @@ def check_code_paths(path: Path, text: str) -> None:
         else:
             cands = [raw]
         for c in cands:
-            if not (ROOT / c).exists():
-                err(f"{rel}: 引用不存在的代码路径 `{c}`（规范 §3：实施块/正文须指向真实文件）")
+            if (ROOT / c).exists():
+                continue
+            # 归档别名：旧路径不存在时看归档目录（目录改名，文件仍在）
+            archived = next(
+                (archived + c[len(old):] for old, (archived, _) in ARCHIVED_PREFIXES.items()
+                 if c.startswith(old) and (ROOT / (archived + c[len(old):])).exists()),
+                None,
+            )
+            if archived is not None:
+                continue
+            err(f"{rel}: 引用不存在的代码路径 `{c}`（规范 §3：实施块/正文须指向真实文件）")
 
 
 TASK_PREFIX_RE = re.compile(r"^> ?\*\*任务前缀\*\*[：:]\s*`?([A-Za-z0-9]+)`?\s*$", re.M)

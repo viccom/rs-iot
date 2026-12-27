@@ -1,6 +1,6 @@
 // frontend-v2/src/api/models.ts
 // 设备模型/设备注册/平台同步端点（AUV2-T9，契约见 rest-api §4.16/§4.17）。
-import { apiFetch, apiFetchBlob } from './http'
+import { apiBase, apiFetch, apiFetchBlob } from './http'
 import { fetchDevreg, fetchModels } from './instances'
 import type { ManagedModelStatus } from '../lib/modelsModel'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
@@ -25,7 +25,7 @@ export const cloneModel = (sourceModelId: string, newModelId: string) =>
   })
 export const deleteModel = (modelId: string) => apiFetch<{ status?: string }>('/devmodel/delete', { method: 'POST', body: { model_id: modelId } })
 export const detachModel = (modelId: string) => apiFetch<{ status?: string }>('/sync/detach', { method: 'POST', body: { model_id: modelId } })
-export const exportModelUrl = (modelId: string) => `/api/v1/devmodel/${encodeURIComponent(modelId)}/export`
+export const exportModelUrl = (modelId: string) => `${apiBase()}/devmodel/${encodeURIComponent(modelId)}/export`
 /** 导出模型 JSON（附件下载；FIX4 本地导出入口）。strip_provenance=true → 去 provenance 可回投 devmodel/set。 */
 export const exportModel = (modelId: string, stripProvenance = true) =>
   apiFetchBlob(`/devmodel/${encodeURIComponent(modelId)}/export`, {

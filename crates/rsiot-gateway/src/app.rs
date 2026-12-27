@@ -20,7 +20,7 @@ use crate::static_assets;
 /// - `/api/agent/*` → forward(Serve)，层3 注入 cookie。
 /// - `/api/gw/health` → health（PUBLIC，免 JWT）。
 /// - `/api/gw/login` → login（PUBLIC，免 JWT；转发 rs-iot 验证）。
-/// - 其余非 `/api/*` 路径 → `static_assets::serve`（fallback，嵌入 frontend/dist + SPA fallback）。
+/// - 其余非 `/api/*` 路径 → `static_assets::serve`（fallback，嵌入 frontend-v2/dist + SPA fallback）。
 pub fn build_router(st: Arc<GwState>) -> Router {
     let rsiot_st = st.clone();
     let serve_st = st.clone();

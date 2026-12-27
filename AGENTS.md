@@ -48,7 +48,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 子 crate 与主 crate 的耦合边界：gateway 只透传主 crate REST（零改动）；rsiot-mcp 调主 crate REST，主 crate 已补 2 端点（`POST /api/v1/lua/script/save` 路径白名单 + `GET /api/v1/config` 脱敏，属主 crate 自身能力补全，已实现）。
 
-**前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（与 v1 `frontend/` 平级，v1 不再新增功能）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**：Vitest **244 测（36 文件）** + Playwright **82 例** + `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档待用户指令，预案见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)；**当前 gateway 仍编译期嵌入 v1 `frontend/dist`**。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
+**前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（2026-12-28 阶段 B 已切换：gateway 编译期嵌入 `frontend-v2/dist`；v1 源码归档为 `frontend-v1/`，只读不再构建）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**（2026-12-28）：Vitest **256 测（37 文件）** + Playwright **83 例**（另有 1 条网关验收需 `GW_BASE`，缺省跳过）+ `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。切换记录、验收证据与回滚步骤见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)（CLOSE-2 已于 2026-12-28 执行）。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
 
 **设备模型平台协同（P0–P2 + P3 契约级已实施，T3.3 现场验收待）**：平台已独立建仓 `../device-model-platform`（Rust），定位为**型号库**（型号 + 年款版本，不是设备资产库），**同步契约权威源**在其 `docs/designs/2026-12-22-platform-architecture.md` §四。rs-iot 侧——`devmodels` 可被平台托管为只读、`devreg` 永远全本地（rs-iot 独立可用，不依赖平台）；平台版本物化为 `model_code@revision` 且**同步只增不改**（同一 `model_code` 的多版本并存）；设备默认 **pin** 具体版本、新建取最新已发布 revision，升级走显式批量 retarget；rs-iot 只消费平台侧**命名投影**的编译产物（不消费平台 schema）。新增 `provenance`/`semantic`/`comm_profiles`/`business_fields` 全可选，存量配置零迁移；P3 用平台实际 bundle 快照锁定 `tests/model_sync_projection_e2e.rs` golden，MCP 原样透传平台元数据。消费侧决策与分期见 [决策](docs/decisions/2026-12-22-device-model-platform-sync.md) / [计划](docs/designs/2026-12-22-device-model-platform-sync-plan.md)。
 
@@ -79,14 +79,13 @@ path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详
 按优先级排列的**指针**，不是权威源——每条的状态与细节以目标文档头部块为准；完整清单见 `docs/README.md` 状态列。
 任务登记/跟踪/执行规范：[docs/conventions/task-tracking.md](docs/conventions/task-tracking.md)。
 
-1. **管理台 v2 阶段 B 切换与 v1 归档**——v1 可归档，**切换等用户明确指令**；v1 dist 回退备份已落 `bin-backup/frontend-v1/20261227/`；CLOSE-1 已完成日志窗口/文档回写/归档准备，CLOSE-2 预案见 [frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)（当前 gateway 仍嵌入 v1 `frontend/dist`）
-2. **前端多语言 i18n**——尚未实施；仅完成评估（UI 双语约 8–14 人天、端到端含后端/数据约 3–5 周），需先确认是否立项；不在原 AUV2 范围
-3. **前端 v2 二轮后端适配剩余 blocked**——V2B-15 云端发布流（Hub/DMP 账户）、V2B-14 mole 外部 delegated client 日志采集（无 API）；其余 P0–P2 与 AUV2 前端页面已落地 → [frontend-v2-round2-backend-adaptation.md](docs/designs/2026-12-26-frontend-v2-round2-backend-adaptation.md)
-4. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成；DMP 已发布 4 个真实设备型号并接通市场） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
-5. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
-6. **Chronix compaction 收敛 T0–T8**——已批准（S+C+A、R=4），未动代码 → [history-chronix-compaction-convergence-plan.md](docs/designs/2026-12-11-history-chronix-compaction-convergence-plan.md)
-7. **Lua 单实例多 VM（T-L1–T-L4）**——待实施，收益最大的是 `vm_shards` 分片并行 → [lua-capacity-and-multi-vm-todo.md](docs/designs/2026-12-18-lua-capacity-and-multi-vm-todo.md)
-8. **多系统网关分层**——`accepted` 待实施，workspace 拆 crate + 配置 v2 → [multi-system-gateway-design.md](docs/designs/2026-08-18-multi-system-gateway-design.md)
+1. **前端多语言 i18n**——尚未实施；仅完成评估（UI 双语约 8–14 人天、端到端含后端/数据约 3–5 周），需先确认是否立项；不在原 AUV2 范围
+2. **前端 v2 二轮后端适配剩余 blocked**——V2B-15 云端发布流（Hub/DMP 账户）、V2B-14 mole 外部 delegated client 日志采集（无 API）；其余 P0–P2 与 AUV2 前端页面已落地 → [frontend-v2-round2-backend-adaptation.md](docs/designs/2026-12-26-frontend-v2-round2-backend-adaptation.md)
+3. **设备模型平台同步 T3.3**——现场人工验收待（P0–P2 已完成；DMP 已发布 4 个真实设备型号并接通市场） → [device-model-platform-sync-plan.md](docs/designs/2026-12-22-device-model-platform-sync-plan.md)
+4. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
+5. **Chronix compaction 收敛 T0–T8**——已批准（S+C+A、R=4），未动代码 → [history-chronix-compaction-convergence-plan.md](docs/designs/2026-12-11-history-chronix-compaction-convergence-plan.md)
+6. **Lua 单实例多 VM（T-L1–T-L4）**——待实施，收益最大的是 `vm_shards` 分片并行 → [lua-capacity-and-multi-vm-todo.md](docs/designs/2026-12-18-lua-capacity-and-multi-vm-todo.md)
+7. **多系统网关分层**——`accepted` 待实施，workspace 拆 crate + 配置 v2 → [multi-system-gateway-design.md](docs/designs/2026-08-18-multi-system-gateway-design.md)
 
 ## 架构原则
 
@@ -136,7 +135,7 @@ RSIOT_GW_CONFIG=gateway.toml ./target/debug/rsiot-gateway   # gateway 配置走�
 cd frontend-v2 && npm run dev            # 管理台 v2 dev（Vite :5280 HMR；RSIOT_PROXY_TARGET 缺省 :8080）
 cd frontend-v2 && npm run build          # 管理台 v2 build（vue-tsc + vite → frontend-v2/dist/）
 cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 用例）
-# 阶段 B 切换前：gateway 仍嵌入 v1 frontend/dist；切换步骤见 docs/ops/frontend-v2-cutover.md
+# gateway 嵌入 frontend-v2/dist：改前端后须 touch crates/rsiot-gateway/src/static_assets.rs 再重建 gateway（见下）
 ```
 
 > **本机生产运行由 warden-iot 进程监护托管**（HTTP API :8791）：rs-iot / rsiot-gateway
@@ -148,13 +147,18 @@ cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 �
 
 - **dev 模式（改前端代码调试）**：`cd frontend-v2 && RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npm run dev -- --host 192.168.123.1 --port 5280 --strictPort`（Vite :5280 HMR；本机真实后端走 :20000，缺省 proxy 指向 :8080 gateway）。改 Vue/TS 代码即时热替换；dev 走 vite proxy，prod 走 gateway rust-embed 直连，SSE 行为可能有差异。
 - **e2e**：`cd frontend-v2 && npx playwright test`（自动起 Vite :5296；**若 5280 dev 在跑先停掉**，Vite command lock 会阻止 5296；Chromium `/home/ncpe/.local/bin/chromium`）。
-- **prod 模式（验真实嵌入）**：阶段 B 切换前，gateway 仍编译期嵌入 v1 `frontend/dist`；**管理台 v2 切换待用户指令**，按 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md) 执行（修改 `crates/rsiot-gateway/src/static_assets.rs` 嵌入路径 `/v2 dist` 或按预案替换 dist → `touch` 后重建 gateway）。在切换未执行前，改 `frontend-v2/` 后验 v2 请用 dev :5280 或 `frontend-v2/dist`；不要误以为改 v1 dist 会生效。
-- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 用 `rust-embed` 编译期嵌入静态目录（当前 `frontend/dist`）——改 dist 后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 并重建 gateway；仅在切换后对 v2 路径适用。
+- **prod 模式（验真实嵌入）**：gateway 编译期嵌入 `frontend-v2/dist`（2026-12-28 阶段 B 已切换）——`npm run build` → `touch crates/rsiot-gateway/src/static_assets.rs` → `cargo build -j 2 --release -p rsiot-gateway`，再按 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md) 的部署步骤落副本、改 warden `command`、restart。回归守卫 `static_assets_e2e::embedded_index_is_the_frontend_v2_build` 把嵌入目录钉死到 v2 构建产物。
+- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 用 `rust-embed` 编译期嵌入静态目录（`frontend-v2/dist`）——改 dist 后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 并重建 gateway；仅在切换后对 v2 路径适用。
 - **前端验证规则（改 `frontend-v2/` 后）**：
   - `cd frontend-v2 && npx vue-tsc --noEmit && npm run build`
-  - `cd frontend-v2 && npm run test -- --run`（Vitest 244 用例 / 36 文件）
-  - `cd frontend-v2 && npx playwright test`（82 例；先停 5280）
-  - 前端改动不碰 v1 `frontend/`（legacy，待切换后归档）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
+  - `cd frontend-v2 && npm run test -- --run`（Vitest 256 用例 / 37 文件，2026-12-28）
+  - `cd frontend-v2 && npx playwright test`（83 例 + 1 条网关验收 skip；先停 5280）
+  - **动了 `dist/` 或 gateway 嵌入**：`cargo test -j 2 -p rsiot-gateway`（守卫 `embedded_index_is_the_frontend_v2_build`：嵌入的 index.html 须等于磁盘 `frontend-v2/dist/index.html`，入口 bundle 须含 gateway API 基址与 `/api/gw/login`）
+  - **切换/发布 gateway 前**：新二进制先起旁路端口，`GW_BASE=http://127.0.0.1:<旁路端口> npx playwright test e2e/gateway-deploy.spec.ts` 通过才切生产（步骤见 `docs/ops/frontend-v2-cutover.md` §5.2）
+- **经 gateway 部署的两处差异**（dev/e2e 走 Vite 代理或 mock，覆盖不到——2026-12-28 切换实测两处都栽过）：
+  - API 基址：gateway 只反代 `/api/rsiot/*`；正式构建由 `frontend-v2/.env.production` 设 `VITE_API_BASE=/api/rsiot/api/v1`，dev/test 模式仍为 `/api/v1`。**不要**绕过 `apiBase()` 硬编码 `/api/v1/...`（`frontend-v2/src/api/prodEnv.test.ts` 守卫该文件）。
+  - 登录入口：经 gateway 必须走免鉴权的 `/api/gw/login`（`loginPath()`）；`${apiBase()}/user/login` 会被 gateway 的 JWT 中间件拦下。
+  - 前端改动不碰归档的 `frontend-v1/`（2026-12-28 起只读）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
 
 ### Feature 裁剪（内置协议可选）
 

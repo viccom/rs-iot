@@ -31,7 +31,7 @@
 | 历史时序存储（Chronix） | [数据建模与调参设计](designs/2026-12-09-history-chronix-data-model-and-tuning-design.md)（**部分实施 v3**：批 A/B 的 flush 解耦、`shard_duration`/`max_unflushed_age` 与反压观测已落地；读 shape 基线已采集；last_value 已接入） |  |  |  |  |
 | 历史时序存储（Chronix） | [优化方案与实施计划](designs/2026-12-09-history-chronix-optimization-plan.md)（**部分实施**：批次 A/B/C/F 已完成；D 10h 验收未通过，根因修复见收敛计划；E2/E3 待执行） |  |  |  |  |
 | 历史时序存储（Chronix） | [compaction 收敛性修复计划](designs/2026-12-11-history-chronix-compaction-convergence-plan.md)（**评审**：D 未通过的根因 = 同层混尺寸让 compaction 反复重写大段，卡死对只是症状；S+C+A，T0–T8；**已批准、未动代码**） |  |  |  |  |  |
-| 管理台前端 v2（AUV2） | [设计标准](designs/2026-12-24-frontend-design-system.md)（**已实施**） | [实现计划](designs/2026-12-26-admin-ui-v2-implementation-plan.md)（**已实施** T0–T14）→ [审查修复](designs/2026-12-27-frontend-v2-review-fix-list.md)（**已实施** RV-01–RV-40） | `frontend-v2/` | Vitest 244 + Playwright 82 + `vue-tsc`/`vite build` | [切换预案](ops/frontend-v2-cutover.md)（阶段 B 待指令） |
+| 管理台前端 v2（AUV2） | [设计标准](designs/2026-12-24-frontend-design-system.md)（**已实施**） | [实现计划](designs/2026-12-26-admin-ui-v2-implementation-plan.md)（**已实施** T0–T14）→ [审查修复](designs/2026-12-27-frontend-v2-review-fix-list.md)（**已实施** RV-01–RV-40） | `frontend-v2/` | Vitest 256 + Playwright 83（+1 条网关验收，需 `GW_BASE`）+ `vue-tsc`/`vite build`（2026-12-28） | [切换记录](ops/frontend-v2-cutover.md)（2026-12-28 已切换，v1 归档 `frontend-v1/`） |
 | 现场部署与测试 | — | — | `field-kit/` | `field-kit` e2e 脚本 | [field-e2e-windows](ops/field-e2e-windows.md) |
 
 ## guides/ — 开发与使用指南（怎么用/怎么开发）
@@ -167,7 +167,7 @@
 | [field-e2e-windows.md](ops/field-e2e-windows.md) | Windows 真实工厂级测试场完整手册（配套 `field-kit/`） | 活文档 |
 | [lux-upstream-sync-strategy.md](ops/lux-upstream-sync-strategy.md) | lux 上游同步与本地补丁维护策略、风险与应急恢复；CI 可达性（GitHub 私有镜像 `viccom/lux`、检出布局、只读 deploy key `LUX_DEPLOY_KEY`） | 活文档 |
 | [iot-demo-limit-alarms.md](ops/iot-demo-limit-alarms.md) | iot-demo 限值报警（limit_alarm transform）运维说明：数据流、阈值表、启动对账、实例复建与历史读阻塞处置 | 活文档 |
-| [frontend-v2-cutover.md](ops/frontend-v2-cutover.md) | 前端 v2 阶段 B 切换预案（AUV2-CLOSE-2）：v1 回退备份、gateway rust-embed 切换方案、验收/回滚/v1 归档步骤；含 CLOSE-1 日志窗口与市场 B 级裁决记录 | 活文档（切换待指令执行） |
+| [frontend-v2-cutover.md](ops/frontend-v2-cutover.md) | 前端 v2 阶段 B 切换记录（AUV2-CLOSE-2）：v1 回退备份、gateway rust-embed 切换、验收/回滚/v1 归档步骤与实施记录；含 CLOSE-1 日志窗口与市场 B 级裁决记录 | 活文档（2026-12-28 已执行） |
 | [releases/2026-08-20-lua-stage-a.md](ops/releases/2026-08-20-lua-stage-a.md) | 发布说明：Lua 阶段 A（机制地基）——升级必读/新能力/已知限制 | 已发布 |
 | [releases/2026-08-20-lua-stage-b.md](ops/releases/2026-08-20-lua-stage-b.md) | 发布说明：Lua 阶段 B（北向突破）——luaNorth/secret/cloud 配方/透传 | 已发布（已合并 master，2026-10-27 核实） |
 | [releases/2026-08-21-lua-stage-c.md](ops/releases/2026-08-21-lua-stage-c.md) | 发布说明：Lua 阶段 C（数据加工）——luaTransform/EventBus 带值/自环防护/rhai 冻结 | 已发布（已合并 master，2026-10-27 核实） |
@@ -184,4 +184,4 @@
 
 - 根 [README.md](../README.md)：项目门面（特性/构建/里程碑）；[AGENTS.md](../AGENTS.md)：AI 协作指令 + 项目地图（引用本索引大部分文档）
 - 代码就近 README：[examples/lua-scripts/](../examples/lua-scripts/README.md)、[examples/ext-plugin-python/](../examples/ext-plugin-python/README.md)、[examples/ext-plugin-opcda-go/](../examples/ext-plugin-opcda-go/README.md)、[field-kit/](../field-kit/README.md)、[scripts/capacity-bench/](../scripts/capacity-bench/README.md)（插件级容量压测工具箱）、[scripts/history-bench/](../scripts/history-bench/README.md)（Chronix 历史引擎压测）
-- 待补：`crates/rsiot-mcp`、`crates/rsiot-gateway`、`frontend/` 各自的 README
+- [frontend-v2/README.md](../frontend-v2/README.md)：管理台 v2 工程说明；待补：`crates/rsiot-mcp`、`crates/rsiot-gateway` 各自的 README

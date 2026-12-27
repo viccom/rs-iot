@@ -3,7 +3,7 @@
 // 权威凭证是 login 下发的 HttpOnly cookie；webhmi_token 只是 JWT 镜像（守卫判据/Bearer 注入）。
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { apiFetch } from '../api/http'
+import { apiFetch, loginPath } from '../api/http'
 import { TOKEN_KEY, USER_KEY, clearSession } from '../lib/session'
 import { safeGet, safeRemove, safeSet } from '../lib/storage'
 
@@ -58,7 +58,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 登录：错误密码的 401 属于业务结果，不触发全局 401 跳转。 */
   async function login(userId: string, pass: string) {
-    const r = await apiFetch<{ token?: string; status?: string }>('/user/login', {
+    // 经 gateway 部署时走免鉴权入口 /api/gw/login（直连 rs-iot 仍是 /user/login）。
+    const r = await apiFetch<{ token?: string; status?: string }>(loginPath(), {
       method: 'POST',
       body: { user_id: userId, pass },
       skipUnauthorized: true,
