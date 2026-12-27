@@ -100,6 +100,9 @@ const ENDPOINT_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 const BAD_QUALITY_WARN_WINDOW: Duration = Duration::from_secs(60);
 /// 一轮超 period 的 warn 限流窗口（F-7）。
 const OVER_PERIOD_WARN_WINDOW: Duration = Duration::from_secs(60);
+/// 运行状态心跳日志周期：插件正常稳态不会产生任何日志（仅连接/异常时打点），
+/// 导致实例详情「运行日志」长期为空；每 60s 输出一行状态摘要（进 log ring/SSE）。
+const STATUS_LOG_INTERVAL_SECS: u64 = 60;
 
 /// 从 `app_config` 解析的插件配置。
 #[derive(Debug)]
@@ -715,6 +718,14 @@ impl Source for OpcuaClient {
 
         let period = Duration::from_secs(cfg.period);
         let request_timeout = Duration::from_millis(cfg.request_timeout_ms);
+        let declared_points: usize = raw_devices.iter().map(|d| d.points.len()).sum();
+        tracing::info!(
+            "[opcuaClient] inst {inst_id} 启动: endpoint={} period={}s mode={:?} devices={} points={declared_points}",
+            cfg.endpoint,
+            cfg.period,
+            cfg.acquisition_mode,
+            raw_devices.len()
+        );
         // 点表是否依赖命名空间表（nsu=）：决定 NamespaceArray 读失败是否算采集失败。
         let needs_nsu = raw_devices
             .iter()
@@ -755,6 +766,12 @@ impl Source for OpcuaClient {
         let mut bad_warn = RateLimit::new(BAD_QUALITY_WARN_WINDOW);
         let mut over_warn = RateLimit::new(OVER_PERIOD_WARN_WINDOW);
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 运行状态心跳日志（首拍在 60s 后，跳过错过的拍避免恢复时连发）
+        let mut status_log_ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
+            Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
+        );
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -932,6 +949,19 @@ impl Source for OpcuaClient {
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[opcuaClient] inst {inst_id} 运行状态: session={} mode={:?} connects={} reconnects={} points={declared_points} bad_quality={} timeouts={} sub_fallbacks={} sub_bad_items={}",
+                        if session.is_some() { "connected" } else { "disconnected" },
+                        mode_eff,
+                        connects,
+                        connects.saturating_sub(1),
+                        bad_quality_total,
+                        request_timeouts_total,
+                        subscription_fallbacks,
+                        subscription_bad_items,
+                    );
                 }
                 _ = crate::plugin::collect_group::wait_until(poll_deadline) => {
                     poll_group = scheduler.take_due(Instant::now());
@@ -1232,7 +1262,12 @@ impl Source for OpcuaClient {
                             Ok(Err(e)) => {
                                 let st = e.status();
                                 if is_transport_status(st) {
-                                    // 传输层错误才拆会话（OPC-2）
+                                    // 传输层错误才拆会话（OPC-2）；60s 限流避免重连风暴刷屏
+                                    if bad_warn.allow("session:read_transport") {
+                                        tracing::warn!(
+                                            "[opcuaClient] inst {inst_id} 传输层读失败，拆会话重连: {e:?}"
+                                        );
+                                    }
                                     round_err = Some(format!("read failed: {e:?}"));
                                     session_lost = true;
                                     break 'read;
@@ -1253,8 +1288,14 @@ impl Source for OpcuaClient {
                                 }
                             }
                             Err(_) => {
-                                // OPC-10：超时视为会话失效（下拍重连）并计数
+                                // OPC-10：超时视为会话失效（下拍重连）并计数；60s 限流日志
                                 request_timeouts_total += 1;
+                                if bad_warn.allow("session:read_timeout") {
+                                    tracing::warn!(
+                                        "[opcuaClient] inst {inst_id} 读超时（{}ms），拆会话重连",
+                                        cfg.request_timeout_ms
+                                    );
+                                }
                                 round_err =
                                     Some(format!("read timeout ({}ms)", cfg.request_timeout_ms));
                                 session_lost = true;
