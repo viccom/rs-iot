@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 设备抽屉（AUV2-T7；FIX3）：头部元信息（模型/归属/点位/最近更新/告警）+ 实时表（描述/单位/派生标记/写后闪烁）+ 行内下置 + 单点历史 + 多选带入历史页。
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, markRaw, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
 import Search from '../../ui/Search.vue'
@@ -59,7 +59,8 @@ const writeBusy = ref(false)
 const writeResult = ref<{ ok: boolean; text: string } | null>(null)
 const flash = ref<string | null>(null)
 const histBusy = ref(false)
-const histPoints = ref<HistoryPoint[]>([])
+// shallowRef：行内历史可回 10000+ 点，避免整数组被深度代理（与 store.historyResults 同口径）。
+const histPoints = shallowRef<HistoryPoint[]>([])
 const histMeta = ref('')
 const loadError = ref('')
 /** 明细快照加载中（切设备时清空旧 cells，避免旧设备字段残留/串台）。 */
@@ -69,33 +70,32 @@ let loadSeq = 0
 /** RV-27：写后闪烁定时器句柄（卸载/重开时清理）。 */
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 
-/** 静态列信息缓存（desc/unit/writable/derived 只在设备或 /tags 变化时重算）。 */
+/** 静态列信息缓存：仅当设备切换或该字段的 tags 条目变化时失效（不用对象身份，避免每次 load() 击穿）。 */
 interface FieldMeta {
   desc: string
   unit: string
   writable: boolean
   derived: boolean
 }
-const metaCache = new Map<string, FieldMeta>()
+const metaCache = new Map<string, FieldMeta & { sig: string }>()
 let metaDevid = ''
-let metaTags: unknown = null
 function metaOf(field: string): FieldMeta {
-  if (metaDevid !== props.devid || metaTags !== store.tags) {
+  if (metaDevid !== props.devid) {
     metaCache.clear()
     metaDevid = props.devid
-    metaTags = store.tags
   }
-  let m = metaCache.get(field)
-  if (!m) {
-    const t = store.tags[`${props.devid}.${field}`]
-    m = {
-      desc: typeof t?.desc === 'string' ? t.desc : '',
-      unit: typeof t?.unit === 'string' ? t.unit : '',
-      writable: isWritable(store.tags, props.devid, field),
-      derived: !t,
-    }
-    metaCache.set(field, m)
+  const t = store.tags[`${props.devid}.${field}`]
+  // 以该字段 tags 条目的内容签名做失效判据：内容不变时（哪怕 tags 对象被整体替换）不重算。
+  const sig = t ? `${t.rw ?? ''}|${t.desc ?? ''}|${t.unit ?? ''}` : 'none'
+  const hit = metaCache.get(field)
+  if (hit && hit.sig === sig) return hit
+  const m: FieldMeta = {
+    desc: typeof t?.desc === 'string' ? t.desc : '',
+    unit: typeof t?.unit === 'string' ? t.unit : '',
+    writable: isWritable(store.tags, props.devid, field),
+    derived: !t,
   }
+  metaCache.set(field, { ...m, sig })
   return m
 }
 
@@ -245,7 +245,7 @@ async function openHist(field: string, secs: number) {
       histMeta.value = `历史查询失败：${store.historyError}` // RV-12：失败不伪装成无数据
       return
     }
-    histPoints.value = store.historyResults[0]?.points ?? []
+    histPoints.value = markRaw(store.historyResults[0]?.points ?? [])
     const vals = histPoints.value.map((p) => numericValue(p.value)).filter((v): v is number => v !== null)
     if (vals.length) {
       const sum = vals.reduce((a, b) => a + b, 0)

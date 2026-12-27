@@ -82,6 +82,15 @@ describe('downsamplePoints：大序列绘图前降采样', () => {
     expect(downsamplePoints(points, 2000)).toEqual(points)
     expect(downsamplePoints(points, 2000)).not.toBe(points)
   })
+
+  it('保真：注入的窄脉冲极值仍被保留（LTTB 面积式）', () => {
+    const spikes = [1234, 5000, 8765]
+    const points = Array.from({ length: 10_000 }, (_, i) => ({ ts: i, value: 1 }))
+    for (const s of spikes) points[s] = { ts: s, value: 1000 }
+    const out = downsamplePoints(points, 1500)
+    const kept = new Set(out.map((p) => p.ts))
+    for (const s of spikes) expect(kept.has(s), `峰 ${s} 应保留`).toBe(true)
+  })
 })
 
 describe('历史窗口与间隔钳制', () => {

@@ -196,7 +196,8 @@ export function downsamplePoints(points: readonly HistoryPoint[], maxPoints = 20
       for (let j = rangeStart; j < rangeEnd; j++) {
         const v = numericValue(points[j].value)
         if (v === null) continue
-        const area = Math.abs((avgTs - aPoint.ts) * (v - aValue) - (avgTs - points[j].ts) * (aValue - avgValue))
+        // 标准 LTTB 面积式：|(a.x−avg.x)(p.y−a.y) − (a.x−p.x)(avg.y−a.y)|
+        const area = Math.abs((aPoint.ts - avgTs) * (v - aValue) - (aPoint.ts - points[j].ts) * (avgValue - aValue))
         if (area > maxArea) {
           maxArea = area
           next = j

@@ -9,6 +9,7 @@ import Chip from '../components/ui/Chip.vue'
 import Search from '../components/ui/Search.vue'
 import Toast from '../components/ui/Toast.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
 import Icon from '../components/ui/Icon.vue'
 import InstancesTable from '../components/domain/instances/InstancesTable.vue'
 import InstanceDetailDrawer from '../components/domain/instances/InstanceDetailDrawer.vue'
@@ -244,6 +245,11 @@ async function createModelFromForm(m: DeviceModel) {
   </div>
   <div v-if="store.loading && store.roster.length === 0" class="card card-b"><Skeleton :rows="6" /></div>
   <InstancesTable v-else-if="store.roster.length > 0" :rows="rows" :trace-active="trace.active" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
+  <EmptyState
+    v-else
+    :title="store.error ? '实例加载失败' : '还没有实例'"
+    :message="store.error ? '查看上方错误提示后重试' : '按角色分组管理采集/加工/北向/外部/系统实例；点右上角「新建实例」开始'"
+  />
 
   <InstanceDetailDrawer :open="detailOpen" :entry="detailEntry" @close="detailOpen = false" />
   <InstanceFormDrawer

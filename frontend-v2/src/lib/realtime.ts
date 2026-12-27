@@ -13,6 +13,8 @@ export interface RealtimeOptions {
   onReconnect?: () => void
   /** 连接状态回调（connecting / open / error / idle），供 UI 显示「实时中断」。 */
   onState?: (state: RealtimeConnectionState) => void
+  /** 该实例是否承接已有会话（总线因订阅面变化重建时置 true，使首次 open 即触发补拉）。 */
+  assumeConnected?: boolean
   /** 测试/嵌入可注入；默认 window.EventSource。 */
   factory?: (url: string) => EventSource
   minDelay?: number
@@ -71,7 +73,9 @@ export function createRealtime(opts: RealtimeOptions): RealtimeHandle {
   let timer: ReturnType<typeof setTimeout> | null = null
   let closed = false
   let es: EventSource | null = null
-  let connectedOnce = false
+  // 跨「重建连接」保留：kind 集合变化时总线会重建实例，但仍应视为同一会话——
+  // 第二次 open 起就要通知上层补拉断窗增量（否则重建窗口内丢帧无人补）。
+  let connectedOnce = opts.assumeConnected ?? false
 
   function connect() {
     if (closed) return
@@ -141,13 +145,16 @@ export interface RealtimeBus {
 export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
   const handlers = new Map<string, Set<RealtimeHandler>>()
   let rt: RealtimeHandle | null = null
-  let currentUrl = ''
+  let currentTypes = ''
+  // 曾连上过一次（含被重建的旧实例）→ 重建时告诉新实例这是续连，首帧 open 即补拉。
+  let everConnected = false
 
   /** 后端支持 `?types=log,packet,state`；只订阅当前有监听者的 kind，避免全量帧。 */
   function typesParam(): string {
     return [...handlers.entries()]
       .filter(([, set]) => set.size > 0)
       .map(([kind]) => kind)
+      .sort() // 归一化顺序：避免移除后再加同一 kind 造成 types 串变化而误重建
       .join(',')
   }
   function urlWithTypes(): string {
@@ -162,19 +169,22 @@ export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
       close()
       return
     }
-    const url = urlWithTypes()
-    if (rt && currentUrl === url) return
+    if (rt && currentTypes === types) return
     // 订阅 kind 集合变化：重建连接（旧连接立即关闭，新连接走 onopen → onReconnect）
     rt?.close()
     rt = null
-    currentUrl = url
+    currentTypes = types
     rt = createRealtime({
-      url,
+      url: urlWithTypes(),
       factory: opts.factory,
       minDelay: opts.minDelay,
       maxDelay: opts.maxDelay,
       onReconnect: opts.onReconnect,
-      onState: opts.onState,
+      assumeConnected: everConnected,
+      onState: (s) => {
+        if (s === 'open') everConnected = true
+        opts.onState?.(s)
+      },
       onFrame: (f) => {
         const set = handlers.get(f.event)
         if (!set || set.size === 0) return
@@ -199,7 +209,7 @@ export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
   function close() {
     rt?.close()
     rt = null
-    currentUrl = ''
+    currentTypes = ''
     opts.onState?.('idle')
   }
 

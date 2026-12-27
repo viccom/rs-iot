@@ -5,7 +5,10 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { apiBase, triggerUnauthorized } from '../api/http'
+import { checkToken } from '../api/system'
 import { createEventBus, probeSseAuth, type RealtimeConnectionState, type RealtimeHandler } from '../lib/realtime'
+import { bootstrapCookieSession } from '../lib/session'
+import { useAuthStore } from './auth'
 
 export const useRealtimeStore = defineStore('realtime', () => {
   const reconnectHandlers = new Set<() => void>()
@@ -14,14 +17,28 @@ export const useRealtimeStore = defineStore('realtime', () => {
 
   let authProbeAt = 0
   let authProbeBusy = false
-  /** SSE 失败后节流探测一次：仅明确 401/403 才走统一会话失效，网络抖动只保留「实时中断」提示。 */
+  /**
+   * SSE 失败后节流自检（对齐 v1 启动自愈，不把仍有效的会话误判为失效）：
+   * 1) 探测 `/events` 是否明确 401/403；网络未知（null）直接返回，不动会话。
+   * 2) 401 时先用镜像 Bearer 调 `POST /user/session` 补 cookie（旧会话/只清 cookie 场景）——
+   *    补成功说明会话仍有效，SSE 下一轮重连会自愈，不登出。
+   * 3) 补 cookie 失败再用镜像 Bearer 校一次 `checktoken`：同时 401 才判定会话真失效并回登录。
+   */
   async function checkSseAuth() {
     if (authProbeBusy || Date.now() - authProbeAt < 10_000) return
     authProbeBusy = true
     authProbeAt = Date.now()
     try {
-      const ok = await probeSseAuth(`${apiBase()}/events?types=state`)
-      if (ok === false) triggerUnauthorized('/events')
+      const probed = await probeSseAuth(`${apiBase()}/events?types=state`)
+      if (probed !== false) return
+      if (await bootstrapCookieSession()) return
+      const token = useAuthStore().token
+      if (!token) {
+        triggerUnauthorized('/events')
+        return
+      }
+      const chk = await checkToken(token)
+      if (chk.unauthorized) triggerUnauthorized('/events')
     } finally {
       authProbeBusy = false
     }

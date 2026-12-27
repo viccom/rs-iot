@@ -11,7 +11,8 @@ const base = () => ({
   '/inst/roster': { body: [{ inst_id: 'mb1', app_code: 'modbusClient', app_type: 'south', state: 'running', devices: [{ devid: 'devA' }] }] },
   '/devmodels': { body: { 'm1': { model_id: 'm1', vendor: null, model_no: null, category: null, desc: null, params: [], tags: [{ name: 'sp', data_type: 'f32', addr: 'holding:10:f32:ABCD', props: {} }, { name: 'temp', data_type: 'f32', addr: 'holding:20:f32:ABCD', props: {} }] } } },
   '/devreg': { body: { devA: { devid: 'devA', model: 'm1', params: {}, overrides: {}, desc: null } } },
-  '/rtdatas': { body: { devA: { temp: [1700000000, '10:00:00', 12.5], sp: [1700000000, '10:00:01', null, ['bad', 'BadTimeout']] } } },
+  // 真实契约：GET /rtdatas?dev_id= 返回扁平 {"<devid>.<tag>": cell}（不是嵌套 {devA:{temp}}）
+  '/rtdatas': { body: { 'devA.temp': [1700000000, '10:00:00', 12.5], 'devA.sp': [1700000000, '10:00:01', null, ['bad', 'BadTimeout']] } },
   '/history/batch': { body: { results: [{ dev_id: 'devA', tag: 'temp', points: [{ ts: 1, value: 1 }, { ts: 2, value: 3 }], count: 2 }] } },
   '/command/send': { body: { status: 'ok', request_id: 'r1', acked: true } },
 })
@@ -42,16 +43,34 @@ describe('data store', () => {
   })
 
   it('明细按 GET /rtdatas?dev_id= 的扁平契约解析（devA.temp → temp）', async () => {
-    // 后端真实形状：{"devA.temp": cell, "devA.sp": cell}；旧 mock 是嵌套 {devA:{temp:cell}}
-    mockApi({
-      ...base(),
-      '/rtdatas': { body: { 'devA.temp': [1700000000, '10:00:00', 12.5], 'devA.sp': [1700000000, '10:00:01', null, ['bad', 'BadTimeout']] } },
-    })
+    mockApi(base())
     const s = useDataStore()
     await s.loadDevice('devA')
     expect(Object.keys(s.cells).sort()).toEqual(['sp', 'temp'])
     expect(s.cells.temp.value).toBe(12.5)
     expect(s.cells.sp.quality).toBe('bad')
+  })
+
+  it('明细兼容旧的嵌套形状（{devA:{temp}}）——向后兼容分支', async () => {
+    mockApi({
+      ...base(),
+      '/rtdatas': { body: { devA: { temp: [1700000000, '10:00:00', 12.5], sp: [1700000000, '10:00:01', null, ['bad', 'BadTimeout']] } } },
+    })
+    const s = useDataStore()
+    await s.loadDevice('devA')
+    expect(Object.keys(s.cells).sort()).toEqual(['sp', 'temp'])
+    expect(s.cells.temp.value).toBe(12.5)
+  })
+
+  it('loadDevice 切设备先清空旧 cells（失败也不残留上一台设备字段）', async () => {
+    mockApi(base())
+    const s = useDataStore()
+    await s.loadDevice('devA')
+    expect(Object.keys(s.cells).length).toBeGreaterThan(0)
+    // 换到不存在/失败的设备：请求返回空对象，cells 应被清空而非保留 devA
+    mockApi({ ...base(), '/rtdatas': { body: {} } })
+    await s.loadDevice('devB')
+    expect(s.cells).toEqual({})
   })
 
   it('下置：解析归属实例与模型地址后走 command/send', async () => {

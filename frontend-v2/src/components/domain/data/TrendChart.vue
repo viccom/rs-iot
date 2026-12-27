@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 趋势图（AUV2-T7；FIX1/A4）：纯内联 SVG，多序列按单位分左右轴（仅前两种单位入图，其余跳过由父级提示）；坏质量点红圈；零图表库。
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { downsamplePoints, minMax, numericValue, splitByUnits, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
 
 export interface Series {
@@ -8,6 +8,9 @@ export interface Series {
   unit?: string
   points: HistoryPoint[]
 }
+
+type Axis = { min: number; max: number; empty: boolean }
+type PathRow = { name: string; color: string; d: string; bad: { cx: number; cy: number }[] }
 
 const props = withDefaults(
   defineProps<{ series: Series[]; hidden?: string[]; height?: number }>(),
@@ -35,7 +38,7 @@ const tsRange = computed(() => {
   return { min, max }
 })
 
-function axisFor(unit: string) {
+function axisFor(unit: string): Axis {
   const vals: number[] = []
   for (const s of visible.value) {
     if (!units.value.includes(unit)) return { min: 0, max: 1, empty: true }
@@ -51,53 +54,52 @@ function axisFor(unit: string) {
   return { min: range.min, max: range.max === range.min ? range.min + 1 : range.max, empty: false }
 }
 
-const chartError = ref('')
-
-const axes = computed(() => {
-  try {
-    chartError.value = ''
-    return units.value.map(axisFor)
-  } catch (e) {
-    chartError.value = e instanceof Error ? e.message : String(e)
-    return []
-  }
-})
-
 const x = (ts: number) => {
   const r = tsRange.value!
   return PAD.l + ((ts - r.min) / (r.max - r.min)) * (W - PAD.l - PAD.r)
 }
-const y = (v: number, unit: string) => {
+const y = (v: number, unit: string, axesValue: Axis[]) => {
   // visible 只含前两种单位的序列，indexOf 必命中；不再把未知单位静默映射到左轴。
   const idx = units.value.indexOf(unit)
-  const a = axes.value[idx] ?? { min: 0, max: 1 }
+  const a = axesValue[idx] ?? { min: 0, max: 1, empty: true }
   const h = props.height - PAD.t - PAD.b
   return PAD.t + (1 - (v - a.min) / (a.max - a.min)) * h
 }
 
-const paths = computed(() => {
+/**
+ * 渲染管线（轴 + 路径）合成一个 computed，整体 try/catch：
+ * 单个 computed 保证异常只被捕获一次、错误信息不会被另一次求值清掉；
+ * computed 内不写外部 ref（保持纯函数）。
+ */
+const chart = computed<{ axes: Axis[]; paths: PathRow[]; error: string }>(() => {
+  if (!tsRange.value) return { axes: [], paths: [], error: '' }
   try {
-    return visible.value.map((s, i) => {
+    const axesValue = units.value.map(axisFor)
+    const pathRows = visible.value.map((s, i) => {
       const pts: string[] = []
       const bad: { cx: number; cy: number }[] = []
       for (const p of downsamplePoints(s.points, MAX_PLOT_POINTS)) {
         const v = numericValue(p.value)
         if (v === null) continue
         const px = x(p.ts)
-        const py = y(v, s.unit || '')
+        const py = y(v, s.unit || '', axesValue)
         pts.push(`${pts.length === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`)
         const q = splitQuality(p.quality)
         if (q.quality !== 'good') bad.push({ cx: px, cy: py })
       }
       return { name: s.name, color: `var(--iot-chart-${(i % 5) + 1})`, d: pts.join(' '), bad }
     })
+    return { axes: axesValue, paths: pathRows, error: '' }
   } catch (e) {
-    chartError.value = e instanceof Error ? e.message : String(e)
-    return []
+    return { axes: [], paths: [], error: e instanceof Error ? e.message : String(e) }
   }
 })
+const axes = computed(() => chart.value.axes)
+const paths = computed(() => chart.value.paths)
+const chartError = computed(() => chart.value.error)
 
-const downsampled = computed(() => props.series.some((s) => s.points.length > MAX_PLOT_POINTS))
+/** 只对真正入图（plotted）的序列判断是否降采样，与 paths 绘制口径一致。 */
+const downsampled = computed(() => visible.value.some((s) => s.points.length > MAX_PLOT_POINTS))
 
 const gridLines = computed(() => {
   const h = props.height - PAD.t - PAD.b

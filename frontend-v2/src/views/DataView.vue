@@ -123,6 +123,7 @@ async function refreshLive() {
 }
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let unmounted = false
 
 onMounted(async () => {
   void caps.load()
@@ -132,12 +133,15 @@ onMounted(async () => {
     })
     .catch(() => {})
   await refreshLive()
+  // await 期间可能已卸载：守卫后再建定时器，避免留下幽灵轮询。
+  if (unmounted) return
   pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible') void refreshLive()
   }, 10_000)
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
 })

@@ -52,6 +52,7 @@ function flushAlarmFrames() {
   for (const f of pendingFrames) next = applyAlarmFrame(next, f)
   rowsAll.value = next
   pendingFrames = []
+  pruneSelection()
 }
 function enqueueAlarmFrame(f: AlarmFrame) {
   pendingFrames.push(f)
@@ -72,6 +73,19 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+/** SSE 帧清/清空后把选择集与现存行求交，避免「已选 N 条」含已消失的 key。 */
+function pruneSelection() {
+  if (selected.value.size === 0) return
+  const alive = new Set(rowsAll.value.map((r) => r.key))
+  let changed = false
+  const next = new Set<string>()
+  for (const k of selected.value) {
+    if (alive.has(k)) next.add(k)
+    else changed = true
+  }
+  if (changed) selected.value = next
 }
 
 onMounted(() => {
@@ -101,9 +115,10 @@ function toggle(key: string) {
   selected.value = s
 }
 
-const allSelected = computed(() => rows.value.length > 0 && rows.value.every((r) => selected.value.has(r.key)))
+/** 表头全选只作用于当前渲染的行（避免选中看不见的行后被批量确认）。 */
+const allSelected = computed(() => visibleRows.value.length > 0 && visibleRows.value.every((r) => selected.value.has(r.key)))
 function toggleAll() {
-  selected.value = allSelected.value ? new Set() : new Set(rows.value.map((r) => r.key))
+  selected.value = allSelected.value ? new Set() : new Set(visibleRows.value.map((r) => r.key))
 }
 
 async function ack(keys: string[]) {

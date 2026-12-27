@@ -123,7 +123,7 @@ describe('FIX2 createEventBus：按 kind 分发 + 有订阅才建连/最后一�
     const un2 = bus.subscribe('log', () => {})
     expect(FakeES.instances).toHaveLength(2)
     expect(FakeES.instances[0].closed).toBe(true)
-    expect(FakeES.instances[1].url).toBe('/api/v1/events?types=state,log')
+    expect(FakeES.instances[1].url).toBe('/api/v1/events?types=log,state')
     un2()
     expect(FakeES.instances).toHaveLength(3)
     expect(FakeES.instances[1].closed).toBe(true)
@@ -131,6 +131,24 @@ describe('FIX2 createEventBus：按 kind 分发 + 有订阅才建连/最后一�
     un1()
     expect(FakeES.instances[2].closed).toBe(true)
     expect(bus.active()).toBe(false)
+  })
+
+  it('重建连接后首个 open 也触发 onReconnect（补拉断窗增量）', () => {
+    const reconnects: number[] = []
+    const bus = createEventBus({
+      url: '/api/v1/events',
+      factory: (url) => new FakeES(url) as unknown as EventSource,
+      onReconnect: () => reconnects.push(1),
+    })
+    const un1 = bus.subscribe('state', () => {})
+    FakeES.instances[0].open()
+    expect(reconnects).toHaveLength(0) // 首次连上不算「重连」
+    const un2 = bus.subscribe('alarm', () => {})
+    expect(FakeES.instances).toHaveLength(2)
+    FakeES.instances[1].open()
+    expect(reconnects).toHaveLength(1) // 订阅面变化重建后的首个 open 应补拉
+    un1()
+    un2()
   })
 
   it('多订阅共享一条连接；非法 JSON 帧丢弃不影响其他帧；disconnect 清空', () => {
