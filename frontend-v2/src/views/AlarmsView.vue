@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 告警（AUV2-T8）：等级/确认态/关键字筛选；行确认/清除；批量确认；空态。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Chip from '../components/ui/Chip.vue'
@@ -31,6 +31,33 @@ const rows = computed(() => filterRows(rowsAll.value, { levels: levels.value.len
 const counts = computed(() => countByPriority(rowsAll.value))
 const ackCounts = computed(() => countByAck(rowsAll.value))
 
+/** 大列表分页渲染：先渲染前 200 行，避免一次创建 1000 行 × 10 列 DOM；「显示更多」逐页展开。 */
+const PAGE_SIZE = 200
+const renderLimit = ref(PAGE_SIZE)
+const visibleRows = computed(() => rows.value.slice(0, renderLimit.value))
+watch([levels, ackFilter, q], () => {
+  renderLimit.value = PAGE_SIZE
+})
+
+/** SSE alarm 帧 80ms 批量合入，避免告警风暴时逐帧拷贝/重算整表。 */
+let pendingFrames: AlarmFrame[] = []
+let alarmFlushTimer: ReturnType<typeof setTimeout> | null = null
+function flushAlarmFrames() {
+  if (alarmFlushTimer) {
+    clearTimeout(alarmFlushTimer)
+    alarmFlushTimer = null
+  }
+  if (!pendingFrames.length) return
+  let next = rowsAll.value
+  for (const f of pendingFrames) next = applyAlarmFrame(next, f)
+  rowsAll.value = next
+  pendingFrames = []
+}
+function enqueueAlarmFrame(f: AlarmFrame) {
+  pendingFrames.push(f)
+  if (!alarmFlushTimer) alarmFlushTimer = setTimeout(flushAlarmFrames, 80)
+}
+
 /** RV-16：列表上限 1000（与后端最大 limit 对齐），避免活跃告警 >200 时计数偏小。 */
 const ALARM_LIMIT = 1000
 async function load() {
@@ -40,7 +67,7 @@ async function load() {
     rowsAll.value = buildAlarmRows(await fetchAlarms({ limit: ALARM_LIMIT }))
     selected.value = new Set()
   } catch (e) {
-    rowsAll.value = []
+    // 刷新失败保留上次成功列表；仅首次无数据时仍为空。
     error.value = e instanceof Error ? e.message : '告警加载失败'
   } finally {
     loading.value = false
@@ -49,15 +76,16 @@ async function load() {
 
 onMounted(() => {
   void load()
-  // SSE alarm 帧（fire/clear/ack）→ 增量合并（FIX2）；无需刷新按钮
+  // SSE alarm 帧（fire/clear/ack）→ 增量合并（FIX2）；80ms 批量合入，无需刷新按钮
   unsubAlarm = rt.subscribe('alarm', (raw) => {
     if (!raw || typeof raw !== 'object') return
-    rowsAll.value = applyAlarmFrame(rowsAll.value, raw as AlarmFrame)
+    enqueueAlarmFrame(raw as AlarmFrame)
   })
   // RV-25：SSE 断线重连后补拉一次快照，避免断线期间漏帧
   unsubReconnect = rt.onReconnect(() => void load())
 })
 onBeforeUnmount(() => {
+  flushAlarmFrames()
   unsubAlarm?.()
   unsubReconnect?.()
 })
@@ -132,8 +160,8 @@ async function clear(key: string) {
   </div>
 
   <div v-if="error" class="note warn" role="alert">{{ error }}<Button size="sm" @click="load()">重试</Button></div>
-  <div v-else-if="loading" class="card card-b"><Skeleton :rows="5" /></div>
-  <div v-else class="card">
+  <div v-if="loading && rowsAll.length === 0" class="card card-b"><Skeleton :rows="5" /></div>
+  <div v-else-if="rowsAll.length > 0 || !error" class="card">
     <div class="table-wrap">
       <table>
         <thead>
@@ -143,7 +171,7 @@ async function clear(key: string) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in rows" :key="r.key">
+          <tr v-for="r in visibleRows" :key="r.key">
             <td class="rt-checkcell"><input type="checkbox" class="rt-check" :checked="selected.has(r.key)" :aria-label="`选择 ${r.key}`" @change="toggle(r.key)" /></td>
             <td><Badge :tone="r.tone">{{ r.priority }}</Badge></td>
             <td class="mono">{{ r.key }}</td>
@@ -168,6 +196,10 @@ async function clear(key: string) {
           </tr>
         </tbody>
       </table>
+    </div>
+    <div v-if="rows.length > visibleRows.length" class="card-b" style="display: flex; align-items: center; gap: 10px">
+      <span class="cell-sub">当前渲染前 {{ visibleRows.length }} / 共 {{ rows.length }} 条；可用筛选缩小范围或继续展开</span>
+      <Button size="sm" @click="renderLimit += PAGE_SIZE">显示更多（剩余 {{ rows.length - visibleRows.length }} 条）</Button>
     </div>
   </div>
 

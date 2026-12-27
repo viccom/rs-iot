@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 发现队列面板（AUV2-A）：未建模标签列表（GET /discoveries）、按设备过滤/勾选、采纳并建模（POST /discovery/adopt）、
 // 清空队列（POST /discovery/clear）。平台托管模型不可并入（后端 409 platform_managed）。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Button from '../../ui/Button.vue'
 import Badge from '../../ui/Badge.vue'
 import Icon from '../../ui/Icon.vue'
@@ -40,7 +40,7 @@ async function load() {
     list.value = Array.isArray(r) ? r : []
     emit('count', list.value.length)
   } catch (e) {
-    list.value = []
+    // 刷新失败保留上次成功队列；仅首次无数据时仍为空。
     error.value = e instanceof Error ? e.message : '发现队列加载失败'
   } finally {
     loading.value = false
@@ -50,6 +50,13 @@ onMounted(() => void load())
 
 const devices = computed(() => discoveryDevices(list.value))
 const rows = computed(() => filterDiscoveries(list.value, { dev: dev.value }))
+/** 大列表分页渲染：先渲染前 200 行，「显示更多」逐页展开；筛选切换重置。 */
+const PAGE_SIZE = 200
+const renderLimit = ref(PAGE_SIZE)
+const visibleRows = computed(() => rows.value.slice(0, renderLimit.value))
+watch(dev, () => {
+  renderLimit.value = PAGE_SIZE
+})
 const selectedKeys = computed(() => rows.value.map(discoveryKey).filter((k) => selected.value[k]))
 const allChecked = computed(() => rows.value.length > 0 && selectedKeys.value.length === rows.value.length)
 
@@ -201,8 +208,8 @@ async function submitAdopt() {
   </div>
 
   <div v-if="error" class="note warn" role="alert">{{ error }}<Button size="sm" @click="load()">重试</Button></div>
-  <div v-else-if="loading" class="card card-b"><Skeleton :rows="4" /></div>
-  <template v-else>
+  <div v-if="loading && list.length === 0" class="card card-b"><Skeleton :rows="4" /></div>
+  <template v-else-if="list.length > 0 || !error">
     <div class="toolbar">
       <span class="cell-sub">设备</span>
       <select v-model="dev" class="mini-select" aria-label="按设备过滤">
@@ -224,7 +231,7 @@ async function submitAdopt() {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="d in rows" :key="discoveryKey(d)">
+            <tr v-for="d in visibleRows" :key="discoveryKey(d)">
               <td class="rt-checkcell">
                 <input
                   type="checkbox"
@@ -250,6 +257,10 @@ async function submitAdopt() {
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="rows.length > visibleRows.length" class="card-b" style="display: flex; align-items: center; gap: 10px">
+        <span class="cell-sub">当前渲染前 {{ visibleRows.length }} / 共 {{ rows.length }} 条；可用设备筛选缩小范围或继续展开</span>
+        <Button size="sm" @click="renderLimit += PAGE_SIZE">显示更多（剩余 {{ rows.length - visibleRows.length }} 条）</Button>
       </div>
     </div>
     <p class="note" style="margin-top: 12px">

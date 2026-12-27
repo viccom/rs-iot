@@ -4,8 +4,10 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../ui/Icon.vue'
 import Tag from '../ui/Tag.vue'
+import Badge from '../ui/Badge.vue'
 import Breadcrumb from './Breadcrumb.vue'
 import { useAuthStore } from '../../stores/auth'
+import { useRealtimeStore } from '../../stores/realtime'
 
 const props = defineProps<{
   theme: 'light' | 'dark'
@@ -17,6 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{ toggleTheme: [] }>()
 
 const auth = useAuthStore()
+const rt = useRealtimeStore()
 const router = useRouter()
 const initial = computed(() => (auth.user ? auth.user.charAt(0).toUpperCase() : 'A'))
 
@@ -32,6 +35,7 @@ const envTag = (import.meta.env.VITE_ENV_TAG as string | undefined) || '开发�
   <div class="topbar">
     <Breadcrumb />
     <div class="topbar-right">
+      <Badge v-if="rt.status === 'error'" tone="bad" title="实时事件连接中断，正在自动重试">实时中断</Badge>
       <Tag variant="env">{{ envTag }}</Tag>
       <span v-if="version" class="mono cell-sub version-tag" title="版本（GET /api/v1/sysinfo · version）">{{ version }}</span>
       <span class="mono gw-id" :title="gatewayId ? '网关 ID' : '网关 ID（待接入）'">{{ gatewayId || '—' }}</span>

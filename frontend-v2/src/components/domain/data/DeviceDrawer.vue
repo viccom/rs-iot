@@ -5,6 +5,7 @@ import Drawer from '../../ui/Drawer.vue'
 import Button from '../../ui/Button.vue'
 import Search from '../../ui/Search.vue'
 import EmptyState from '../../ui/EmptyState.vue'
+import Skeleton from '../../ui/Skeleton.vue'
 import TrendChart, { type Series } from './TrendChart.vue'
 import { useDataStore } from '../../../stores/data'
 import { isWritable, qualityView, numericValue, type HistoryPoint } from '../../../lib/dataModel'
@@ -12,6 +13,7 @@ import { parseWriteValue } from '../../../lib/controlModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import type { RtdataFrame } from '../../../lib/realtimeModel'
 import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
+import { useNow } from '../../../lib/now'
 
 interface DrawerMeta {
   inst: string
@@ -29,6 +31,8 @@ const props = defineProps<{
   alarmCount?: number
 }>()
 const devicePoints = computed(() => props.device?.points ?? 0)
+/** 30s ticker：刷新抽屉「最近更新」相对时间。 */
+const now = useNow(30_000)
 const emit = defineEmits<{ close: []; viewHistory: [payload: { devid: string; vars: string[] }] }>()
 
 const store = useDataStore()
@@ -58,12 +62,56 @@ const histBusy = ref(false)
 const histPoints = ref<HistoryPoint[]>([])
 const histMeta = ref('')
 const loadError = ref('')
+/** 明细快照加载中（切设备时清空旧 cells，避免旧设备字段残留/串台）。 */
+const detailLoading = ref(false)
 /** RV-12：详情加载请求序号（防陈旧响应）。 */
 let loadSeq = 0
 /** RV-27：写后闪烁定时器句柄（卸载/重开时清理）。 */
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 
+/** 静态列信息缓存（desc/unit/writable/derived 只在设备或 /tags 变化时重算）。 */
+interface FieldMeta {
+  desc: string
+  unit: string
+  writable: boolean
+  derived: boolean
+}
+const metaCache = new Map<string, FieldMeta>()
+let metaDevid = ''
+let metaTags: unknown = null
+function metaOf(field: string): FieldMeta {
+  if (metaDevid !== props.devid || metaTags !== store.tags) {
+    metaCache.clear()
+    metaDevid = props.devid
+    metaTags = store.tags
+  }
+  let m = metaCache.get(field)
+  if (!m) {
+    const t = store.tags[`${props.devid}.${field}`]
+    m = {
+      desc: typeof t?.desc === 'string' ? t.desc : '',
+      unit: typeof t?.unit === 'string' ? t.unit : '',
+      writable: isWritable(store.tags, props.devid, field),
+      derived: !t,
+    }
+    metaCache.set(field, m)
+  }
+  return m
+}
+
+/** 字段排序缓存：rtdata 每帧只重算值/质量，不重排全字段。 */
+let orderDevid = ''
+let orderKeys = new Set<string>()
+let orderFields: string[] = []
+
 const rows = computed(() => {
+  const keys = Object.keys(store.cells)
+  if (orderDevid !== props.devid || keys.length !== orderFields.length || keys.some((k) => !orderKeys.has(k))) {
+    orderDevid = props.devid
+    orderFields = [...keys].sort((a, b) => a.localeCompare(b))
+    orderKeys = new Set(orderFields)
+  }
+  const qLower = q.value.toLowerCase()
   const out: {
     field: string
     desc: string
@@ -75,24 +123,25 @@ const rows = computed(() => {
     bool: boolean
     derived: boolean
   }[] = []
-  for (const [field, c] of Object.entries(store.cells)) {
-    const t = store.tags[`${props.devid}.${field}`]
-    const derived = !t
-    if (derivedOnly.value && !derived) continue
-    if (q.value && !field.toLowerCase().includes(q.value.toLowerCase())) continue
+  for (const field of orderFields) {
+    const c = store.cells[field]
+    if (!c) continue
+    const m = metaOf(field)
+    if (derivedOnly.value && !m.derived) continue
+    if (qLower && !field.toLowerCase().includes(qLower)) continue
     out.push({
       field,
-      desc: typeof t?.desc === 'string' ? t.desc : '',
-      unit: typeof t?.unit === 'string' ? t.unit : '',
+      desc: m.desc,
+      unit: m.unit,
       value: fmtValue(c.value),
       ts: c.localTime,
       quality: qualityView(c.quality, c.reason),
-      writable: isWritable(store.tags, props.devid, field),
+      writable: m.writable,
       bool: typeof c.value === 'boolean' || c.value === 'true' || c.value === 'false',
-      derived,
+      derived: m.derived,
     })
   }
-  return out.sort((a, b) => a.field.localeCompare(b.field))
+  return out
 })
 
 const allSelected = computed(() => rows.value.length > 0 && rows.value.every((r) => selected.value.has(r.field)))
@@ -119,11 +168,14 @@ watch(
     writeResult.value = null
     loadError.value = ''
     histMeta.value = ''
+    detailLoading.value = true
     try {
       await store.loadDevice(devid)
     } catch (e) {
       if (seq !== loadSeq) return
       loadError.value = e instanceof Error ? e.message : '设备明细加载失败'
+    } finally {
+      if (seq === loadSeq) detailLoading.value = false
     }
   },
 )
@@ -131,11 +183,14 @@ watch(
 async function refreshDevice() {
   const seq = ++loadSeq
   loadError.value = ''
+  detailLoading.value = true
   try {
     await store.loadDevice(props.devid)
   } catch (e) {
     if (seq !== loadSeq) return
     loadError.value = e instanceof Error ? e.message : '设备明细加载失败'
+  } finally {
+    if (seq === loadSeq) detailLoading.value = false
   }
 }
 
@@ -232,7 +287,7 @@ function viewHistory() {
       <div><div class="k">模型</div><div class="v mono">{{ meta?.modelId || '—' }}</div></div>
       <div><div class="k">归属实例</div><div class="v mono">{{ meta?.inst || '—' }}</div></div>
       <div><div class="k">点位数</div><div class="v">{{ devicePoints }}</div></div>
-      <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(device?.last_ts) }}</div></div>
+      <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(device?.last_ts, now) }}</div></div>
       <div><div class="k">告警</div><div class="v"><span v-if="alarmCount" class="badge bad">{{ alarmCount }} 条</span><span v-else>无</span></div></div>
     </div>
     <div class="toolbar" style="margin-top: 12px">
@@ -243,7 +298,8 @@ function viewHistory() {
       <Button size="sm" icon="refresh" @click="refreshDevice()">刷新</Button>
     </div>
 
-    <div class="table-wrap">
+    <div v-if="detailLoading" class="card card-b"><Skeleton :rows="4" /></div>
+    <div v-else-if="!loadError" class="table-wrap">
       <table>
         <thead>
           <tr>

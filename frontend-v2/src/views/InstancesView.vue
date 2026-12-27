@@ -242,8 +242,8 @@ async function createModelFromForm(m: DeviceModel) {
     <Icon name="alert" size="sm" /> 实例加载失败：{{ store.error }}
     <Button size="sm" @click="store.load(true)">重试</Button>
   </div>
-  <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="6" /></div>
-  <InstancesTable v-else :rows="rows" :trace-active="trace.active" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
+  <div v-if="store.loading && store.roster.length === 0" class="card card-b"><Skeleton :rows="6" /></div>
+  <InstancesTable v-else-if="store.roster.length > 0" :rows="rows" :trace-active="trace.active" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
 
   <InstanceDetailDrawer :open="detailOpen" :entry="detailEntry" @close="detailOpen = false" />
   <InstanceFormDrawer

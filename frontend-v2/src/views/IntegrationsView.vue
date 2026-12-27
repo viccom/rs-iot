@@ -64,7 +64,7 @@ async function load() {
   try {
     items.value = (await fetchIntegrations())?.integrations ?? []
   } catch (e) {
-    items.value = []
+    // 刷新失败保留上次成功列表；仅首次无数据时保持空数组。
     error.value = e instanceof ApiError || e instanceof Error ? e.message : '集成清单加载失败'
   } finally {
     loading.value = false
@@ -448,8 +448,8 @@ onBeforeUnmount(() => {
   </div>
 
   <div v-if="error" class="note warn" role="alert">{{ error }}<Button size="sm" @click="load()">重试</Button></div>
-  <div v-else-if="loading" class="card card-b"><Skeleton :rows="4" /></div>
-  <div v-else class="int-grid">
+  <div v-if="loading && items.length === 0" class="card card-b"><Skeleton :rows="4" /></div>
+  <div v-else-if="items.length > 0 || !error" class="int-grid">
     <article v-for="i in filtered" :key="i.id" class="int-card" @click="openDetail(i.id)">
       <div class="int-head">
         <span class="int-mark">{{ i.mark || i.name.slice(0, 2) }}</span>

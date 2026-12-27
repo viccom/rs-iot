@@ -8,7 +8,7 @@ import EmptyState from '../../ui/EmptyState.vue'
 import Tag from '../../ui/Tag.vue'
 import Badge from '../../ui/Badge.vue'
 import TrendChart, { type Series } from './TrendChart.vue'
-import { fetchHistoryStats, type HistoryStats } from '../../../api/data'
+import { fetchHistoryStats, type HistoryBatchResult, type HistoryStats } from '../../../api/data'
 import { useDataStore } from '../../../stores/data'
 import {
   AGGS_LIST,
@@ -149,18 +149,50 @@ const series = computed<Series[]>(() =>
   }),
 )
 
-const tableRows = computed(() => {
-  const map = new Map<number, Record<string, unknown>>()
-  for (const r of store.historyResults) {
-    for (const p of r.points ?? []) {
-      const row = map.get(p.ts) ?? { ts: p.ts, time: fmtTime(p.ts) }
-      const q = splitQuality(p.quality)
-      row[r.tag] = `${p.value}${q.quality === 'good' ? '' : ` ⚠ ${q.reason || q.quality}`}`
-      map.set(p.ts, row)
+/**
+ * 表格只展示按时间最早的前 N 行：各序列通常已按 ts 升序，用多路归并边取边停，
+ * 避免 14×10k 点时先建全量 Map 再全排序（历史表格只需要 200 行）。
+ * 若后端返回未排序数据，退回全量 Map + sort 的原实现。
+ */
+function firstTableRows(results: HistoryBatchResult[], limit = 200): Record<string, unknown>[] {
+  const sorted = results.every((r) =>
+    (r.points ?? []).every((p, i, arr) => i === 0 || p.ts >= arr[i - 1].ts),
+  )
+  if (!sorted) {
+    const map = new Map<number, Record<string, unknown>>()
+    for (const r of results) {
+      for (const p of r.points ?? []) {
+        const row = map.get(p.ts) ?? { ts: p.ts, time: fmtTime(p.ts) }
+        const q = splitQuality(p.quality)
+        row[r.tag] = `${p.value}${q.quality === 'good' ? '' : ` ⚠ ${q.reason || q.quality}`}`
+        map.set(p.ts, row)
+      }
     }
+    return [...map.values()].sort((a, b) => Number(a.ts) - Number(b.ts)).slice(0, limit)
   }
-  return [...map.values()].sort((a, b) => Number(a.ts) - Number(b.ts)).slice(0, 200)
-})
+  const idx = results.map(() => 0)
+  const rows: Record<string, unknown>[] = []
+  while (rows.length < limit) {
+    let minTs = Infinity
+    for (let i = 0; i < results.length; i++) {
+      const p = results[i].points?.[idx[i]]
+      if (p && p.ts < minTs) minTs = p.ts
+    }
+    if (!Number.isFinite(minTs)) break
+    const row: Record<string, unknown> = { ts: minTs, time: fmtTime(minTs) }
+    for (let i = 0; i < results.length; i++) {
+      while (results[i].points?.[idx[i]]?.ts === minTs) {
+        const p = results[i].points![idx[i]++]
+        const q = splitQuality(p.quality)
+        row[results[i].tag] = `${p.value}${q.quality === 'good' ? '' : ` ⚠ ${q.reason || q.quality}`}`
+      }
+    }
+    rows.push(row)
+  }
+  return rows
+}
+
+const tableRows = computed(() => firstTableRows(store.historyResults, 200))
 
 const tableColumns = computed<{ key: string; label: string; numeric?: boolean }[]>(() => [
   { key: 'time', label: '时间' },

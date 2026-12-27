@@ -66,6 +66,18 @@ describe('overview store', () => {
     expect(s.data).toBeNull()
   })
 
+  it('刷新失败：保留上次成功数据（仅标记 error），不清空已显示总览', async () => {
+    mockApi(base())
+    const s = useOverviewStore()
+    await s.load()
+    expect(s.data).not.toBeNull()
+    mockApi({ ...base(), '/sysstatus': { status: 500, body: 'lux down' } })
+    await s.load(true)
+    expect(s.error).toContain('lux down')
+    expect(s.data).not.toBeNull()
+    expect(s.metrics.kpis.length).toBeGreaterThan(0)
+  })
+
   it('总览活跃告警最多展示 2 条（alarmTotal 保留总数）', async () => {
     mockApi({
       ...base(),

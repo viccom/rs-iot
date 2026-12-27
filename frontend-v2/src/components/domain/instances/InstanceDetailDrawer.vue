@@ -25,14 +25,18 @@ import { useRealtimeStore } from '../../../stores/realtime'
 import { useTraceStore } from '../../../stores/trace'
 import { useToast } from '../../../lib/toast'
 
+/** 稳定序号行：滑动窗口按 seq 建 key，避免 index key 每帧整表重建（与 SyslogsView 同口径）。 */
+type LogLine = LogEntry & { __seq: number; time: string }
+type PacketLine = PacketRow & { __seq: number }
+
 const props = defineProps<{ open: boolean; entry: RosterEntry | null }>()
 const emit = defineEmits<{ close: [] }>()
 
 const rt = useRealtimeStore()
 const trace = useTraceStore()
 const tab = ref('overview')
-const logs = ref<LogEntry[]>([])
-const packets = ref<PacketRow[]>([])
+const logs = ref<LogLine[]>([])
+const packets = ref<PacketLine[]>([])
 const stats = ref<InstStats | null>(null)
 const statsError = ref('')
 const busy = ref(false)
@@ -73,6 +77,41 @@ const TABS = [
 let unsubLog: (() => void) | null = null
 let unsubPkt: (() => void) | null = null
 
+/** SSE 日志/报文 80ms 批量合入（与 SyslogsView 同口径），避免高频帧逐帧触发整表 patch。 */
+let pendingLogs: LogLine[] = []
+let pendingPkts: PacketLine[] = []
+let logFlushTimer: ReturnType<typeof setTimeout> | null = null
+let pktFlushTimer: ReturnType<typeof setTimeout> | null = null
+let nextLogSeq = 1
+let nextPktSeq = 1
+
+function flushLogs() {
+  if (logFlushTimer) {
+    clearTimeout(logFlushTimer)
+    logFlushTimer = null
+  }
+  if (!pendingLogs.length) return
+  logs.value = [...logs.value, ...pendingLogs].slice(-1000)
+  pendingLogs = []
+}
+function flushPkts() {
+  if (pktFlushTimer) {
+    clearTimeout(pktFlushTimer)
+    pktFlushTimer = null
+  }
+  if (!pendingPkts.length) return
+  packets.value = [...packets.value, ...pendingPkts].slice(-200)
+  pendingPkts = []
+}
+function scheduleLogFlush() {
+  if (logFlushTimer) return
+  logFlushTimer = setTimeout(flushLogs, 80)
+}
+function schedulePktFlush() {
+  if (pktFlushTimer) return
+  pktFlushTimer = setTimeout(flushPkts, 80)
+}
+
 function startLog() {
   if (unsubLog || !props.entry) return
   const id = props.entry.inst_id
@@ -80,11 +119,13 @@ function startLog() {
     const l = raw as LogEntry
     if (!l || typeof l !== 'object') return
     if ((l.fields as Record<string, unknown> | undefined)?.inst_id !== id) return
-    logs.value = [...logs.value, l].slice(-1000)
+    pendingLogs.push({ ...l, __seq: nextLogSeq++, time: fmtTime(l.ts) })
+    scheduleLogFlush()
   })
   logLive.value = true
 }
 function stopLog() {
+  flushLogs()
   unsubLog?.()
   unsubLog = null
   logLive.value = false
@@ -95,10 +136,12 @@ function startPkt() {
   unsubPkt = rt.subscribe('packet', (raw) => {
     const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string } | null
     if (!f || typeof f !== 'object' || f.inst_id !== id) return
-    packets.value = [...packets.value, packetRow({ ts: f.ts, dir: f.dir, hex: f.hex })].slice(-200)
+    pendingPkts.push({ ...packetRow({ ts: f.ts, dir: f.dir, hex: f.hex }), __seq: nextPktSeq++ })
+    schedulePktFlush()
   })
 }
 function stopPkt() {
+  flushPkts()
   unsubPkt?.()
   unsubPkt = null
 }
@@ -129,7 +172,7 @@ async function loadLogs() {
     // CLOSE-1：单实例日志快照提高至 1000（页面只渲染最近 500 条），减少运行日志窗口截断
     const entries = await fetchRecentLogs(id, 1000)
     if (seq !== logsSeq || props.entry?.inst_id !== id) return
-    logs.value = entries
+    logs.value = entries.map((e) => ({ ...e, __seq: nextLogSeq++, time: fmtTime(e.ts) }))
   } catch (e) {
     if (seq !== logsSeq) return
     error.value = e instanceof Error ? e.message : '日志加载失败'
@@ -147,7 +190,7 @@ async function loadPackets() {
   try {
     const entries = await fetchPacketLogs(id)
     if (seq !== pktSeq || props.entry?.inst_id !== id) return
-    packets.value = entries.map((e) => packetRow({ ts: e.ts, fields: e.fields, message: e.message }))
+    packets.value = entries.map((e) => ({ ...packetRow({ ts: e.ts, fields: e.fields, message: e.message }), __seq: nextPktSeq++ }))
   } catch (e) {
     if (seq !== pktSeq) return
     error.value = e instanceof Error ? e.message : '报文加载失败'
@@ -398,8 +441,8 @@ const filteredPackets = computed(() => {
         <Button size="sm" icon="refresh" :disabled="busy" @click="loadLogs()">刷新</Button>
       </div>
       <div class="stream" style="max-height: 360px">
-        <div v-for="(l, i) in visibleLogs" :key="i" class="log-row">
-          <span class="ts">{{ fmtTime(l.ts) }}</span>
+        <div v-for="l in visibleLogs" :key="l.__seq" class="log-row">
+          <span class="ts">{{ l.time }}</span>
           <span :class="`lv ${(l.level ?? 'info').toLowerCase()}`">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
           <span class="msg">{{ l.message }}</span>
         </div>
@@ -440,7 +483,7 @@ const filteredPackets = computed(() => {
         <table>
           <thead><tr><th>向</th><th class="num">长</th><th>报文（hex）</th><th>ASCII</th><th>时间</th></tr></thead>
           <tbody>
-            <tr v-for="(p, i) in filteredPackets" :key="i">
+            <tr v-for="p in filteredPackets" :key="p.__seq">
               <td><Badge :tone="p.dir === 'TX' ? 'info' : 'ok'">{{ p.dir }}</Badge></td>
               <td class="num">{{ p.len }} B</td>
               <td class="mono cell-sub" :title="p.hex">{{ p.hex }}</td>

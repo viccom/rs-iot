@@ -7,7 +7,7 @@ import Segmented from '../components/ui/Segmented.vue'
 import Modal from '../components/ui/Modal.vue'
 import Toast from '../components/ui/Toast.vue'
 import Badge from '../components/ui/Badge.vue'
-import { fetchDevices, fetchDevreg, fetchModels, fetchTags, sendCommand } from '../api/data'
+import { cellsOfDevice, fetchDevices, fetchDevreg, fetchModels, fetchTags, sendCommand } from '../api/data'
 import { fetchRoster } from '../api/instances'
 import { ApiError } from '../api/http'
 import { allTags, buildWriteCommand, buildRawCommand, outcomeText, parseWriteValue, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
@@ -131,7 +131,7 @@ async function loadDeviceValues(d: string) {
     const raw = await fetchDevices(d)
     if (seq !== cellsSeq || d !== devid.value) return // RV-10：切换设备/重连后丢弃过期响应
     const out: Record<string, { value: unknown }> = {}
-    for (const [field, cell] of Object.entries(raw?.[d] ?? {})) {
+    for (const [field, cell] of Object.entries(cellsOfDevice(raw, d))) {
       const info = parseCell(cell)
       if (info) out[field] = { value: info.value }
     }

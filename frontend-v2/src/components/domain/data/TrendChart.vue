@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 趋势图（AUV2-T7；FIX1/A4）：纯内联 SVG，多序列按单位分左右轴（仅前两种单位入图，其余跳过由父级提示）；坏质量点红圈；零图表库。
-import { computed } from 'vue'
-import { numericValue, splitByUnits, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
+import { computed, ref } from 'vue'
+import { downsamplePoints, minMax, numericValue, splitByUnits, splitQuality, type HistoryPoint } from '../../../lib/dataModel'
 
 export interface Series {
   name: string
@@ -16,6 +16,8 @@ const props = withDefaults(
 
 const W = 820
 const PAD = { l: 46, r: 46, t: 14, b: 26 }
+/** 每序列绘图点上限：原始 10k 点/序列会生成巨大 SVG path 并阻塞主线程。 */
+const MAX_PLOT_POINTS = 2000
 
 const split = computed(() => splitByUnits(props.series, props.hidden))
 /** 入图序列：仅前两种单位；其余进 split.skipped（父级在图例/说明中标注「未绘出」）。 */
@@ -44,12 +46,22 @@ function axisFor(unit: string) {
     }
   }
   if (vals.length === 0) return { min: 0, max: 1, empty: true }
-  const min = Math.min(...vals)
-  const max = Math.max(...vals)
-  return { min, max: max === min ? min + 1 : max, empty: false }
+  const range = minMax(vals)
+  if (!range) return { min: 0, max: 1, empty: true }
+  return { min: range.min, max: range.max === range.min ? range.min + 1 : range.max, empty: false }
 }
 
-const axes = computed(() => units.value.map(axisFor))
+const chartError = ref('')
+
+const axes = computed(() => {
+  try {
+    chartError.value = ''
+    return units.value.map(axisFor)
+  } catch (e) {
+    chartError.value = e instanceof Error ? e.message : String(e)
+    return []
+  }
+})
 
 const x = (ts: number) => {
   const r = tsRange.value!
@@ -63,22 +75,29 @@ const y = (v: number, unit: string) => {
   return PAD.t + (1 - (v - a.min) / (a.max - a.min)) * h
 }
 
-const paths = computed(() =>
-  visible.value.map((s, i) => {
-    const pts: string[] = []
-    const bad: { cx: number; cy: number }[] = []
-    for (const p of s.points) {
-      const v = numericValue(p.value)
-      if (v === null) continue
-      const px = x(p.ts)
-      const py = y(v, s.unit || '')
-      pts.push(`${pts.length === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`)
-      const q = splitQuality(p.quality)
-      if (q.quality !== 'good') bad.push({ cx: px, cy: py })
-    }
-    return { name: s.name, color: `var(--iot-chart-${(i % 5) + 1})`, d: pts.join(' '), bad }
-  }),
-)
+const paths = computed(() => {
+  try {
+    return visible.value.map((s, i) => {
+      const pts: string[] = []
+      const bad: { cx: number; cy: number }[] = []
+      for (const p of downsamplePoints(s.points, MAX_PLOT_POINTS)) {
+        const v = numericValue(p.value)
+        if (v === null) continue
+        const px = x(p.ts)
+        const py = y(v, s.unit || '')
+        pts.push(`${pts.length === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`)
+        const q = splitQuality(p.quality)
+        if (q.quality !== 'good') bad.push({ cx: px, cy: py })
+      }
+      return { name: s.name, color: `var(--iot-chart-${(i % 5) + 1})`, d: pts.join(' '), bad }
+    })
+  } catch (e) {
+    chartError.value = e instanceof Error ? e.message : String(e)
+    return []
+  }
+})
+
+const downsampled = computed(() => props.series.some((s) => s.points.length > MAX_PLOT_POINTS))
 
 const gridLines = computed(() => {
   const h = props.height - PAD.t - PAD.b
@@ -92,7 +111,8 @@ function fmtTs(ts: number) {
 </script>
 
 <template>
-  <div v-if="!tsRange" class="rt-hist-empty">无数据：调整时间范围或确认序列已归档</div>
+  <div v-if="chartError" class="note warn" role="alert">趋势图渲染失败：{{ chartError }}</div>
+  <div v-else-if="!tsRange" class="rt-hist-empty">无数据：调整时间范围或确认序列已归档</div>
   <svg v-else :viewBox="`0 0 ${W} ${height}`" :style="{ height: `${height}px` }" role="img" aria-label="历史趋势图">
     <line v-for="(gy, i) in gridLines" :key="i" :x1="PAD.l" :x2="W - PAD.r" :y1="gy" :y2="gy" stroke="var(--iot-border)" stroke-width="1" />
     <text :x="4" :y="gridLines[0]" fill="var(--iot-muted)" font-size="10">{{ axes[0]?.max.toFixed?.(1) }}</text>
@@ -106,4 +126,7 @@ function fmtTs(ts: number) {
       <circle v-for="(b, i) in p.bad" :key="i" :cx="b.cx" :cy="b.cy" r="3.2" fill="none" stroke="var(--iot-danger)" stroke-width="1.5" />
     </g>
   </svg>
+  <p v-if="downsampled && !chartError" class="cell-sub" style="margin-top: 4px">
+    数据量较大，图表已降采样展示（每序列最多 2,000 点；统计仍按原始点计算）
+  </p>
 </template>

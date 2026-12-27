@@ -8,8 +8,29 @@ export { fetchRoster, fetchModels, fetchDevreg } from './instances'
 
 export const fetchSummary = () => apiFetch<RtSummary>('/rtdata/summary')
 
+/**
+ * 单设备实时明细：`GET /rtdatas?dev_id=` 的权威形状是**扁平**的
+ * `{ "<devid>.<tag>": <cell> }`（cell = [ts, localTime, value, quality?]）。
+ * 旧 mock/网关曾按 `{ [devid]: { <tag>: cell } }` 嵌套返回，这里一并归一为
+ * `{ <tag>: cell }`，避免字段带 `dev.` 前缀或直接取不到数据。
+ */
+export function cellsOfDevice(raw: unknown, devid: string): Record<string, unknown[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const obj = raw as Record<string, unknown>
+  const nested = obj[devid]
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    return nested as Record<string, unknown[]>
+  }
+  const prefix = `${devid}.`
+  const out: Record<string, unknown[]> = {}
+  for (const [key, cell] of Object.entries(obj)) {
+    if (key.startsWith(prefix)) out[key.slice(prefix.length)] = cell as unknown[]
+  }
+  return out
+}
+
 export const fetchDevices = (devid: string) =>
-  apiFetch<Record<string, Record<string, unknown[]>>>(`/rtdatas`, { query: { dev_id: devid } })
+  apiFetch<Record<string, unknown>>(`/rtdatas`, { query: { dev_id: devid } })
 
 /** 按实例过滤实时数据（GET /rtdatas?inst_id=；按 dev2inst 归属表）。 */
 export const fetchRtByInst = (instId: string) =>

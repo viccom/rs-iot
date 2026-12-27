@@ -1134,6 +1134,11 @@ th .sort-btn {
   background: var(--iot-surface);
   border-right: 1px solid var(--iot-border);
   min-width: 0;
+  /* 长列表页文档滚动时导航保持可见；导航自身超高时独立滚动。 */
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -1235,6 +1240,9 @@ th .sort-btn {
   background: var(--iot-surface);
   border-bottom: 1px solid var(--iot-border);
   flex: none;
+  position: sticky;
+  top: 0;
+  z-index: 10;
 }
 .crumb {
   font-size: 13px;

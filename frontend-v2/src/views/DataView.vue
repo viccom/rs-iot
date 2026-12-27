@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 数据（AUV2-T7）：实时设备宫格 + 设备抽屉（下置/单点历史/多选）+ 历史查询与图表。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
 import Tabs from '../components/ui/Tabs.vue'
@@ -102,6 +102,28 @@ const tabItems = computed(() => [
   { value: 'hist', label: '历史数据' },
 ])
 
+/** 告警计数只服务设备宫格的「仅看有告警」筛选。 */
+let alarmSeq = 0
+async function refreshAlarmCounts() {
+  const seq = ++alarmSeq
+  try {
+    const alarms = await fetchAlarms()
+    if (seq !== alarmSeq) return
+    const counts: Record<string, number> = {}
+    for (const a of (Array.isArray(alarms) ? alarms : [])) if (a.devid) counts[a.devid] = (counts[a.devid] ?? 0) + 1
+    alarmCounts.value = counts
+  } catch {
+    if (seq === alarmSeq) alarmCounts.value = {}
+  }
+}
+
+/** 宫格数据新鲜度：可见时每 10s 复用 TTL loader 刷新摘要与告警计数。 */
+async function refreshLive() {
+  await Promise.all([store.load(), refreshAlarmCounts()])
+}
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
 onMounted(async () => {
   void caps.load()
   void fetchSysStatus()
@@ -109,17 +131,15 @@ onMounted(async () => {
       sysHist.value = s?.history ?? null
     })
     .catch(() => {})
-  // RV-30：摘要与告警计数并行拉取（互不依赖）
-  const alarmPromise = fetchAlarms()
-    .then((alarms) => {
-      const counts: Record<string, number> = {}
-      for (const a of (Array.isArray(alarms) ? alarms : [])) if (a.devid) counts[a.devid] = (counts[a.devid] ?? 0) + 1
-      alarmCounts.value = counts
-    })
-    .catch(() => {
-      alarmCounts.value = {}
-    })
-  await Promise.all([store.load(), alarmPromise])
+  await refreshLive()
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshLive()
+  }, 10_000)
+})
+
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
 })
 
 function openDevice(devid: string) {
@@ -128,6 +148,9 @@ function openDevice(devid: string) {
 }
 
 function toHistory(payload: { devid: string; vars: string[] }) {
+  // 清掉设备抽屉行内历史留下的旧结果；clearHistory 会递增 historySeq，
+  // 让抽屉里仍在飞行的 runHistory 在返回时被丢弃，避免覆盖历史页。
+  store.clearHistory()
   histDev.value = payload.devid
   histVars.value = payload.vars
   drawerOpen.value = false
@@ -161,9 +184,9 @@ function toHistory(payload: { devid: string; vars: string[] }) {
     </div>
 
     <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
-    <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
-    <EmptyState v-else-if="devices.length === 0" title="没有设备" message="先建采集实例并绑定设备；实时数据在本页展示" />
-    <DeviceGrid v-else :devices="devices" :alarm-counts="alarmCounts" :meta="metaMap" :tags="store.tags" @open="openDevice" />
+    <div v-if="store.loading && store.summary.length === 0" class="card card-b"><Skeleton :rows="4" /></div>
+    <EmptyState v-else-if="!store.error && devices.length === 0" title="没有设备" message="先建采集实例并绑定设备；实时数据在本页展示" />
+    <DeviceGrid v-else-if="devices.length > 0" :devices="devices" :alarm-counts="alarmCounts" :meta="metaMap" :tags="store.tags" @open="openDevice" />
 
     <p class="note" style="margin-top: 12px">
       点击卡片打开设备明细：行内「下置」只对模型声明可写（<code>/tags</code> 的 <code>rw=rw</code>）且非派生的点开放，走控制页同一 <code>command/send</code> 通道；

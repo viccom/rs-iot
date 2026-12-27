@@ -120,6 +120,11 @@ export function setUnauthorizedHandler(fn: ((path: string) => void) | null): voi
   unauthorizedHandler = fn
 }
 
+/** 供 SSE 等非 apiFetch 通道在确认 401 后触发统一会话失效处理（清会话并回登录）。 */
+export function triggerUnauthorized(path = '/events'): void {
+  unauthorizedHandler?.(path)
+}
+
 /** API 基址：默认直连 rs-iot `/api/v1`；经 gateway 部署时用 VITE_API_BASE 覆盖。 */
 export function apiBase(): string {
   const base = import.meta.env.VITE_API_BASE as string | undefined

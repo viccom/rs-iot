@@ -57,7 +57,7 @@ export const useInstancesStore = defineStore('instances', () => {
       }
       return true
     } catch (e) {
-      roster.value = []
+      // 刷新失败保留上次成功快照；仅首次无数据时 roster 仍为空。
       error.value = msgOf(e, '加载实例失败')
       return false
     } finally {

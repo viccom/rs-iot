@@ -35,7 +35,7 @@ import { packageDetail, syncPackages } from '../api/scripts'
 import { fetchAlarms } from '../api/alarms'
 import { fetchRtByInst } from '../api/data'
 import { parseCell, qualityView, type Quality } from '../lib/dataModel'
-import { packetRow, type PacketRow } from '../lib/realtimeModel'
+import { packetRow, stripDevPrefix, type PacketRow } from '../lib/realtimeModel'
 import { fmtTime } from '../lib/format'
 import type { Alarm } from '../api/overview'
 import { useToast } from '../lib/toast'
@@ -254,7 +254,9 @@ async function loadFeedback() {
         for (const [field, cell] of Object.entries(fields ?? {})) {
           const info = parseCell(cell)
           if (!info) continue
-          rows.push({ key: `${devid}.${field}`, value: String(info.value), quality: qualityView(info.quality as Quality, info.reason) || 'good' })
+          // /rtdatas?inst_id= 的 field 是 "devId.tag"，展示键只保留一个设备前缀
+          const tag = stripDevPrefix(field, devid)
+          rows.push({ key: `${devid}.${tag}`, value: String(info.value), quality: qualityView(info.quality as Quality, info.reason) || 'good' })
         }
       }
       fbRt.value = rows.slice(0, 100)
@@ -547,7 +549,7 @@ function openPublish(name: string) {
   <Tabs v-model="tab" :tabs="tabs" label="脚本页签" />
 
   <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
-  <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
+  <div v-if="store.loading && store.scripts.length === 0 && store.packages.length === 0" class="card card-b"><Skeleton :rows="4" /></div>
 
   <template v-else-if="tab === 'local'">
     <div class="toolbar">

@@ -26,11 +26,10 @@ const models = {
 }
 const devreg = { dev_wm1: { devid: 'dev_wm1', model: 'm1', params: {}, overrides: {}, desc: null } }
 const cells = {
-  dev_wm1: {
-    flow: [1700000000, '10:00:00', 1.25],
-    total: [1700000000, '10:00:00', 33],
-    derived: [1700000000, '10:00:00', null, ['bad', 'BadTimeout']],
-  },
+  // GET /rtdatas?dev_id= 的真实扁平形状：{"<devid>.<tag>": cell}
+  'dev_wm1.flow': [1700000000, '10:00:00', 1.25],
+  'dev_wm1.total': [1700000000, '10:00:00', 33],
+  'dev_wm1.derived': [1700000000, '10:00:00', null, ['bad', 'BadTimeout']],
 }
 
 async function mockAll(page: Page) {

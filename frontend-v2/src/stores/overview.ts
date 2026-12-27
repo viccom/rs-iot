@@ -36,7 +36,7 @@ export const useOverviewStore = defineStore('overview', () => {
       lastLoadedAt.value = Date.now()
       return true
     } catch (e) {
-      data.value = null
+      // 刷新失败保留最近一次成功数据；仅首次无数据时 data 保持 null。
       error.value = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '加载总览失败'
       return false
     } finally {
@@ -71,6 +71,8 @@ export const useOverviewStore = defineStore('overview', () => {
   function applyInstanceState(instId: string, state: string): void {
     const d = data.value
     if (!d || !instId || !state) return
+    const hit = d.roster.find((r) => r.inst_id === instId)
+    if (!hit || hit.state === state) return // 无变化不重算 metrics
     data.value = { ...d, roster: d.roster.map((r) => (r.inst_id === instId ? { ...r, state } : r)) }
   }
 

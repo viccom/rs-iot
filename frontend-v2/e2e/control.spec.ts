@@ -7,7 +7,7 @@ async function mockAll(page: Page) {
     ['**/api/v1/tags*', { 'dev_wm1.flow_set': { rw: 'rw' }, 'dev_wm1.flow': { rw: 'r' } }],
     ['**/api/v1/devmodels', { m1: { model_id: 'm1', vendor: null, model_no: null, category: null, desc: null, params: [], tags: [{ name: 'flow_set', data_type: 'f32', addr: 'holding:100:f32:ABCD' }] } }],
     ['**/api/v1/devreg', { dev_wm1: { devid: 'dev_wm1', model: 'm1', params: {}, overrides: {}, desc: null } }],
-    ['**/api/v1/rtdatas*', { dev_wm1: { flow_set: [1, 't', 1.5] } }],
+    ['**/api/v1/rtdatas*', { 'dev_wm1.flow_set': [1, 't', 1.5] }],
     ['**/api/v1/command/send', { status: 'ok', request_id: 'r9', acked: true }],
   ]
   for (const [p, body] of routes) {

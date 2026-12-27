@@ -37,7 +37,7 @@ export const useMarketStore = defineStore('market', () => {
         items: rawItems.map((it) => ({ ...it, roles: Array.isArray(it.roles) ? it.roles : [] })),
       }
     } catch (e) {
-      scriptCatalog.value = { items: [] }
+      // 刷新失败保留上次成功目录；仅首次无数据时为空。
       scriptError.value = e instanceof ApiError || e instanceof Error ? e.message : 'Hub 不可达'
     } finally {
       scriptLoading.value = false
@@ -64,7 +64,7 @@ export const useMarketStore = defineStore('market', () => {
       }
       modelsLoaded.value = true
     } catch (e) {
-      modelCatalog.value = { items: [] }
+      // 刷新失败保留上次成功目录；仅首次无数据时为空。
       modelErrorCode.value = e instanceof ApiError ? e.code : ''
       modelError.value = e instanceof ApiError || e instanceof Error ? e.message : '平台不可达'
     } finally {

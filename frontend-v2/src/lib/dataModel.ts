@@ -160,6 +160,56 @@ export interface HistoryPoint {
   quality?: string
 }
 
+/**
+ * 趋势图降采样（LTTB，Largest-Triangle Three Buckets）：
+ * 原始 10k 点/序列直接喂 SVG 会产生巨大 path 字符串与主线程长任务；
+ * 这里在保持视觉轮廓（峰谷）的同时把每序列压到 maxPoints 内。
+ */
+export function downsamplePoints(points: readonly HistoryPoint[], maxPoints = 2000): HistoryPoint[] {
+  if (points.length <= maxPoints) return [...points]
+  if (maxPoints < 3) return [points[0], points[points.length - 1]]
+  const bucketSize = (points.length - 2) / (maxPoints - 2)
+  let a = 0
+  const out: HistoryPoint[] = [points[0]]
+  for (let i = 0; i < maxPoints - 2; i++) {
+    const avgStart = Math.floor((i + 1) * bucketSize) + 1
+    const avgEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, points.length)
+    let avgTs = 0
+    let avgValue = 0
+    let n = 0
+    for (let j = avgStart; j < avgEnd; j++) {
+      const v = numericValue(points[j].value)
+      if (v === null) continue
+      avgTs += points[j].ts
+      avgValue += v
+      n++
+    }
+    if (n > 0) {
+      avgTs /= n
+      avgValue /= n
+      const rangeStart = Math.floor(i * bucketSize) + 1
+      const rangeEnd = Math.min(Math.floor((i + 1) * bucketSize) + 1, points.length)
+      const aPoint = points[a]
+      const aValue = numericValue(aPoint.value) ?? 0
+      let maxArea = -1
+      let next = rangeStart
+      for (let j = rangeStart; j < rangeEnd; j++) {
+        const v = numericValue(points[j].value)
+        if (v === null) continue
+        const area = Math.abs((avgTs - aPoint.ts) * (v - aValue) - (avgTs - points[j].ts) * (aValue - avgValue))
+        if (area > maxArea) {
+          maxArea = area
+          next = j
+        }
+      }
+      out.push(points[next])
+      a = next
+    }
+  }
+  out.push(points[points.length - 1])
+  return out
+}
+
 /** 质量串 "bad:BadTimeout" → {q, reason}。 */
 export function splitQuality(q?: string): { quality: Quality; reason?: string } {
   if (!q) return { quality: 'good' }
@@ -194,6 +244,17 @@ export function numericValue(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'boolean') return v ? 1 : 0
   return null
+}
+
+/** 单次循环求 min/max；禁止 `Math.min(...values)`（展开参数上限约 12.5 万，会 RangeError）。 */
+export function minMax(values: readonly number[]): { min: number; max: number } | null {
+  let min = Infinity
+  let max = -Infinity
+  for (const v of values) {
+    if (v < min) min = v
+    if (v > max) max = v
+  }
+  return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null
 }
 
 /** RV-15：历史 raw 查询 limit 取「最旧 n 点」；命中上限说明窗口后半段未返回，需要给用户显式提示。 */

@@ -4,6 +4,7 @@ import Tag from '../../ui/Tag.vue'
 import Badge from '../../ui/Badge.vue'
 import { computed } from 'vue'
 import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
+import { useNow } from '../../../lib/now'
 import type { SummaryDevice } from '../../../api/overview'
 import type { TagMap } from '../../../lib/dataModel'
 
@@ -22,6 +23,8 @@ const props = defineProps<{
   tags?: TagMap
 }>()
 const emit = defineEmits<{ open: [devid: string] }>()
+/** 30s ticker：刷新「最近更新」相对时间。 */
+const now = useNow(30_000)
 
 /** 模型行（FIX6）：modelName/modelId/protocol 去重并跳过占位 —（本地模型常无 name/protocol）。 */
 function metaLine(d: SummaryDevice): string {
@@ -78,7 +81,7 @@ const cards = computed(() =>
           <div><div class="k">{{ kv.k }}</div><div class="v">{{ kv.v }} <span style="font-weight: 400; color: var(--iot-muted); font-size: 11px">{{ kv.unit }}</span></div></div>
         </template>
         <div><div class="k">点位</div><div class="v">{{ fmtInt(c.d.points) }}</div></div>
-        <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(c.d.last_ts) }}</div></div>
+        <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(c.d.last_ts, now) }}</div></div>
       </div>
       <div class="dev-foot">
         <span class="mono">{{ c.inst }}</span>

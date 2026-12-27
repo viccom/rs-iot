@@ -1,8 +1,9 @@
 // frontend-v2/src/stores/data.ts
 // 数据页 store（AUV2-T7）：设备摘要 + 单设备明细 + 标签/归属/模型（下置与派生判断）。
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  cellsOfDevice,
   fetchDevices,
   fetchDevreg,
   fetchHistoryBatch,
@@ -32,7 +33,8 @@ export const useDataStore = defineStore('data', () => {
   const roster = ref<RosterEntry[]>([])
   const models = ref<Record<string, DeviceModel>>({})
   const devreg = ref<Record<string, DeviceEntry>>({})
-  const historyResults = ref<HistoryBatchResult[]>([])
+  // 历史点只整体替换、从不逐点改；shallowRef 避免大数组被深层代理。
+  const historyResults = shallowRef<HistoryBatchResult[]>([])
   const historyBusy = ref(false)
   const historyError = ref('')
   /** RV-10：历史查询序号，丢弃过期响应。 */
@@ -57,7 +59,7 @@ export const useDataStore = defineStore('data', () => {
       devreg.value = d ?? {}
       return true
     } catch (e) {
-      summary.value = []
+      // 刷新失败保留上次成功快照；仅首次无数据时 summary 仍为空。
       error.value = e instanceof ApiError || e instanceof Error ? e.message : '加载实时数据失败'
       return false
     } finally {
@@ -70,9 +72,12 @@ export const useDataStore = defineStore('data', () => {
   async function loadDevice(devid: string): Promise<void> {
     const seq = ++deviceSeq
     activeDev.value = devid
+    // 切设备先清空旧明细，避免上一台设备的字段残留/串台；加载期间由视图显示 loading。
+    cells.value = {}
     const raw = await fetchDevices(devid)
     if (seq !== deviceSeq || activeDev.value !== devid) return // RV-10：丢弃过期设备响应
-    const dev = raw?.[devid] ?? {}
+    // GET /rtdatas?dev_id= 是扁平 {"dev.field": cell}；归一为 {"field": cell}
+    const dev = cellsOfDevice(raw, devid)
     const out: Record<string, CellInfo> = {}
     for (const [field, cell] of Object.entries(dev)) {
       const info = parseCell(cell)

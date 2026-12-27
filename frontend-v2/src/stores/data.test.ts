@@ -41,6 +41,19 @@ describe('data store', () => {
     expect(s.cells.sp.reason).toBe('BadTimeout')
   })
 
+  it('明细按 GET /rtdatas?dev_id= 的扁平契约解析（devA.temp → temp）', async () => {
+    // 后端真实形状：{"devA.temp": cell, "devA.sp": cell}；旧 mock 是嵌套 {devA:{temp:cell}}
+    mockApi({
+      ...base(),
+      '/rtdatas': { body: { 'devA.temp': [1700000000, '10:00:00', 12.5], 'devA.sp': [1700000000, '10:00:01', null, ['bad', 'BadTimeout']] } },
+    })
+    const s = useDataStore()
+    await s.loadDevice('devA')
+    expect(Object.keys(s.cells).sort()).toEqual(['sp', 'temp'])
+    expect(s.cells.temp.value).toBe(12.5)
+    expect(s.cells.sp.quality).toBe('bad')
+  })
+
   it('下置：解析归属实例与模型地址后走 command/send', async () => {
     const fetchMock = mockApi(base())
     const s = useDataStore()
@@ -67,6 +80,17 @@ describe('data store', () => {
     await s.runHistory([{ dev_id: 'devA', tag: 'temp', start: 0, end: 10, limit: 100 }])
     expect(s.historyResults[0].count).toBe(2)
     expect(s.historyError).toBe('')
+  })
+
+  it('刷新失败：保留上次成功摘要快照（仅标记 error）', async () => {
+    mockApi(base())
+    const s = useDataStore()
+    await s.load()
+    expect(s.summary).toHaveLength(1)
+    mockApi({ ...base(), '/rtdata/summary': { status: 500, body: 'summary down' } })
+    await s.load(true)
+    expect(s.error).toContain('summary down')
+    expect(s.summary).toHaveLength(1)
   })
 })
 

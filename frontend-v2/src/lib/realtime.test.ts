@@ -1,11 +1,12 @@
 // frontend-v2/src/lib/realtime.test.ts
 // T8 红→绿起点：SSE 帧解析 + 断线指数退避重连（可注入 EventSource，不依赖真实网络）。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createEventBus, createRealtime } from './realtime'
+import { createEventBus, createRealtime, probeSseAuth } from './realtime'
 
 class FakeES {
   static instances: FakeES[] = []
   onmessage: ((e: MessageEvent) => void) | null = null
+  onopen: ((e: Event) => void) | null = null
   onerror: ((e: Event) => void) | null = null
   listeners: Record<string, (e: MessageEvent) => void> = {}
   closed = false
@@ -17,6 +18,9 @@ class FakeES {
   }
   close() {
     this.closed = true
+  }
+  open() {
+    this.onopen?.(new Event('open'))
   }
   emit(type: string, data: unknown) {
     this.listeners[type]?.({ data: JSON.stringify(data) } as MessageEvent)
@@ -46,6 +50,22 @@ describe('createRealtime', () => {
     expect(frames.map((f) => f.event)).toEqual(['log', 'alarm'])
     rt.close()
     expect(es.closed).toBe(true)
+  })
+
+  it('连接状态回调：connecting → open；error 后进入 error', () => {
+    const states: string[] = []
+    const rt = createRealtime({
+      url: '/api/v1/events',
+      onFrame: () => {},
+      onState: (s) => states.push(s),
+      factory: (url) => new FakeES(url) as unknown as EventSource,
+    })
+    expect(states).toEqual(['connecting'])
+    FakeES.instances[0].open()
+    expect(states).toEqual(['connecting', 'open'])
+    FakeES.instances[0].fail()
+    expect(states).toEqual(['connecting', 'open', 'error'])
+    rt.close()
   })
 
   it('error 后按指数退避重连（1s → 2s），封顶 30s', () => {
@@ -85,6 +105,7 @@ describe('FIX2 createEventBus：按 kind 分发 + 有订阅才建连/最后一�
     const un = bus.subscribe('alarm', (d) => got.push(d))
     expect(FakeES.instances).toHaveLength(1)
     const es = FakeES.instances[0]
+    expect(es.url).toBe('/api/v1/events?types=alarm')
     expect(es.listeners.alarm).toBeDefined()
     es.emit('alarm', { kind: 'alarm', action: 'fire', key: 'k1' })
     es.emit('log', { message: 'ignored' })
@@ -92,6 +113,23 @@ describe('FIX2 createEventBus：按 kind 分发 + 有订阅才建连/最后一�
     expect(bus.active()).toBe(true)
     un()
     expect(es.closed).toBe(true)
+    expect(bus.active()).toBe(false)
+  })
+
+  it('订阅 kind 变化时按新集合重连（?types=state,log → state）', () => {
+    const bus = createEventBus({ url: '/api/v1/events', factory: (url) => new FakeES(url) as unknown as EventSource })
+    const un1 = bus.subscribe('state', () => {})
+    expect(FakeES.instances[0].url).toBe('/api/v1/events?types=state')
+    const un2 = bus.subscribe('log', () => {})
+    expect(FakeES.instances).toHaveLength(2)
+    expect(FakeES.instances[0].closed).toBe(true)
+    expect(FakeES.instances[1].url).toBe('/api/v1/events?types=state,log')
+    un2()
+    expect(FakeES.instances).toHaveLength(3)
+    expect(FakeES.instances[1].closed).toBe(true)
+    expect(FakeES.instances[2].url).toBe('/api/v1/events?types=state')
+    un1()
+    expect(FakeES.instances[2].closed).toBe(true)
     expect(bus.active()).toBe(false)
   })
 
@@ -118,5 +156,21 @@ describe('FIX2 createEventBus：按 kind 分发 + 有订阅才建连/最后一�
     bus.disconnect()
     expect(FakeES.instances[1].closed).toBe(true)
     un3()
+  })
+})
+
+describe('probeSseAuth：区分 401 与网络抖动', () => {
+  const mockFetch = (status: number) =>
+    vi.fn(async () => ({ status } as Response)) as unknown as typeof fetch
+
+  it('401/403 → false；200 → true；抛错 → null', async () => {
+    expect(await probeSseAuth('/api/v1/events', { fetchImpl: mockFetch(401) })).toBe(false)
+    expect(await probeSseAuth('/api/v1/events', { fetchImpl: mockFetch(403) })).toBe(false)
+    expect(await probeSseAuth('/api/v1/events', { fetchImpl: mockFetch(200) })).toBe(true)
+    expect(await probeSseAuth('/api/v1/events', { fetchImpl: mockFetch(502) })).toBe(true)
+    const boom = vi.fn(async () => {
+      throw new Error('network')
+    }) as unknown as typeof fetch
+    expect(await probeSseAuth('/api/v1/events', { fetchImpl: boom })).toBeNull()
   })
 })

@@ -16,6 +16,7 @@ const store = useOverviewStore()
 const rt = useRealtimeStore()
 let unsubState: (() => void) | null = null
 let unsubReconnect: (() => void) | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   void store.load()
   // SSE state 帧：实例状态变化即时更新 KPI 与实例状态表（FIX2）
@@ -25,10 +26,16 @@ onMounted(() => {
   })
   // RV-25：SSE 重连后补拉总览（断线期间可能漏掉 state 帧）
   unsubReconnect = rt.onReconnect(() => void store.load(true))
+  // 可见时每 30s 刷新告警/KPI/数据链路（TTL 5s，轮询只补 SSE 未覆盖的 alarm/summary 变化）
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') void store.load()
+  }, 30_000)
 })
 onBeforeUnmount(() => {
   unsubState?.()
   unsubReconnect?.()
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
 })
 </script>
 
@@ -45,7 +52,7 @@ onBeforeUnmount(() => {
     <Button size="sm" @click="store.load(true)">重试</Button>
   </div>
 
-  <template v-else-if="store.loading && !store.data">
+  <template v-if="store.loading && !store.data">
     <div class="grid kpis">
       <div v-for="i in 4" :key="i" class="card kpi"><Skeleton :rows="2" /></div>
     </div>
@@ -55,7 +62,7 @@ onBeforeUnmount(() => {
     </div>
   </template>
 
-  <template v-else>
+  <template v-else-if="store.data">
     <KpiRow :kpis="store.metrics.kpis" />
     <div class="grid two overview-pair">
       <DataChain :nodes="store.metrics.chain" />

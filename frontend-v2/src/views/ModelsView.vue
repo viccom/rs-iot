@@ -20,6 +20,7 @@ import PublishDrawer, { type PublishTarget } from '../components/domain/PublishD
 import { useModelsStore } from '../stores/models'
 import { buildBatchDevices, parseAdoptJson, type BatchDeviceRow, type ModelRow } from '../lib/modelsModel'
 import { fmtAgo, fmtTime } from '../lib/format'
+import { useNow } from '../lib/now'
 import type { DeviceModel } from '../lib/devmeta'
 import { ApiError } from '../api/http'
 import { useToast } from '../lib/toast'
@@ -31,6 +32,8 @@ const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editing = ref<DeviceModel | null>(null)
 const { toast, showToast } = useToast(3000)
+/** 30s ticker：刷新设备注册表「最近采到」相对时间。 */
+const now = useNow(30_000)
 
 const rows = computed(() => {
   const needle = q.value.trim().toLowerCase()
@@ -359,8 +362,7 @@ async function doUpgrade() {
   <Tabs v-model="tab" :tabs="tabs" label="模型页签" />
 
   <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
-  <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="5" /></div>
-
+  <div v-if="store.loading && store.rows.length === 0" class="card card-b"><Skeleton :rows="5" /></div>
   <template v-else-if="tab === 'models'">
     <div class="source-bar">
       <div class="grow">
@@ -444,7 +446,7 @@ async function doUpgrade() {
               <td class="mono">{{ d.model }}</td>
               <td class="mono cell-sub">{{ d.params }}</td>
               <td class="mono cell-sub">{{ d.inst }}</td>
-              <td class="cell-sub">{{ fmtAgo(d.last_ts) }}</td>
+              <td class="cell-sub">{{ fmtAgo(d.last_ts, now) }}</td>
             </tr>
             <tr v-if="devRows.length === 0"><td colspan="5"><div class="muted-box">还没有注册设备：在实例表单「按模型新建并绑定」后会出现在这里</div></td></tr>
           </tbody>

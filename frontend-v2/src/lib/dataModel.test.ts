@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest'
 import {
   buildHistoryQueries,
   deviceTags,
+  downsamplePoints,
   parseDateTimeLocal,
   clampInterval,
   isWritable,
+  minMax,
   ownerInstOf,
   parseCell,
   qualityView,
@@ -54,6 +56,31 @@ describe('归属实例：从 roster 的设备绑定反查', () => {
     expect(ownerInstOf(roster, 'devA')).toBe('mb1')
     expect(ownerInstOf(roster, 'devB')).toBe('cx1')
     expect(ownerInstOf(roster, 'nope')).toBeNull()
+  })
+})
+
+describe('minMax：大数组不使用展开参数', () => {
+  it('130000 个值仍能求 min/max（Math.min(...vals) 在此规模会 RangeError）', () => {
+    const values = Array.from({ length: 130_000 }, (_, i) => (i % 2 ? -i : i))
+    expect(minMax(values)).toEqual({ min: -129_999, max: 129_998 })
+    expect(minMax([])).toBeNull()
+  })
+})
+
+describe('downsamplePoints：大序列绘图前降采样', () => {
+  it('10000 点压到 ≤2000 且保留首尾', () => {
+    const points = Array.from({ length: 10_000 }, (_, i) => ({ ts: i, value: Math.sin(i / 50) }))
+    const out = downsamplePoints(points, 2000)
+    expect(out.length).toBeLessThanOrEqual(2000)
+    expect(out.length).toBeGreaterThan(1000)
+    expect(out[0]).toBe(points[0])
+    expect(out.at(-1)).toBe(points.at(-1))
+  })
+
+  it('不超过上限时原样返回副本', () => {
+    const points = [{ ts: 1, value: 1 }, { ts: 2, value: 2 }]
+    expect(downsamplePoints(points, 2000)).toEqual(points)
+    expect(downsamplePoints(points, 2000)).not.toBe(points)
   })
 })
 
