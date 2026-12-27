@@ -16,6 +16,8 @@ import Icon from '../components/ui/Icon.vue'
 import PublishDrawer, { type PublishTarget } from '../components/domain/PublishDrawer.vue'
 import ScriptEditor from '../components/domain/scripts/ScriptEditor.vue'
 import { useScriptsStore } from '../stores/scripts'
+import { useCapsStore } from '../stores/caps'
+import { ApiError } from '../api/http'
 import {
   TEMPLATE_BODIES,
   buildPackageRows,
@@ -24,8 +26,10 @@ import {
   parseRole,
   roleHint,
   validateMessage,
+  type PackageRow,
   type ScriptRole,
 } from '../lib/scriptsModel'
+import { stdlibSourceTone, stdlibSyncSummary, stdlibVersionLabel } from '../lib/stdlibModel'
 import { fetchRecentLogs, fetchPacketLogs, fetchRoster, reloadInstance, type LogEntry } from '../api/instances'
 import { packageDetail, syncPackages } from '../api/scripts'
 import { fetchAlarms } from '../api/alarms'
@@ -62,13 +66,19 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
   setTimeout(() => (toast.value.show = false), 3000)
 }
 
-onMounted(() => void store.load())
+const caps = useCapsStore()
+onMounted(() => {
+  void store.load()
+  void store.loadStdlib()
+  void caps.load()
+})
 
 /** `/lua/scripts` 含托管包目录（.package.json）；本地 Tab 只列真本地脚本，托管包在「已安装托管包」Tab 管理（FIX6）。 */
 const localScripts = computed(() => store.scripts.filter((s) => !s.managed))
 const tabs = computed(() => [
   { value: 'local', label: '本地脚本', count: localScripts.value.length },
   { value: 'packages', label: '已安装托管包', count: store.packages.length },
+  { value: 'stdlib', label: '标准库 stdlib', count: store.stdlib?.files.length },
 ])
 
 // ── 本地脚本搜索 ──
@@ -358,6 +368,110 @@ async function confirmDetach() {
   }
 }
 
+// ── C Lua 标准库（GET /lua/stdlib · POST /lua/stdlib/sync） ──
+const stdlibPin = ref<'locked' | 'auto'>('locked')
+const stdlibSyncing = ref(false)
+const stdlibResult = ref('')
+const stdlibAllowed = computed(() => caps.allow('lua_stdlib_sync'))
+async function doSyncStdlib() {
+  if (!stdlibAllowed.value) {
+    showToast('能力位 lua_stdlib_sync 不可用（需 lua-http feature）', 'bad')
+    return
+  }
+  stdlibSyncing.value = true
+  stdlibResult.value = ''
+  try {
+    const r = await store.syncStdlibLib(stdlibPin.value === 'auto' ? 'auto' : undefined)
+    stdlibResult.value = stdlibSyncSummary(r)
+    showToast(`标准库已同步：${stdlibVersionLabel(r?.report?.version ?? store.stdlib?.version)}`)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '标准库同步失败', 'bad')
+  } finally {
+    stdlibSyncing.value = false
+  }
+}
+
+// ── D 本地包导入 / 移除（POST /lua/packages/import · POST /lua/packages/{install_name}/remove） ──
+const importOpen = ref(false)
+const importFile = ref<File | null>(null)
+const importFileName = ref('')
+const importSubset = ref('')
+const importOverwrite = ref(false)
+const importError = ref('')
+const importResult = ref('')
+const importing = ref(false)
+function openImport() {
+  importFile.value = null
+  importFileName.value = ''
+  importSubset.value = ''
+  importOverwrite.value = false
+  importError.value = ''
+  importResult.value = ''
+  importOpen.value = true
+}
+function onImportFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0] ?? null
+  importFile.value = f
+  importFileName.value = f ? `${f.name} · ${Math.ceil(f.size / 1024)} KB` : ''
+}
+async function submitImport() {
+  if (!importFile.value) {
+    importError.value = '请先选择 .luapkg 或 .luabundle 文件'
+    importResult.value = ''
+    return
+  }
+  importing.value = true
+  importError.value = ''
+  importResult.value = ''
+  try {
+    const r = await store.importPkg(importFile.value, { subset: importSubset.value, overwrite: importOverwrite.value })
+    const inst = Array.isArray(r.installed) ? r.installed.length : r.installed ? 1 : 0
+    const failed = Array.isArray(r.failed) ? r.failed.length : r.failed ? 1 : 0
+    const warns = r.warnings ?? []
+    importResult.value = `trust=${r.trust ?? '—'} · installed=${inst} · failed=${failed} · warnings=${warns.length}${warns.length ? `（${warns.join('；')}）` : ''}`
+    showToast(`已导入本地包（${r.trust ?? 'import'} · POST /api/v1/lua/packages/import）`)
+  } catch (e) {
+    importError.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    importing.value = false
+  }
+}
+
+const removeAsk = ref('')
+const removeBlock = ref('')
+const removeBlockRefs = ref<string[]>([])
+const removing = ref(false)
+function askRemove(p: PackageRow) {
+  const refs = (p.refs || '').split(',').map((x) => x.trim()).filter(Boolean)
+  if (refs.length) {
+    removeBlock.value = p.install_name
+    removeBlockRefs.value = refs
+    return
+  }
+  removeAsk.value = p.install_name
+}
+async function confirmRemove() {
+  const name = removeAsk.value
+  if (!name) return
+  removing.value = true
+  try {
+    await store.removePkg(name)
+    removeAsk.value = ''
+    showToast(`已移除 ${name}（POST /lua/packages/{install_name}/remove）`)
+  } catch (e) {
+    removeAsk.value = ''
+    if (e instanceof ApiError && e.code === 'referenced') {
+      const rb = (e.details as { referenced_by?: string[] } | undefined)?.referenced_by ?? []
+      removeBlock.value = name
+      removeBlockRefs.value = rb
+    } else {
+      showToast(e instanceof Error ? e.message : '移除失败', 'bad')
+    }
+  } finally {
+    removing.value = false
+  }
+}
+
 // 申请发布（本地导出：打包 .luapkg）
 const publishOpen = ref(false)
 const publishTarget = ref<PublishTarget | null>(null)
@@ -417,12 +531,13 @@ function openPublish(name: string) {
     </p>
   </template>
 
-  <template v-else>
+  <template v-else-if="tab === 'packages'">
     <div class="source-bar">
       <div class="grow">
         <div class="src-title"><Icon name="package" size="sm" />已安装的托管包 <Badge tone="ok">签名目录</Badge></div>
         <div class="url mono cell-sub">GET /api/v1/lua/packages · 同步走 POST /api/v1/lua/packages/sync（验签 + 逐文件 sha256）</div>
       </div>
+      <Button icon="upload" title="POST /api/v1/lua/packages/import · .luapkg / .luabundle" @click="openImport()">导入本地包</Button>
       <Button :disabled="syncing" icon="cloud-download" @click="doSync()">{{ syncing ? '同步中…' : '同步' }}</Button>
     </div>
     <div class="toolbar">
@@ -456,6 +571,7 @@ function openPublish(name: string) {
                   <Button size="sm" icon="copy" @click="askClone(p.install_name)">复刻</Button>
                   <Button size="sm" icon="archive" @click="askRollback(p.install_name, p.version)">回滚</Button>
                   <Button size="sm" icon="unlink" @click="detachAsk = p.install_name">解除托管</Button>
+                  <Button size="sm" variant="danger" icon="trash" @click="askRemove(p)">移除</Button>
                 </div>
               </td>
             </tr>
@@ -466,7 +582,66 @@ function openPublish(name: string) {
     </div>
     <p class="note" style="margin-top: 12px">
       托管包由商店签名分发，本地<b>只读</b>；要修改请用详情里的<b>复刻为本地</b>（生成新脚本名副本、保留原托管包），或高级动作<b>解除托管（原地）</b>（保留原安装名与引用关系，之后不再接收远程升级）。参数在<b>实例</b>上配置，不写回包。
+      「导入本地包」走 <span class="mono">POST /api/v1/lua/packages/import</span>（.luapkg → trust=unsigned_import；.luabundle → signed_bundle，可带 packages 子集 / overwrite_modified）；行内「移除」走 <span class="mono">POST /api/v1/lua/packages/{install_name}/remove</span>，被实例引用 409 <span class="mono">referenced</span>（附 referenced_by）。
     </p>
+  </template>
+
+  <template v-else>
+    <div class="source-bar">
+      <div class="grow">
+        <div class="src-title">
+          <Icon name="layers" size="sm" />Lua 标准库 · _stdlib
+          <Badge :tone="store.stdlib?.version ? 'ok' : 'off'">{{ stdlibVersionLabel(store.stdlib?.version) }}</Badge>
+        </div>
+        <div class="url mono cell-sub">GET /api/v1/lua/stdlib · POST /api/v1/lua/stdlib/sync · upstream https://rsiot.github.io/lualib/</div>
+      </div>
+      <div><div class="cell-sub">文件</div><div>{{ store.stdlib?.files.length ?? 0 }}</div></div>
+      <div>
+        <div class="cell-sub">pin</div>
+        <select v-model="stdlibPin" class="mini-select" aria-label="同步 pin">
+          <option value="locked">锁定当前版本</option>
+          <option value="auto">跟随 latest（auto）</option>
+        </select>
+      </div>
+      <Button
+        variant="primary"
+        icon="cloud-download"
+        :disabled="stdlibSyncing || !stdlibAllowed"
+        :title="stdlibAllowed ? '' : '能力位 lua_stdlib_sync 不可用（需 lua-http feature）'"
+        @click="doSyncStdlib()"
+      >
+        {{ stdlibSyncing ? '同步中…' : '同步标准库' }}
+      </Button>
+    </div>
+    <p v-if="!stdlibAllowed" class="note warn" role="alert">能力位 <span class="mono">lua_stdlib_sync</span> 不可用（需 lua-http feature）：标准库同步按钮已禁用。</p>
+    <div v-if="store.stdlibError" class="note warn" role="alert">{{ store.stdlibError }}<Button size="sm" @click="store.loadStdlib()">重试</Button></div>
+    <div v-else-if="store.stdlibLoading && !store.stdlib" class="card card-b"><Skeleton :rows="3" /></div>
+    <template v-else>
+      <p v-if="stdlibResult" class="note" role="status">同步完成（POST /api/v1/lua/stdlib/sync）：{{ stdlibResult }}</p>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>文件</th><th>路径</th><th>版本</th><th>来源</th></tr></thead>
+            <tbody>
+              <tr v-for="f in store.stdlib?.files ?? []" :key="f.path">
+                <td class="mono cell-main">{{ f.name }}</td>
+                <td class="mono cell-sub">{{ f.path }}</td>
+                <td class="mono">{{ f.ver || '—' }}</td>
+                <td><Badge :tone="stdlibSourceTone(f.source)">{{ f.source }}</Badge></td>
+              </tr>
+              <tr v-if="(store.stdlib?.files.length ?? 0) === 0"><td colspan="4"><div class="muted-box">标准库为空（无种子文件）</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p class="note" style="margin-top: 12px">
+        标准库随二进制种子文件（<span class="mono">seed</span>）内置，<span class="mono">synced</span> 文件由
+        <span class="mono">POST /api/v1/lua/stdlib/sync</span> 更新（ed25519 验签 + 逐文件 sha256 + <span class="mono">_stdlib/</span> 原子替换，失败本地不动）。
+        pin 缺省锁定本地已装版本（<span class="mono">"auto"</span> 显式跟随 latest，持久化 <span class="mono">lua_stdlib_pin</span>）；同步需 lua-http + 能力位
+        <span class="mono">lua_stdlib_sync</span>（缺失时按钮禁用并给原因）。成功后批量 VM 级热加载运行中 Lua 实例（失败回退旧 VM），非运行实例记 skipped 不复活；返回
+        report{added,updated,removed,version} 与 reloaded。
+      </p>
+    </template>
   </template>
 
   <!-- 编辑器抽屉 -->
@@ -659,6 +834,73 @@ function openPublish(name: string) {
       保留原安装名 <span class="mono">{{ detachAsk }}</span> 与所有实例引用关系，删除 <span class="mono">.package.json</span> sidecar，脚本转为本地可编辑；原 Hub 包后续升级不再作用于它。
     </p>
     <p class="note warn" style="margin-top: 10px">这是高级动作：原托管版本后续升级不再作用于它；保留原安装名与引用关系，不会生成副本。需要保留托管版本同时修改时，请改用「复刻为本地」。</p>
+  </Modal>
+
+  <!-- D 导入本地包 -->
+  <Modal
+    :open="importOpen"
+    title="导入本地包"
+    icon="upload"
+    confirm-text="导入并验签"
+    :busy="importing"
+    @cancel="importOpen = false"
+    @confirm="submitImport"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      POST /api/v1/lua/packages/import（raw body）· <span class="mono">.luapkg</span> 单包 → <span class="mono">trust=unsigned_import</span>；
+      <span class="mono">.luabundle</span> 签名包集 → <span class="mono">trust=signed_bundle</span>（query 可带 packages=id@ver 子集与 overwrite_modified）。
+      导入不走 Hub 目录，不校验 publisher 白名单。
+    </p>
+    <label class="drop-zone" for="pkg-file" style="margin-top: 12px">
+      <Icon name="upload" />
+      <input id="pkg-file" type="file" accept=".luapkg,.luabundle" @change="onImportFile" />
+      <span>选择 .luapkg 或 .luabundle 文件（≤ 8 MiB）</span>
+      <span class="mono cell-sub">{{ importFileName || '未选择文件' }}</span>
+    </label>
+    <div class="field">
+      <label for="pkg-subset">bundle 子集（可选）</label>
+      <input id="pkg-subset" v-model="importSubset" class="input mono" placeholder="id@ver,id@ver（仅 .luabundle）" />
+    </div>
+    <div class="field">
+      <label for="pkg-overwrite">覆盖本地修改</label>
+      <label class="rt-opt" style="display: flex; align-items: center; gap: 6px; font-size: 12px">
+        <input id="pkg-overwrite" v-model="importOverwrite" type="checkbox" /> overwrite_modified=true
+      </label>
+    </div>
+    <p v-if="importError" class="note warn" role="alert">{{ importError }}</p>
+    <p v-if="importResult" class="note" role="status">导入完成：{{ importResult }}（POST /api/v1/lua/packages/import）</p>
+  </Modal>
+
+  <!-- D 移除被引用阻断说明 -->
+  <Modal
+    :open="!!removeBlock"
+    :title="`无法移除 ${removeBlock}`"
+    icon="alert"
+    confirm-text="知道了"
+    @cancel="removeBlock = ''"
+    @confirm="removeBlock = ''"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      该托管包仍被实例引用：409 <span class="mono">referenced</span>（referenced_by: <b>{{ removeBlockRefs.join(', ') || '—' }}</b>）。
+      请先在实例中解除引用，或改用「复刻为本地」/「解除托管」，再执行移除。
+    </p>
+    <p class="cell-sub" style="margin-top: 6px">POST /api/v1/lua/packages/{install_name}/remove → 409 referenced</p>
+  </Modal>
+
+  <!-- D 移除确认 -->
+  <Modal
+    :open="!!removeAsk"
+    :title="`移除托管包 · ${removeAsk}`"
+    icon="trash"
+    danger
+    confirm-text="移除"
+    :busy="removing"
+    @cancel="removeAsk = ''"
+    @confirm="confirmRemove"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      将删除安装目录 <span class="mono">scripts/{{ removeAsk }}</span>（POST /api/v1/lua/packages/{{ removeAsk }}/remove）。版本缓存保留（可重装）；仅删除本地安装，不影响 Hub 目录。
+    </p>
   </Modal>
 
   <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />

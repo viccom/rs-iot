@@ -113,3 +113,12 @@ describe('FIX6 真实 /config 扁平字段（lux bind+port、memory_limit_mb、l
     expect(nb.items).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'bridge', value: '未启用' })]))
   })
 })
+
+describe('AUV2-I 版本展示（GET /sysinfo.version）', () => {
+  it('groupConfig 第二参传入版本 → 服务卡片首个字段「版本」；缺省给 —', () => {
+    const g = groupConfig({ api_port: 20000 }, '20250123')
+    expect(g[0].items[0]).toEqual({ key: '版本', value: '20250123', mono: true })
+    const g2 = groupConfig({ api_port: 20000 })
+    expect(g2[0].items[0]).toEqual({ key: '版本', value: '—', mono: true })
+  })
+})

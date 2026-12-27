@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 实例详情抽屉（AUV2-T6；FIX2）：概览（配置 + GET /inst/stats 健康）/ 绑定设备 / 运行日志（级别/搜索/订阅实时）/
-// 通讯报文（方向/搜索/长度/ASCII/抓样+实时流）/ 底部重载实例（POST /lua/reload，失败显式提示）。
+// 实例详情抽屉（AUV2-T6；FIX2；AUV2-H）：概览（配置 + GET /inst/stats 健康）/ 绑定设备 / 运行日志（级别/搜索/订阅实时）/
+// 通讯报文（方向/搜索/长度/ASCII + 真实 trace 开关 POST/GET/DELETE /inst/trace + 实时流）/ 底部重载实例（POST /lua/reload）。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Drawer from '../../ui/Drawer.vue'
 import Tabs from '../../ui/Tabs.vue'
@@ -10,7 +10,6 @@ import Table from '../../ui/Table.vue'
 import EmptyState from '../../ui/EmptyState.vue'
 import Toast from '../../ui/Toast.vue'
 import {
-  activateTrace,
   fetchInstStats,
   fetchPacketLogs,
   fetchRecentLogs,
@@ -20,13 +19,16 @@ import {
 } from '../../../api/instances'
 import type { RosterEntry } from '../../../api/overview'
 import { fmtInt, fmtTime } from '../../../lib/format'
+import { traceRemainingSecs, traceStatusText, traceSupport, roleOf } from '../../../lib/instancesModel'
 import { packetRow, type PacketRow } from '../../../lib/realtimeModel'
 import { useRealtimeStore } from '../../../stores/realtime'
+import { useTraceStore } from '../../../stores/trace'
 
 const props = defineProps<{ open: boolean; entry: RosterEntry | null }>()
 const emit = defineEmits<{ close: [] }>()
 
 const rt = useRealtimeStore()
+const trace = useTraceStore()
 const tab = ref('overview')
 const logs = ref<LogEntry[]>([])
 const packets = ref<PacketRow[]>([])
@@ -122,18 +124,76 @@ async function loadLogs() {
   }
 }
 
-async function loadPackets(activate: boolean) {
+async function loadPackets() {
   if (!props.entry) return
   busy.value = true
   error.value = ''
   try {
-    if (activate) await activateTrace(props.entry.inst_id, 60)
     const entries = await fetchPacketLogs(props.entry.inst_id)
     packets.value = entries.map((e) => packetRow({ ts: e.ts, fields: e.fields, message: e.message }))
   } catch (e) {
     error.value = e instanceof Error ? e.message : '报文加载失败'
   } finally {
     busy.value = false
+  }
+}
+
+// ── H 报文 trace 开关（POST/GET/DELETE /inst/trace） ──
+const nowMs = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | null = null
+let refreshedFor = 0
+function startClock() {
+  if (clock) return
+  clock = setInterval(() => {
+    nowMs.value = Date.now()
+    const id = props.entry?.inst_id
+    const d = id ? trace.deadlineOf(id) : undefined
+    if (id && d && trace.isActive(id) && nowMs.value > d + 300 && refreshedFor !== d) {
+      refreshedFor = d
+      void trace.refresh()
+    }
+  }, 1000)
+}
+function stopClock() {
+  if (clock) {
+    clearInterval(clock)
+    clock = null
+  }
+}
+const entryId = computed(() => props.entry?.inst_id ?? '')
+const traceState = computed(() => (props.entry ? traceSupport(roleOf(props.entry), props.entry.state) : 'no-link'))
+const traceIsActive = computed(() => !!entryId.value && trace.isActive(entryId.value))
+const traceRemaining = computed(() => traceRemainingSecs(trace.deadlineOf(entryId.value), nowMs.value))
+const traceStatus = computed(() => traceStatusText(traceIsActive.value, traceRemaining.value))
+const traceBadgeText = computed(() => {
+  if (traceState.value === 'no-link') return '无链路'
+  if (traceState.value === 'not-running') return '实例未运行'
+  return traceStatus.value
+})
+const traceBusy = ref(false)
+async function toggleTrace() {
+  const id = entryId.value
+  if (!id) return
+  if (traceState.value !== 'ok') {
+    showToast(traceState.value === 'no-link' ? '该实例无通讯链路，不支持报文 trace' : '实例未运行：POST /api/v1/inst/trace 返回 404', 'bad')
+    return
+  }
+  traceBusy.value = true
+  try {
+    if (traceIsActive.value) {
+      await trace.stop(id)
+      showToast(`已提前关闭 ${id} 的报文 trace（DELETE /api/v1/inst/trace?inst_id=${id}）`)
+    } else {
+      await trace.activate(id, 60)
+      nowMs.value = Date.now()
+      refreshedFor = 0
+      showToast(`已激活 ${id} 报文 trace 60s（POST /api/v1/inst/trace · 状态经 GET /inst/trace）`)
+      void loadPackets()
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : 'trace 操作失败', 'bad')
+  } finally {
+    traceBusy.value = false
   }
 }
 
@@ -166,6 +226,14 @@ watch(
     logQ.value = ''
     pktDir.value = 'all'
     pktQ.value = ''
+    refreshedFor = 0
+    if (!open) {
+      stopClock()
+      return
+    }
+    nowMs.value = Date.now()
+    startClock()
+    void trace.refresh()
     await loadStats()
   },
 )
@@ -177,13 +245,15 @@ watch(tab, (t) => {
   } else stopLog()
   if (t === 'packets') {
     startPkt()
-    if (packets.value.length === 0) void loadPackets(false)
+    void trace.refresh()
+    if (packets.value.length === 0) void loadPackets()
   } else stopPkt()
 })
 
 onBeforeUnmount(() => {
   stopLog()
   stopPkt()
+  stopClock()
 })
 
 const healthRows = computed(() => {
@@ -313,7 +383,17 @@ const filteredPackets = computed(() => {
         </button>
         <input v-model="pktQ" class="search" placeholder="搜索 hex / ASCII" aria-label="搜索报文" />
         <span class="spacer" />
-        <Button size="sm" icon="zap" :disabled="busy" @click="loadPackets(true)">激活抓样</Button>
+        <Badge :tone="traceState === 'ok' ? (traceIsActive ? 'warn' : 'off') : 'off'">{{ traceBadgeText }}</Badge>
+        <Button
+          size="sm"
+          :icon="traceIsActive ? 'x' : 'zap'"
+          :variant="traceIsActive ? 'danger' : 'default'"
+          :disabled="busy || traceBusy || traceState !== 'ok'"
+          :title="traceState === 'ok' ? '' : traceState === 'not-running' ? '实例未运行：POST /api/v1/inst/trace 返回 404' : '非采集实例无收发报文链路'"
+          @click="toggleTrace()"
+        >
+          {{ traceIsActive ? '提前关闭' : '激活 trace 60s' }}
+        </Button>
       </div>
       <div class="table-wrap">
         <table>
@@ -327,12 +407,15 @@ const filteredPackets = computed(() => {
               <td class="cell-sub">{{ p.ts }}</td>
             </tr>
             <tr v-if="filteredPackets.length === 0">
-              <td colspan="5"><div class="muted-box">暂无报文（点「激活抓样」后 60s 内收发字节进入报文流）</div></td>
+              <td colspan="5"><div class="muted-box">暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）</div></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="cell-sub" style="margin-top: 6px">报文不落盘；激活后最多抓 60s（POST /inst/trace）；实时帧经 SSE packet（按 inst_id 过滤）。</p>
+      <p class="cell-sub" style="margin-top: 6px">
+        报文 trace 按实例激活：POST /api/v1/inst/trace {inst_id,duration_secs:60}；GET /inst/trace 返回当前 active 列表；DELETE /inst/trace?inst_id= 提前关闭；实例未运行 404。
+        激活后订阅 SSE packet 或补拉 GET /logs/recent?target=io_trace&amp;inst_id=；trace 只进内存 ring buffer（2000 条/实例），不落盘。
+      </p>
     </section>
 
     <template #footer>

@@ -272,3 +272,25 @@ export function defaultParams(model: DeviceModel | null | undefined): Record<str
 }
 
 export type { DeviceEntry, DeviceModel }
+
+// ── AUV2-H 实例报文 trace（POST/GET/DELETE /inst/trace） ──
+export type TraceSupport = 'ok' | 'no-link' | 'not-running'
+
+/** trace 仅对运行中的采集实例开放：加工/北向/外部/系统无收发报文链路，未运行 404。 */
+export function traceSupport(role: Role, state: string): TraceSupport {
+  if (role !== 'collect') return 'no-link'
+  if (state !== 'running') return 'not-running'
+  return 'ok'
+}
+
+/** 剩余秒数（deadline 缺省或已过 → null）。 */
+export function traceRemainingSecs(deadlineMs: number | undefined | null, nowMs: number): number | null {
+  if (deadlineMs === undefined || deadlineMs === null) return null
+  const left = deadlineMs - nowMs
+  return left > 0 ? Math.ceil(left / 1000) : null
+}
+
+export function traceStatusText(active: boolean, remaining: number | null): string {
+  if (!active) return '未激活'
+  return remaining !== null ? `已激活 · 剩余 ${remaining}s` : '已激活'
+}

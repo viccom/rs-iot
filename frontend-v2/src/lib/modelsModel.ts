@@ -131,3 +131,81 @@ export function upgradeCandidates(devreg: Record<string, DeviceEntry>, models: R
   }
   return n
 }
+
+// ── AUV2-E 平台模型 adopt：解析平台模型 JSON（含 provenance） ──
+export type AdoptParse =
+  | { ok: true; payload: Record<string, unknown>; modelId: string }
+  | { ok: false; error: string }
+
+/**
+ * `POST /sync/adopt` 只接受单个平台模型 JSON（含 provenance）；只针对已存在的本地记录
+ * （`model_id == source_id@revision`）。这里做前端前置校验，错误在提交前拦截。
+ */
+export function parseAdoptJson(text: string): AdoptParse {
+  const raw = (text ?? '').trim()
+  if (!raw) return { ok: false, error: '请粘贴或选择平台模型 JSON（含 provenance）' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (e) {
+    return { ok: false, error: `JSON 解析失败：${e instanceof Error ? e.message : String(e)}` }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, error: '平台模型 JSON 须为对象' }
+  const obj = parsed as Record<string, unknown>
+  const prov = obj.provenance
+  if (!prov || typeof prov !== 'object' || Array.isArray(prov)) {
+    return { ok: false, error: '缺 provenance：sync/adopt 只接受平台模型 JSON（本地导出需带 provenance）' }
+  }
+  const p = prov as Record<string, unknown>
+  if (typeof p.source_id !== 'string' || !p.source_id) {
+    return { ok: false, error: '缺 provenance.source_id：无法确定平台模型来源' }
+  }
+  const rev = typeof p.source_revision === 'number' ? p.source_revision : undefined
+  const modelId = typeof obj.model_id === 'string' && obj.model_id ? obj.model_id : rev !== undefined ? `${p.source_id}@${rev}` : ''
+  if (!modelId) return { ok: false, error: '缺 model_id（且 provenance.source_revision 非数字）' }
+  return { ok: true, payload: obj, modelId }
+}
+
+// ── AUV2-F 设备注册批量（POST /devreg/batch，整批原子） ──
+export interface BatchDeviceRow {
+  devid: string
+  model: string
+  params: string
+}
+
+export type BatchBuild = { ok: true; devices: DeviceEntry[] } | { ok: false; error: string; index?: number }
+
+/** 参数文本 `k=v, k2=v2`（逗号/空白分隔）→ params 对象。 */
+export function parseParamsText(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const pair of (text ?? '').split(/[,，\s]+/)) {
+    const i = pair.indexOf('=')
+    if (i <= 0) continue
+    const k = pair.slice(0, i).trim()
+    const v = pair.slice(i + 1).trim()
+    if (k) out[k] = v
+  }
+  return out
+}
+
+/** 批量登记前端校验 + 构包：devid 合法、批内不重复、模型存在 → DeviceEntry[]（overrides 空对象）。 */
+export function buildBatchDevices(rows: BatchDeviceRow[], modelIds: string[]): BatchBuild {
+  if (!rows.length) return { ok: false, error: '400 validation_failed：devices 不能为空' }
+  const known = new Set(modelIds)
+  const seen = new Set<string>()
+  const devices: DeviceEntry[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    const devid = r.devid.trim()
+    if (!devid || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(devid)) {
+      return { ok: false, error: `第 ${i + 1} 行 devid 非法（整批不写）`, index: i }
+    }
+    if (seen.has(devid)) return { ok: false, error: `devid 重复 ${devid}（整批不写）`, index: i }
+    seen.add(devid)
+    const model = r.model.trim()
+    if (!model) return { ok: false, error: `第 ${i + 1} 行未选择模型（整批不写）`, index: i }
+    if (!known.has(model)) return { ok: false, error: `第 ${i + 1} 行模型不存在 ${model}（整批不写）`, index: i }
+    devices.push({ devid, model, params: parseParamsText(r.params), overrides: {}, desc: null })
+  }
+  return { ok: true, devices }
+}

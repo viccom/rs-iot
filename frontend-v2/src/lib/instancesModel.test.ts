@@ -14,6 +14,9 @@ import {
   roleOf,
   roleOfApp,
   toInstConfig,
+  traceStatusText,
+  traceRemainingSecs,
+  traceSupport,
 } from './instancesModel'
 import type { RosterEntry } from '../api/overview'
 import type { PluginField } from './pluginSchemas'
@@ -251,5 +254,22 @@ describe('FIX6 targetOf：仅内置自监控使用「本进程 · Ns」', () => 
     ] as never)
     expect(rows[0].target).toBe('—')
     expect(rows[1].target).toBe('本进程 · 1s')
+  })
+})
+
+describe('AUV2-H trace 支持判定与剩余秒数', () => {
+  it('仅运行中的采集实例可激活 trace', () => {
+    expect(traceSupport('collect', 'running')).toBe('ok')
+    expect(traceSupport('collect', 'stopped')).toBe('not-running')
+    expect(traceSupport('transform', 'running')).toBe('no-link')
+    expect(traceSupport('system', 'running')).toBe('no-link')
+  })
+  it('traceRemainingSecs / traceStatusText', () => {
+    expect(traceRemainingSecs(1000 + 12_100, 1000)).toBe(13)
+    expect(traceRemainingSecs(1000, 2000)).toBeNull()
+    expect(traceRemainingSecs(undefined, 1000)).toBeNull()
+    expect(traceStatusText(false, null)).toBe('未激活')
+    expect(traceStatusText(true, 42)).toBe('已激活 · 剩余 42s')
+    expect(traceStatusText(true, null)).toBe('已激活')
   })
 })

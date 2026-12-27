@@ -11,6 +11,8 @@ const props = defineProps<{
   theme: 'light' | 'dark'
   /** 网关硬件 ID；未接入时隐藏。 */
   gatewayId?: string
+  /** GET /sysinfo.version；未取到时不显示。 */
+  version?: string
 }>()
 const emit = defineEmits<{ toggleTheme: [] }>()
 
@@ -31,6 +33,7 @@ const envTag = (import.meta.env.VITE_ENV_TAG as string | undefined) || '开发�
     <Breadcrumb />
     <div class="topbar-right">
       <Tag variant="env">{{ envTag }}</Tag>
+      <span v-if="version" class="mono cell-sub version-tag" title="版本（GET /api/v1/sysinfo · version）">{{ version }}</span>
       <span class="mono gw-id" :title="gatewayId ? '网关 ID' : '网关 ID（待接入）'">{{ gatewayId || '—' }}</span>
       <button
         type="button"

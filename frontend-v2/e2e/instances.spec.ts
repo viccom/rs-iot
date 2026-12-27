@@ -178,7 +178,26 @@ test('@FIX2 实例详情运行日志：订阅追加 SSE log 帧 + 级别/关键�
   await expect(drawer.locator('.muted-box')).toContainText('无匹配日志')
 })
 
-test('@FIX2 实例详情通讯报文：激活抓样、长度/ASCII 列、方向与关键字过滤、SSE packet 追加', async ({ page }) => {
+test('@FIX2+AUV2-H 实例详情通讯报文：trace 开关（POST/GET/DELETE）、长度/ASCII 列、方向与关键字过滤、SSE packet 追加', async ({ page }) => {
+  let traceActive: string[] = []
+  const traceCalls: string[] = []
+  await page.route('**/api/v1/inst/trace*', async (r) => {
+    const req = r.request()
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON()
+      traceCalls.push('POST ' + body.inst_id + ' ' + body.duration_secs)
+      traceActive = [body.inst_id]
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', deadline_ms: Date.now() + 60000 }) })
+    }
+    if (req.method() === 'DELETE') {
+      const id = new URL(req.url()).searchParams.get('inst_id')
+      traceCalls.push('DELETE ' + id)
+      traceActive = traceActive.filter((x) => x !== id)
+      return r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
+    }
+    traceCalls.push('GET')
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ active: traceActive }) })
+  })
   await page.route('**/api/v1/logs/recent*', (r) => {
     const url = r.request().url()
     if (url.includes('target=io_trace')) {
@@ -194,7 +213,11 @@ test('@FIX2 实例详情通讯报文：激活抓样、长度/ASCII 列、方向�
   await page.locator('tbody tr', { hasText: 'mb_gateway' }).getByRole('button', { name: '详情' }).click()
   const drawer = page.getByRole('dialog', { name: /实例详情/ })
   await drawer.getByRole('tab', { name: '通讯报文' }).click()
-  await drawer.getByRole('button', { name: '激活抓样' }).click()
+  await expect(drawer.getByText('未激活')).toBeVisible()
+  await drawer.getByRole('button', { name: '激活 trace 60s' }).click()
+  await expect.poll(() => traceCalls).toContain('POST mb_gateway 60')
+  await expect(drawer.getByText(/已激活/)).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '提前关闭' })).toBeVisible()
   await expect(drawer.locator('tbody tr').first()).toContainText('TX')
   await expect(drawer.locator('tbody tr').first()).toContainText('4 B')
   await expect(drawer.locator('tbody tr').first()).toContainText('01 03 00 41')
@@ -209,6 +232,10 @@ test('@FIX2 实例详情通讯报文：激活抓样、长度/ASCII 列、方向�
   await expect(drawer.locator('tbody')).toContainText('0A 7B')
   await drawer.getByLabel('搜索报文').fill('zzz')
   await expect(drawer.locator('tbody')).toContainText('暂无报文')
+  // 提前关闭（DELETE /inst/trace?inst_id=）
+  await drawer.getByRole('button', { name: '提前关闭' }).click()
+  await expect.poll(() => traceCalls).toContain('DELETE mb_gateway')
+  await expect(drawer.getByText('未激活')).toBeVisible()
 })
 
 test('@FIX1/A1 新建加工实例：subscribe（string[]）逗号输入 → inst/set 收到字符串数组', async ({ page }) => {

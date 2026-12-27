@@ -90,3 +90,57 @@ export const packPackage = (body: {
   license: string
   roles?: string[]
 }) => apiFetchBlob('/lua/packages/pack', { method: 'POST', body })
+
+// ── Lua 标准库（rest-api §4.6） ──
+export interface StdlibFile {
+  name: string
+  path: string
+  ver: string | null
+  source: 'synced' | 'seed' | string
+}
+
+export interface StdlibInfo {
+  version: string | null
+  files: StdlibFile[]
+}
+
+export interface StdlibSyncOutcome {
+  status?: string
+  upstream?: string
+  pin?: string | null
+  report?: { added?: number; updated?: number; removed?: number; version?: string | null }
+  reloaded?: { inst_id?: string; result?: string }[]
+  warnings?: string[]
+}
+
+export const fetchStdlib = () => apiFetch<StdlibInfo>('/lua/stdlib')
+
+export const syncStdlib = (body: { upstream?: string; pin?: string } = {}) =>
+  apiFetch<StdlibSyncOutcome>('/lua/stdlib/sync', { method: 'POST', body })
+
+// ── 本地包导入 / 移除 ──
+export interface ImportOutcome {
+  trust?: string
+  installed?: unknown
+  failed?: unknown
+  warnings?: string[]
+  reloaded?: unknown[]
+}
+
+const LUABUNDLE_RE = /\.luabundle$/i
+
+export const importPackage = (file: File, opts: { subset?: string; overwrite?: boolean } = {}) =>
+  apiFetch<ImportOutcome>('/lua/packages/import', {
+    method: 'POST',
+    body: file,
+    headers: {
+      'Content-Type': LUABUNDLE_RE.test(file.name) ? 'application/vnd.iot.luabundle' : 'application/vnd.iot.luapkg',
+    },
+    query: { packages: opts.subset?.trim() || undefined, overwrite_modified: opts.overwrite ? 'true' : undefined },
+  })
+
+export const removePackage = (installName: string, purgeCache = false) =>
+  apiFetch<{ status?: string }>(`/lua/packages/${encodeURIComponent(installName)}/remove`, {
+    method: 'POST',
+    body: { purge_cache: purgeCache },
+  })

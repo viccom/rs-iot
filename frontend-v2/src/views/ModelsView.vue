@@ -15,9 +15,10 @@ import Skeleton from '../components/ui/Skeleton.vue'
 import Icon from '../components/ui/Icon.vue'
 import ModelFormDrawer from '../components/domain/models/ModelFormDrawer.vue'
 import ModelDetailDrawer from '../components/domain/models/ModelDetailDrawer.vue'
+import DiscoveryPanel from '../components/domain/models/DiscoveryPanel.vue'
 import PublishDrawer, { type PublishTarget } from '../components/domain/PublishDrawer.vue'
 import { useModelsStore } from '../stores/models'
-import type { ModelRow } from '../lib/modelsModel'
+import { buildBatchDevices, parseAdoptJson, type BatchDeviceRow, type ModelRow } from '../lib/modelsModel'
 import { fmtAgo, fmtTime } from '../lib/format'
 import type { DeviceModel } from '../lib/devmeta'
 import { ApiError } from '../api/http'
@@ -37,10 +38,16 @@ const rows = computed(() => {
 const devRows = computed(() => store.devRows)
 const managedCount = computed(() => store.rows.filter((r) => r.managed).length)
 
+const discCount = ref<number | null>(null)
 const tabs = computed(() => [
   { value: 'models', label: '设备模型', count: store.rows.length },
   { value: 'devreg', label: '设备注册', count: devRows.value.length },
+  { value: 'disc', label: '发现队列', count: discCount.value ?? undefined },
 ])
+/** 发现队列采纳时可选目标：仅本地模型（平台托管 409 platform_managed）。 */
+const localModelOptions = computed(() =>
+  store.rows.filter((r) => !r.managed).map((r) => ({ model_id: r.model_id, name: r.name })),
+)
 
 function showToast(message: string, tone: 'info' | 'bad' = 'info') {
   toast.value = { show: true, message, tone }
@@ -153,6 +160,122 @@ function openPublish(id: string) {
   publishOpen.value = true
 }
 
+// ── E 导入平台模型（sync/adopt） ──
+const adoptOpen = ref(false)
+const adoptJson = ref('')
+const adoptError = ref('')
+const adoptBusy = ref(false)
+function openAdopt() {
+  adoptJson.value = ''
+  adoptError.value = ''
+  adoptOpen.value = true
+}
+function onAdoptFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  if (!f) return
+  const rd = new FileReader()
+  rd.onload = () => {
+    adoptJson.value = String(rd.result ?? '')
+  }
+  rd.readAsText(f)
+}
+async function submitAdopt() {
+  const parsed = parseAdoptJson(adoptJson.value)
+  if (!parsed.ok) {
+    adoptError.value = parsed.error
+    return
+  }
+  const local = store.rows.find((r) => r.model_id === parsed.modelId)
+  if (local?.managed) {
+    adoptError.value = `409 platform_managed：${parsed.modelId} 已是平台托管模型`
+    return
+  }
+  if (!local) {
+    adoptError.value = `404：本机无对应本地记录 ${parsed.modelId}（adopt 仅针对已存在的本地记录，model_id == source_id@revision）`
+    return
+  }
+  adoptBusy.value = true
+  adoptError.value = ''
+  try {
+    const r = await store.adopt(parsed.payload)
+    adoptOpen.value = false
+    showToast(`已接入平台模型 ${r.model_id ?? parsed.modelId}（POST /api/v1/sync/adopt · 已挂 provenance，只读）`)
+  } catch (e) {
+    adoptError.value = e instanceof Error ? e.message : 'adopt 失败'
+  } finally {
+    adoptBusy.value = false
+  }
+}
+
+// ── E 退役平台托管模型（sync/retire） ──
+const retireAsk = ref('')
+const retireBlock = ref('')
+const retireBlockRefs = ref<string[]>([])
+const retiring = ref(false)
+function askRetire(id: string) {
+  const refs = Object.values(store.devreg)
+    .filter((d) => d.model === id)
+    .map((d) => d.devid)
+  if (refs.length) {
+    retireBlock.value = id
+    retireBlockRefs.value = refs
+    return
+  }
+  retireAsk.value = id
+}
+async function confirmRetire() {
+  const id = retireAsk.value
+  if (!id) return
+  retiring.value = true
+  try {
+    await store.retire(id)
+    retireAsk.value = ''
+    showToast(`已退役平台托管模型 ${id}（POST /api/v1/sync/retire）`)
+  } catch (e) {
+    retireAsk.value = ''
+    showToast(e instanceof Error ? e.message : '退役失败', 'bad')
+  } finally {
+    retiring.value = false
+  }
+}
+
+// ── F 设备注册批量登记（devreg/batch 整批原子） ──
+const batchOpen = ref(false)
+const batchRows = ref<BatchDeviceRow[]>([])
+const batchError = ref('')
+const batchBusy = ref(false)
+const modelIds = computed(() => store.rows.map((r) => r.model_id))
+function openBatch() {
+  batchRows.value = [{ devid: '', model: modelIds.value[0] ?? '', params: '' }]
+  batchError.value = ''
+  batchOpen.value = true
+}
+function addBatchRow() {
+  batchRows.value.push({ devid: '', model: modelIds.value[0] ?? '', params: '' })
+}
+function removeBatchRow(i: number) {
+  batchRows.value = batchRows.value.filter((_, idx) => idx !== i)
+}
+async function submitBatch() {
+  const b = buildBatchDevices(batchRows.value, modelIds.value)
+  if (!b.ok) {
+    batchError.value = b.error
+    return
+  }
+  batchBusy.value = true
+  batchError.value = ''
+  try {
+    const r = await store.batchRegister(b.devices)
+    batchOpen.value = false
+    const devids = r.devids ?? b.devices.map((d) => d.devid)
+    showToast(`批量登记完成：count=${r.count ?? devids.length} · devids=[${devids.join(',')}]（POST /api/v1/devreg/batch，整批原子）`)
+  } catch (e) {
+    batchError.value = e instanceof Error ? e.message : '批量登记失败'
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 // 批量升级
 const upOpen = ref(false)
 const upFrom = ref('')
@@ -193,6 +316,7 @@ async function doUpgrade() {
   <PageHead title="设备模型" sub="本地模型与设备注册 · 云端型号请到「市场」浏览安装（安装后为平台托管只读）">
     <template #actions>
       <RouterLink class="btn" :to="{ name: 'market', query: { tab: 'models' } }"><Icon name="store" />浏览模型市场</RouterLink>
+      <Button icon="cloud" title="POST /api/v1/sync/adopt · 平台模型 JSON（含 provenance）" @click="openAdopt()">导入平台模型</Button>
       <Button variant="primary" icon="plus" @click="openCreate()">新建模型</Button>
     </template>
   </PageHead>
@@ -243,6 +367,7 @@ async function doUpgrade() {
                   <template v-if="r.managed">
                     <Button size="sm" icon="copy" @click="openClone(r.model_id)">复刻</Button>
                     <Button size="sm" icon="unlink" @click="detachAsk = r.model_id">解除托管</Button>
+                    <Button size="sm" variant="danger" icon="trash" title="POST /api/v1/sync/retire" @click="askRetire(r.model_id)">退役</Button>
                   </template>
                   <template v-else>
                     <Button size="sm" icon="upload" @click="openPublish(r.model_id)">申请发布</Button>
@@ -258,17 +383,19 @@ async function doUpgrade() {
     </div>
     <p class="note" style="margin-top: 12px">
       新建走 <span class="mono">devmodel/set</span>（create-only，重名 409）；编辑走 <span class="mono">devmodel/update</span>（整包替换 + 引用预检，引用设备需重启实例生效）。
-      平台托管只读：可「复刻为本地（保留原包）」或「解除托管（原地）」；本地模型可「申请发布到市场」（云端账户待接入；本地导出入口已可用）。
+      平台托管只读：可「复刻为本地（保留原包）」、「解除托管（原地）」或「退役」（<span class="mono">POST /api/v1/sync/retire</span>：仅托管记录，有设备引用 409 <span class="mono">referenced</span>，无引用则删除托管记录）；本地模型可「申请发布到市场」（云端账户待接入；本地导出入口已可用）。
+      「导入平台模型」走 <span class="mono">POST /api/v1/sync/adopt</span>：仅针对已存在的本地记录（<span class="mono">model_id == source_id@revision</span>）替换并挂 provenance（content_hash 按原始 JSON 复核）。
     </p>
   </template>
 
-  <template v-else>
+  <template v-else-if="tab === 'devreg'">
     <div class="source-bar">
       <div class="grow">
         <div class="src-title"><Icon name="trend-up" size="sm" />批量升级设备模型 <Badge tone="off">不自动改动已有设备</Badge></div>
         <div class="url mono cell-sub">POST /api/v1/devreg/retarget · {from_model, to_model, devids?} · 整批原子，校验 params / overrides</div>
       </div>
       <div><div class="cell-sub">可升级设备</div><div>{{ upgradableCount }}</div></div>
+      <Button icon="plus" title="POST /api/v1/devreg/batch · 整批原子" @click="openBatch()">批量登记</Button>
       <Button variant="primary" icon="trend-up" @click="upOpen = true">批量升级向导</Button>
     </div>
 
@@ -291,8 +418,17 @@ async function doUpgrade() {
     </div>
     <p class="note" style="margin-top: 12px">
       设备注册表为全局所有设备：从实例表单「按模型新建并绑定」创建的设备也会出现在这里，可被其他实例复用。点表在实例启动时展开：<span class="mono">retarget</span> 成功后运行中的采集实例需重启才按新模型采集（响应 <span class="mono">restart_required=true</span>）；任一设备校验失败整批 409 并带冲突明细。
+      「批量登记」走 <span class="mono">POST /api/v1/devreg/batch</span>：语义同逐条 devreg/set（upsert），整批原子（先全部校验后写，任一失败 400 <span class="mono">validation_failed</span> 整批不写；空 devices 400），返回 count / devids。
     </p>
   </template>
+
+  <DiscoveryPanel
+    v-else
+    :local-models="localModelOptions"
+    @count="(n) => (discCount = n)"
+    @changed="store.load()"
+    @notify="(m, t) => showToast(m, t)"
+  />
 
   <ModelDetailDrawer
     :open="!!detailId"
@@ -381,6 +517,96 @@ async function doUpgrade() {
       <input v-model="upDevids" type="checkbox" :value="d.devid" />{{ d.devid }}
     </label>
     <p v-if="upError" class="note warn" role="alert">{{ upError }}</p>
+  </Modal>
+
+  <!-- E 导入平台模型（sync/adopt） -->
+  <Modal
+    :open="adoptOpen"
+    title="导入平台模型（sync/adopt）"
+    icon="cloud"
+    wide
+    confirm-text="提交 adopt"
+    :busy="adoptBusy"
+    @cancel="adoptOpen = false"
+    @confirm="submitAdopt"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      POST /api/v1/sync/adopt · body 为<b>单个平台模型 JSON（含 provenance）</b>。仅针对已存在的本地记录（<span class="mono">model_id == source_id@revision</span>）：用平台模型替换并挂 provenance；已托管 409 <span class="mono">platform_managed</span>；不存在 404；引用设备在新模型下须合法否则 409 <span class="mono">reference_conflict</span>。content_hash 按原始 JSON 复核（sha256 canonical 去 provenance）。
+    </p>
+    <div class="field">
+      <label for="model-adopt-file">平台模型 JSON 文件</label>
+      <input id="model-adopt-file" type="file" accept=".json" @change="onAdoptFile" />
+      <div class="help">选择 .model.json（或 bundle models[] 中的单个元素）</div>
+    </div>
+    <textarea
+      v-model="adoptJson"
+      class="payload mono"
+      style="margin-top: 10px; min-height: 180px; width: 100%"
+      spellcheck="false"
+      aria-label="平台模型 JSON"
+      placeholder='粘贴平台模型 JSON（含 provenance）'
+    ></textarea>
+    <p v-if="adoptError" class="note warn" role="alert">{{ adoptError }}</p>
+  </Modal>
+
+  <!-- E 退役平台托管模型：被引用阻断说明 -->
+  <Modal
+    :open="!!retireBlock"
+    :title="`无法退役 ${retireBlock}`"
+    icon="alert"
+    confirm-text="知道了"
+    @cancel="retireBlock = ''"
+    @confirm="retireBlock = ''"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      409 <span class="mono">referenced</span>：该托管模型仍被 <b>{{ retireBlockRefs.join(', ') }}</b> 引用。请先为这些设备 retarget 其他模型（设备注册 → 批量升级），再退役；或改用「解除托管（detach）」保留本地可编辑。
+    </p>
+    <p class="cell-sub" style="margin-top: 6px">POST /api/v1/sync/retire → 409 {code:"referenced", referenced_by:[...]}</p>
+  </Modal>
+
+  <!-- E 退役确认 -->
+  <Modal
+    :open="!!retireAsk"
+    :title="`退役平台托管模型 · ${retireAsk}`"
+    icon="trash"
+    danger
+    confirm-text="退役"
+    :busy="retiring"
+    @cancel="retireAsk = ''"
+    @confirm="confirmRetire"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      POST /api/v1/sync/retire · {model_id:"{{ retireAsk }}"}。仅托管记录可退役，无设备引用则删除平台托管记录。
+      <b>与「解除托管（detach）」不同</b>：detach 摘掉 provenance、保留 model_id 转本地可编辑；retire 删除托管记录。
+    </p>
+  </Modal>
+
+  <!-- F 批量登记设备（devreg/batch） -->
+  <Modal
+    :open="batchOpen"
+    title="批量登记设备"
+    icon="plus"
+    wide
+    confirm-text="批量登记（原子）"
+    :busy="batchBusy"
+    @cancel="batchOpen = false"
+    @confirm="submitBatch"
+  >
+    <p class="cell-sub" style="font-size: 13px">
+      POST /api/v1/devreg/batch · body <span class="mono">{devices:[DeviceEntry,...]}</span>（语义同逐条 devreg/set，upsert；<b>整批原子</b>：先全部校验后写，任一条失败 400 <span class="mono">validation_failed</span> 整批不写；空 devices 400），返回 <span class="mono">{status,count,devids}</span>。
+    </p>
+    <div class="sec-title">设备行 <span class="cell-sub">devid · 模型 · 实例化参数（key=value，可逗号分隔）· 操作</span></div>
+    <div v-for="(r, i) in batchRows" :key="i" class="batch-row">
+      <input v-model="r.devid" class="input mono" placeholder="devid" :aria-label="`设备 ID ${i + 1}`" />
+      <select v-model="r.model" class="mini-select" :aria-label="`模型 ${i + 1}`">
+        <option value="">（选择模型）</option>
+        <option v-for="m in modelIds" :key="m" :value="m">{{ m }}</option>
+      </select>
+      <input v-model="r.params" class="input mono" placeholder="hbase=0, io=0" :aria-label="`实例化参数 ${i + 1}`" />
+      <Button size="sm" variant="danger" icon="trash" :aria-label="`移除行 ${i + 1}`" @click="removeBatchRow(i)" />
+    </div>
+    <Button size="sm" icon="plus" @click="addBatchRow()">添加一行</Button>
+    <p v-if="batchError" class="note warn" role="alert">{{ batchError }}</p>
   </Modal>
 
   <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />

@@ -5,7 +5,10 @@ import Button from '../../ui/Button.vue'
 import Chip from '../../ui/Chip.vue'
 import Segmented from '../../ui/Segmented.vue'
 import EmptyState from '../../ui/EmptyState.vue'
+import Tag from '../../ui/Tag.vue'
+import Badge from '../../ui/Badge.vue'
 import TrendChart, { type Series } from './TrendChart.vue'
+import { fetchHistoryStats, type HistoryStats } from '../../../api/data'
 import { useDataStore } from '../../../stores/data'
 import {
   AGGS_LIST,
@@ -22,7 +25,7 @@ import {
   type Agg,
   type RangePreset,
 } from '../../../lib/dataModel'
-import { fmtInt, fmtTime } from '../../../lib/format'
+import { fmtInt, fmtTime, fmtValue } from '../../../lib/format'
 
 export interface HistoryGateProp {
   available: boolean
@@ -45,6 +48,8 @@ const mode = ref('chart')
 const hidden = ref<string[]>([])
 const note = ref('')
 const resultSub = ref('')
+const statsBusy = ref(false)
+const statsRows = ref<{ tag: string; label: string; stats?: HistoryStats; error?: string }[]>([])
 
 // 预设范围 → 回填自定义起止输入；手动改时间 → range 切 'custom'
 watch(
@@ -154,7 +159,28 @@ async function run() {
   const c = clampInterval(w.start, w.end, interval.value)
   if (c.clamped) note.value = `间隔已按后端护栏放大到 ${c.interval}s（桶数上限 100000）`
   else note.value = ''
-  await store.runHistory(buildHistoryQueries(devid.value, vars.value, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
+  const devId = devid.value
+  const statVars = [...vars.value]
+  await store.runHistory(buildHistoryQueries(devId, statVars, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
+  // G 窗口统计（GET /history/stats）：与图表同一查询窗口；每序列独立调用、单条失败只标记该行
+  statsBusy.value = true
+  statsRows.value = []
+  try {
+    const rows = await Promise.all(
+      statVars.map(async (tag) => {
+        const label = varLabel(tag)
+        try {
+          const r = await fetchHistoryStats(devId, tag, w.start, w.end)
+          return { tag, label, stats: r?.stats }
+        } catch (e) {
+          return { tag, label, error: e instanceof Error ? e.message : '统计失败' }
+        }
+      }),
+    )
+    statsRows.value = rows
+  } finally {
+    statsBusy.value = false
+  }
   const total = store.historyResults.reduce((n, r) => n + (r.points?.length ?? 0), 0)
   note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
   const aggLabel = AGGS_LIST.find((a) => a.value === agg.value)?.label ?? agg.value
@@ -174,6 +200,15 @@ const axisNote = computed(() => {
   const name = (u: string | undefined) => (u === undefined || u === '' ? '无量纲' : u)
   return r === undefined ? `单轴 ${name(l)}` : `左轴 ${name(l)} · 右轴 ${name(r)}`
 })
+
+function unitOf(tag: string): string {
+  const u = store.tags[`${devid.value}.${tag}`]?.unit
+  return typeof u === 'string' ? u : ''
+}
+function qualityClass(q: string | undefined | null): string {
+  if (!q || q === 'good') return 'q-good'
+  return q.startsWith('bad') ? 'q-bad' : 'q-uncertain'
+}
 
 function toggleLegend(name: string) {
   hidden.value = hidden.value.includes(name) ? hidden.value.filter((x) => x !== name) : [...hidden.value, name]
@@ -244,6 +279,43 @@ function exportCsv() {
         <Button variant="primary" icon="search" :disabled="store.historyBusy || !gate.available" @click="run()">{{ store.historyBusy ? '查询中…' : '查询' }}</Button>
       </div>
       <p v-if="note" class="cell-sub" style="margin-top: 8px">{{ note }}</p>
+    </div>
+  </div>
+
+  <div v-if="statsRows.length || statsBusy" class="card" style="margin-top: 12px">
+    <div class="card-h">
+      窗口统计
+      <span class="sub">GET /api/v1/history/stats?dev_id=&amp;tag=&amp;start=&amp;end= → {count,truncated,last,last_ts,last_quality,avg,min,max,sum}</span>
+    </div>
+    <div v-if="statsBusy" class="card-b cell-sub">统计中…</div>
+    <div v-else class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>变量</th><th class="num">count</th><th class="num">last</th><th>last_ts · 质量</th>
+            <th class="num">avg</th><th class="num">min</th><th class="num">max</th><th class="num">sum</th><th>truncated</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in statsRows" :key="r.tag">
+            <td><Tag>{{ r.tag }}</Tag> <span class="cell-sub">{{ r.label }}</span></td>
+            <template v-if="r.stats">
+              <td class="num">{{ fmtInt(r.stats.count) }}</td>
+              <td class="num mono">{{ fmtValue(r.stats.last) }} <span class="cell-sub">{{ unitOf(r.tag) }}</span></td>
+              <td class="mono cell-sub">{{ fmtTime(r.stats.last_ts) }} · <span :class="qualityClass(r.stats.last_quality)">{{ r.stats.last_quality || 'good' }}</span></td>
+              <td class="num mono">{{ fmtValue(r.stats.avg) }}</td>
+              <td class="num mono">{{ fmtValue(r.stats.min) }}</td>
+              <td class="num mono">{{ fmtValue(r.stats.max) }}</td>
+              <td class="num mono">{{ fmtValue(r.stats.sum) }}</td>
+              <td><Badge :tone="r.stats.truncated ? 'warn' : 'off'">{{ r.stats.truncated ? 'true' : 'false' }}</Badge></td>
+            </template>
+            <td v-else colspan="8" class="cell-sub text-danger">{{ r.error }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-b">
+      <div class="cell-sub">每序列独立调用 stats（dev_id / tag / start / end 全必填，缺一 400）；truncated=true 表示窗口点数超过统计上限，avg/min/max/sum 按截断后子集计算；last_quality 给最后一点质量（good / uncertain / bad:…）。与图表使用同一查询窗口。</div>
     </div>
   </div>
 

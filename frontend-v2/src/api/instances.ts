@@ -83,3 +83,8 @@ export const activateTrace = (instId: string, durationSecs = 60) =>
     method: 'POST',
     body: { inst_id: instId, duration_secs: durationSecs },
   })
+
+export const fetchTraceActive = () => apiFetch<{ active?: string[] }>('/inst/trace')
+
+export const stopTrace = (instId: string) =>
+  apiFetch<{ status?: string }>('/inst/trace', { method: 'DELETE', query: { inst_id: instId } })

@@ -11,6 +11,8 @@ withDefaults(
     confirmText?: string
     cancelText?: string
     busy?: boolean
+    /** 宽弹窗（表格 / 多行编辑 / JSON 粘贴）。 */
+    wide?: boolean
   }>(),
   { confirmText: '确认', cancelText: '取消' },
 )
@@ -26,7 +28,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
     :aria-label="title"
     @keydown.esc="emit('cancel')"
   >
-    <div class="modal-box">
+    <div class="modal-box" :class="{ wide }">
       <h3>
         <Icon v-if="icon" :name="icon" :class="{ 'text-danger': danger }" />
         {{ title }}

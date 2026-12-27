@@ -18,6 +18,7 @@ import DeleteCascadeModal from '../components/domain/instances/DeleteCascadeModa
 import TokenOnceModal from '../components/domain/instances/TokenOnceModal.vue'
 import { useInstancesStore } from '../stores/instances'
 import { useRealtimeStore } from '../stores/realtime'
+import { useTraceStore } from '../stores/trace'
 import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
 import { createModel } from '../api/models'
 import { FAMILIES, ROLE_NOTES, ROLE_TABS, familyCounts, filterRows, roleOfApp, type Family, type InstRow, type Role } from '../lib/instancesModel'
@@ -25,6 +26,7 @@ import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
 const store = useInstancesStore()
 const rt = useRealtimeStore()
+const trace = useTraceStore()
 const router = useRouter()
 const route = useRoute()
 /** 脚本页「新建测试实例」预填（?new=<app>&role=<role>&script=<name>）。 */
@@ -67,6 +69,7 @@ function showToast(message: string, tone: 'info' | 'bad' = 'info') {
 
 onMounted(() => {
   void store.load()
+  void trace.refresh()
   // SSE state 帧：实例启停/状态迁移实时反映到列表（FIX2）
   unsubState = rt.subscribe('state', (raw) => {
     const f = raw as { inst_id?: string; state?: string }
@@ -233,7 +236,7 @@ async function createModelFromForm(m: DeviceModel) {
     <Button size="sm" @click="store.load()">重试</Button>
   </div>
   <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="6" /></div>
-  <InstancesTable v-else :rows="rows" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
+  <InstancesTable v-else :rows="rows" :trace-active="trace.active" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
 
   <InstanceDetailDrawer :open="detailOpen" :entry="detailEntry" @close="detailOpen = false" />
   <InstanceFormDrawer

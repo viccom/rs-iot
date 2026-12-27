@@ -48,6 +48,14 @@ async function mockAll(page: Page) {
     ] }],
     ['**/api/v1/command/send', { status: 'ok', request_id: 'r1', acked: true }],
   ]
+  await page.route('**/api/v1/history/stats*', (route) => {
+    const url = new URL(route.request().url())
+    const tag = url.searchParams.get('tag') || ''
+    const stats = tag === 'flow'
+      ? { count: 3, truncated: false, last: 3, last_ts: 1700000120, last_quality: 'bad:BadTimeout', avg: 2, min: 1, max: 3, sum: 6 }
+      : { count: 3, truncated: true, last: 32, last_ts: 1700000120, last_quality: null, avg: 31, min: 30, max: 32, sum: 93 }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dev_id: url.searchParams.get('dev_id'), tag, stats }) })
+  })
   for (const [pattern, body] of routes) {
     await page.route(pattern, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }))
   }
@@ -128,7 +136,7 @@ test('@T7 历史查询：图表/表格切换与坏质量标记', async ({ page }
   await expect(page.locator('.legend-chip', { hasText: 'flow' })).toHaveAttribute('aria-pressed', 'true')
 
   await page.getByRole('button', { name: '表格' }).click()
-  await expect(page.locator('table')).toContainText('⚠ BadTimeout')
+  await expect(page.locator('.card', { hasText: '结果' }).locator('table')).toContainText('⚠ BadTimeout')
 })
 
 test('@FIX1/A4 历史图：单位超出 2 种的序列不绘出，图例半透明并在说明里列名', async ({ page }) => {
@@ -254,6 +262,34 @@ test('@FIX3 历史自定义时间：手动时间触发 custom 区间并带进 /h
   const expectEnd = Math.floor(new Date(2026, 11, 25, 22, 0, 0).getTime() / 1000)
   expect(body.queries![0].start).toBe(expectStart)
   expect(body.queries![0].end).toBe(expectEnd)
-  await expect(page.locator('.card-h .sub')).toContainText('21:00 → 22:00')
-  await expect(page.locator('.card-h .sub')).toContainText('个序列')
+  const resultSub = page.locator('.card', { hasText: '结果' }).locator('.card-h .sub')
+  await expect(resultSub).toContainText('21:00 → 22:00')
+  await expect(resultSub).toContainText('个序列')
+})
+
+test('AUV2-G 历史窗口统计：同窗口 /history/stats → count/last/质量/avg/min/max/sum/truncated', async ({ page }) => {
+  let statCalls: string[] = []
+  await page.route('**/api/v1/history/stats*', async (route) => {
+    const url = new URL(route.request().url())
+    statCalls.push(`${url.searchParams.get('dev_id')}.${url.searchParams.get('tag')}`)
+    const tag = url.searchParams.get('tag') || ''
+    const stats = tag === 'flow'
+      ? { count: 3, truncated: false, last: 3, last_ts: 1700000120, last_quality: 'bad:BadTimeout', avg: 2, min: 1, max: 3, sum: 6 }
+      : { count: 3, truncated: true, last: 32, last_ts: 1700000120, last_quality: null, avg: 31, min: 30, max: 32, sum: 93 }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dev_id: 'dev_wm1', tag, stats }) })
+  })
+  await page.goto('/data')
+  await page.getByRole('tab', { name: '历史数据' }).click()
+  await page.locator('.chips .chip', { hasText: 'flow' }).click()
+  await page.locator('.chips .chip', { hasText: 'total' }).click()
+  await page.getByRole('button', { name: '查询' }).click()
+  const card = page.locator('.card', { hasText: '窗口统计' })
+  await expect(card).toBeVisible()
+  await expect.poll(() => statCalls.sort()).toEqual(['dev_wm1.flow', 'dev_wm1.total'])
+  const flowRow = card.locator('tbody tr', { hasText: 'flow' })
+  await expect(flowRow).toContainText('bad:BadTimeout')
+  await expect(flowRow).toContainText('false')
+  const totalRow = card.locator('tbody tr', { hasText: 'total' })
+  await expect(totalRow).toContainText('true')
+  await expect(totalRow).toContainText('93')
 })

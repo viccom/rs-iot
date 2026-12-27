@@ -5,15 +5,22 @@ import { defineStore } from 'pinia'
 import {
   clonePackage,
   detachPackage,
+  fetchStdlib,
   getScript,
+  importPackage,
   listPackages,
   listScripts,
   listVersions,
+  removePackage,
   rollbackPackage,
   rollbackScript,
   saveScript,
+  syncStdlib,
   validateScript,
+  type ImportOutcome,
   type InstalledPackage,
+  type StdlibInfo,
+  type StdlibSyncOutcome,
   type ValidateResult,
 } from '../api/scripts'
 import { ApiError } from '../api/http'
@@ -27,6 +34,9 @@ export const useScriptsStore = defineStore('scripts', () => {
   const current = ref<{ name: string; content: string } | null>(null)
   const versions = ref<Version[]>([])
   const validate = ref<ValidateResult | null>(null)
+  const stdlib = ref<StdlibInfo | null>(null)
+  const stdlibError = ref('')
+  const stdlibLoading = ref(false)
 
   async function load(): Promise<void> {
     loading.value = true
@@ -89,7 +99,42 @@ export const useScriptsStore = defineStore('scripts', () => {
     await load()
   }
 
+  async function loadStdlib(): Promise<void> {
+    stdlibLoading.value = true
+    stdlibError.value = ''
+    try {
+      const r = await fetchStdlib()
+      stdlib.value = { version: r?.version ?? null, files: r?.files ?? [] }
+    } catch (e) {
+      stdlib.value = null
+      stdlibError.value = e instanceof ApiError || e instanceof Error ? e.message : '标准库加载失败'
+    } finally {
+      stdlibLoading.value = false
+    }
+  }
+
+  async function syncStdlibLib(pin?: string): Promise<StdlibSyncOutcome> {
+    const r = await syncStdlib(pin ? { pin } : {})
+    await loadStdlib()
+    await load()
+    return r ?? {}
+  }
+
+  async function importPkg(file: File, opts: { subset?: string; overwrite?: boolean } = {}): Promise<ImportOutcome> {
+    const r = await importPackage(file, opts)
+    await load()
+    return r ?? {}
+  }
+
+  async function removePkg(installName: string): Promise<void> {
+    await removePackage(installName)
+    await load()
+  }
+
   const managedNames = computed(() => new Set(scripts.value.filter((s) => s.managed).map((s) => s.name)))
 
-  return { loading, error, scripts, packages, current, versions, validate, managedNames, load, open, save, check, rollback, detach, clone, rollbackPkg }
+  return {
+    loading, error, scripts, packages, current, versions, validate, stdlib, stdlibError, stdlibLoading, managedNames,
+    load, open, save, check, rollback, detach, clone, rollbackPkg, loadStdlib, syncStdlibLib, importPkg, removePkg,
+  }
 })

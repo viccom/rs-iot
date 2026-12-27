@@ -3,6 +3,8 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  adoptModel,
+  batchDevreg,
   cloneModel,
   createModel,
   deleteModel,
@@ -11,6 +13,7 @@ import {
   fetchDevreg,
   fetchSyncStatus,
   retarget,
+  retireModel,
   updateModel,
   type RetargetRequest,
 } from '../api/models'
@@ -104,7 +107,27 @@ export const useModelsStore = defineStore('models', () => {
     return r
   }
 
+  /** 平台模型 adopt（rest-api §4.20）：本地记录 → 替换并挂 provenance 转托管只读。 */
+  async function adopt(payload: Record<string, unknown>): Promise<{ model_id?: string }> {
+    const r = await adoptModel(payload)
+    await load()
+    return r ?? {}
+  }
+
+  /** 退役平台托管模型（仅托管记录；有设备引用 409 referenced）。 */
+  async function retire(modelId: string): Promise<void> {
+    await retireModel(modelId)
+    await load()
+  }
+
+  /** 批量登记设备（POST /devreg/batch，整批原子）。 */
+  async function batchRegister(devices: DeviceEntry[]): Promise<{ count?: number; devids?: string[] }> {
+    const r = await batchDevreg(devices)
+    await load()
+    return r ?? {}
+  }
+
   const devRows = computed(() => buildDevregRows(devreg.value, roster.value, summary.value))
 
-  return { loading, error, models, devreg, roster, summary, syncModels, syncInfo, rows, devRows, load, save, clone, detach, remove, upgrade }
+  return { loading, error, models, devreg, roster, summary, syncModels, syncInfo, rows, devRows, load, save, clone, detach, remove, upgrade, adopt, retire, batchRegister }
 })

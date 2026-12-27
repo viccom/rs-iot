@@ -28,6 +28,14 @@ describe('normalizeError', () => {
     expect(e.details).toEqual({ field: 'period' })
   })
 
+  it('AUV2：信封内平铺扩展键（如 referenced_by）收进 details（供 409 冲突展示）', () => {
+    const e = normalizeError(409, {
+      error: { code: 'referenced', message: 'package referenced', referenced_by: ['cx_gas'] },
+    })
+    expect(e.code).toBe('referenced')
+    expect(e.details).toEqual({ referenced_by: ['cx_gas'] })
+  })
+
   it('旧纯文本 body：code 退化为 http_<status>，message 保留原文', () => {
     const e = normalizeError(404, 'instance not running')
     expect(e.code).toBe('http_404')

@@ -6,7 +6,7 @@ import Tag from '../../ui/Tag.vue'
 import Table from '../../ui/Table.vue'
 import type { InstRow } from '../../../lib/instancesModel'
 
-defineProps<{ rows: InstRow[] }>()
+defineProps<{ rows: InstRow[]; traceActive?: string[] }>()
 const emit = defineEmits<{
   detail: [id: string]
   edit: [id: string]
@@ -44,6 +44,7 @@ const columns = [
       <template #cell-target="{ value }"><span class="mono">{{ value }}</span></template>
       <template #cell-state="{ row }">
         <Badge :tone="(row.tone as InstRow['tone'])">{{ row.stateLabel }}</Badge>
+        <Badge v-if="(traceActive ?? []).includes(String(row.inst_id))" tone="warn" title="报文 trace 已激活（GET /inst/trace）">trace</Badge>
       </template>
       <template #cell-actions="{ row }">
         <div class="row-actions">

@@ -38,3 +38,17 @@ export interface RetargetRequest {
 
 export const retarget = (req: RetargetRequest) =>
   apiFetch<{ status?: string; restart_required?: boolean; retargeted?: number }>('/devreg/retarget', { method: 'POST', body: req })
+
+// ── 平台模型 adopt / retire（rest-api §4.20） ──
+export const adoptModel = (payload: Record<string, unknown>) =>
+  apiFetch<{ status?: string; model_id?: string }>('/sync/adopt', { method: 'POST', body: payload })
+
+export const retireModel = (modelId: string) =>
+  apiFetch<{ status?: string; model_id?: string }>('/sync/retire', { method: 'POST', body: { model_id: modelId } })
+
+// ── 设备注册批量（rest-api §4.16；整批原子） ──
+export const batchDevreg = (devices: DeviceEntry[]) =>
+  apiFetch<{ status?: string; count?: number; devids?: string[] }>('/devreg/batch', {
+    method: 'POST',
+    body: { devices },
+  })

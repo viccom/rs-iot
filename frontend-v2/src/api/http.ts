@@ -51,7 +51,16 @@ export function normalizeError(status: number, body: unknown): ApiError {
         typeof envelope.message === 'string' && envelope.message
           ? envelope.message
           : (STATUS_FALLBACK[status] ?? `HTTP ${status}`)
-      const details = isRecord(envelope.details) ? envelope.details : undefined
+      // 后端 error_json 把扩展键（referenced_by / conflicts / model_id…）平铺在 error 信封内（无 details 层）：
+      // details 优先取显式 details，否则收集信封里除 code/message 之外的扩展键。
+      let details: Record<string, unknown> | undefined = isRecord(envelope.details) ? envelope.details : undefined
+      if (!details) {
+        const extra: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(envelope)) {
+          if (k !== 'code' && k !== 'message' && k !== 'details') extra[k] = v
+        }
+        if (Object.keys(extra).length) details = extra
+      }
       return new ApiError(status, code, message, details)
     }
     if (typeof envelope === 'string' && envelope) {

@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/modelsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { buildDevregRows, buildModelRows, clonePayload, deriveSyncInfo, upgradeCandidates } from './modelsModel'
+import { buildBatchDevices, buildDevregRows, buildModelRows, clonePayload, deriveSyncInfo, parseAdoptJson, parseParamsText, upgradeCandidates } from './modelsModel'
 import type { DeviceModel } from './devmeta'
 
 const M = (over: Partial<DeviceModel>): DeviceModel => ({
@@ -70,5 +70,44 @@ describe('FIX2 deriveSyncInfo：GET /sync/status 的真实形状 {models:[Manage
     const rows = buildModelRows(models, {}, [{ model_id: 'wm@2', source_revision: 7, projection: 'p' }])
     expect(rows[0].revision).toBe(7)
     expect(rows[0].managed).toBe(true)
+  })
+})
+
+describe('AUV2-E parseAdoptJson（sync/adopt 前置校验）', () => {
+  it('合法平台模型 JSON（含 provenance）→ payload + modelId', () => {
+    const r = parseAdoptJson(JSON.stringify({
+      model_id: 'demo_water@7',
+      provenance: { source_id: 'demo_water', source_revision: 7, content_hash: 'h' },
+    }))
+    expect(r.ok).toBe(true)
+    if (r.ok) { expect(r.modelId).toBe('demo_water@7'); expect(r.payload.model_id).toBe('demo_water@7') }
+  })
+  it('缺 model_id 时用 source_id@revision 推导；缺 provenance/source_id/坏 JSON 报具体错误', () => {
+    const derived = parseAdoptJson(JSON.stringify({ provenance: { source_id: 'm', source_revision: 3 } }))
+    expect(derived.ok && derived.modelId).toBe('m@3')
+    expect(parseAdoptJson('{bad').ok).toBe(false)
+    expect(parseAdoptJson('[]')).toEqual({ ok: false, error: '平台模型 JSON 须为对象' })
+    const noProv = parseAdoptJson(JSON.stringify({ model_id: 'x' }))
+    expect(noProv.ok === false && noProv.error).toContain('缺 provenance')
+    const noSrc = parseAdoptJson(JSON.stringify({ model_id: 'x', provenance: {} }))
+    expect(noSrc.ok === false && noSrc.error).toContain('provenance.source_id')
+  })
+})
+
+describe('AUV2-F buildBatchDevices（devreg/batch 前置校验）', () => {
+  it('devid 合法、批内重复、模型存在；params 文本解析', () => {
+    const ok = buildBatchDevices([{ devid: 'dev_wm9', model: 'demo_water', params: 'hbase=900, io=0' }], ['demo_water'])
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.devices).toEqual([{ devid: 'dev_wm9', model: 'demo_water', params: { hbase: '900', io: '0' }, overrides: {}, desc: null }])
+    }
+    expect(buildBatchDevices([], ['m']).ok).toBe(false)
+    const dup = buildBatchDevices([{ devid: 'd1', model: 'm', params: '' }, { devid: 'd1', model: 'm', params: '' }], ['m'])
+    expect(dup.ok === false && dup.index).toBe(1)
+    const badModel = buildBatchDevices([{ devid: 'd1', model: 'nope', params: '' }], ['m'])
+    expect(badModel.ok === false && badModel.error).toContain('模型不存在')
+    const badId = buildBatchDevices([{ devid: 'a b', model: 'm', params: '' }], ['m'])
+    expect(badId.ok === false && badId.error).toContain('devid 非法')
+    expect(parseParamsText('a=1 b=2，c=3')).toEqual({ a: '1', b: '2', c: '3' })
   })
 })

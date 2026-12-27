@@ -64,7 +64,7 @@ function trustPublishers(trust: unknown): string[] {
   return out
 }
 
-export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
+export function groupConfig(cfg: Record<string, unknown>, version?: string | null): ConfigGroup[] {
   const api = (cfg.api ?? cfg) as Record<string, unknown>
   const lux = (cfg.lux ?? {}) as Record<string, unknown>
   const history = (cfg.history ?? {}) as Record<string, unknown>
@@ -88,6 +88,7 @@ export function groupConfig(cfg: Record<string, unknown>): ConfigGroup[] {
       title: '服务',
       icon: 'server',
       items: [
+        { key: '版本', value: s(version ?? undefined), mono: true },
         { key: 'API 端口', value: s(api.api_port), mono: true },
         { key: '绑定地址', value: s(api.api_bind_host, '0.0.0.0'), mono: true },
         { key: '网关 ID', value: s(gatewayIdOf(cfg)), mono: true },

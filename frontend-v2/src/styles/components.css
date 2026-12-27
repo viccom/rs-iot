@@ -1830,3 +1830,48 @@ th .sort-btn {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ── AUV2 A–J：宽弹窗 / 导入区 / 批量行编辑 / 发现采纳行（原型 2026-12-27 增补） ── */
+.modal-box.wide {
+  width: min(780px, 94%);
+  max-height: 90vh;
+  overflow: auto;
+}
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--iot-border-strong);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+  color: var(--iot-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.drop-zone input[type='file'] {
+  font-size: 12px;
+}
+.batch-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(150px, 1.1fr) minmax(180px, 1.4fr) 38px;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.disc-adopt-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 74px 62px minmax(140px, 1.2fr) 92px minmax(120px, 1fr) 34px;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.batch-row .input,
+.batch-row .mini-select,
+.disc-adopt-row .input,
+.disc-adopt-row .mini-select {
+  width: 100%;
+  box-sizing: border-box;
+}
