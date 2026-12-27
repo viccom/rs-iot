@@ -1205,7 +1205,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "iec101Client",
         create: || Box::new(Iec101Client),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

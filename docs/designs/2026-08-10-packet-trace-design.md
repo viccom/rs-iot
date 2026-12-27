@@ -2,13 +2,30 @@
 
 > **状态**：partially-implemented（阶段 1）
 > **日期**：2026-08-10（定稿）
-> **实施**：2026-08-10 `3b7343c` io_trace 模块 + `839f798` TraceIo 拦截层 + `737a8ef` REST 端点
-> **代码**：`src/io_trace.rs`、`src/api/routes_trace.rs`（modbus 4 传输 + lua io_engine 接入）
-> **测试**：`tests/trace_e2e.rs`
-> **遗留**：阶段 2 GET 报文拉取；opcua/s7/sidecar 覆盖
+> **实施**：2026-08-10 `3b7343c` io_trace 模块 + `839f798` TraceIo 拦截层 + `737a8ef` REST 端点；
+> 2026-12-27 全协议覆盖（见下「覆盖状态回写」）
+> **代码**：`src/io_trace.rs`、`src/api/routes_trace.rs`（modbus 4 传输 + lua io_engine 接入；
+> 2026-12-27 起 pmu/dlt645/s7ppi/iec101/fins/dlms 走 `TraceIo`、ethercat 走 FrameTrace hook、
+> iec104/melsec 走语义日志面 `Semantic`）
+> **测试**：`tests/trace_e2e.rs`、`tests/dlt645_e2e.rs`、`iec104_client::tests::bridge_emits_semantic_line_only_when_trace_active`
+> **遗留**：opcua/s7/eip/sidecar 无诊断面；阶段 2 GET 报文拉取端点（现由 `GET /logs/recent?target=io_trace` 兜底）
 > **范围**:阶段 1 —— lua + modbus 两个裸报文协议的 per-instance 运行时报文 trace。
 > **关联**:scenario-gap §5(报文输出)与 §8 #3(P1 可观测体系子系统 2);承接 `/metrics`(子系统 1,已完成)。
 > **不在范围**:opcua/s7(非裸报文协议)、sidecar(bridge IPC 帧)、GET 拉取端点 + ring buffer(随子系统 3)。
+
+## 覆盖状态回写（2026-12-27）
+
+本设计的阶段 1 只覆盖 lua + modbus 两个裸报文协议。此后覆盖范围两次扩展，**现行完整清单与接入
+规范以 `docs/guides/plugin-development-guide.md` §4.12 为权威源**，本设计仅记演变：
+
+- **裸报文面（`TraceIo<T>` / 直接 dump）**：lua、modbus（原）、ethercat（FrameTrace hook）、
+  pmu、dlt645、s7ppi、iec101、fins、dlms；单条 dump 上限 `MAX_DUMP_BYTES=4096`，`hex` 恒为纯
+  字节对、原始总长走 `total_len` 字段；dlt645 写帧 / DLMS AARQ 的凭据域脱敏。
+- **语义日志面（2026-12-27 新增，`TraceKind::Semantic`）**：iec104、melsec——协议库在内部自建
+  socket、拿不到裸字节，故输出**解码后的收发语义行**（target `proto_trace`）替代 hex，与裸报文
+  共用同一按实例开关。**这是对本设计「不在范围」清单的修订**：原列 opcua/s7 等为「非裸报文不覆盖」，
+  现改为「按能否拿到裸字节分面」——拿不到裸字节但协议语义可读的（iec104/melsec）给语义行。
+- **仍无诊断面**：opcua、s7（安全层密文）、eip（库自建流）、sidecar（IPC 帧，另有帧级日志）。
 
 ## 1. 背景与动机
 

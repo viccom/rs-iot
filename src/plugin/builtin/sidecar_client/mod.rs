@@ -909,7 +909,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "sidecarClient",
         create: || Box::new(SidecarClient),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
 

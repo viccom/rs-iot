@@ -78,6 +78,13 @@ export const fetchRecentLogs = (instId: string, limit = 200) =>
 export const fetchPacketLogs = (instId: string, limit = 200) =>
   apiFetch<LogEntry[]>('/logs/recent', { query: { inst_id: instId, target: 'io_trace', limit } })
 
+/** 语义 trace 行的 target（后端 `io_trace::SEMANTIC_TARGET`）。 */
+export const SEMANTIC_TRACE_TARGET = 'proto_trace'
+
+/** 语义 trace 行：TraceKind::Semantic 插件（库自管传输、无裸报文）激活后，收发语义日志进该 target。 */
+export const fetchSemanticTrace = (instId: string, limit = 500) =>
+  apiFetch<LogEntry[]>('/logs/recent', { query: { inst_id: instId, target: SEMANTIC_TRACE_TARGET, limit } })
+
 export const activateTrace = (instId: string, durationSecs = 60) =>
   apiFetch<{ status?: string; deadline_ms?: number }>('/inst/trace', {
     method: 'POST',

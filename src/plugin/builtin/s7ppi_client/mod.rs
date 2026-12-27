@@ -960,7 +960,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "s7ppiClient",
         create: || Box::new(S7PpiClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

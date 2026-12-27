@@ -2578,7 +2578,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "ethercatClient",
         create: || Box::new(EthercatClient),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

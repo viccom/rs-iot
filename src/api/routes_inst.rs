@@ -67,17 +67,19 @@ fn merge_roster(cfgs: serde_json::Value, stats: &HashMap<String, InstState>) -> 
                     .and_then(|s| serde_json::to_value(s).ok())
                     .unwrap_or_else(|| serde_json::json!("stopped"));
                 m.insert("state".into(), state);
-                // 报文 trace 能力位：`SourceEntry.trace` 是唯一事实源（§4.12），
-                // 前端「实例详情 → 报文」据此开放/禁用「激活 trace」入口——
-                // 前端不维护 app_code 白名单（2026-12-27 审查：硬编码名单曾与
-                // 后端接入面脱节，新接入插件在前端不可达）。
+                // 报文诊断面：`SourceEntry.trace`（TraceKind）是唯一事实源（§4.12）——
+                // `trace_capable` 决定前端「实例详情 → 通讯报文」是否开放「激活 trace」
+                // 入口，`trace_kind` 决定激活后展示裸报文（raw）还是语义日志
+                // （semantic）。前端不维护 app_code 白名单（2026-12-27 审查：硬编码
+                // 名单曾与后端接入面脱节，新接入插件在前端不可达）。
                 if let Some(code) = m
                     .get("app_code")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned)
                 {
-                    let capable = crate::plugin::registry::source_trace_capable(&code);
-                    m.insert("trace_capable".into(), serde_json::json!(capable));
+                    let kind = crate::plugin::registry::source_trace_kind(&code);
+                    m.insert("trace_capable".into(), serde_json::json!(kind.capable()));
+                    m.insert("trace_kind".into(), serde_json::json!(kind.as_str()));
                 }
             }
             out.push(entry);
@@ -522,45 +524,68 @@ mod tests {
         );
     }
 
-    // ===== 报文 trace 能力位（2026-12-27 审查修复：后端 SourceEntry.trace 驱动）=====
+    // ===== 报文诊断面（2026-12-27 审查修复：后端 SourceEntry.trace 驱动）=====
 
-    /// roster 给带 `app_code` 的条目附 `trace_capable`（未注册 / 未接入 → false）。
+    fn trace_fields<'a>(
+        roster: &'a serde_json::Value,
+        id: &str,
+    ) -> (Option<bool>, Option<&'a str>) {
+        let arr = roster.as_array().expect("roster is array");
+        let e = arr
+            .iter()
+            .find(|e| e.get("inst_id").and_then(|v| v.as_str()) == Some(id))
+            .expect("条目存在");
+        (
+            e.get("trace_capable").and_then(|v| v.as_bool()),
+            e.get("trace_kind").and_then(|v| v.as_str()),
+        )
+    }
+
+    /// roster 给带 `app_code` 的条目附 `trace_capable` / `trace_kind`
+    /// （未注册 / 无诊断面 → false / "none"）。
     #[test]
-    fn merge_roster_attaches_trace_capable_from_registry() {
+    fn merge_roster_attaches_trace_fields_from_registry() {
         let cfgs = serde_json::json!({
             "s-unknown": {"inst_id": "s-unknown", "app_code": "noSuchPlugin"},
             "s-datasim": {"inst_id": "s-datasim", "app_code": "dataSim"}
         });
         let roster = merge_roster(cfgs, &HashMap::new());
-        let arr = roster.as_array().expect("roster is array");
-        let cap = |id: &str| {
-            arr.iter()
-                .find(|e| e.get("inst_id").and_then(|v| v.as_str()) == Some(id))
-                .and_then(|e| e.get("trace_capable"))
-                .and_then(|v| v.as_bool())
-        };
         assert_eq!(
-            cap("s-unknown"),
-            Some(false),
-            "未注册插件 → trace_capable=false"
+            trace_fields(&roster, "s-unknown"),
+            (Some(false), Some("none"))
         );
-        assert_eq!(cap("s-datasim"), Some(false), "dataSim 未接入报文 trace");
+        assert_eq!(
+            trace_fields(&roster, "s-datasim"),
+            (Some(false), Some("none"))
+        );
     }
 
-    /// 已接入 trace 的插件（modbusClient）在 roster 里标 `trace_capable=true`。
+    /// 裸报文面：modbusClient（TraceIo）→ `trace_capable=true, trace_kind="raw"`。
     #[cfg(feature = "modbus")]
     #[test]
-    fn merge_roster_marks_trace_capable_plugin_true() {
+    fn merge_roster_marks_raw_trace_plugin() {
         let cfgs = serde_json::json!({
             "m-1": {"inst_id": "m-1", "app_code": "modbusClient"}
         });
         let roster = merge_roster(cfgs, &HashMap::new());
-        let e = &roster.as_array().expect("roster is array")[0];
-        assert_eq!(
-            e.get("trace_capable").and_then(|v| v.as_bool()),
-            Some(true),
-            "modbusClient 已接入 TraceIo"
-        );
+        assert_eq!(trace_fields(&roster, "m-1"), (Some(true), Some("raw")));
+    }
+
+    /// 语义日志面：库自管 socket、拿不到裸字节的插件（iec104 / melsec）→ 可激活，
+    /// `trace_kind="semantic"`。
+    #[cfg(feature = "iec104")]
+    #[test]
+    fn merge_roster_marks_semantic_trace_plugin() {
+        let cfgs = serde_json::json!({
+            "i-1": {"inst_id": "i-1", "app_code": "iec104Client"},
+            "i-2": {"inst_id": "i-2", "app_code": "melsecClient"}
+        });
+        let roster = merge_roster(cfgs, &HashMap::new());
+        assert_eq!(trace_fields(&roster, "i-1"), (Some(true), Some("semantic")));
+        // melsecClient 只有在该 feature 编入时才注册
+        if cfg!(feature = "melsec") {
+            assert_eq!(trace_fields(&roster, "i-2"), (Some(true), Some("semantic")));
+        }
     }
 
     // ===== M3：实例回显遮蔽字面 password（与 /config 双标消除）=====

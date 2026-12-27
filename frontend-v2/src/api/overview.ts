@@ -26,6 +26,8 @@ export interface RosterEntry {
   host_kind?: 'builtin' | 'external' | string
   /** 报文 trace 能力位：后端 `SourceEntry.trace` 派生（无 app_code 的运行态条目无此字段）。 */
   trace_capable?: boolean
+  /** 报文诊断面：raw = 裸报文 hex；semantic = 库自管传输、无裸报文，激活后给收发语义日志。 */
+  trace_kind?: 'none' | 'raw' | 'semantic'
   auto_start?: boolean
   app_config?: { period?: number } & Record<string, unknown>
   devices?: { devid: string; bind?: Record<string, string> }[]

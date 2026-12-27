@@ -1,7 +1,7 @@
 // frontend-v2/src/lib/realtimeModel.test.ts
 // FIX2 红→绿起点：SSE 帧 → 视图模型的纯转换（rtdata 合并 cells / packet 行 / state 帧）。
 import { describe, expect, it } from 'vitest'
-import { applyRtdataToCells, bytesToAscii, packetRow, stripDevPrefix } from './realtimeModel'
+import { applyRtdataToCells, bytesToAscii, packetRow, semanticRow, stripDevPrefix } from './realtimeModel'
 import type { CellInfo } from './dataModel'
 
 describe('FIX2 applyRtdataToCells：rtdata 帧 samples → 设备抽屉 cells', () => {
@@ -60,6 +60,16 @@ describe('FIX2 packetRow：io_trace 报文 → 表格行（方向/长度/hex/ASC
 
   it('bytesToAscii：可打印 ASCII 原样，其他为 ·', () => {
     expect(bytesToAscii(['68', '69', '20', '7E', '00', 'FF'])).toBe('hi ~··')
+  })
+
+  it('SEM semanticRow：语义 trace 行（fields.dir + message）→ 方向/内容/时间', () => {
+    const row = semanticRow({ ts: '2026-12-27T03:00:00Z', message: 'M_ME_NC_1 cot=spont ca=1 100=220.5', fields: { inst_id: 'i1', dir: 'rx' } })
+    expect(row.dir).toBe('RX')
+    expect(row.text).toBe('M_ME_NC_1 cot=spont ca=1 100=220.5')
+    expect(row.ts).not.toBe('')
+    expect(semanticRow({ ts: '2026-12-27T03:00:01Z', message: '连接已建立', fields: { dir: 'evt' } }).dir).toBe('EVT')
+    // SSE log 帧：dir 可在顶层
+    expect(semanticRow({ ts: '2026-12-27T03:00:02Z', dir: 'tx', message: 'C_IC_NA_1 总召' }).dir).toBe('TX')
   })
 
   it('截断帧：hex 为纯字节对，len 取 total_len，ascii 末尾带 …；旧版尾标文本被过滤', () => {

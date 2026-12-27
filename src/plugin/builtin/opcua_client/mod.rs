@@ -1649,6 +1649,6 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "opcuaClient",
         create: || Box::new(OpcuaClient),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }

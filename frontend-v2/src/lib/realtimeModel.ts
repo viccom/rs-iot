@@ -67,6 +67,27 @@ export interface PacketRow {
   truncated: boolean
 }
 
+export interface SemanticRow {
+  ts: string
+  dir: string
+  text: string
+}
+
+/** 语义 trace 行（`/logs/recent?target=proto_trace` 或 SSE log 帧）→ 表格行（方向 / 内容 / 时间）。
+ *
+ * `TraceKind::Semantic` 插件（协议库自管传输，拿不到裸字节）激活 trace 后给出的是
+ * 解码后的收发语义行：`fields.dir` 为 `tx` / `rx` / `evt`，`message` 为内容。
+ */
+export function semanticRow(input: PacketInput): SemanticRow {
+  const f = input.fields ?? {}
+  const dir = String(input.dir ?? f.dir ?? '').toLowerCase()
+  return {
+    ts: fmtTime(input.ts),
+    dir: dir ? dir.toUpperCase() : 'EVT',
+    text: input.message ?? '',
+  }
+}
+
 /** 报文字节（hex 空格分隔或 message 里首个 hex 串）→ ASCII：可打印 0x20..0x7E 原样，其余 `·`。 */
 export function bytesToAscii(bytes: string[]): string {
   let out = ''

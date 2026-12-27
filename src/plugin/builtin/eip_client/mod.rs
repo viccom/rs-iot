@@ -1624,7 +1624,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "eipClient",
         create: || Box::new(EipClientPlugin),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
 

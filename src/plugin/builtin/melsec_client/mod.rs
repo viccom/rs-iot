@@ -5,6 +5,7 @@
 
 mod address;
 mod collect;
+mod semantic;
 
 use crate::host::HostContext;
 use crate::plugin::sample_sender::SampleSender;
@@ -326,17 +327,38 @@ async fn run_plan(
     client: &SlmpClient,
     plan: &ReadPlan,
     timeout: Duration,
+    sem: crate::io_trace::Semantic<'_>,
 ) -> Result<Vec<(String, Result<SampleValue, String>)>, ReadErr> {
+    // 语义 trace（库自管 socket，拿不到裸字节）：读段一问一答各一行。
+    sem.tx(|| semantic::read(plan));
     match tokio::time::timeout(timeout, raw_read(client, plan)).await {
-        Err(_) => Err(ReadErr::Conn(format!(
-            "段 {} x{} 读超时（{}ms）",
-            plan.start,
-            plan.points,
-            timeout.as_millis()
-        ))),
-        Ok(Err(e)) if is_conn_error(&e) => Err(ReadErr::Conn(e.to_string())),
-        Ok(Err(e)) => Err(ReadErr::Biz(e.to_string())),
-        Ok(Ok(words)) => Ok(extract_from_plan(plan, &words)),
+        Err(_) => {
+            sem.rx(|| {
+                format!(
+                    "RD {} 超时（{}ms），拆连接重连",
+                    plan.start,
+                    timeout.as_millis()
+                )
+            });
+            Err(ReadErr::Conn(format!(
+                "段 {} x{} 读超时（{}ms）",
+                plan.start,
+                plan.points,
+                timeout.as_millis()
+            )))
+        }
+        Ok(Err(e)) if is_conn_error(&e) => {
+            sem.rx(|| format!("RD {} err（连接类，拆连接）: {e}", plan.start));
+            Err(ReadErr::Conn(e.to_string()))
+        }
+        Ok(Err(e)) => {
+            sem.rx(|| format!("RD {} err（对端 end code，本段点标 Null）: {e}", plan.start));
+            Err(ReadErr::Biz(e.to_string()))
+        }
+        Ok(Ok(words)) => {
+            sem.rx(|| format!("RD {} ok n={}", plan.start, words.len()));
+            Ok(extract_from_plan(plan, &words))
+        }
     }
 }
 
@@ -610,7 +632,10 @@ impl WriteErr {
     }
 }
 
-async fn connect(cfg: &MelsecCfg) -> Result<SlmpClient, String> {
+async fn connect(
+    cfg: &MelsecCfg,
+    sem: crate::io_trace::Semantic<'_>,
+) -> Result<SlmpClient, String> {
     let opts = SlmpConnectionOptions::new(
         cfg.host.clone(),
         cfg.port,
@@ -620,13 +645,32 @@ async fn connect(cfg: &MelsecCfg) -> Result<SlmpClient, String> {
     )
     .map_err(|e| e.to_string())?;
     let timeout = Duration::from_millis(cfg.timeout_ms);
-    match tokio::time::timeout(timeout, SlmpClient::connect(opts)).await {
+    sem.evt(|| {
+        format!(
+            "建连 {}:{}（SLMP/TCP 3E 帧，超时 {timeout:?}）",
+            cfg.host, cfg.port
+        )
+    });
+    let started = std::time::Instant::now();
+    let r = match tokio::time::timeout(timeout, SlmpClient::connect(opts)).await {
         Ok(r) => r.map_err(|e| format!("connect {}:{}: {e}", cfg.host, cfg.port)),
         Err(_) => Err(format!(
             "connect {}:{} 超时（{timeout:?}）",
             cfg.host, cfg.port
         )),
+    };
+    match &r {
+        Ok(_) => sem.evt(|| {
+            format!(
+                "已连接 {}:{}（{}ms）",
+                cfg.host,
+                cfg.port,
+                started.elapsed().as_millis()
+            )
+        }),
+        Err(e) => sem.evt(|| format!("建连失败：{e}")),
     }
+    r
 }
 
 /// 下发类型化写（单点）。`SlmpError` 体积大，装箱避免 `result_large_err`。
@@ -769,6 +813,10 @@ async fn verify_single(
 ///
 /// 未连接立即 `Err("not connected…")`，不排队。对端 end code 是业务失败
 /// （链路保留）；超时/传输/协议错乱拆连接，下个 tick 重连。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "写路径需同时持有点表索引、配置、超时、回读指标与语义 trace 句柄"
+)]
 async fn handle_write(
     client: Option<&SlmpClient>,
     data: &str,
@@ -777,6 +825,7 @@ async fn handle_write(
     cfg: &MelsecCfg,
     timeout: Duration,
     verify_metrics: &mut crate::plugin::write_verify::VerifyMetrics,
+    sem: crate::io_trace::Semantic<'_>,
 ) -> (Result<(), String>, bool) {
     let req: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
@@ -803,10 +852,27 @@ async fn handle_write(
             false,
         );
     };
+    // 语义 trace：写命令与写后回读各一问一答。
+    sem.tx(|| semantic::write(spec.kind, &spec, &typed));
+    let write_started = std::time::Instant::now();
     match tokio::time::timeout(timeout, send_write(c, &spec, &typed)).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => {
+            sem.rx(|| {
+                format!(
+                    "WR {} ack ok（{}ms）",
+                    spec.addr,
+                    write_started.elapsed().as_millis()
+                )
+            });
+        }
         Ok(Err(e)) if e.kind == SlmpErrorKind::PlcEndCode => {
             let code = e.end_code.unwrap_or(0);
+            sem.rx(|| {
+                format!(
+                    "WR {} nak（end code 0x{code:04X}，PLC 拒绝）: {}",
+                    spec.addr, e.message
+                )
+            });
             return (
                 Err(format!(
                     "PLC 拒绝写入 {}（end code 0x{code:04X}）: {}",
@@ -817,23 +883,36 @@ async fn handle_write(
         }
         Ok(Err(e)) => {
             let drop = drops_connection(&e);
+            sem.rx(|| format!("WR {} err: {e}", spec.addr));
             return (Err(format!("写 {} 失败: {e}", spec.addr)), drop);
         }
         Err(_) => {
+            sem.rx(|| format!("WR {} 超时（{timeout:?}），拆连接", spec.addr));
             return (
                 Err(format!(
                     "写 {} 超时（{timeout:?}，PLC 无响应），已拆连接",
                     spec.addr
                 )),
                 true,
-            )
+            );
         }
     }
     if cfg.verify_write {
         let verify_started = std::time::Instant::now();
+        sem.tx(|| semantic::verify(&spec));
         match tokio::time::timeout(timeout, verify_single(c, &spec, &typed)).await {
-            Ok(Ok(())) => verify_metrics.record_ok(verify_started.elapsed()),
+            Ok(Ok(())) => {
+                sem.rx(|| {
+                    format!(
+                        "VR {} ok（回读一致，{}ms）",
+                        spec.addr,
+                        verify_started.elapsed().as_millis()
+                    )
+                });
+                verify_metrics.record_ok(verify_started.elapsed())
+            }
             Ok(Err(e)) => {
+                sem.rx(|| format!("VR {} mismatch: {}", spec.addr, e.msg));
                 verify_metrics.record_fail(verify_started.elapsed());
                 let tail = format!(
                     "（累计 {} 次；PLC 未接受写入或地址/宽度不匹配）",
@@ -842,6 +921,7 @@ async fn handle_write(
                 return (Err(format!("写后校验失败: {}{tail}", e.msg)), e.drop_conn);
             }
             Err(_) => {
+                sem.rx(|| format!("VR {} 超时（{timeout:?}），拆连接", spec.addr));
                 verify_metrics.record_timeout(verify_started.elapsed());
                 return (
                     Err(format!(
@@ -927,6 +1007,8 @@ impl Source for MelsecClient {
         let mut point_bad: u64 = 0;
         let mut reconnects: u64 = 0;
         let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
+        // 语义 trace 句柄（§4.12）：库自管 socket，报文 trace 激活期间以收发语义行替代裸字节。
+        let sem = crate::io_trace::Semantic::new(&ctx.trace_registry, inst_id.as_str());
 
         loop {
             tokio::select! {
@@ -945,6 +1027,7 @@ impl Source for MelsecClient {
                             &cfg,
                             io_timeout,
                             &mut verify_metrics,
+                            sem,
                         );
                         tokio::pin!(write);
                         tokio::select! {
@@ -995,7 +1078,7 @@ impl Source for MelsecClient {
                 _ = ticker.tick() => {
                     let tick_started = std::time::Instant::now();
                     if client.is_none() {
-                        let conn = connect(&cfg);
+                        let conn = connect(&cfg, sem);
                         tokio::pin!(conn);
                         let conn = tokio::select! {
                             r = &mut conn => r,
@@ -1025,7 +1108,7 @@ impl Source for MelsecClient {
                     for dev in &devices {
                         let mut values = BTreeMap::new();
                         for plan in &dev.plans {
-                            match run_plan(c, plan, io_timeout).await {
+                            match run_plan(c, plan, io_timeout, sem).await {
                                 Ok(items) => {
                                     for (field, res) in items {
                                         match res {
@@ -1104,7 +1187,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "melsecClient",
         create: || Box::new(MelsecClient),
-        trace: false,
+        trace: crate::plugin::registry::TraceKind::Semantic,
     }
 }
 

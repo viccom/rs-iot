@@ -827,7 +827,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dlt645Client",
         create: || Box::new(Dlt645Client),
-        trace: true,
+        trace: crate::plugin::registry::TraceKind::Raw,
     }
 }
 

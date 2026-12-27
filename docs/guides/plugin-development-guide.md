@@ -627,6 +627,25 @@ inventory::submit! {
 - `ethercat`（FrameTrace hook：`ethercat_client/transport.rs` 收发点调 `dump`）；
 - `modbus`（4 传输面 `TraceIo<T>`）、`pmu`（管理口/数据口双连接）、`dlt645`（TCP/串口）、`s7ppi`（TCP 终端服务器/串口）、`iec101`（TCP/串口）、`fins`（TCP 包 `TraceIo`；UDP 一问一答非 AsyncRead/Write，在 transact 的 **send 成功后 / recv 成功后**两点直接调 `io_trace::dump`，0 字节读跳过）、`dlms`（TCP）。
 
+**语义日志面（`TraceKind::Semantic`，2026-12-27）**：`iec104`、`melsec`——协议库在库内部自建 socket
+（`iec104 0.6` 的 `Client::new`+`connect()`；`plc-comm-slmp 5.2` 的 `SlmpClient::connect(options)`），外层拿不到
+裸字节；报文 trace 激活期间以**解码后的收发语义行**替代 hex dump（实现：`iec104_client/semantic.rs`、
+`melsec_client/semantic.rs`，经 `io_trace::Semantic` 输出）。两者都是裸二进制协议，线缆字节本身有诊断意义——
+日后若给库加 IO hook（fork / 上游 PR），可再叠加 `TraceKind::Raw`。
+
+**语义日志标准（库自管 socket 的插件必须满足，与裸报文的诊断价值对齐）**：
+1. **链路事件**（`dir=evt`）：建连（端点 + 关键协议参数 + 结果与耗时）、连接建立 / 停止 / 重连、库错误；
+2. **每个下发的协议请求**一行（`dir=tx`）：类型 + 关键字段（地址 / 数量 / 值）；
+3. **每个收到的响应或自发上送**一行（`dir=rx`）：类型 + 结果（成功 / 失败原因 / end code / 负确认）+ 关键取值
+   （大帧折叠为 `+N`）；
+4. **点表未映射的数据点**一行（收得到但没落到任何点位——点表错位 / 漏点最常见的一手证据）；
+5. **写命令**：请求、确认（含耗时）、写后回读与比对结果。
+
+行以 `debug` 级写入 target `proto_trace`：未激活时零开销（闭包不执行）；激活后只进内存 ring buffer
+（独立 filter `RING_BUFFER_FILTER` 放行）与 SSE `log` 帧，不进 stdout / daily 文件——与裸报文 trace 同样
+「按需、限时、不落盘」。**库回调若跑在库自己的 task 里（不在实例 span 内），常规日志必须显式带 `inst_id`
+字段**，否则 `/logs/recent?inst_id=` 与前端实例详情都归属不到本实例。
+
 **单条 dump 上限**：`MAX_DUMP_BYTES = 4096` 字节（`src/io_trace.rs`）——防大点表批量帧/大帧把 ring buffer 与 SSE 灌爆。截断**不改写 `hex` 字段**：`hex` 恒为纯字节对（空格分隔），原始帧总长走独立字段 `total_len`（`EventPayload::Packet.total_len` / tracing 字段 `total_len`；前端 `packetRow` 据此显示原始字节数并在 ASCII 末尾加 `…`）。
 
 **敏感帧脱敏**：线缆上带凭据的帧在 TX dump 前必须脱敏（真实帧照发，只有 dump 副本被改）：
@@ -636,15 +655,20 @@ inventory::submit! {
 
 **豁免清单（2026-12-27 复核；新增豁免须在此登记理由）**：
 - `opcua` / `s7`：库自管会话/协议栈，非裸字节（OPC UA 带安全层），线缆字节对诊断无意义（诊断走库日志 + `/logs/recent`）。
-- `iec104` / `melsec`：**裸二进制协议，线缆字节对诊断有意义**——但当前依赖的库版本（`iec104 0.6` 的 `Client::new`+`connect()`；`plc-comm-slmp 5.2` 的 `SlmpClient::connect(options)`）在库内部自建 socket、不暴露 IO/原始帧，`TraceIo<T>` 无处包装。属**当前不可接**（技术债；要接需给库加 hook：fork 或上游 PR）。
+- `iec104` / `melsec`：**豁免裸报文，但不是无诊断面**——走上面的语义日志面（`TraceKind::Semantic`）。
 - `eip`：`rust-ethernet-ip` 在 `EipClient::connect` 内部自建并独占 TCP 流，外层拿不到裸
   `TcpStream`，`TraceIo<T>` 无处包装（诊断走库日志 + `/logs/recent`）
 - `sidecar`：bridge 是 IPC 帧，已有 DataUp/Command 帧级日志
 
 **接入步骤（新增插件必须三处同步）**：
 1. 底层 IO：自己持有 socket 的包一层 `TraceIo<T>`（trace 关闭时 dump 快速路径几乎零成本）；**UDP 等非 AsyncRead/AsyncWrite 语义的传输**，在收发调用点直接调 `io_trace::dump(registry, inst_id, Dir::Tx/Rx, bytes)`——**send/recv 成功之后**再 dump 实际字节（与 `TraceIo` 语义一致；不要在 send 之前 dump 未发出的帧）；带凭据的帧走脱敏路径。
-2. 能力声明：`inventory::submit!` 的 `SourceEntry.trace = true`——`GET /api/v1/inst/roster` 的 `trace_capable` 由它派生，前端据此开放「激活 trace」入口（**前端不维护 app_code 白名单**；2026-12-27 前硬编码名单曾与后端接入面脱节，新接入插件在前端不可达）。
-3. 测试：至少一条「激活 registry 后断言收到 Packet 事件」的用例（参考 `tests/dlt645_e2e.rs` 的 `dlt645_trace_emits_packets_and_masks_write_password`）。
+2. 能力声明：`inventory::submit!` 的 `SourceEntry.trace` 取 `TraceKind::Raw`（裸报文）/ `TraceKind::Semantic`
+   （语义日志，库自管 socket 的插件）/ `TraceKind::None`——`GET /api/v1/inst/roster` 的 `trace_capable` /
+   `trace_kind` 由它派生，前端据此开放「激活 trace」入口并决定展示 hex 还是语义行（**前端不维护
+   app_code 白名单**；2026-12-27 前硬编码名单曾与后端接入面脱节，新接入插件在前端不可达）。
+3. 测试：至少一条「激活 registry 后断言产生诊断行」的用例——裸报文面断言收到 Packet 事件（参考
+   `tests/dlt645_e2e.rs` 的 `dlt645_trace_emits_packets_and_masks_write_password`）；语义面断言
+   `LogRingBuffer::query(target=proto_trace)` 里有行（参考 `iec104_client::tests::bridge_emits_semantic_line_only_when_trace_active`）。
 
 **链路类型感知（lua）**：lua 脚本经 `ctx:transport()`（返回 `"tcp"`/`"serial"`/`"udp"`）感知底层链路，据此选帧格式（与 `TraceIo` 报文 trace 同属 lua IO 层能力，详见 [`lua-script-guide.md`](lua-script-guide.md)「通讯链路抽象」）。
 
