@@ -264,7 +264,7 @@ fn build_devices(expanded: &[crate::types::DeviceSpec], inst_id: &str) -> Vec<De
 
 /// 自建 tokio 传输 + sans-I/O 会话。
 struct DlmsLink {
-    stream: TcpStream,
+    stream: crate::io_trace::TraceIo<TcpStream>,
     decoder: DlmsDecoder,
     session: Session,
     client_sap: u16,
@@ -276,7 +276,11 @@ struct DlmsLink {
 }
 
 impl DlmsLink {
-    async fn connect(cfg: &DlmsCfg) -> Result<Self, String> {
+    async fn connect(
+        cfg: &DlmsCfg,
+        inst_id: &str,
+        trace_registry: &crate::io_trace::TraceRegistry,
+    ) -> Result<Self, String> {
         let connect_timeout = cfg.io_timeout();
         let stream = tokio::time::timeout(
             connect_timeout,
@@ -293,6 +297,9 @@ impl DlmsLink {
         stream
             .set_nodelay(true)
             .map_err(|e| format!("DLMS set_nodelay: {e}"))?;
+        // 报文 trace（§4.12）：DLMS/HDLC-over-TCP 是自持 socket 的裸报文协议。
+        let stream =
+            crate::io_trace::TraceIo::new(stream, inst_id.to_string(), trace_registry.clone());
         let password = match &cfg.password {
             Some(p) => {
                 Some(Secret::new(p.as_bytes()).map_err(|e| format!("DLMS password 非法: {e}"))?)
@@ -328,8 +335,12 @@ impl DlmsLink {
         })
     }
 
-    async fn connect_and_associate(cfg: &DlmsCfg) -> Result<Self, String> {
-        let mut link = Self::connect(cfg).await?;
+    async fn connect_and_associate(
+        cfg: &DlmsCfg,
+        inst_id: &str,
+        trace_registry: &crate::io_trace::TraceRegistry,
+    ) -> Result<Self, String> {
+        let mut link = Self::connect(cfg, inst_id, trace_registry).await?;
         let mut state = AssocState::Disconnected;
         link.associate(cfg.io_timeout(), &mut state).await?;
         Ok(link)
@@ -372,7 +383,7 @@ impl DlmsLink {
     /// 这样 `exchange` 的 GBT 循环里可与借用 `response_buf`/`session` 的
     /// `handle_response` 共存（库参考驱动的 transport 与 session 同样分离）。
     async fn send(
-        stream: &mut TcpStream,
+        stream: &mut crate::io_trace::TraceIo<TcpStream>,
         client_sap: u16,
         server_sap: u16,
         apdu: &[u8],
@@ -386,7 +397,7 @@ impl DlmsLink {
 
     /// 读一个 APDU。`budget` 是**整次交换剩余的时限**（R7），不是每次 read 的时限。
     async fn recv(
-        stream: &mut TcpStream,
+        stream: &mut crate::io_trace::TraceIo<TcpStream>,
         decoder: &mut DlmsDecoder,
         budget: Duration,
     ) -> Result<Vec<u8>, DlmsErr> {
@@ -1024,6 +1035,9 @@ impl Source for DlmsClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracker.flush().await;
 
         let mut link: Option<DlmsLink> = None;
@@ -1080,13 +1094,26 @@ impl Source for DlmsClient {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[dlmsClient] inst {inst_id} 运行状态: session={} ticks={} fails={} associates={}",
+                        if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        associates,
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
                 _ = ticker.tick() => {
                     let tick_started = std::time::Instant::now();
                     if link.is_none() {
-                        let conn = DlmsLink::connect_and_associate(&cfg);
+                        let conn = DlmsLink::connect_and_associate(
+                            &cfg,
+                            inst_id.as_str(),
+                            &ctx.trace_registry,
+                        );
                         tokio::pin!(conn);
                         let conn = tokio::select! {
                             r = &mut conn => r,
@@ -1292,7 +1319,9 @@ mod tests {
             "endpoint": addr.to_string(), "timeout_ms": 100
         }))
         .unwrap();
-        let mut link = DlmsLink::connect(&cfg).await.expect("TCP connect 应成功");
+        let mut link = DlmsLink::connect(&cfg, "t", &crate::io_trace::TraceRegistry::new())
+            .await
+            .expect("TCP connect 应成功");
         let mut state = AssocState::Disconnected;
         let started = std::time::Instant::now();
         let err = match link.associate(cfg.io_timeout(), &mut state).await {
@@ -1534,7 +1563,9 @@ mod tests {
             "timeout_ms": 2000,
         }))
         .unwrap();
-        let mut link = DlmsLink::connect(&cfg).await.unwrap();
+        let mut link = DlmsLink::connect(&cfg, "t", &crate::io_trace::TraceRegistry::new())
+            .await
+            .unwrap();
         let mut state = AssocState::Disconnected;
         link.associate(cfg.io_timeout(), &mut state).await.unwrap();
         assert_eq!(state, AssocState::Associated);

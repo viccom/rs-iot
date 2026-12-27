@@ -980,7 +980,10 @@ impl Source for Iec104Client {
             tracing::warn!("[iec104Client] inst {inst_id} STARTDT 未在期限内就绪（等待重连）");
         }
 
-        let mut status_ticker = tokio::time::interval(Duration::from_secs(cfg.period_secs));
+        // 周期运行摘要（§4.8.1）：max(60s, period_secs)——period_secs 可能是 1s，逐拍打 info 会刷屏；
+        // 保留 period_secs 语义（慢周期实例按自身周期摘要）。
+        let summary_period = cfg.period_secs.max(60);
+        let mut status_ticker = tokio::time::interval(Duration::from_secs(summary_period));
         status_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let gi_period = Duration::from_secs(cfg.gi_interval_secs.max(1));
         let mut gi_ticker =
@@ -1069,9 +1072,12 @@ impl Source for Iec104Client {
                     }
                 }
                 _ = status_ticker.tick() => {
-                    tracing::debug!(
-                        "[iec104Client] inst {inst_id} gi={gi_count} hits={} dropped={} unknown={unknown_updates}",
-                        bridge.hits(), bridge.dropped()
+                    // 周期运行摘要（§4.8.1）：info 级，稳态期实例详情「运行日志」不能长期为空。
+                    tracing::info!(
+                        "[iec104Client] inst {inst_id} 运行状态: gi={} hits={} dropped={} unknown={unknown_updates}",
+                        gi_count,
+                        bridge.hits(),
+                        bridge.dropped()
                     );
                 }
                 _ = flush_ticker.tick() => {

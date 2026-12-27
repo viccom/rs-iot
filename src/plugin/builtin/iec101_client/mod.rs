@@ -507,14 +507,26 @@ fn finish_pending(op: PendingOp, result: Result<(), String>, ctx: &HostContext) 
 trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
 
-async fn open_transport(cfg: &Iec101Cfg) -> Result<Box<dyn AsyncReadWrite>, String> {
+async fn open_transport(
+    cfg: &Iec101Cfg,
+    inst_id: &str,
+    trace_registry: &crate::io_trace::TraceRegistry,
+) -> Result<Box<dyn AsyncReadWrite>, String> {
+    // 报文 trace（§4.12）：FT1.2 链路是自持 socket/串口的裸报文协议，两条面都包 TraceIo。
+    let traced = |io: Box<dyn AsyncReadWrite>| {
+        Box::new(crate::io_trace::TraceIo::new(
+            io,
+            inst_id.to_string(),
+            trace_registry.clone(),
+        )) as Box<dyn AsyncReadWrite>
+    };
     if let Some(rest) = cfg.serial.strip_prefix("tcp://") {
         let stream = tokio::time::timeout(cfg.io_timeout(), tokio::net::TcpStream::connect(rest))
             .await
             .map_err(|_| format!("连接 {rest} 超时（{:?}）", cfg.io_timeout()))?
             .map_err(|e| format!("连接 {rest}: {e}"))?;
         let _ = stream.set_nodelay(true);
-        return Ok(Box::new(stream));
+        return Ok(traced(Box::new(stream)));
     }
     let builder = tokio_serial::new(&cfg.serial, cfg.baud)
         .data_bits(match cfg.data_bits {
@@ -536,7 +548,7 @@ async fn open_transport(cfg: &Iec101Cfg) -> Result<Box<dyn AsyncReadWrite>, Stri
     let stream = builder
         .open_native_async()
         .map_err(|e| format!("打开串口 {}: {e}", cfg.serial))?;
-    Ok(Box::new(stream))
+    Ok(traced(Box::new(stream)))
 }
 
 fn submit_asdu(
@@ -838,6 +850,9 @@ impl Source for Iec101Client {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracker.flush().await;
 
         let t0 = std::time::Instant::now();
@@ -852,7 +867,7 @@ impl Source for Iec101Client {
             if token.is_cancelled() {
                 break;
             }
-            let mut port = match open_transport(&cfg).await {
+            let mut port = match open_transport(&cfg, inst_id.as_str(), &ctx.trace_registry).await {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!("[iec101Client] inst {inst_id} 打开链路失败: {e}");
@@ -1134,6 +1149,17 @@ impl Source for Iec101Client {
                             ),
                         }
                         continue 'session;
+                    }
+                    _ = status_log_ticker.tick() => {
+                        tracing::info!(
+                            "[iec101Client] inst {inst_id} 运行状态: link={} gi={} gi_con={} unknown={} decode_errors={} reconnects={}",
+                            if ever_connected { "up" } else { "down" },
+                            counters.gi_count,
+                            counters.gi_con,
+                            counters.unknown_updates,
+                            counters.decode_errors,
+                            counters.reconnects,
+                        );
                     }
                     _ = flush_ticker.tick() => {
                         flush_counters(&mut tracker, &counters);

@@ -625,6 +625,9 @@ impl Source for Dlt645Client {
 
         let mut tracker = StatTracker::new(inst.inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracker.flush().await;
 
         let mut link: Option<Dlt645Link> = None;
@@ -668,6 +671,16 @@ impl Source for Dlt645Client {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[dlt645Client] inst {inst_id} 运行状态: session={} ticks={} fails={} point_bad={} reconnects={}",
+                        if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        reconnects,
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
@@ -678,7 +691,9 @@ impl Source for Dlt645Client {
                     let group_interval = scheduler.interval(gi);
                     let tick_started = std::time::Instant::now();
                     if link.is_none() {
-                        match Dlt645Link::connect(&cfg, &token).await {
+                        match Dlt645Link::connect(&cfg, &token, inst_id.as_str(), &ctx.trace_registry)
+                            .await
+                        {
                             Ok(conn) => {
                                 reconnects = reconnects.saturating_add(1);
                                 tracker.extra_insert(

@@ -125,9 +125,17 @@ impl TraceRegistry {
     }
 }
 
+/// 单条报文 dump 的字节上限。超出部分截断并追加 `…(+N bytes)` 标记。
+///
+/// 动机：GI 全数据（iec104）、PMU 数据帧、大点表批量读等场景一条帧可达数 KB～MB 级，
+/// 全量 hex 会把 ring buffer / SSE / 前端报文流一次灌爆。规范见
+/// `docs/guides/plugin-development-guide.md` §4.12。
+pub const MAX_DUMP_BYTES: usize = 4096;
+
 /// dump 一段字节(查 registry → 未激活/超时则跳过;激活则 tracing 输出)。
 ///
 /// 快速路径(未激活):一次 `DashMap::get` + `AtomicBool::load`,不格式化、不输出。
+/// 超过 [`MAX_DUMP_BYTES`] 的帧截断输出,尾部标注实际总长。
 pub fn dump(registry: &TraceRegistry, inst_id: &str, dir: Dir, bytes: &[u8]) {
     let Some(state) = registry.get(inst_id) else {
         return;
@@ -135,7 +143,16 @@ pub fn dump(registry: &TraceRegistry, inst_id: &str, dir: Dir, bytes: &[u8]) {
     if !state.check_alive() {
         return;
     }
-    let hex_str = hex(bytes);
+    let (shown, total) = if bytes.len() > MAX_DUMP_BYTES {
+        (&bytes[..MAX_DUMP_BYTES], bytes.len())
+    } else {
+        (bytes, bytes.len())
+    };
+    let mut hex_str = hex(shown);
+    if shown.len() < total {
+        use std::fmt::Write;
+        let _ = write!(hex_str, " …(+{} bytes)", total - shown.len());
+    }
     tracing::trace!(
         target: "io_trace",
         inst_id,
@@ -319,6 +336,45 @@ mod tests {
         let r = TraceRegistry::new();
         r.activate("expired", future_deadline_ms(-1_000));
         dump(&r, "expired", Dir::Tx, &[0x01]); // 过期:check_alive 清 active,不 panic
+    }
+
+    #[tokio::test]
+    async fn dump_truncates_frames_over_max_dump_bytes() {
+        // 超限帧:hex 只含前 MAX_DUMP_BYTES 字节,尾部追加 …(+N bytes) 标记。
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let r = TraceRegistry::with_sender(bus);
+        r.activate("inst", future_deadline_ms(60_000));
+        let frame: Vec<u8> = (0..(MAX_DUMP_BYTES + 100))
+            .map(|i| (i % 256) as u8)
+            .collect();
+        dump(&r, "inst", Dir::Tx, &frame);
+        match rx.recv().await.unwrap() {
+            crate::event_bus::EventPayload::Packet { hex: got, .. } => {
+                assert!(got.ends_with("…(+100 bytes)"), "尾标: {got}");
+                // 前缀 = MAX_DUMP_BYTES 字节的 hex（每字节 3 字符），后接尾标
+                let expected = format!("{} …(+100 bytes)", hex(&frame[..MAX_DUMP_BYTES]));
+                assert_eq!(got, expected);
+            }
+            other => panic!("应收到 Packet 事件,实得 {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dump_within_limit_not_truncated() {
+        // 恰好等于上限:不截断、无尾标。
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let r = TraceRegistry::with_sender(bus);
+        r.activate("inst", future_deadline_ms(60_000));
+        let frame: Vec<u8> = (0..MAX_DUMP_BYTES).map(|i| (i % 256) as u8).collect();
+        dump(&r, "inst", Dir::Rx, &frame);
+        match rx.recv().await.unwrap() {
+            crate::event_bus::EventPayload::Packet { hex: got, .. } => {
+                assert_eq!(got, hex(&frame), "不超限应原样输出");
+            }
+            other => panic!("应收到 Packet 事件,实得 {other:?}"),
+        }
     }
 
     #[tokio::test]

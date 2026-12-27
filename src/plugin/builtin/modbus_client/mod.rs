@@ -663,6 +663,9 @@ impl Source for ModbusClient {
         // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
         let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -675,6 +678,17 @@ impl Source for ModbusClient {
                 biased;
                 _ = token.cancelled() => break,
                 msg = cmd_rx.recv() => Evt::Cmd(msg),
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[modbusClient] inst {inst_id} 运行状态: session={} ticks={} fails={} exceptions={} verify_fail={}",
+                        if session.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        exceptions,
+                        verify_metrics.fail_count(),
+                    );
+                    continue;
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                     continue;

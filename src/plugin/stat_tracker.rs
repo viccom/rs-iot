@@ -139,10 +139,14 @@ impl StatTracker {
         self.status_dirty = false;
     }
 
-    /// 当前 tick_count（测试用）。
-    #[cfg(test)]
+    /// 当前累计成功 tick 数（周期运行摘要行用，§4.8.1）。
     pub fn tick_count(&self) -> u64 {
         self.stat.tick_count
+    }
+
+    /// 当前累计失败 tick 数（周期运行摘要行用，§4.8.1）。
+    pub fn fail_count(&self) -> u64 {
+        self.stat.fail_count
     }
 
     /// 当前 status（测试用）。

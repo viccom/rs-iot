@@ -334,9 +334,15 @@ fn command_nodes(cfg: &FinsCfg, handshake: Option<(u8, u8)>) -> (NodeAddress, No
 
 /// 自建 tokio 传输：UDP 一问一答；TCP 先 node-address 握手，再走 FINS/TCP 分帧。
 enum FinsLink {
-    Udp(UdpSocket),
+    /// UDP 一问一答：send/recv 不是 AsyncRead/AsyncWrite，TraceIo 无处拦截，
+    /// 改在 transact 的 send/recv 两点直接调 `io_trace::dump`（§4.12 等效接入）。
+    Udp {
+        sock: UdpSocket,
+        inst_id: String,
+        trace_registry: crate::io_trace::TraceRegistry,
+    },
     Tcp {
-        stream: TcpStream,
+        stream: crate::io_trace::TraceIo<TcpStream>,
         decoder: TcpDecoder,
         client_node: u8,
         server_node: u8,
@@ -346,8 +352,14 @@ enum FinsLink {
 impl FinsLink {
     /// 建连 + TCP node-address 握手。整段受 `timeout` 约束（R8）：DNS/TCP 建连
     /// 与握手读都可能无限期挂住，不能让采集循环或停机被它拖死。
-    async fn connect(cfg: &FinsCfg, timeout: Duration) -> Result<Self, String> {
-        match tokio::time::timeout(timeout, Self::connect_inner(cfg)).await {
+    async fn connect(
+        cfg: &FinsCfg,
+        timeout: Duration,
+        inst_id: &str,
+        trace_registry: &crate::io_trace::TraceRegistry,
+    ) -> Result<Self, String> {
+        match tokio::time::timeout(timeout, Self::connect_inner(cfg, inst_id, trace_registry)).await
+        {
             Ok(r) => r,
             Err(_) => Err(format!(
                 "FINS {:?} connect {}:{} 超时（{timeout:?}）",
@@ -356,7 +368,16 @@ impl FinsLink {
         }
     }
 
-    async fn connect_inner(cfg: &FinsCfg) -> Result<Self, String> {
+    async fn connect_inner(
+        cfg: &FinsCfg,
+        inst_id: &str,
+        trace_registry: &crate::io_trace::TraceRegistry,
+    ) -> Result<Self, String> {
+        // 报文 trace（§4.12）：FINS 是自持 socket 的裸报文协议，UDP/TCP 两条面都包
+        // TraceIo（TCP 握手帧同样可见）。
+        let traced_tcp = |stream: TcpStream| {
+            crate::io_trace::TraceIo::new(stream, inst_id.to_string(), trace_registry.clone())
+        };
         match cfg.transport {
             Transport::Udp => {
                 let sock = UdpSocket::bind("0.0.0.0:0")
@@ -365,12 +386,17 @@ impl FinsLink {
                 sock.connect((cfg.host.as_str(), cfg.port))
                     .await
                     .map_err(|e| format!("FINS/UDP connect {}:{}: {e}", cfg.host, cfg.port))?;
-                Ok(Self::Udp(sock))
+                Ok(Self::Udp {
+                    sock,
+                    inst_id: inst_id.to_string(),
+                    trace_registry: trace_registry.clone(),
+                })
             }
             Transport::Tcp => {
-                let mut stream = TcpStream::connect((cfg.host.as_str(), cfg.port))
+                let stream = TcpStream::connect((cfg.host.as_str(), cfg.port))
                     .await
                     .map_err(|e| format!("FINS/TCP connect {}:{}: {e}", cfg.host, cfg.port))?;
+                let mut stream = traced_tcp(stream);
                 let mut decoder = TcpDecoder::new();
                 let req = tcp_frame(CMD_NODE_ADDRESS, &u32::from(cfg.src.node).to_be_bytes());
                 stream
@@ -424,7 +450,7 @@ impl FinsLink {
                 server_node,
                 ..
             } => command_nodes(cfg, Some((*client_node, *server_node))),
-            Self::Udp(_) => command_nodes(cfg, None),
+            Self::Udp { .. } => command_nodes(cfg, None),
         }
     }
 
@@ -443,7 +469,12 @@ impl FinsLink {
     ) -> Result<FinsResponse, RespErr> {
         let fut = async {
             match self {
-                Self::Udp(sock) => {
+                Self::Udp {
+                    sock,
+                    inst_id,
+                    trace_registry,
+                } => {
+                    crate::io_trace::dump(trace_registry, inst_id, crate::io_trace::Dir::Tx, frame);
                     sock.send(frame)
                         .await
                         .map_err(|e| RespErr::Conn(format!("FINS/UDP 发送失败: {e}")))?;
@@ -452,6 +483,12 @@ impl FinsLink {
                         .recv(&mut buf)
                         .await
                         .map_err(|e| RespErr::Conn(format!("FINS/UDP 接收失败: {e}")))?;
+                    crate::io_trace::dump(
+                        trace_registry,
+                        inst_id,
+                        crate::io_trace::Dir::Rx,
+                        &buf[..n],
+                    );
                     link::parse_response(&buf[..n], sid)
                 }
                 Self::Tcp {
@@ -485,7 +522,7 @@ impl FinsLink {
 }
 
 async fn read_tcp_frame(
-    stream: &mut TcpStream,
+    stream: &mut crate::io_trace::TraceIo<TcpStream>,
     decoder: &mut TcpDecoder,
 ) -> Result<TcpFrame, RespErr> {
     // 粘包时上一轮可能已解出后续帧，先消费队列再读 socket。
@@ -1120,6 +1157,9 @@ impl Source for FinsClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracker.flush().await;
 
         let mut link: Option<FinsLink> = None;
@@ -1177,13 +1217,23 @@ impl Source for FinsClient {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry.finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[finsClient] inst {inst_id} 运行状态: session={} ticks={} fails={} reconnects={}",
+                        if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        reconnects,
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
                 _ = ticker.tick() => {
                     let tick_started = std::time::Instant::now();
                     if link.is_none() {
-                        let conn = FinsLink::connect(&cfg, cfg.io_timeout());
+                        let conn =
+                            FinsLink::connect(&cfg, cfg.io_timeout(), inst_id.as_str(), &ctx.trace_registry);
                         tokio::pin!(conn);
                         let conn = tokio::select! {
                             r = &mut conn => r,
@@ -1560,7 +1610,14 @@ mod tests {
         }))
         .unwrap();
         let started = std::time::Instant::now();
-        let err = match FinsLink::connect(&cfg, Duration::from_millis(100)).await {
+        let err = match FinsLink::connect(
+            &cfg,
+            Duration::from_millis(100),
+            "t",
+            &crate::io_trace::TraceRegistry::new(),
+        )
+        .await
+        {
             Err(e) => e,
             Ok(_) => panic!("对端不回握手必须超时失败"),
         };

@@ -1677,6 +1677,9 @@ impl Source for S7Client {
         let io_timeout = io_timeout(&cfg);
         let mut consec_read_fails: u32 = 0;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -1736,6 +1739,16 @@ impl Source for S7Client {
                     verify_metrics.apply(&mut tracker);
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[s7Client] inst {inst_id} 运行状态: session={} ticks={} fails={} point_bad={} items/req={}",
+                        if client.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        items_per_request,
+                    );
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;

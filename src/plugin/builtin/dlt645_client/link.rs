@@ -79,8 +79,19 @@ impl Dlt645Link {
     pub(crate) async fn connect(
         cfg: &Dlt645Cfg,
         cancel: &CancellationToken,
+        inst_id: &str,
+        trace_registry: &crate::io_trace::TraceRegistry,
     ) -> Result<Self, String> {
         let timeout = cfg.io_timeout();
+        // 报文 trace（§4.12）：645 是自持 socket 的裸报文协议，TCP/串口两条面都包
+        // TraceIo（trace 关闭时几乎零成本）。
+        let traced = |io: Box<dyn AsyncReadWrite>| {
+            Box::new(crate::io_trace::TraceIo::new(
+                io,
+                inst_id.to_string(),
+                trace_registry.clone(),
+            )) as Box<dyn AsyncReadWrite>
+        };
         let io: Box<dyn AsyncReadWrite> = match cfg.transport {
             TransportKind::Tcp => {
                 let target = format!("{}:{}", cfg.host, cfg.port);
@@ -97,7 +108,7 @@ impl Dlt645Link {
                 stream
                     .set_nodelay(true)
                     .map_err(|e| format!("DL/T 645 设置 TCP_NODELAY 失败: {e}"))?;
-                Box::new(stream)
+                traced(Box::new(stream))
             }
             TransportKind::Serial => {
                 let builder = tokio_serial::new(&cfg.serial, cfg.baud)
@@ -120,7 +131,7 @@ impl Dlt645Link {
                 let stream = builder
                     .open_native_async()
                     .map_err(|e| format!("打开 DL/T 645 串口 {} 失败: {e}", cfg.serial))?;
-                Box::new(stream)
+                traced(Box::new(stream))
             }
         };
         Ok(Self {

@@ -393,18 +393,25 @@ async fn connect(
     port: u16,
     timeout: Duration,
     what: &str,
-) -> Result<TcpStream, String> {
+    inst_id: &str,
+    trace_registry: &crate::io_trace::TraceRegistry,
+) -> Result<crate::io_trace::TraceIo<TcpStream>, String> {
     let stream = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
         .await
         .map_err(|_| format!("连接{what} {host}:{port} 超时（{timeout:?}）"))?
         .map_err(|e| format!("连接{what} {host}:{port}: {e}"))?;
     let _ = stream.set_nodelay(true);
-    Ok(stream)
+    // 报文 trace（§4.12）：自己持有 socket 的裸报文协议必须接入。
+    Ok(crate::io_trace::TraceIo::new(
+        stream,
+        inst_id.to_string(),
+        trace_registry.clone(),
+    ))
 }
 
 /// 等一帧 CFG-1（管理口）。
 async fn read_cfg_frame(
-    mgmt: &mut TcpStream,
+    mgmt: &mut crate::io_trace::TraceIo<TcpStream>,
     buf: &mut Vec<u8>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
@@ -445,7 +452,16 @@ async fn run_session(
     ctx: &HostContext,
     inst_id: &str,
 ) -> SessionOutcome {
-    let mut mgmt = match connect(&cfg.host, cfg.port, cfg.io_timeout(), "管理口").await {
+    let mut mgmt = match connect(
+        &cfg.host,
+        cfg.port,
+        cfg.io_timeout(),
+        "管理口",
+        inst_id,
+        &ctx.trace_registry,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => return SessionOutcome::Reconnect(e),
     };
@@ -504,7 +520,16 @@ async fn run_session(
         return SessionOutcome::Reconnect(format!("发送 OpenData 失败: {e}"));
     }
     let data_port = cfg.effective_data_port();
-    let mut data = match connect(&cfg.host, data_port, cfg.io_timeout(), "数据口").await {
+    let mut data = match connect(
+        &cfg.host,
+        data_port,
+        cfg.io_timeout(),
+        "数据口",
+        inst_id,
+        &ctx.trace_registry,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => return SessionOutcome::Reconnect(e),
     };
@@ -519,6 +544,9 @@ async fn run_session(
         heartbeat_period,
     );
     let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id);
+    // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+    let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+    status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -618,6 +646,16 @@ async fn run_session(
                 {
                     return SessionOutcome::Reconnect(format!("心跳发送失败: {e}"));
                 }
+            }
+            _ = status_log_ticker.tick() => {
+                tracing::info!(
+                    "[pmuClient] inst {inst_id} 运行状态: data_port={} frames={} bad_frames={} corrupt_bytes={} reconnects={}",
+                    data_port,
+                    counters.frames,
+                    counters.bad_frames,
+                    counters.corrupt_bytes,
+                    counters.reconnects,
+                );
             }
             _ = flush_ticker.tick() => {
                 flush_counters(tracker, counters);

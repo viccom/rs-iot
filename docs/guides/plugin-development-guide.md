@@ -545,7 +545,24 @@ pipeline/mqtt/opcua/modbus/s7 既有约定）。panic 会拖垮整个 task 甚�
   - `warn!`：连接失败、读/写失败、坏配置、坏帧、丢命令（降级继续类）
   - `error!`：罕见（一般用 warn，error 留给致命）
 - **不输出敏感信息**：bcrypt 哈希、JWT 明文、lux passwords 表、外部 token 明文。`hwid` 可输出
-- **稳态可观测性**：长驻采集/发布插件不能只在连接与异常时打日志；`info!` 除启停/连接外应含周期性运行摘要（如 60s 一次 session/mode/points/bad_quality/errors），否则实例详情「运行日志」在稳态长期为空（`opcuaClient` 2026-12-27 起按此约定）。
+- **稳态可观测性**：长驻采集/发布插件不能只在连接与异常时打日志；`info!` 除启停/连接外应含周期性运行摘要（如 60s 一次 session/mode/points/bad_quality/errors），否则实例详情「运行日志」在稳态长期为空。
+  - **落地形态**：select! 加一个 `status_log_ticker`（`tokio::time::interval`，周期取插件采集周期的整数倍，60s 左右；`MissedTickBehavior::Skip`），打一行结构化摘要。参考实现：`opcua_client/mod.rs`（session/mode/connects/points/bad_quality/timeouts）。
+  - **采用状态（2026-12-27 审计）**：`opcuaClient` ✓ 已落地；其余长驻插件（modbus/s7/eip/melsec/iec101/iec104/pmu/dlt645/s7ppi/fins/dlms/lua/luaNorth/sidecar）**欠账**，补齐节奏：哪个插件现场出现"实例详情运行日志空白"投诉就先补哪个，新增插件按本条强制。
+
+### 4.8.1 周期摘要行（参考模板）
+
+```rust
+let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+// select! 内：
+_ = status_log_ticker.tick() => {
+    tracing::info!(
+        "[<pluginName>] inst {inst_id} 运行状态: <协议关键状态字段…>"
+    );
+}
+```
+
+要求：一行内含协议会话态（连接/断开）+ 计数器读数（成功/失败/重连/坏质量等），空悬字段写默认值而不是省略。
 
 ### 4.9 异步生命周期与取消
 
@@ -597,15 +614,15 @@ inventory::submit! {
 
 插件扩展字段经 `extra`（serde flatten）透传——如 opcua `reconnect_count`、modbus `exception_count`、s7/opcua/eip `reconnect_count`、lua `vm_restart_count`/`script_version`、sidecar `connected`/`heartbeat`。`select!` 主循环加 flush ticker + `tick_ok(elapsed_ms)`/`tick_fail(reason)` 两个上报入口（参考任一内置插件实现）。
 
-**报文 trace（P1 #2，`io_trace`）**：收发报文 hex dump，per-instance 运行时开关（`POST /api/v1/inst/trace` 按需激活，惰性超时关闭）。**阶段 1 已覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ modbus 4 传输（`TraceIo<T>` 包底层 IO，`src/io_trace.rs`）**。
+**报文 trace（P1 #2，`io_trace`）**：收发报文 hex dump，per-instance 运行时开关（`POST /api/v1/inst/trace` 按需激活，惰性超时关闭）。**已覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ 10 个协议插件的全部裸报文面**：modbus 4 传输 + iec101（TCP/串口链路）+ iec104-e2e 面、pmu（管理口/数据口双连接）+ dlt645（TCP/串口）+ s7ppi（TCP/串口）+ fins（TCP 包 `TraceIo`；UDP 一问一答非 AsyncRead/Write，在 transact 的 send/recv 两点直接调 `io_trace::dump`）+ dlms（TCP）。单条 dump 上限 `MAX_DUMP_BYTES = 4096` 字节（`src/io_trace.rs`），超出截断并追加 `…(+N bytes)` 尾标——防 GI 全数据/大点表批量帧把 ring buffer 与 SSE 灌爆。
 
-**豁免清单（三条，均为结构性不可接，非欠账）**：
-- `opcua` / `s7`：库自管会话/协议栈，非裸报文——线缆字节对诊断无意义
+**豁免清单（均为结构性不可接，非欠账；新增豁免须在此登记理由）**：
+- `opcua` / `s7` / `iec104` / `melsec`：库自管会话/协议栈并**在库内部自建 socket**（`Client::new`/`SlmpClient::connect` 不收外部 IO），`TraceIo<T>` 无处包装——线缆字节对诊断无意义（诊断走库日志 + `/logs/recent`）
 - `eip`：`rust-ethernet-ip` 在 `EipClient::connect` 内部自建并独占 TCP 流，外层拿不到裸
   `TcpStream`，`TraceIo<T>` 无处包装（诊断走库日志 + `/logs/recent`）
 - `sidecar`：bridge 是 IPC 帧，已有 DataUp/Command 帧级日志
 
-新增裸报文协议插件（自己持有 socket 的）：底层 IO 包一层 `TraceIo<T>` 即可接入（trace 关闭时 dump 快速路径几乎零成本）。
+新增裸报文协议插件（自己持有 socket 的）：底层 IO 包一层 `TraceIo<T>` 即可接入（trace 关闭时 dump 快速路径几乎零成本）；**UDP 等非 AsyncRead/AsyncWrite 语义的传输**，在收发调用点直接调 `io_trace::dump(registry, inst_id, Dir::Tx/Rx, bytes)`，与 `TraceIo` 拦截等效。
 
 **链路类型感知（lua）**：lua 脚本经 `ctx:transport()`（返回 `"tcp"`/`"serial"`/`"udp"`）感知底层链路，据此选帧格式（与 `TraceIo` 报文 trace 同属 lua IO 层能力，详见 [`lua-script-guide.md`](lua-script-guide.md)「通讯链路抽象」）。
 

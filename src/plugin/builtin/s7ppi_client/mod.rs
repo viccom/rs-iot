@@ -465,14 +465,26 @@ async fn send_device_sample(
     tx.send(sample).await.is_ok()
 }
 
-async fn open_transport(cfg: &S7PpiCfg) -> Result<Box<dyn AsyncReadWrite>, String> {
+async fn open_transport(
+    cfg: &S7PpiCfg,
+    inst_id: &str,
+    trace_registry: &crate::io_trace::TraceRegistry,
+) -> Result<Box<dyn AsyncReadWrite>, String> {
+    // 报文 trace（§4.12）：PPI 是自持 socket/串口的裸报文协议，两条面都包 TraceIo。
+    let traced = |io: Box<dyn AsyncReadWrite>| {
+        Box::new(crate::io_trace::TraceIo::new(
+            io,
+            inst_id.to_string(),
+            trace_registry.clone(),
+        )) as Box<dyn AsyncReadWrite>
+    };
     if let Some(rest) = cfg.serial.strip_prefix("tcp://") {
         let stream = tokio::time::timeout(cfg.io_timeout(), tokio::net::TcpStream::connect(rest))
             .await
             .map_err(|_| format!("连接 {rest} 超时（{:?}）", cfg.io_timeout()))?
             .map_err(|e| format!("连接 {rest}: {e}"))?;
         let _ = stream.set_nodelay(true);
-        return Ok(Box::new(stream));
+        return Ok(traced(Box::new(stream)));
     }
     let builder = tokio_serial::new(&cfg.serial, cfg.baud)
         .data_bits(match cfg.data_bits {
@@ -494,11 +506,15 @@ async fn open_transport(cfg: &S7PpiCfg) -> Result<Box<dyn AsyncReadWrite>, Strin
     let stream = builder
         .open_native_async()
         .map_err(|e| format!("打开串口 {}: {e}", cfg.serial))?;
-    Ok(Box::new(stream))
+    Ok(traced(Box::new(stream)))
 }
 
-async fn connect(cfg: &S7PpiCfg) -> Result<S7PpiMaster<Box<dyn AsyncReadWrite>>, String> {
-    let io = open_transport(cfg).await?;
+async fn connect(
+    cfg: &S7PpiCfg,
+    inst_id: &str,
+    trace_registry: &crate::io_trace::TraceRegistry,
+) -> Result<S7PpiMaster<Box<dyn AsyncReadWrite>>, String> {
+    let io = open_transport(cfg, inst_id, trace_registry).await?;
     let mut master = S7PpiMaster::new(
         io,
         MasterConfig {
@@ -731,6 +747,9 @@ impl Source for S7PpiClient {
 
         let mut tracker = StatTracker::new(inst.inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
+        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
+        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracker.flush().await;
 
         let mut master: Option<S7PpiMaster<Box<dyn AsyncReadWrite>>> = None;
@@ -775,6 +794,16 @@ impl Source for S7PpiClient {
                     ctx.ctl_registry
                         .finish_write(m.request_id.as_deref(), result);
                 }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[s7ppiClient] inst {inst_id} 运行状态: session={} ticks={} fails={} point_bad={} reconnects={}",
+                        if master.is_some() { "connected" } else { "disconnected" },
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        point_bad,
+                        reconnects,
+                    );
+                }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
                 }
@@ -785,7 +814,7 @@ impl Source for S7PpiClient {
                     let group_interval = scheduler.interval(gi);
                     let tick_started = std::time::Instant::now();
                     if master.is_none() {
-                        match connect(&cfg).await {
+                        match connect(&cfg, inst_id.as_str(), &ctx.trace_registry).await {
                             Ok(m) => {
                                 reconnects = reconnects.saturating_add(1);
                                 tracker.extra_insert(
