@@ -140,6 +140,7 @@
 
 - 文档互链用**相对路径**（如 `guides/lua-script-guide.md` 链接 `../reference/rest-api.md`）。
 - 禁止链接仓库外绝对路径（`E:\MyCode\...`）——外部资料以文字注明出处（如 eip 设计引用《RUST生态-工业协议研究报告》）。
+- **跨仓引用用行内代码、不做 Markdown 链接**：工作区同级仓库（如 `../iot-script-hub/docs/...`、`../networking/vnt2/docs/...`）的文档在本地存在、但 CI 只检出本仓，做成相对链接会让 `check_docs.py` 在 CI 判红。统一写 `` `../<repo>/<path>` ``（可选在括号里注明"跨仓"）。`check_docs.py` 的链接校验只覆盖仓内目标。
 - **单一权威源**：一个主题一个权威文档，其他文档只链接不复制。协议细节以 `reference/external-plugin-protocol.md` 为准，指南不复述字段表。
 - 引用已归档文档时写明「已归档，git 历史 66945dd 可溯」式标注，不留死链接。
 - **文档 ↔ 代码双向链接**：设计文档头部 `**代码**` 字段指向落地代码（doc → code）；落地代码的模块头 `//!` doc 注释注明设计文档路径（code → doc，如 `src/io_trace.rs:3`）。新模块/子系统落地时必须补反向链接，让追溯双向可走。

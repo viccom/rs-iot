@@ -7,7 +7,7 @@
 > **测试**：`src/integration/vnt2.rs` 内单测（envelope 解包 / 状态映射 / 脱敏 / 配置合并）；`tests/integration_e2e.rs`（mock vnt2_web：running / 未配置零出网 / auth 401 / 动作透传 / 未知实例 404 / secrets 不回显）
 > **遗留**：vnt2_web 无 check-update/self-update 接口——原型的「检查更新」动作**不提供**（禁用并说明，见 §4 D4）；vnts2 平台侧（订阅签发/网络级拓扑）不在编排范围
 > **任务前缀**：V2B（沿用 [前端 v2 二轮清单](../designs/2026-12-26-frontend-v2-round2-backend-adaptation.md)）
-> **关联**：[反代 ADR](2026-12-25-reverse-proxy-mole-orchestration.md)（§3 边界澄清：反代与 VPN 组网是两个独立功能面）、[vnt2 仓库 web-api 手册](../../../networking/vnt2/docs/web-api.md)（跨仓事实源）、[集成注册表契约](../reference/rest-api.md)（§4.22）
+> **关联**：[反代 ADR](2026-12-25-reverse-proxy-mole-orchestration.md)（§3 边界澄清：反代与 VPN 组网是两个独立功能面）、vnt2 仓库 web-api 手册 `../networking/vnt2/docs/web-api.md`（跨仓事实源，按规范以行内代码标注、不做 Markdown 链接——CI 只检出本仓）、[集成注册表契约](../reference/rest-api.md)（§4.22）
 
 ## 0. 结论（TL;DR）
 
