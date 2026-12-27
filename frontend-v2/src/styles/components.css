@@ -1877,6 +1877,57 @@ th .sort-btn {
 }
 
 
+/* 总览左右卡片等高：卡片纵向 flex、内容填满；数据链路节点随卡片高度拉伸，减少留白 */
+.overview-pair {
+  align-items: stretch;
+}
+.overview-pair > .card {
+  display: flex;
+  flex-direction: column;
+}
+.overview-pair > .card > .card-b {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.overview-pair .chain {
+  flex: 1;
+}
+.overview-pair .alarm-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+/* 总览活跃告警行（对齐原型 .alarm-row）：紧凑两行 + 描述省略号 */
+.alarm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--iot-border);
+}
+.alarm-row:last-child {
+  border-bottom: 0;
+}
+.alarm-row .msg {
+  flex: 1;
+  min-width: 0;
+}
+.alarm-row .msg .k {
+  font-family: var(--iot-mono);
+  font-size: 12px;
+  color: var(--iot-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alarm-row .msg .m {
+  font-size: 12px;
+  color: var(--iot-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 总览数据链路（原型 .chain；AUV2-T5）：四节点等宽（flex:1）等高（stretch），箭头垂直居中 */
 .chain {
   display: flex;

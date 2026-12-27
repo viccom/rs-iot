@@ -286,11 +286,15 @@ export function defaultParams(model: DeviceModel | null | undefined): ParamMap {
 export type { DeviceEntry, DeviceModel }
 
 // ── AUV2-H 实例报文 trace（POST/GET/DELETE /inst/trace） ──
-export type TraceSupport = 'ok' | 'no-link' | 'not-running'
+export type TraceSupport = 'ok' | 'no-link' | 'no-raw' | 'not-running'
 
-/** trace 仅对运行中的采集实例开放：加工/北向/外部/系统无收发报文链路，未运行 404。 */
-export function traceSupport(role: Role, state: string): TraceSupport {
+/** 已接入 io_trace（可显示裸报文）的采集插件；OPC UA/S7/DLT645 等库自管传输，无裸报文 hook。 */
+export const TRACE_CAPABLE_APPS = ['modbusClient', 'eipClient', 'ethercatClient', 'luaClient', 'luaNorth'] as const
+
+/** trace 仅对运行中、且已接入 io_trace 的采集实例开放；无裸报文能力的插件单列 no-raw 说明原因。 */
+export function traceSupport(role: Role, state: string, appCode?: string): TraceSupport {
   if (role !== 'collect') return 'no-link'
+  if (appCode && !(TRACE_CAPABLE_APPS as readonly string[]).includes(appCode)) return 'no-raw'
   if (state !== 'running') return 'not-running'
   return 'ok'
 }

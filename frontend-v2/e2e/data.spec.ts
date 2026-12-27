@@ -293,3 +293,29 @@ test('AUV2-G 历史窗口统计：同窗口 /history/stats → count/last/质量
   await expect(totalRow).toContainText('true')
   await expect(totalRow).toContainText('93')
 })
+
+test('@T7 历史带入含派生点：已选派生变量保留在 chip 并提示无历史归档', async ({ page }) => {
+  // /tags 无 derived（脚本派生点），但实时 cells 有：模拟真实环境中派生点不在生效点表
+  await page.route('**/api/v1/tags*', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ 'dev_wm1.flow': { rw: 'rw', unit: 'm³/h' }, 'dev_wm1.total': { rw: 'r', unit: 'm³' } }) }),
+  )
+  await page.route('**/api/v1/history/batch', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results: [
+      { dev_id: 'dev_wm1', tag: 'flow', points: [{ ts: 1700000000, value: 1 }, { ts: 1700000060, value: 2 }], count: 2 },
+      { dev_id: 'dev_wm1', tag: 'derived', points: [], count: 0 },
+    ] }) }),
+  )
+  await page.goto('/data')
+  await page.locator('.dev-card', { hasText: 'dev_wm1' }).click()
+  const drawer = page.getByRole('dialog', { name: /设备 · dev_wm1/ })
+  await drawer.getByLabel('选择 flow').check()
+  await drawer.getByLabel('选择 derived').check()
+  await drawer.getByRole('button', { name: '查看历史（2）' }).click()
+  await expect(page.getByRole('tab', { name: '历史数据' })).toHaveAttribute('aria-selected', 'true')
+  // 两个已选变量都出现在 chips（此前派生点不在 /tags，会在历史页消失）
+  await expect(page.locator('.chips .chip[aria-pressed="true"]')).toHaveCount(2)
+  await expect(page.locator('.chips .chip', { hasText: '派生' })).toContainText('derived')
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+  await expect(page.locator('.note, .cell-sub').filter({ hasText: '无历史归档' }).first()).toContainText('derived')
+  await expect(page.locator('.note, .cell-sub').filter({ hasText: 'history=true' }).first()).toContainText('脚本派生点')
+})

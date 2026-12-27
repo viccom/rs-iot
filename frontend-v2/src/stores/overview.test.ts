@@ -66,6 +66,22 @@ describe('overview store', () => {
     expect(s.data).toBeNull()
   })
 
+  it('总览活跃告警最多展示 2 条（alarmTotal 保留总数）', async () => {
+    mockApi({
+      ...base(),
+      '/alarms': { body: [
+        { key: 'k1', level: 'error', source: 's', message: 'm1', ts: '2026-12-26T01:00:01Z' },
+        { key: 'k2', level: 'warn', source: 's', message: 'm2', ts: '2026-12-26T01:00:02Z' },
+        { key: 'k3', level: 'info', source: 's', message: 'm3', ts: '2026-12-26T01:00:03Z' },
+      ] },
+    })
+    const s = useOverviewStore()
+    await s.load()
+    expect(s.metrics.alarmRows).toHaveLength(2)
+    expect(s.metrics.alarmRows.map((r) => r.key)).toEqual(['k3', 'k2'])
+    expect(s.metrics.alarmTotal).toBe(3)
+  })
+
   it('spark：每次成功加载追加点位总量，最多保留 12 个', async () => {
     mockApi(base())
     const s = useOverviewStore()

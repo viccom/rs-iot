@@ -57,9 +57,9 @@ onBeforeUnmount(() => {
 
   <template v-else>
     <KpiRow :kpis="store.metrics.kpis" />
-    <div class="grid two">
+    <div class="grid two overview-pair">
       <DataChain :nodes="store.metrics.chain" />
-      <AlarmList :rows="store.metrics.alarmRows" />
+      <AlarmList :rows="store.metrics.alarmRows" :total="store.metrics.alarmTotal" />
     </div>
     <div style="margin-top: 16px">
       <InstanceStatusTable :rows="store.metrics.instanceRows" />

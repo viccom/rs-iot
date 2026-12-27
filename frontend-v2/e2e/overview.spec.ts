@@ -12,6 +12,7 @@ const roster = [
 const alarms = [
   { key: 'dev_gm1.cx_flow_when_closed', level: 'error', source: 'cx_gas', message: '阀门关闭但流量 26.707 m³/h', ts: '2026-12-26T03:00:02Z', count: 4 },
   { key: 'dev_em2.cx_power_mismatch', level: 'warn', source: 'cx_power', message: '功率不一致', ts: '2026-12-26T03:00:01Z', count: 1 },
+  { key: 'dev_wm1.cx_low_pressure', level: 'info', source: 'cx_water', message: '管网压力偏低', ts: '2026-12-26T03:00:00Z', count: 1 },
 ]
 
 async function mockAll(page: Page, over: Record<string, unknown> = {}) {
@@ -55,7 +56,7 @@ test('@T5 总览：KPI/链路/告警/实例表按真实数据渲染', async ({ p
   await expect(kpis.nth(0).locator('.value')).toHaveText('3/ 4 运行')
   await expect(kpis.nth(1).locator('.value')).toHaveText('68')
   await expect(kpis.nth(2)).toContainText('活跃告警')
-  await expect(kpis.nth(2).locator('.value')).toHaveText('2')
+  await expect(kpis.nth(2).locator('.value')).toHaveText('3')
   await expect(kpis.nth(2)).toHaveClass(/alert/)
   await expect(kpis.nth(3)).toContainText('采样吞吐')
 
@@ -74,11 +75,17 @@ test('@T5 总览：KPI/链路/告警/实例表按真实数据渲染', async ({ p
   }))
   expect(new Set(boxes).size).toBe(1)
 
-  // 活跃告警：等级徽标 + 键名
+  // 活跃告警：只展示最近 2 条（总览左右卡片等高，减少数据链路留白）
   const rows = page.locator('.alarm-row')
   await expect(rows).toHaveCount(2)
   await expect(rows.nth(0).locator('.badge')).toHaveText('P1')
   await expect(rows.nth(0)).toContainText('dev_gm1.cx_flow_when_closed')
+  const alarmCard = page.locator('.card').filter({ has: page.locator('.card-h', { hasText: '活跃告警' }) })
+  await expect(alarmCard.locator('.card-h')).toContainText('共 3 条')
+  // 左右卡片等高（grid stretch + flex 填满）
+  const pairHeights = await page.locator('.overview-pair > .card').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)))
+  expect(pairHeights).toHaveLength(2)
+  expect(Math.abs(pairHeights[0] - pairHeights[1])).toBeLessThanOrEqual(1)
 
   // 实例状态表：Hub 托管标记 + 已停止徽标
   const table = page.locator('table')

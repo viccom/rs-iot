@@ -92,7 +92,8 @@ watch(
       devid.value = d
       resetForDevice(v?.length ? [...v] : [])
     } else if (v?.length) {
-      vars.value = [...v]
+      // RV：同一设备再次从抽屉带入变量时重置旧结果/统计，避免旧查询残留
+      resetForDevice([...v])
     }
   },
 )
@@ -105,14 +106,23 @@ watch(
   { immediate: true },
 )
 
-/** 当前设备的可选变量（来自 /tags effective 的 dev.tag 键）。 */
+/**
+ * 当前设备的可选变量：/tags effective 的模型点位 + 已选变量。
+ * 设备抽屉还可勾选脚本派生点（只出现在实时 cells、不在 /tags 生效点表）——
+ * 若不并入 vars，跳转历史页后这些已选变量会从 chip 列表消失（用户误以为只带过来 1 个变量）。
+ */
 const availableVars = computed(() => {
   const prefix = `${devid.value}.`
-  return Object.keys(store.tags)
-    .filter((k) => k.startsWith(prefix))
-    .map((k) => k.slice(prefix.length))
-    .sort()
+  const names = new Set<string>()
+  for (const k of Object.keys(store.tags)) if (k.startsWith(prefix)) names.add(k.slice(prefix.length))
+  for (const v of vars.value) names.add(v)
+  return [...names].sort()
 })
+
+/** 是否在生效点表 /tags 中（历史白名单只归档 effective 点表里 history=true 的点位；脚本派生点默认不归档）。 */
+function inEffectiveTags(v: string): boolean {
+  return !!store.tags[`${devid.value}.${v}`]
+}
 
 /** 变量 chip 显示描述（无描述退回字段名）；标题提示字段名。 */
 function varLabel(v: string): string {
@@ -220,6 +230,11 @@ async function run() {
   } else {
     note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
   }
+  // 空序列说明：脚本派生点（不在 /tags 生效点表）默认不进入历史归档，避免误以为「只查回 1 个变量」
+  const emptyTags = store.historyResults.filter((r) => (r.points?.length ?? 0) === 0).map((r) => r.tag)
+  if (emptyTags.length) {
+    note.value += `；${emptyTags.length} 个变量无历史归档：${emptyTags.join('、')}（历史仅归档有效点表中 history=true 的点位；脚本派生点需先建入设备模型点表才会入历史）`
+  }
   const aggLabel = AGGS_LIST.find((a) => a.value === agg.value)?.label ?? agg.value
   const intLabel = agg.value === 'raw' ? '原始点' : INTERVALS.find((i) => i.value === c.interval)?.label ?? `${c.interval}s`
   const hm = (t: string) => t.slice(11)
@@ -282,7 +297,13 @@ function exportCsv() {
         </select>
         <span class="cell-sub">变量</span>
         <span class="chips">
-          <Chip v-for="v in availableVars" :key="v" :pressed="vars.includes(v)" :title="v" @click="toggleVar(v)">{{ varLabel(v) }}</Chip>
+          <Chip
+            v-for="v in availableVars"
+            :key="v"
+            :pressed="vars.includes(v)"
+            :title="inEffectiveTags(v) ? v : `${v} · 不在生效点表 /tags（脚本派生点默认不归档历史）`"
+            @click="toggleVar(v)"
+          >{{ varLabel(v) }}<span v-if="!inEffectiveTags(v)" class="cell-sub"> · 派生</span></Chip>
         </span>
         <span class="spacer" />
         <span class="tag" :class="{ managed: gate.available }">{{ gate.label }}</span>

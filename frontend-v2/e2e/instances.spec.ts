@@ -340,3 +340,22 @@ test('@FIX4 脚本页「新建测试实例」预填：?new=luaTransform&role=tra
   await expect(dlg.getByLabel('插件', { exact: true })).toHaveValue('luaTransform')
   await expect(dlg.getByLabel('脚本目录名')).toHaveValue('cx_power')
 })
+
+test('@AUV2-H OPC UA 实例：报文页明确无裸报文 trace（按钮禁用），日志为空给原因', async ({ page }) => {
+  await page.route('**/api/v1/logs/recent*', (r) => {
+    // 仅有 mb_gateway 的日志；ua_meters 空
+    const url = new URL(r.request().url())
+    const inst = url.searchParams.get('inst_id')
+    const body = inst === 'ua_meters' ? [] : [{ ts: '2026-12-26T03:00:00Z', level: 'INFO', message: 'tick ok', fields: { inst_id: 'mb_gateway' } }]
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  })
+  await page.goto('/instances')
+  await page.locator('tbody tr', { hasText: 'ua_meters' }).getByRole('button', { name: '详情' }).click()
+  const drawer = page.getByRole('dialog', { name: /实例详情/ })
+  await drawer.getByRole('tab', { name: '通讯报文' }).click()
+  await expect(drawer.locator('.badge', { hasText: '无裸报文' })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '激活 trace 60s' })).toBeDisabled()
+  await expect(drawer.locator('.muted-box')).toContainText('未接入裸报文 trace')
+  await drawer.getByRole('tab', { name: '运行日志' }).click()
+  await expect(drawer.locator('.muted-box')).toContainText('该实例暂无日志')
+})

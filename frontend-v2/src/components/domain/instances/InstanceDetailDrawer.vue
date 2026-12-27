@@ -178,12 +178,15 @@ function stopClock() {
   }
 }
 const entryId = computed(() => props.entry?.inst_id ?? '')
-const traceState = computed(() => (props.entry ? traceSupport(roleOf(props.entry), props.entry.state) : 'no-link'))
+const traceState = computed(() =>
+  props.entry ? traceSupport(roleOf(props.entry), props.entry.state, props.entry.app_code) : 'no-link',
+)
 const traceIsActive = computed(() => !!entryId.value && trace.isActive(entryId.value))
 const traceRemaining = computed(() => traceRemainingSecs(trace.deadlineOf(entryId.value), nowMs.value))
 const traceStatus = computed(() => traceStatusText(traceIsActive.value, traceRemaining.value))
 const traceBadgeText = computed(() => {
   if (traceState.value === 'no-link') return '无链路'
+  if (traceState.value === 'no-raw') return '无裸报文'
   if (traceState.value === 'not-running') return '实例未运行'
   return traceStatus.value
 })
@@ -192,7 +195,13 @@ async function toggleTrace() {
   const id = entryId.value
   if (!id) return
   if (traceState.value !== 'ok') {
-    showToast(traceState.value === 'no-link' ? '该实例无通讯链路，不支持报文 trace' : '实例未运行：POST /api/v1/inst/trace 返回 404', 'bad')
+    const msg =
+      traceState.value === 'no-link'
+        ? '该实例无通讯链路，不支持报文 trace'
+        : traceState.value === 'no-raw'
+          ? `插件 ${props.entry?.app_code ?? ''} 未接入裸报文 trace，仅有运行日志`
+          : '实例未运行：POST /api/v1/inst/trace 返回 404'
+    showToast(msg, 'bad')
     return
   }
   traceBusy.value = true
@@ -391,7 +400,7 @@ const filteredPackets = computed(() => {
           <span :class="`lv ${(l.level ?? 'info').toLowerCase()}`">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
           <span class="msg">{{ l.message }}</span>
         </div>
-        <div v-if="filteredLogs.length === 0" class="muted-box" style="margin: 10px">无匹配日志</div>
+        <div v-if="filteredLogs.length === 0" class="muted-box" style="margin: 10px">{{ logs.length === 0 ? '该实例暂无日志（采集插件在连接/重连/周期心跳时上报；可点「订阅」接收实时日志）' : '无匹配日志' }}</div>
       </div>
       <p class="cell-sub" style="margin-top: 6px">按实例精确过滤（GET /logs/recent?inst_id=）；订阅后追加 SSE log 帧（沿用 v1 语义）。</p>
     </section>
@@ -417,7 +426,7 @@ const filteredPackets = computed(() => {
           :icon="traceIsActive ? 'x' : 'zap'"
           :variant="traceIsActive ? 'danger' : 'default'"
           :disabled="busy || traceBusy || traceState !== 'ok'"
-          :title="traceState === 'ok' ? '' : traceState === 'not-running' ? '实例未运行：POST /api/v1/inst/trace 返回 404' : '非采集实例无收发报文链路'"
+          :title="traceState === 'ok' ? '' : traceState === 'not-running' ? '实例未运行：POST /api/v1/inst/trace 返回 404' : traceState === 'no-raw' ? '该插件未接入裸报文 trace（如 OPC UA/S7 由协议库自管传输），运行日志仍可用' : '非采集实例无收发报文链路'"
           @click="toggleTrace()"
         >
           {{ traceIsActive ? '提前关闭' : '激活 trace 60s' }}
@@ -435,7 +444,11 @@ const filteredPackets = computed(() => {
               <td class="cell-sub">{{ p.ts }}</td>
             </tr>
             <tr v-if="filteredPackets.length === 0">
-              <td colspan="5"><div class="muted-box">暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）</div></td>
+              <td colspan="5">
+                <div class="muted-box">
+                  {{ traceState === 'no-raw' ? `插件 ${entry?.app_code ?? ''} 未接入裸报文 trace（协议库自管传输），没有裸报文可显示；请在「运行日志」查看采集与连接日志` : traceState === 'ok' ? '暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）' : '暂无报文' }}
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>

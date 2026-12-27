@@ -53,13 +53,16 @@ export const useOverviewStore = defineStore('overview', () => {
         kpis: [] as KpiView[],
         chain: [] as ChainNode[],
         alarmRows: [] as AlarmRow[],
+        alarmTotal: 0,
         instanceRows: [] as InstanceRow[],
       }
     }
     return {
       kpis: buildKpis(d, spark.value),
       chain: buildChain(d),
-      alarmRows: buildAlarmRows(d.alarms),
+      // 总览左右卡片等高：活跃告警只展示最近 2 条（其余到告警页查看），避免左侧数据链路出现大片留白
+      alarmRows: buildAlarmRows(d.alarms, 2),
+      alarmTotal: d.alarms.length,
       instanceRows: buildInstanceRows(d.roster, d.packages),
     }
   })
