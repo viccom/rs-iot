@@ -695,7 +695,7 @@ async fn pack_local_script_produces_validated_luapkg() {
     // png 也不在白名单）。
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
     let names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     for want in [
         "manifest.json",
@@ -742,7 +742,7 @@ async fn pack_local_script_produces_validated_luapkg() {
             .unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let names: Vec<String> = (0..archive.len())
-            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
             .collect();
         assert!(
             !names.iter().any(|n| n.starts_with("lib/")),

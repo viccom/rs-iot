@@ -170,8 +170,11 @@ notify = { version = "8", optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"], optional = true }
 
 # Lua 脚本包（.luapkg）读取（lua feature）：ZIP + deflate，仅解包不压缩写出。
-# 与 iot-script-hub 同版本（zip 2），复用依赖缓存且格式行为一致；MIT。
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+# zip 9（2026-12-27 从 2.6.1 升级：6 条 RUSTSEC 均要求 ≥9.0.5，见
+# RUSTSEC-2026-0367/0368/0369/0429/0545/0548）；`deflate-flate2-zlib-rs` =
+# 纯 Rust zlib-rs 后端。**iot-script-hub 仍在 zip 2**——ZIP 容器格式是标准，
+# 两端互操作不受影响；Hub 侧升级另行处理。MIT。
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 # 包 manifest 的 SemVer/范围校验（lua feature）。树内已有 semver 1（其他依赖），
 # 这里只提升为直接依赖，不新增编译单元。
 semver = { version = "1", optional = true }
