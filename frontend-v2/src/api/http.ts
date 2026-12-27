@@ -132,7 +132,7 @@ export function apiBase(): string {
 }
 
 /**
- * 是否经 gateway 部署：生产构建设了 `VITE_API_BASE`（`frontend-v2/.env.production`）。
+ * 是否经 gateway 部署：生产构建设了 `VITE_API_BASE`（`frontend-v2/vite.config.ts` 的 `define`，production 模式默认 `/api/rsiot/api/v1`）。
  * gateway 部署与直连 rs-iot 的差别只有一处——登录入口（见 [`loginPath`]）。
  */
 export function isGatewayDeploy(): boolean {

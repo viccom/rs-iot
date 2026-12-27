@@ -187,7 +187,7 @@ describe('FIX4 apiFetchBlob：下载带鉴权与文件名；错误按统一信�
 // 2026-12-28 阶段 B 切换实测的两处「只在经 gateway 部署时才坏」：
 // ① 默认基址 `/api/v1` 不是 gateway 的反代路由（gateway 只挂 `/api/rsiot`）→ API 拿到 SPA 的 HTML；
 // ② 登录请求没有 token，经 gateway 必须走免鉴权入口 `/api/gw/login`。
-// 两者都由构建期 `VITE_API_BASE`（frontend-v2/.env.production）切换，此处用 stubEnv 覆盖两种模式。
+// 两者都由构建期 `VITE_API_BASE`（frontend-v2/vite.config.ts 的 define）切换，此处用 stubEnv 覆盖两种模式。
 describe('gateway 部署差异（VITE_API_BASE）', () => {
   const fetchMock = vi.fn()
 

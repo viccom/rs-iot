@@ -156,7 +156,7 @@ cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 �
   - **动了 `dist/` 或 gateway 嵌入**：`cargo test -j 2 -p rsiot-gateway`（守卫 `embedded_index_is_the_frontend_v2_build`：嵌入的 index.html 须等于磁盘 `frontend-v2/dist/index.html`，入口 bundle 须含 gateway API 基址与 `/api/gw/login`）
   - **切换/发布 gateway 前**：新二进制先起旁路端口，`GW_BASE=http://127.0.0.1:<旁路端口> npx playwright test e2e/gateway-deploy.spec.ts` 通过才切生产（步骤见 `docs/ops/frontend-v2-cutover.md` §5.2）
 - **经 gateway 部署的两处差异**（dev/e2e 走 Vite 代理或 mock，覆盖不到——2026-12-28 切换实测两处都栽过）：
-  - API 基址：gateway 只反代 `/api/rsiot/*`；正式构建由 `frontend-v2/.env.production` 设 `VITE_API_BASE=/api/rsiot/api/v1`，dev/test 模式仍为 `/api/v1`。**不要**绕过 `apiBase()` 硬编码 `/api/v1/...`（`frontend-v2/src/api/prodEnv.test.ts` 守卫该文件）。
+  - API 基址：gateway 只反代 `/api/rsiot/*`；正式构建由 `frontend-v2/vite.config.ts` 的 `define` 把 `VITE_API_BASE` 默认设为 `/api/rsiot/api/v1`（production 模式；dev/test 留空 → `/api/v1`）。**不要**绕过 `apiBase()` 硬编码 `/api/v1/...`；改 `vite.config.ts` 时保留该默认（`frontend-v2/src/api/prodEnv.test.ts` 守卫）。
   - 登录入口：经 gateway 必须走免鉴权的 `/api/gw/login`（`loginPath()`）；`${apiBase()}/user/login` 会被 gateway 的 JWT 中间件拦下。
   - 前端改动不碰归档的 `frontend-v1/`（2026-12-28 起只读）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
 

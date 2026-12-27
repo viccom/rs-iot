@@ -75,7 +75,7 @@
 cd /home/ncpe/iot-git/rs-iot
 # 1) 前端 v2 门禁 + 正式构建
 #    ⚠ 嵌入 gateway 的包必须按 gateway 模式构建：`npm run build` = `vite build`（mode=production）
-#    会加载 frontend-v2/.env.production（VITE_API_BASE=/api/rsiot/api/v1）。见 §9.1——
+#    按 production 模式注入 VITE_API_BASE=/api/rsiot/api/v1（vite.config.ts 的 define 默认）。见 §9.1——
 #    用默认基址的包经 gateway 页面能打开，但所有 API 请求拿到 HTML。
 cd frontend-v2 && npx vitest run && npx vue-tsc --noEmit && npm run build && npx playwright test; cd ..
 # 2) 方案 A：改 embed 路径（仅切换时执行）
@@ -146,7 +146,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" $B/services/rsiot-gateway/rest
 | 浏览器/反代缓存 | 仍加载旧资源 | 资源 hash 变化；必要时清 1Panel/浏览器缓存；验证 no-cache 头 |
 | 验收遗漏旧路由 | 书签用户 404 | 验收清单包含 5 条旧路由重定向 |
 | **只做 curl 验收就切生产** | 页面能打开但所有 API 拿到 HTML（基址错的症状），用户看到空页面 | **§9.1 实测**。先旁路端口跑 `gateway-deploy.spec.ts`，通过才切 |
-| **嵌入包按默认基址构建** | 同上 | `frontend-v2/.env.production` 让 `npm run build` 默认带 gateway 基址；gateway 测试守卫嵌入内容（§9.2） |
+| **嵌入包按默认基址构建** | 同上 | `frontend-v2/vite.config.ts` 在 production 模式默认注入 gateway 基址（committed，非 dotenv——首版 `.env.production` 被全局 `.env.*` 忽略挡在提交外，CI 缺文件即红，见 §9.6）；gateway 测试守卫嵌入内容（§9.2） |
 | **登录未走 gateway 免鉴权入口** | 登录 401「missing or malformed token」，谁也进不去 | `loginPath()` 经 gateway 走 `/api/gw/login`（§9.1）；同一 e2e 覆盖 |
 
 ## 8. 归档准备记录（CLOSE-1）
@@ -180,7 +180,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" $B/services/rsiot-gateway/rest
 
 | # | 现象 | 根因 | 修复 | 守卫（防复发） |
 |---|---|---|---|---|
-| ① | 页面能打开，所有 API 返回 index.html | gateway 只反代 `/api/rsiot/*`；v1 源码硬编码该前缀，v2 `apiBase()` 缺省 `/api/v1`、靠构建期 `VITE_API_BASE` 覆盖——预案与 AGENTS 的构建说明都只写了 `npm run build` | `frontend-v2/.env.production` 设 `VITE_API_BASE=/api/rsiot/api/v1`，让**正式构建默认就是 gateway 基址**；`api/models.ts` 的 `exportModelUrl` 改走 `apiBase()` | `frontend-v2/src/api/prodEnv.test.ts`（3 测：`.env.production` 须设此前缀）；gateway 测试 `embedded_index_is_the_frontend_v2_build` 断言嵌入的入口 bundle 含该前缀（对默认基址的包实测报红） |
+| ① | 页面能打开，所有 API 返回 index.html | gateway 只反代 `/api/rsiot/*`；v1 源码硬编码该前缀，v2 `apiBase()` 缺省 `/api/v1`、靠构建期 `VITE_API_BASE` 覆盖——预案与 AGENTS 的构建说明都只写了 `npm run build` | `frontend-v2/vite.config.ts` production 模式默认注入 `VITE_API_BASE=/api/rsiot/api/v1`（**正式构建默认就是 gateway 基址**；§9.6 记了从 `.env.production` 改到 vite.config 的原因）；`api/models.ts` 的 `exportModelUrl` 改走 `apiBase()` | `frontend-v2/src/api/prodEnv.test.ts`（3 测：`.env.production` 须设此前缀）；gateway 测试 `embedded_index_is_the_frontend_v2_build` 断言嵌入的入口 bundle 含该前缀（对默认基址的包实测报红） |
 | ② | 登录 401「missing or malformed token」 | 登录请求没有 token；v1 走 gateway 免鉴权入口 `/api/gw/login`（转发 rs-iot `/user/login`，响应与 Set-Cookie 透传），v2 直接 POST `${apiBase()}/user/login`，被 gateway 的 JWT 中间件拦下 | `http.ts` 增 `isGatewayDeploy()` / `loginPath()`（gateway → `/api/gw/login`）与 `apiUrl()`（以 `/api/` 开头的站点根路径不拼基址）；`stores/auth.ts` 用 `loginPath()` | `frontend-v2/src/api/http.test.ts`「gateway 部署差异」6 测（两种模式下实际请求 URL 与鉴权头）；`frontend-v2/e2e/gateway-deploy.spec.ts` 真实链路 |
 
 `e2e/gateway-deploy.spec.ts` 是这次新增的**可重复网关验收**：设 `GW_BASE` 才跑、平时 skip，其余 e2e 仍跑 Vite dev（基址 `/api/v1`、API mock）——两条路径从此都有自动化覆盖。

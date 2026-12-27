@@ -21,7 +21,7 @@ npx playwright test    # e2e（自动起 127.0.0.1:5296，复用本机 Chromium�
 
 | | 直连 rs-iot（dev / Vitest / Playwright） | 经 gateway（rust-embed 嵌入的正式包） |
 |---|---|---|
-| API 基址 | `/api/v1`（`apiBase()` 缺省，Vite 代理到 `RSIOT_PROXY_TARGET`） | `/api/rsiot/api/v1`——`npm run build` 加载 `.env.production` 自动设 `VITE_API_BASE` |
+| API 基址 | `/api/v1`（`apiBase()` 缺省，Vite 代理到 `RSIOT_PROXY_TARGET`） | `/api/rsiot/api/v1`——`vite.config.ts` 的 `define` 在 production 模式默认注入 `VITE_API_BASE` |
 | 登录入口 | `/api/v1/user/login` | `/api/gw/login`（免鉴权；`loginPath()` 自动选择） |
 
 2026-12-28 阶段 B 切换首次部署就栽在这两处（页面能打开但 API 拿到 HTML；修完后登录 401）。守卫：
@@ -34,7 +34,7 @@ GW_BASE=http://127.0.0.1:18089 npx playwright test e2e/gateway-deploy.spec.ts
 ```
 
 - API 代理：`RSIOT_PROXY_TARGET`（缺省 `http://127.0.0.1:8080` gateway；真实只读冒烟用
-  `http://127.0.0.1:20000`）。API 基址由 `VITE_API_BASE` 覆盖（缺省 `/api/v1`；`.env.production` 设为 gateway 前缀）。
+  `http://127.0.0.1:20000`）。API 基址由 `VITE_API_BASE` 覆盖（缺省 `/api/v1`；`vite.config.ts` 在 production 模式默认设为 gateway 前缀）。
 - 浏览器：`CHROME_PATH=/home/ncpe/.local/bin/chromium`（不下载 Playwright 浏览器）。
 - 主题：键 `rsiot_admin_v2_theme`（默认 light，独立于 v1 `webhmi_theme`）。
 

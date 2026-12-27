@@ -90,15 +90,18 @@ test.describe('网关部署验收（真实 gateway，rust-embed 正式包）', (
       await expect(page).toHaveURL(new RegExp(`${want.replaceAll('/', '\\/')}$`), { timeout: 10_000 })
     }
 
-    // 5) 深色切换：v2 以 `<html data-theme="dark">` 表达（lib/theme.ts），刷新后保持
+    // 5) 深色切换：v2 以 `<html data-theme="dark">` 表达（lib/theme.ts），刷新后保持。
+    //    不依赖初始主题（文案随态变），断言切换后与刷新后都=对侧值。
     await page.goto(`${base}/overview`)
     await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => {})
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
-    await page.getByTitle('切换深色').click()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    const themeBtn = page.locator('button[title^="切换"]')
+    await expect(themeBtn).toHaveCount(1)
+    const before = (await page.locator('html').getAttribute('data-theme')) ?? ''
+    const toggled = before === 'dark' ? 'light' : 'dark'
+    await themeBtn.click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', toggled)
     await page.reload()
-    await expect(page.locator('html'), '主题键应持久化：刷新后仍是深色').toHaveAttribute('data-theme', 'dark')
-    // 还原浅色，不在本机浏览器留深色偏好（无痕上下文本就会丢弃，显式还原只是表明意图）
+    await expect(page.locator('html'), '主题键应持久化：刷新后主题不变').toHaveAttribute('data-theme', toggled)
 
     // 6) 汇总断言
     expect(badApi, '异常 API 响应（>=400 或期望 JSON 却拿到 HTML）').toEqual([])
