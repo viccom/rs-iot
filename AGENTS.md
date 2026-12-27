@@ -48,7 +48,7 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 子 crate 与主 crate 的耦合边界：gateway 只透传主 crate REST（零改动）；rsiot-mcp 调主 crate REST，主 crate 已补 2 端点（`POST /api/v1/lua/script/save` 路径白名单 + `GET /api/v1/config` 脱敏，属主 crate 自身能力补全，已实现）。
 
-**前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（与 v1 `frontend/` 平级，v1 不再新增功能）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**：Vitest **243 测（36 文件）** + Playwright **82 例** + `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档待用户指令，预案见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)；**当前 gateway 仍编译期嵌入 v1 `frontend/dist`**。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
+**前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（与 v1 `frontend/` 平级，v1 不再新增功能）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**：Vitest **244 测（36 文件）** + Playwright **82 例** + `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档待用户指令，预案见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)；**当前 gateway 仍编译期嵌入 v1 `frontend/dist`**。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
 
 **设备模型平台协同（P0–P2 + P3 契约级已实施，T3.3 现场验收待）**：平台已独立建仓 `../device-model-platform`（Rust），定位为**型号库**（型号 + 年款版本，不是设备资产库），**同步契约权威源**在其 `docs/designs/2026-12-22-platform-architecture.md` §四。rs-iot 侧——`devmodels` 可被平台托管为只读、`devreg` 永远全本地（rs-iot 独立可用，不依赖平台）；平台版本物化为 `model_code@revision` 且**同步只增不改**（同一 `model_code` 的多版本并存）；设备默认 **pin** 具体版本、新建取最新已发布 revision，升级走显式批量 retarget；rs-iot 只消费平台侧**命名投影**的编译产物（不消费平台 schema）。新增 `provenance`/`semantic`/`comm_profiles`/`business_fields` 全可选，存量配置零迁移；P3 用平台实际 bundle 快照锁定 `tests/model_sync_projection_e2e.rs` golden，MCP 原样透传平台元数据。消费侧决策与分期见 [决策](docs/decisions/2026-12-22-device-model-platform-sync.md) / [计划](docs/designs/2026-12-22-device-model-platform-sync-plan.md)。
 
@@ -135,7 +135,7 @@ RSIOT_GW_CONFIG=gateway.toml ./target/debug/rsiot-gateway   # gateway 配置走�
 
 cd frontend-v2 && npm run dev            # 管理台 v2 dev（Vite :5280 HMR；RSIOT_PROXY_TARGET 缺省 :8080）
 cd frontend-v2 && npm run build          # 管理台 v2 build（vue-tsc + vite → frontend-v2/dist/）
-cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，243 用例）
+cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 用例）
 # 阶段 B 切换前：gateway 仍嵌入 v1 frontend/dist；切换步骤见 docs/ops/frontend-v2-cutover.md
 ```
 
@@ -152,7 +152,7 @@ cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，243 �
 - **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 用 `rust-embed` 编译期嵌入静态目录（当前 `frontend/dist`）——改 dist 后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 并重建 gateway；仅在切换后对 v2 路径适用。
 - **前端验证规则（改 `frontend-v2/` 后）**：
   - `cd frontend-v2 && npx vue-tsc --noEmit && npm run build`
-  - `cd frontend-v2 && npm run test -- --run`（Vitest 243 用例 / 36 文件）
+  - `cd frontend-v2 && npm run test -- --run`（Vitest 244 用例 / 36 文件）
   - `cd frontend-v2 && npx playwright test`（82 例；先停 5280）
   - 前端改动不碰 v1 `frontend/`（legacy，待切换后归档）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
 

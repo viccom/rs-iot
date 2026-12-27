@@ -10,7 +10,7 @@
 | 项 | 事实 |
 |---|---|
 | 管理台 `/` | 由 `rsiot-gateway:18080` 提供，编译期 rust-embed 嵌入 **v1** `frontend/dist`：`crates/rsiot-gateway/src/static_assets.rs:24` |
-| v2 | 独立工程 `frontend-v2/`；构建产物 `frontend-v2/dist`（当前 243 单测 / 82 e2e / vue-tsc / build 全绿）；dev 入口 `http://192.168.123.1:5280` |
+| v2 | 独立工程 `frontend-v2/`；构建产物 `frontend-v2/dist`（当前 244 单测 / 82 e2e / vue-tsc / build 全绿）；dev 入口 `http://192.168.123.1:5280` |
 | HMI | `/hmi` 由独立 `hmi_dist` 提供，与管理台静态源分离；切换管理台不应影响 `/hmi` |
 | gateway 部署 | warden 服务 `rsiot-gateway`，当前二进制 `bin-backup/rsiot-gateway/20261124-e3ac844/rsiot-gateway`，配置 `gateway.toml` |
 | v1 回退备份 | `bin-backup/frontend-v1/20261227/frontend-dist.tar.gz`（2.1 MB）+ `SHA256SUMS` + `buildinfo.txt`；`frontend/dist/index.html` sha256 `e3ea886d…bca03` |

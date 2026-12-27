@@ -37,7 +37,7 @@ e2e/                   每个任务一个 spec，`@T<n>` 标签可 --grep
 
 ## 测试与依赖
 
-- 当前基线（2026-12-27）：**Vitest 243 用例（36 文件）+ Playwright 82 例 + `vue-tsc --noEmit` + `vite build`**。
+- 当前基线（2026-12-27）：**Vitest 244 用例（36 文件）+ Playwright 82 例 + `vue-tsc --noEmit` + `vite build`**。
 - Vitest：`src/**/*.test.ts`（纯函数/组件/store）；Playwright：`e2e/*.spec.ts`（路由 mock，不依赖真实后端）。
 - 测试依赖（devDependencies）：`@vue/test-utils`（MIT）、`@playwright/test`（Apache-2.0）、
   `@vitest/coverage-v8`（MIT）、`@types/node`（MIT）。生产依赖：Vue/Pinia/vue-router/CodeMirror（含 `@lezer/highlight` 语法高亮令牌），

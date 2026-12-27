@@ -74,10 +74,30 @@ describe('buildChain', () => {
     expect(nodes.map((n) => n.label)).toEqual(['现场设备', '采集实例', 'lux 实时库', 'Chronix 历史'])
     expect(nodes[0].sub).toBe('2 台设备')
     expect(nodes[0].tone).toBe('warn')
-    expect(nodes[1].sub).toBe('Modbus + OPC UA + 仿真')
+    expect(nodes[1].sub).toBe('6 个运行中')
     expect(nodes[2].sub).toBe('48 点')
     expect(nodes[3].sub).toBe('154 series')
     expect(nodes[3].tone).toBe('ok')
+  })
+
+  it('采集实例卡片显示运行数量，不依赖硬编码协议摘要（10+ 插件不截断）', () => {
+    const plugins = [
+      'modbusClient', 'opcuaClient', 's7Client', 'iec104Client', 'dlt645Client',
+      'dataSim', 'sidecarClient', 'finsClient', 'melsecClient', 'eipClient',
+      'ethercatClient', 'pmuClient', 'luaClient', 'unknownClient',
+    ]
+    const roster = plugins.map((app_code, i) => ({
+      inst_id: `i${i}`,
+      app_code,
+      app_type: 'south',
+      state: i < 10 ? 'running' : 'stopped',
+      app_config: {},
+      devices: [],
+    }))
+    const nodes = buildChain(data({ roster }))
+    expect(nodes[1].sub).toBe('10 个运行中')
+    expect(nodes[1].badge).toBe('有停止')
+    expect(nodes[1].tone).toBe('warn')
   })
 
   it('历史未启用 → 未启用/off', () => {
