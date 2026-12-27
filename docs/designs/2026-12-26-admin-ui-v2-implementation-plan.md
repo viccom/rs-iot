@@ -4,8 +4,8 @@
 > **日期**：2026-12-26
 > **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；审计修复 `df96e01`（FIX1 A1–A6）；原型跑通 `c02b6ec`（FIX2 契约/实时/能力位/实例详情）、`babbee8`（FIX3 实例表单/数据/控制/日志/规范）、`aca26e4`（FIX4 模型/脚本/市场/集成）；真实后端逐页自测 `6cfac42`（FIX5 self 实例渲染崩溃）、`49b8068`（FIX6 数据格式化/配置映射/脚本本地Tab/市场按需/双列布局/favicon）；后端能力 A–J 原型增补 `1ef2fee`、实现 `2709a9d`
 > **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
-> **测试**：Vitest 201 用例 + Playwright 80 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-27）；视觉以像素/DOM 程序化核验（D-03）+ Chromium 对真实后端（rs-iot 20000）逐页只读/交互自测
-> **遗留**：原型内功能已全部跑通（FIX2–FIX6）+ 后端已具备能力 A–J（发现队列/secret/stdlib/包导入移除/adopt·retire/devreg batch/history stats/trace 开关/版本/checktoken）已补齐（AUV2-A–J，见 §11.1）；仅余审计 B 级小项（§11.1 末）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）；真实后端只读冒烟需在 20000 启动时执行（T14 未跑，见 D-03）
+> **测试**：Vitest 228 用例 + Playwright 82 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-27）；视觉以像素/DOM 程序化核验（D-03）+ Chromium 对真实后端（rs-iot 20000）逐页只读/交互自测
+> **遗留**：原型内功能已全部跑通（FIX2–FIX6）+ 后端已具备能力 A–J（发现队列/secret/stdlib/包导入移除/adopt·retire/devreg batch/history stats/trace 开关/版本/checktoken）已补齐（AUV2-A–J，见 §11.1）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04，预案见 [`docs/ops/frontend-v2-cutover.md`](../ops/frontend-v2-cutover.md)）；审计 B 级项已在 CLOSE-1 处置/裁决（见 §11.1 末）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 
@@ -492,7 +492,7 @@ cd ../rs-iot-auv2-T<n>
 | I sysinfo | `GET /sysinfo` | 顶栏版本 + 系统配置「服务」卡片版本字段 |
 | J checktoken | `GET /user/checktoken`（裸 Authorization） | AppShell 启动会话校验；明确 401 → 清会话回登录页（带 redirect） |
 
-证据：Vitest 201（新增 discovery/secret/stdlib/models/instances/config/http 用例）+ Playwright 80（新增 `e2e/capabilities.spec.ts`；data/config-design/instances 同步）+ `vue-tsc`/`vite build` 全绿；真实后端浏览器自测（发现队列 32 条与采纳弹窗、密钥新增→掩码→删除清理、stdlib 9 文件、包移除 409 referenced 阻断、历史窗口统计 850 点、trace 激活/倒计时/关闭闭环、版本 `20250123`、无效 token 401 回登录）0 pageerror；`GET /inst/trace` 与 `GET /secret/list` 清理后为空。
+A–J 落地时证据（当时）：Vitest 201（新增 discovery/secret/stdlib/models/instances/config/http 用例）+ Playwright 80（新增 `e2e/capabilities.spec.ts`；data/config-design/instances 同步）+ `vue-tsc`/`vite build` 全绿；真实后端浏览器自测（发现队列 32 条与采纳弹窗、密钥新增→掩码→删除清理、stdlib 9 文件、包移除 409 referenced 阻断、历史窗口统计 850 点、trace 激活/倒计时/关闭闭环、版本 `20250123`、无效 token 401 回登录）0 pageerror；`GET /inst/trace` 与 `GET /secret/list` 清理后为空。
 
 **DMP 设备模型市场接通（2026-12-27 运维处置）**
 
@@ -507,9 +507,15 @@ cd ../rs-iot-auv2-T<n>
 - 在 px DMP 创建并发布投影 `rs-iot-edge@3`（`output_schema=1`，默认 `include: tags=all / comm_profiles=all / extensions=x_*`），目录端点由 404 变 200。
 - `warden/config/rs-iot.toml` 顶层加入 `devmodel_catalog_url = "https://models.px.metme.top"`、`devmodel_catalog_token`（px DMP bootstrap token，文件已 0600）、`devmodel_projection = "rs-iot-edge@3"`，经 warden 重启 rs-iot。
 
-现状：`GET /api/v1/devmodel/catalog?projection=rs-iot-edge@3` → 200 `{projection, schema:1, items:[]}`；前端市场 Tab 显示「已连接 · 0 个型号」，配置页显示平台目录源/消费投影/目录 token（脱敏）。DMP 侧仍无型号数据——在 `https://models.px.metme.top` 管理台创建型号 → 建版本 → 发布后，目录自动出现（投影 include 为 all），rs-iot 市场页随之可见。
+现状（2026-12-27 更新）：px DMP 已创建并发布 4 个真实设备型号（`siemens-pac3200`、`schneider-pm5350`、`schneider-atv320`、`eh-promag-w400`，均 revision 1）；`GET /api/v1/devmodel/catalog?projection=rs-iot-edge@3` → 200，`items` 4 条；前端市场 Tab 显示「已连接 · 4 个型号」。DMP 数据库播种前备份 `backup/20261227-before-seed-models.db`，播种后备份 `backup/20261227-seeded-models.db`。
 
-**仍待排期（审计 B 级小项）**：`/alarms` 与 `/logs/recent` 仍用客户端过滤（>200 条窗口不完整）、市场排序「引用最多」无数据源、市场「已转本地」状态无可靠判据。
+**审计 B 级项处置（AUV2-CLOSE-1，2026-12-27）**：
+
+- `/logs/recent` 客户端过滤：系统日志快照改为拉满后端 ring 容量 **2000**（`SyslogsView`），前端保留 2000、页面渲染最近 500、导出全部匹配；实例详情日志快照 1000、渲染最近 500。`/alarms` 此前已把上限从 200 提到 1000（RV-16）。仍非服务端分页，但当前 ring 全量可见；真正分页/服务端 `q` 过滤待后端任务。
+- 市场排序「引用最多」：Hub 目录接口无引用计数字段（`/lua/packages/catalog` 仅 id/publisher/version/roles/size/installed 等），**当前 UI 不提供该排序**；待 Hub/DMP 增加引用计数后再实现，不以猜测数据冒充。
+- 市场「已转本地」：clone 目标名可自定义、安装清单无 origin 标记，**无可靠判据**；当前状态集不暴露该状态，待后端提供 `local_clone`/origin 字段后再加。
+
+**阶段 B 切换**：v2 切换与 v1 归档执行仍待用户指令；v1 dist 已做回退备份，切换预案见 [`docs/ops/frontend-v2-cutover.md`](../ops/frontend-v2-cutover.md)。
 
 ---
 

@@ -6,7 +6,8 @@ import type { LogEntry } from '../api/instances'
 
 export type LevelFilter = 'all' | 'info' | 'warn' | 'error'
 
-const CAP = 500
+/** 与后端日志 ring 容量对齐（默认 2000）；页面只渲染最近 500 条，导出/过滤使用完整快照。 */
+const CAP = 2000
 
 /** RV-29：带稳定序号的日志行（替代 index key，避免滑动窗口整表错位补丁）。 */
 export type LogLine = LogEntry & { __seq: number }

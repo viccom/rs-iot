@@ -4,7 +4,7 @@
 > **日期**：2026-12-27
 > **实施**：2026-12-27 frontend-v2 批量修复（行为修复 RV-01–RV-40；架构拆分类建议另行排期）；真实后端 Chromium 逐页复验 + SPA 缓存/定时器/剪贴板探针
 > **代码**：`frontend-v2/src/`（仅前端与 e2e/文档，不改后端 `src/`、`crates/`）
-> **测试**：Vitest 225 用例（35 文件）+ Playwright 80 用例 + `vue-tsc --noEmit` + `vite build` 全绿；live probe 0 console/page error/HTTP≥400；实例详情开关后 active interval 1→2→1；SPA 返回总览（5s TTL）与配置页（system store 30s TTL）零重复请求
+> **测试**：Vitest 228 用例（36 文件）+ Playwright 82 用例 + `vue-tsc --noEmit` + `vite build` 全绿；live probe 0 console/page error/HTTP≥400；实例详情开关后 active interval 1→2→1；SPA 返回总览（5s TTL）与配置页（system store 30s TTL）零重复请求
 > **遗留**：无阻塞项；超大视图组件拆分、ESLint 门禁等架构/工具改进按 §范围 另行排期
 > **任务前缀**：AUV2-RV
 > **关联**：[实现计划](2026-12-26-admin-ui-v2-implementation-plan.md) §11.1

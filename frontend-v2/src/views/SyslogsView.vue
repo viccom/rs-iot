@@ -12,6 +12,10 @@ import { fmtTime } from '../lib/format'
 import { toCsvRow } from '../lib/csv'
 
 const store = useSyslogsStore()
+/** 日志 ring 快照上限（后端 `[log].ring_buffer_capacity` 默认 2000）。 */
+const LOG_SNAPSHOT_LIMIT = 2000
+/** 页面最多渲染最近 500 条匹配，避免 2000 行 DOM 拖慢滚动；导出仍含全部匹配。 */
+const VISIBLE_MAX = 500
 const rt = useRealtimeStore()
 const subscribed = ref(false)
 const follow = ref(true)
@@ -59,7 +63,8 @@ async function loadSnapshot() {
   loadError.value = ''
   pending = []
   try {
-    const entries = await fetchRecentLogs(store.instId, 200)
+    // CLOSE-1：拉满日志 ring（默认容量 2000），避免 >200 条时快照窗口不完整
+    const entries = await fetchRecentLogs(store.instId, LOG_SNAPSHOT_LIMIT)
     if (seq !== snapSeq) return // RV-10：切换实例后丢弃旧快照
     store.clear()
     store.push(Array.isArray(entries) ? entries : [])
@@ -136,7 +141,9 @@ function exportCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const countText = computed(() => `${store.filtered.length} / ${store.lines.length} 条`)
+/** 只渲染最近 500 条匹配；过滤/计数/导出仍基于完整快照。 */
+const visibleLines = computed(() => store.filtered.slice(-VISIBLE_MAX))
+const countText = computed(() => `最近 ${Math.min(VISIBLE_MAX, store.filtered.length)} / 匹配 ${store.filtered.length} / 快照 ${store.lines.length} 条`)
 /** 级别 chips 计数（基于当前实例过滤后的日志集）。 */
 const levelCounts = computed(() => {
   const out: Record<string, number> = { all: store.lines.length, info: 0, warn: 0, error: 0 }
@@ -169,12 +176,12 @@ const levelCounts = computed(() => {
 
   <div v-if="loadError" class="note warn" role="alert">{{ loadError }}<Button size="sm" @click="loadSnapshot()">重试</Button></div>
   <div ref="streamEl" class="stream">
-    <div v-for="l in store.filtered" :key="l.__seq" class="log-row">
+    <div v-for="l in visibleLines" :key="l.__seq" class="log-row">
       <span class="ts">{{ fmtTime(l.ts) }}</span>
       <span :class="levelClass(l.level)">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
       <span class="msg"><b v-if="l.target" style="color: var(--iot-text-2); font-weight: 600">{{ l.target }}</b>  {{ l.message }}</span>
     </div>
     <div v-if="store.filtered.length === 0" class="muted-box" style="margin: 10px">当前筛选下没有日志；点「订阅」接收实时日志，或放宽级别/关键字</div>
   </div>
-  <p class="cell-sub" style="margin-top: 8px">显示 {{ countText }} · 内存快照最多 200 条，前端保留最近 500 条；报文 trace 用实例详情里的「通讯报文」</p>
+  <p class="cell-sub" style="margin-top: 8px">显示 {{ countText }} · 内存快照最多 {{ LOG_SNAPSHOT_LIMIT }} 条（与后端 ring 容量对齐），页面渲染最近 {{ VISIBLE_MAX }} 条；导出含全部匹配；报文 trace 用实例详情里的「通讯报文」</p>
 </template>

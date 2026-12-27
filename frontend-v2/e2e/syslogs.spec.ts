@@ -35,6 +35,8 @@ test.beforeEach(async ({ page }) => {
 test('@T8 系统日志：快照 + 订阅 SSE 新增帧 + 级别过滤', async ({ page }) => {
   await page.goto('/syslogs')
   await expect(page.locator('.stream')).toContainText('snapshot line ok')
+  // CLOSE-1：快照窗口与后端 ring 容量对齐（2000），页面只渲染最近 500
+  await expect(page.locator('.cell-sub').filter({ hasText: '内存快照最多 2000 条' })).toBeVisible()
 
   await page.getByRole('button', { name: '订阅' }).click()
   await page.evaluate(() => {

@@ -80,7 +80,7 @@ function startLog() {
     const l = raw as LogEntry
     if (!l || typeof l !== 'object') return
     if ((l.fields as Record<string, unknown> | undefined)?.inst_id !== id) return
-    logs.value = [...logs.value, l].slice(-200)
+    logs.value = [...logs.value, l].slice(-1000)
   })
   logLive.value = true
 }
@@ -126,7 +126,8 @@ async function loadLogs() {
   busy.value = true
   error.value = ''
   try {
-    const entries = await fetchRecentLogs(id)
+    // CLOSE-1：单实例日志快照提高至 1000（页面只渲染最近 500 条），减少运行日志窗口截断
+    const entries = await fetchRecentLogs(id, 1000)
     if (seq !== logsSeq || props.entry?.inst_id !== id) return
     logs.value = entries
   } catch (e) {
@@ -319,6 +320,8 @@ const filteredLogs = computed(() => {
     return !q || `${l.target ?? ''} ${l.message ?? ''}`.toLowerCase().includes(q)
   })
 })
+/** 只渲染最近 500 条匹配，避免大快照拖慢抽屉。 */
+const visibleLogs = computed(() => filteredLogs.value.slice(-500))
 
 const filteredPackets = computed(() => {
   const q = pktQ.value.trim().toLowerCase()
@@ -395,14 +398,15 @@ const filteredPackets = computed(() => {
         <Button size="sm" icon="refresh" :disabled="busy" @click="loadLogs()">刷新</Button>
       </div>
       <div class="stream" style="max-height: 360px">
-        <div v-for="(l, i) in filteredLogs" :key="i" class="log-row">
+        <div v-for="(l, i) in visibleLogs" :key="i" class="log-row">
           <span class="ts">{{ fmtTime(l.ts) }}</span>
           <span :class="`lv ${(l.level ?? 'info').toLowerCase()}`">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
           <span class="msg">{{ l.message }}</span>
         </div>
         <div v-if="filteredLogs.length === 0" class="muted-box" style="margin: 10px">{{ logs.length === 0 ? '该实例暂无日志（采集插件在连接/重连/周期心跳时上报；可点「订阅」接收实时日志）' : '无匹配日志' }}</div>
+        <div v-else-if="filteredLogs.length > visibleLogs.length" class="cell-sub" style="margin: 6px 10px">仅显示最近 {{ visibleLogs.length }} 条匹配（共 {{ filteredLogs.length }} 条）</div>
       </div>
-      <p class="cell-sub" style="margin-top: 6px">按实例精确过滤（GET /logs/recent?inst_id=）；订阅后追加 SSE log 帧（沿用 v1 语义）。</p>
+      <p class="cell-sub" style="margin-top: 6px">按实例精确过滤（GET /logs/recent?inst_id=，快照最多 1000 条，页面渲染最近 500 条）；订阅后追加 SSE log 帧（沿用 v1 语义）。</p>
     </section>
 
     <section v-else-if="tab === 'packets'">
