@@ -76,7 +76,19 @@ function build(): DeviceModel {
     desc: f.desc || null,
     params: names,
     ...(Object.keys(specs).length ? { param_specs: specs } : {}),
-    tags: tags.value.filter((t) => t.name),
+    // RV-38：数字输入清空后 v-model.number 会留 ''/NaN，统一归一为 null（继承/未设），避免提交非法 deadband
+    tags: tags.value
+      .filter((t) => t.name)
+      .map((t) => {
+        const db = t.props?.deadband
+        return {
+          ...t,
+          props: {
+            ...(t.props ?? {}),
+            deadband: typeof db === 'number' && Number.isFinite(db) ? db : null,
+          },
+        }
+      }),
     provenance: props.model?.provenance ?? null,
   }
 }

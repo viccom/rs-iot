@@ -75,15 +75,20 @@ export async function fetchOverview(): Promise<OverviewData> {
   const [sys, roster, alarms, summary, pkgs] = await Promise.all([
     apiFetch<SysStatus>('/sysstatus'),
     apiFetch<RosterEntry[]>('/inst/roster'),
-    apiFetch<Alarm[]>('/alarms', { query: { limit: 50 } }),
+    apiFetch<Alarm[]>('/alarms', { query: { limit: 1000 } }),
     apiFetch<RtSummary>('/rtdata/summary'),
     apiFetch<{ packages?: InstalledPackage[] }>('/lua/packages').catch(() => ({ packages: [] })),
   ])
+  // RV-35：字段归一化——后端/代理异常返回非数组或 null 时不让页面 computed 崩
+  const safeSummary = summary && typeof summary === 'object' ? summary : ({} as Partial<RtSummary>)
   return {
-    sys: sys ?? {},
-    roster: roster ?? [],
-    alarms: alarms ?? [],
-    summary: summary ?? { devices: [], staleness_secs: 30 },
-    packages: pkgs?.packages ?? [],
+    sys: sys && typeof sys === 'object' ? sys : {},
+    roster: Array.isArray(roster) ? roster : [],
+    alarms: Array.isArray(alarms) ? alarms : [],
+    summary: {
+      devices: Array.isArray(safeSummary.devices) ? safeSummary.devices : [],
+      staleness_secs: typeof safeSummary.staleness_secs === 'number' && Number.isFinite(safeSummary.staleness_secs) ? safeSummary.staleness_secs : 30,
+    },
+    packages: Array.isArray(pkgs?.packages) ? pkgs.packages : [],
   }
 }

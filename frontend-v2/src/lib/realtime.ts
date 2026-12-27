@@ -1,5 +1,6 @@
 // frontend-v2/src/lib/realtime.ts
-// SSE 封装（AUV2-T8/T5 计划 §3.3；FIX2 增事件总线）：/api/v1/events 七类帧；断线指数退避；可注入工厂便于测试。
+// SSE 封装（AUV2-T8/T5 计划 §3.3；FIX2 增事件总线；RV-13）：默认 URL 走 apiBase、onopen 复位退避、重连回调、监听器异常隔离。
+import { apiBase } from '../api/http'
 export interface RealtimeFrame {
   event: string
   data: string
@@ -8,6 +9,8 @@ export interface RealtimeFrame {
 export interface RealtimeOptions {
   url?: string
   onFrame: (frame: RealtimeFrame) => void
+  /** 首次连接/断线重连成功后回调（用于补拉断窗内丢失的增量帧）。 */
+  onReconnect?: () => void
   /** 测试/嵌入可注入；默认 window.EventSource。 */
   factory?: (url: string) => EventSource
   minDelay?: number
@@ -26,7 +29,7 @@ export interface RealtimeHandle {
 export const REALTIME_EVENTS = ['log', 'packet', 'state', 'rtdata', 'alarm', 'screen', 'integration'] as const
 
 export function createRealtime(opts: RealtimeOptions): RealtimeHandle {
-  const url = opts.url ?? '/api/v1/events'
+  const url = opts.url ?? `${apiBase()}/events`
   const make = opts.factory ?? ((u: string) => new EventSource(u))
   const min = opts.minDelay ?? 1000
   const max = opts.maxDelay ?? 30000
@@ -34,6 +37,7 @@ export function createRealtime(opts: RealtimeOptions): RealtimeHandle {
   let timer: ReturnType<typeof setTimeout> | null = null
   let closed = false
   let es: EventSource | null = null
+  let connectedOnce = false
 
   function connect() {
     if (closed) return
@@ -43,6 +47,12 @@ export function createRealtime(opts: RealtimeOptions): RealtimeHandle {
         const ev = e as MessageEvent
         opts.onFrame({ event: type, data: String(ev.data ?? '') })
       })
+    }
+    es.onopen = () => {
+      // RV-13：连接成功后复位退避；重连成功通知上层补拉断窗增量
+      delay = min
+      if (connectedOnce) opts.onReconnect?.()
+      connectedOnce = true
     }
     es.onerror = () => {
       if (closed) return
@@ -75,6 +85,8 @@ export interface RealtimeBusOptions {
   factory?: (url: string) => EventSource
   minDelay?: number
   maxDelay?: number
+  /** 底层 SSE 重连成功后回调（总线内部先清空，再由上层补拉）。 */
+  onReconnect?: () => void
 }
 
 export interface RealtimeBus {
@@ -94,10 +106,11 @@ export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
   function open() {
     if (rt) return
     rt = createRealtime({
-      url: opts.url ?? '/api/v1/events',
+      url: opts.url ?? `${apiBase()}/events`,
       factory: opts.factory,
       minDelay: opts.minDelay,
       maxDelay: opts.maxDelay,
+      onReconnect: opts.onReconnect,
       onFrame: (f) => {
         const set = handlers.get(f.event)
         if (!set || set.size === 0) return
@@ -107,7 +120,14 @@ export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
         } catch {
           return
         }
-        for (const fn of [...set]) fn(data)
+        for (const fn of [...set]) {
+          try {
+            fn(data)
+          } catch (e) {
+            // RV-25：单个监听器异常不阻断同帧其他订阅者
+            console.error('[realtime] handler error', f.event, e)
+          }
+        }
       },
     })
   }

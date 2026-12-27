@@ -30,6 +30,12 @@ describe('AUV2-A 发现队列纯逻辑', () => {
     expect(guessDataType('612')).toBe('u16')
     expect(guessDataType('-12')).toBe('i16')
     expect(guessDataType('70000')).toBe('u32')
+    // RV-18：32 位负值/超大整数识别 i32 / f64
+    expect(guessDataType('-70000')).toBe('i32')
+    expect(guessDataType('3000000000')).toBe('u32')
+    expect(guessDataType('5000000000')).toBe('f64')
+    expect(guessDataType('-1000000000')).toBe('i32')
+    expect(guessDataType('-3000000000')).toBe('f64')
     expect(guessDataType('0.42')).toBe('f32')
     expect(guessDataType('1e-3')).toBe('f32')
     expect(guessDataType('abc')).toBe('string')

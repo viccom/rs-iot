@@ -10,6 +10,7 @@ import Chip from '../components/ui/Chip.vue'
 import Toast from '../components/ui/Toast.vue'
 import { CONTRAST_PAIRS, contrastRatio } from '../lib/configModel'
 import { useTheme } from '../lib/theme'
+import { useToast } from '../lib/toast'
 
 const SWATCHES = [
   { token: '--iot-bg', label: '页面底' },
@@ -57,10 +58,9 @@ const contrasts = computed(() =>
 const TYPE_SCALE = [11, 12, 13, 14, 15, 16, 20, 24]
 const SPACING = [4, 8, 16, 24, 32]
 
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, show: showToast } = useToast(3200)
 function showDoc() {
-  toast.value = { show: true, message: '标准文档：docs/designs/2026-12-24-frontend-design-system.md', tone: 'info' }
-  setTimeout(() => (toast.value.show = false), 3200)
+  showToast('标准文档：docs/designs/2026-12-24-frontend-design-system.md')
 }
 </script>
 

@@ -33,7 +33,9 @@ test('@T8 控制页：请求预览 → 二次确认 → 下发并记录会话操
   await expect(page.getByLabel('目标实例')).toHaveValue('mb1')
   await expect(page.getByLabel('目标设备')).toHaveValue('dev_wm1')
   await expect(page.getByLabel('变量', { exact: true })).toHaveValue('flow_set')
-  await expect(page.locator('pre.preview')).toContainText('holding:100:f32:ABCD')
+  // RV-03：写命令按 tag 发送（预览展示 {tag,value} JSON）
+  await expect(page.locator('pre.preview')).toContainText('flow_set')
+  await expect(page.locator('pre.preview')).toContainText('"cmd": "write"')
   // FIX3：角色徽标 + 只读点在变量下拉中禁用并标「只读 r」
   await expect(page.locator('h1').locator('..').locator('..')).toContainText('仅管理员（角色分级待后端）')
   const ro = page.getByLabel('变量', { exact: true }).locator('option', { hasText: '只读 r' })
@@ -49,7 +51,7 @@ test('@T8 控制页：请求预览 → 二次确认 → 下发并记录会话操
   await expect(page.locator('.toast.show')).toContainText('成功（已收到写回执）')
   expect(sent.instance).toBe('mb1')
   expect(sent.devid).toBe('dev_wm1')
-  expect(JSON.parse(String(sent.data))).toEqual({ address: 'holding:100:f32:ABCD', value: 2.5 })
+  expect(JSON.parse(String(sent.data))).toEqual({ tag: 'flow_set', value: 2.5 })
   await expect(page.locator('table')).toContainText('写 flow_set=2.5')
 })
 

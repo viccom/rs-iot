@@ -9,17 +9,18 @@ import Icon from '../components/ui/Icon.vue'
 import Modal from '../components/ui/Modal.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
 import Toast from '../components/ui/Toast.vue'
-import { fetchConfig } from '../api/config'
-import { fetchSysinfo } from '../api/system'
 import { deleteSecret, listSecrets, setSecret, type SecretEntry } from '../api/secret'
 import { groupConfig, maskSecrets, weakJwt } from '../lib/configModel'
 import { sortSecrets, validateSecretForm } from '../lib/secretModel'
+import { useSystemStore } from '../stores/system'
+import { useToast } from '../lib/toast'
 
-const loading = ref(true)
+const sys = useSystemStore()
+const loading = ref(!sys.config)
 const error = ref('')
-const raw = ref<Record<string, unknown> | null>(null)
+const raw = ref<Record<string, unknown> | null>(sys.config)
 const sysVersion = ref('')
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, showToast } = useToast(3000)
 
 const groups = computed(() => (raw.value ? groupConfig(maskSecrets(raw.value), sysVersion.value) : []))
 const weak = computed(() => {
@@ -28,16 +29,15 @@ const weak = computed(() => {
   return weakJwt(String(cfg.jwt_secret ?? api.jwt_secret ?? ''))
 })
 
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3000)
-}
-
-async function load() {
+/** RV-31：共享 system store（AppShell 已拉则直接用缓存）；force 用于重试/刷新。 */
+async function load(force = false) {
   loading.value = true
   error.value = ''
   try {
-    const [cfg, info] = await Promise.all([fetchConfig(), fetchSysinfo().catch(() => null)])
+    const [cfg, info] = await Promise.all([
+      sys.loadConfig(force),
+      sys.loadSysinfo(force).catch(() => sys.sysinfo),
+    ])
     raw.value = cfg
     sysVersion.value = info?.version ? String(info.version) : ''
   } catch (e) {
@@ -110,27 +110,32 @@ async function saveSecret() {
 }
 
 const secDelAsk = ref('')
+const secDeleting = ref(false)
 async function confirmSecretDelete() {
   const refName = secDelAsk.value
-  if (!refName) return
+  if (!refName || secDeleting.value) return
+  secDeleting.value = true
   try {
     await deleteSecret(refName)
     secDelAsk.value = ''
-    await loadSecrets()
     showToast(`已删除 ${refName}（DELETE /api/v1/secret?ref=...）`)
+    await loadSecrets()
   } catch (e) {
     secDelAsk.value = ''
     showToast(e instanceof Error ? e.message : '删除密钥失败', 'bad')
+  } finally {
+    secDeleting.value = false
   }
 }
 
 function exportJson() {
   const blob = new Blob([JSON.stringify(maskSecrets(raw.value ?? {}), null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
+  a.href = url
   a.download = 'rsiot-config-masked.json'
   a.click()
-  URL.revokeObjectURL(a.href)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
   showToast('已导出脱敏配置')
 }
 </script>
@@ -140,7 +145,7 @@ function exportJson() {
     <template #actions><Button icon="download" @click="exportJson()">导出</Button></template>
   </PageHead>
 
-  <div v-if="error" class="note warn" role="alert">{{ error }}<Button size="sm" @click="load()">重试</Button></div>
+  <div v-if="error" class="note warn" role="alert">{{ error }}<Button size="sm" @click="load(true)">重试</Button></div>
   <div v-else-if="loading" class="card card-b"><Skeleton :rows="6" /></div>
   <template v-else>
     <div class="grid two">
@@ -213,6 +218,7 @@ function exportJson() {
     :title="`删除平台密钥 · ${secDelAsk}`"
     icon="trash"
     danger
+    :busy="secDeleting"
     confirm-text="删除密钥"
     @cancel="secDelAsk = ''"
     @confirm="confirmSecretDelete"

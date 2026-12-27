@@ -10,6 +10,7 @@ import {
   appsForRole,
   bindDefaults,
   defaultParams,
+  type ParamMap,
   expandBatch,
   findDuplicateDevids,
   isStepParam,
@@ -36,6 +37,8 @@ const props = defineProps<{
   pickModelId?: string
   /** 预填（脚本页「新建测试实例」带入 app_code/role/script）。 */
   preset?: { appCode: string; role: Role; config?: Record<string, unknown> } | null
+  /** 已有实例 ID（RV-06：新建时拦截重复 ID，避免 inst/set upsert 静默覆盖）。 */
+  existingIds?: string[]
 }>()
 const emit = defineEmits<{
   close: []
@@ -47,7 +50,7 @@ const emit = defineEmits<{
 interface NewDeviceRow {
   devid: string
   model: string
-  params: Record<string, number>
+  params: ParamMap
   slave_id: string
   collect_group: string
   interval_ms: string
@@ -73,7 +76,7 @@ const bind = reactive({
   count: 1,
   start: 1,
   step: 100,
-  params: {} as Record<string, number>,
+  params: {} as ParamMap,
   newDevices: [] as NewDeviceRow[],
 })
 
@@ -130,7 +133,8 @@ const pluginOptions = computed(() => {
 })
 
 const fields = computed(() => resolveFields(form.app_code, props.remoteSchemas))
-const isCollectLike = computed(() => form.role === 'collect' || form.role === 'transform')
+// RV-05：外部插件实例（sidecar）同样需要 devices 点表下发，纳入设备绑定表单。
+const isCollectLike = computed(() => form.role === 'collect' || form.role === 'transform' || form.role === 'external')
 const models = computed(() => Object.values(props.models ?? {}))
 const devices = computed(() => Object.values(props.devreg ?? {}))
 // 按 model_id 在值里找（/devmodels 的 map 键不保证等于 model_id，例如旧测试/别名键）。
@@ -248,7 +252,7 @@ function paramsOfModel(modelId: string): string[] {
   return models.value.find((m) => m.model_id === modelId)?.params ?? []
 }
 
-function newDeviceRow(devid: string, modelId: string, params: Record<string, number>): NewDeviceRow {
+function newDeviceRow(devid: string, modelId: string, params: ParamMap): NewDeviceRow {
   const def = bindDefaults(form.app_code, form.config)
   return {
     devid,
@@ -326,6 +330,10 @@ function submit() {
   const id = form.inst_id.trim()
   if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(id)) {
     invalid.value = '实例 ID 非法：仅小写字母、数字、下划线、连字符，2–64 位'
+    return
+  }
+  if (props.mode === 'create' && (props.existingIds ?? []).includes(id)) {
+    invalid.value = `实例 ID 已存在：${id}`
     return
   }
   if (isExternal.value && !form.app_code.trim()) {
@@ -508,7 +516,8 @@ function submit() {
           <div v-if="selectedModel.params.length" class="if-grid">
             <div v-for="p in selectedModel.params" :key="p" class="if-field">
               <label :for="`if-p-${p}`">{{ selectedModel.param_specs?.[p]?.desc || p }} <span class="mono cell-sub">{{ p }}</span></label>
-              <input :id="`if-p-${p}`" v-model.number="bind.params[p]" class="input" type="number" />
+              <input v-if="typeof bind.params[p] === 'string'" :id="`if-p-${p}`" v-model="bind.params[p]" class="input" type="text" />
+              <input v-else :id="`if-p-${p}`" v-model.number="bind.params[p]" class="input" type="number" />
             </div>
           </div>
           <p v-else class="cell-sub">该模型无实例化参数</p>
@@ -530,7 +539,9 @@ function submit() {
           <span class="tag managed">将新建</span>
           <input v-model="nd.devid" class="input dev" :aria-label="`新建设备 ID ${i + 1}`" placeholder="devid" />
           <label v-for="p in paramsOfModel(nd.model)" :key="p" class="if-bind">
-            <span>{{ p }}</span><input v-model.number="nd.params[p]" class="input" type="number" :aria-label="`新设备 ${i + 1} 参数 ${p}`" />
+            <span>{{ p }}</span>
+            <input v-if="typeof nd.params[p] === 'string'" v-model="nd.params[p]" class="input" type="text" :aria-label="`新设备 ${i + 1} 参数 ${p}`" />
+            <input v-else v-model.number="nd.params[p]" class="input" type="number" :aria-label="`新设备 ${i + 1} 参数 ${p}`" />
           </label>
           <label class="if-bind"><span>slave_id</span><input v-model="nd.slave_id" class="input" :aria-label="`新设备 ${i + 1} slave_id`" /></label>
           <label class="if-bind"><span>collect_group</span><input v-model="nd.collect_group" class="input" :aria-label="`新设备 ${i + 1} collect_group`" /></label>

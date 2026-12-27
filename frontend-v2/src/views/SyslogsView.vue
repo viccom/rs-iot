@@ -6,10 +6,10 @@ import Button from '../components/ui/Button.vue'
 import Chip from '../components/ui/Chip.vue'
 import Search from '../components/ui/Search.vue'
 import { useSyslogsStore } from '../stores/syslogs'
-import { fetchRecentLogs, type LogEntry } from '../api/instances'
-import { fetchRoster } from '../api/instances'
+import { fetchRecentLogs, fetchRoster, type LogEntry } from '../api/instances'
 import { useRealtimeStore } from '../stores/realtime'
 import { fmtTime } from '../lib/format'
+import { toCsvRow } from '../lib/csv'
 
 const store = useSyslogsStore()
 const rt = useRealtimeStore()
@@ -17,7 +17,35 @@ const subscribed = ref(false)
 const follow = ref(true)
 const instanceIds = ref<string[]>([])
 const streamEl = ref<HTMLElement | null>(null)
+const loadError = ref('')
 let unsub: (() => void) | null = null
+let unsubReconnect: (() => void) | null = null
+/** RV-10：快照请求序号（切实例丢弃过期响应）。 */
+let snapSeq = 0
+/** RV-29：SSE 日志帧 80ms 批量合入，降低高频日志下的 DOM 更新频率。 */
+let pending: LogEntry[] = []
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+function flushPending() {
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  if (pending.length) {
+    const batch = pending
+    pending = []
+    store.push(batch)
+    scrollBottom()
+  }
+}
+function enqueueLog(entry: LogEntry) {
+  pending.push(entry)
+  if (flushTimer) return
+  flushTimer = setTimeout(() => {
+    flushTimer = null
+    flushPending()
+  }, 80)
+}
 
 const LEVELS = [
   { value: 'all', label: '全部' },
@@ -27,19 +55,32 @@ const LEVELS = [
 ] as const
 
 async function loadSnapshot() {
-  const entries = await fetchRecentLogs(store.instId, 200).catch(() => [] as LogEntry[])
-  store.clear()
-  store.push(entries)
-  scrollBottom()
+  const seq = ++snapSeq
+  loadError.value = ''
+  pending = []
+  try {
+    const entries = await fetchRecentLogs(store.instId, 200)
+    if (seq !== snapSeq) return // RV-10：切换实例后丢弃旧快照
+    store.clear()
+    store.push(Array.isArray(entries) ? entries : [])
+    scrollBottom()
+  } catch (e) {
+    if (seq !== snapSeq) return
+    loadError.value = e instanceof Error ? e.message : '日志快照加载失败'
+  }
 }
 
 onMounted(async () => {
   instanceIds.value = (await fetchRoster().catch(() => [])).map((r) => r.inst_id)
+  unsubReconnect = rt.onReconnect(() => void loadSnapshot())
   await loadSnapshot()
 })
 
 onBeforeUnmount(() => {
+  flushPending()
   stop()
+  unsubReconnect?.()
+  unsubReconnect = null
 })
 
 function start() {
@@ -50,13 +91,13 @@ function start() {
     const entry = data as LogEntry
     if (!entry || typeof entry !== 'object') return
     if (store.instId && (entry.fields as Record<string, unknown> | undefined)?.inst_id !== store.instId) return
-    store.push([entry])
-    scrollBottom()
+    enqueueLog(entry)
   })
   subscribed.value = true
 }
 
 function stop() {
+  flushPending()
   unsub?.()
   unsub = null
   subscribed.value = false
@@ -84,13 +125,15 @@ watch(
 const levelClass = (lv?: string) => `lv ${(lv ?? 'info').toLowerCase()}`
 
 function exportCsv() {
-  const lines = ['ts,level,target,message', ...store.filtered.map((l) => [l.ts ?? '', l.level ?? '', l.target ?? '', JSON.stringify(l.message ?? '')].join(','))]
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv' })
+  // RV-22：统一 CSV 转义（引号双写 + 公式起始字符防注入）
+  const lines = [toCsvRow(['ts', 'level', 'target', 'message']), ...store.filtered.map((l) => toCsvRow([l.ts ?? '', l.level ?? '', l.target ?? '', l.message ?? '']))]
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
+  a.href = url
   a.download = 'rsiot-logs.csv'
   a.click()
-  URL.revokeObjectURL(a.href)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 const countText = computed(() => `${store.filtered.length} / ${store.lines.length} 条`)
@@ -124,8 +167,9 @@ const levelCounts = computed(() => {
     <Button size="sm" icon="download" @click="exportCsv()">导出</Button>
   </div>
 
+  <div v-if="loadError" class="note warn" role="alert">{{ loadError }}<Button size="sm" @click="loadSnapshot()">重试</Button></div>
   <div ref="streamEl" class="stream">
-    <div v-for="(l, i) in store.filtered" :key="i" class="log-row">
+    <div v-for="l in store.filtered" :key="l.__seq" class="log-row">
       <span class="ts">{{ fmtTime(l.ts) }}</span>
       <span :class="levelClass(l.level)">{{ (l.level ?? 'INFO').toUpperCase() }}</span>
       <span class="msg"><b v-if="l.target" style="color: var(--iot-text-2); font-weight: 600">{{ l.target }}</b>  {{ l.message }}</span>

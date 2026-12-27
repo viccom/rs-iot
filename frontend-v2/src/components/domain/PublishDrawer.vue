@@ -9,6 +9,7 @@ import Toast from '../ui/Toast.vue'
 import { exportModel } from '../../api/models'
 import { packPackage } from '../../api/scripts'
 import { saveBlob } from '../../api/http'
+import { useToast } from '../../lib/toast'
 
 export interface PublishTarget {
   kind: 'model' | 'script'
@@ -19,11 +20,7 @@ const props = defineProps<{ open: boolean; target: PublishTarget | null }>()
 const emit = defineEmits<{ close: [] }>()
 
 const busy = ref(false)
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3000)
-}
+const { toast, showToast } = useToast(3000)
 
 const pack = reactive({ publisher: 'local', name: '', version: '1.0.0', name_label: '', description: '', license: 'MIT' })
 watch(

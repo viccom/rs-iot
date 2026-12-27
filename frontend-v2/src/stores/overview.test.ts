@@ -69,7 +69,8 @@ describe('overview store', () => {
   it('spark：每次成功加载追加点位总量，最多保留 12 个', async () => {
     mockApi(base())
     const s = useOverviewStore()
-    for (let i = 0; i < 14; i++) await s.load()
+    // RV-31：load() 走 5s TTL 缓存；显式刷新用 force=true
+    for (let i = 0; i < 14; i++) await s.load(true)
     expect(s.spark).toHaveLength(12)
     expect(s.spark[0]).toBe(10)
   })

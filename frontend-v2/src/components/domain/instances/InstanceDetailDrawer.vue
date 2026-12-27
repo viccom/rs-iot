@@ -23,6 +23,7 @@ import { traceRemainingSecs, traceStatusText, traceSupport, roleOf } from '../..
 import { packetRow, type PacketRow } from '../../../lib/realtimeModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import { useTraceStore } from '../../../stores/trace'
+import { useToast } from '../../../lib/toast'
 
 const props = defineProps<{ open: boolean; entry: RosterEntry | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -41,7 +42,12 @@ const logQ = ref('')
 const logLive = ref(false)
 const pktDir = ref<'all' | 'tx' | 'rx'>('all')
 const pktQ = ref('')
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, show: showToast } = useToast(2800)
+/** RV-10：各异步请求序号（切实例/切页签丢弃过期响应）。 */
+let statsSeq = 0
+let logsSeq = 0
+let pktSeq = 0
+let unsubReconnect: (() => void) | null = null
 
 const LEVELS = [
   { value: 'all', label: '全部' },
@@ -62,10 +68,7 @@ const TABS = [
   { value: 'packets', label: '通讯报文' },
 ]
 
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 2800)
-}
+
 
 let unsubLog: (() => void) | null = null
 let unsubPkt: (() => void) | null = null
@@ -75,6 +78,7 @@ function startLog() {
   const id = props.entry.inst_id
   unsubLog = rt.subscribe('log', (raw) => {
     const l = raw as LogEntry
+    if (!l || typeof l !== 'object') return
     if ((l.fields as Record<string, unknown> | undefined)?.inst_id !== id) return
     logs.value = [...logs.value, l].slice(-200)
   })
@@ -89,8 +93,8 @@ function startPkt() {
   if (unsubPkt || !props.entry) return
   const id = props.entry.inst_id
   unsubPkt = rt.subscribe('packet', (raw) => {
-    const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string }
-    if (f.inst_id !== id) return
+    const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string } | null
+    if (!f || typeof f !== 'object' || f.inst_id !== id) return
     packets.value = [...packets.value, packetRow({ ts: f.ts, dir: f.dir, hex: f.hex })].slice(-200)
   })
 }
@@ -101,11 +105,15 @@ function stopPkt() {
 
 async function loadStats() {
   if (!props.entry) return
+  const seq = ++statsSeq
+  const id = props.entry.inst_id
   statsError.value = ''
   try {
-    const r = await fetchInstStats(props.entry.inst_id)
+    const r = await fetchInstStats(id)
+    if (seq !== statsSeq || props.entry?.inst_id !== id) return
     stats.value = Array.isArray(r) ? r[0] ?? null : r
   } catch (e) {
+    if (seq !== statsSeq) return
     stats.value = null
     statsError.value = e instanceof Error ? e.message : '运行指标加载失败'
   }
@@ -113,28 +121,37 @@ async function loadStats() {
 
 async function loadLogs() {
   if (!props.entry) return
+  const seq = ++logsSeq
+  const id = props.entry.inst_id
   busy.value = true
   error.value = ''
   try {
-    logs.value = await fetchRecentLogs(props.entry.inst_id)
+    const entries = await fetchRecentLogs(id)
+    if (seq !== logsSeq || props.entry?.inst_id !== id) return
+    logs.value = entries
   } catch (e) {
+    if (seq !== logsSeq) return
     error.value = e instanceof Error ? e.message : '日志加载失败'
   } finally {
-    busy.value = false
+    if (seq === logsSeq) busy.value = false
   }
 }
 
 async function loadPackets() {
   if (!props.entry) return
+  const seq = ++pktSeq
+  const id = props.entry.inst_id
   busy.value = true
   error.value = ''
   try {
-    const entries = await fetchPacketLogs(props.entry.inst_id)
+    const entries = await fetchPacketLogs(id)
+    if (seq !== pktSeq || props.entry?.inst_id !== id) return
     packets.value = entries.map((e) => packetRow({ ts: e.ts, fields: e.fields, message: e.message }))
   } catch (e) {
+    if (seq !== pktSeq) return
     error.value = e instanceof Error ? e.message : '报文加载失败'
   } finally {
-    busy.value = false
+    if (seq === pktSeq) busy.value = false
   }
 }
 
@@ -215,7 +232,11 @@ watch(
   async ([open]) => {
     stopLog()
     stopPkt()
-    if (!open) return
+    if (!open) {
+      // RV-11：关闭抽屉时停止 1Hz 倒计时/到期刷新定时器（此前被提前 return 不可达）
+      stopClock()
+      return
+    }
     tab.value = 'overview'
     logs.value = []
     packets.value = []
@@ -227,10 +248,6 @@ watch(
     pktDir.value = 'all'
     pktQ.value = ''
     refreshedFor = 0
-    if (!open) {
-      stopClock()
-      return
-    }
     nowMs.value = Date.now()
     startClock()
     void trace.refresh()
@@ -250,10 +267,20 @@ watch(tab, (t) => {
   } else stopPkt()
 })
 
+// RV-13：SSE 重连后补拉当前抽屉快照（断窗内增量恢复）
+unsubReconnect = rt.onReconnect(() => {
+  if (!props.open || !props.entry) return
+  void loadStats()
+  if (tab.value === 'logs') void loadLogs()
+  if (tab.value === 'packets') void loadPackets()
+})
+
 onBeforeUnmount(() => {
   stopLog()
   stopPkt()
   stopClock()
+  unsubReconnect?.()
+  unsubReconnect = null
 })
 
 const healthRows = computed(() => {
@@ -370,6 +397,7 @@ const filteredPackets = computed(() => {
     </section>
 
     <section v-else-if="tab === 'packets'">
+      <div v-if="trace.error" class="note warn" role="alert">{{ trace.error }}<Button size="sm" @click="trace.refresh()">重试</Button></div>
       <div class="toolbar">
         <button
           v-for="d in DIRS"

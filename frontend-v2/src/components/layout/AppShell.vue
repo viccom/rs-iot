@@ -8,10 +8,10 @@ import { useRoute, useRouter } from 'vue-router'
 import Sidebar from './Sidebar.vue'
 import Topbar from './Topbar.vue'
 import { useTheme } from '../../lib/theme'
-import { fetchConfig } from '../../api/config'
-import { checkToken, fetchSysinfo } from '../../api/system'
+import { checkToken } from '../../api/system'
 import { gatewayIdOf } from '../../lib/configModel'
 import { useAuthStore } from '../../stores/auth'
+import { useSystemStore } from '../../stores/system'
 
 const props = defineProps<{ gatewayId?: string }>()
 
@@ -19,13 +19,14 @@ const { theme, toggle } = useTheme()
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const sys = useSystemStore()
 const hwid = ref('')
 const version = ref('')
 onMounted(async () => {
   const token = auth.token
   const [cfg, info, chk] = await Promise.all([
-    fetchConfig().catch(() => null),
-    fetchSysinfo().catch(() => null),
+    sys.loadConfig().catch(() => null),
+    sys.loadSysinfo().catch(() => null),
     token ? checkToken(token) : Promise.resolve({ ok: true, unauthorized: false }),
   ])
   hwid.value = cfg ? gatewayIdOf(cfg) : ''

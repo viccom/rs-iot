@@ -63,11 +63,15 @@ describe('FIX2 applyAlarmFrame：SSE alarm 帧增量（fire/clear/ack）', () =>
     expect(n[0]).toMatchObject({ priority: 'P4', message: 'm3', count: 1, acked: false })
     expect(n[0].devid).toBe('—')
 
+    // RV-16：已有告警再次 fire 时 count 在现有值上累加（不被帧里缺省 count 覆盖）
     const acked = applyAlarmFrame(base, { kind: 'alarm', action: 'fire', key: 'b', level: 'warn', message: 'm2-updated', ts: '2026-12-26T03:02:00Z' })
     const b = acked.find((r) => r.key === 'b')!
     expect(b.message).toBe('m2-updated')
     expect(b.acked).toBe(true)
     expect(b.ackBy).toBe('admin')
+    expect(b.count).toBe(2)
+    const again = applyAlarmFrame(base, { kind: 'alarm', action: 'fire', key: 'a', level: 'error', message: 'm1', ts: '2026-12-26T03:03:00Z' })
+    expect(again.find((r) => r.key === 'a')!.count).toBe(5)
   })
 
   it('ack 只更新确认字段并保留在列；clear 删除行', () => {

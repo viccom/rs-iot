@@ -3,6 +3,7 @@
 // T1 阶段全部视图为占位薄壳（T4/T5–T13 逐一替换）；路由元信息（title/navGroup/auth）
 // 是壳层导航与面包屑的单一事实源。
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { safeGet } from './lib/storage'
 
 export type NavGroup = 'monitor' | 'assets' | 'system' | 'design'
 
@@ -107,11 +108,7 @@ export const router = createRouter({
 
 /** 鉴权守卫（AUV2-T4）：会话镜像 token 判定；未登录带 redirect 回跳，已登录访问 /login 回首页。 */
 export function hasSession(): boolean {
-  try {
-    return typeof localStorage !== 'undefined' && !!localStorage.getItem('webhmi_token')
-  } catch {
-    return false
-  }
+  return !!safeGet('webhmi_token')
 }
 
 router.beforeEach((to) => {

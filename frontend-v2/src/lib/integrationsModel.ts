@@ -45,14 +45,50 @@ export function flattenFields(schema: SchemaSection[] | undefined): SchemaField[
 export function configPayload(
   values: Record<string, unknown>,
   clears: Record<string, boolean> = {},
+  allowedKeys?: Set<string> | string[],
 ): Record<string, unknown> {
+  const allowed = allowedKeys ? new Set(allowedKeys) : null
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(values)) {
     if (v === '' || v === undefined) continue
+    if (allowed && !allowed.has(k)) continue
     out[k] = v
   }
-  for (const [k, v] of Object.entries(clears)) if (v) out[k] = true
+  for (const [k, v] of Object.entries(clears)) {
+    if (v && (!allowed || allowed.has(k))) out[k] = true
+  }
   return out
+}
+
+/** 集成详情允许提交/回显配置的表单键：config_schema 字段 + manifest.secrets（仅表单输入，不回填脱敏值）。 */
+export function configFormKeys(manifest: {
+  config_schema?: SchemaSection[]
+  secrets?: string[]
+} | null | undefined): string[] {
+  const keys = flattenFields(manifest?.config_schema).map((f) => f.key)
+  for (const s of manifest?.secrets ?? []) if (s && !keys.includes(s)) keys.push(s)
+  return keys
+}
+
+/** 提交白名单：表单键 + 各 secret 的显式清除键 clear_<secret>。 */
+export function configSubmitKeys(manifest: {
+  config_schema?: SchemaSection[]
+  secrets?: string[]
+} | null | undefined): Set<string> {
+  const set = new Set(configFormKeys(manifest))
+  for (const s of manifest?.secrets ?? []) if (s) set.add(`clear_${s}`)
+  return set
+}
+
+/** 从服务端脱敏配置/响应中只挑出表单键（过滤 *_configured 等非提交字段）；secret 字段由调用方清空。 */
+export function sanitizeConfigValues<T extends Record<string, unknown>>(
+  values: T | undefined | null,
+  manifest: { config_schema?: SchemaSection[]; secrets?: string[] } | null | undefined,
+): T {
+  const out: Record<string, unknown> = {}
+  const allowed = new Set(configFormKeys(manifest))
+  for (const [k, v] of Object.entries(values ?? {})) if (allowed.has(k)) out[k] = v
+  return out as T
 }
 
 export interface ActionSpec {

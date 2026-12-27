@@ -197,7 +197,8 @@ export function buildBatchDevices(rows: BatchDeviceRow[], modelIds: string[]): B
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     const devid = r.devid.trim()
-    if (!devid || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(devid)) {
+    // RV-18：与后端 valid_id 对齐（不含 `.`）
+    if (!devid || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(devid)) {
       return { ok: false, error: `第 ${i + 1} 行 devid 非法（整批不写）`, index: i }
     }
     if (seen.has(devid)) return { ok: false, error: `devid 重复 ${devid}（整批不写）`, index: i }

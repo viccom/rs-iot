@@ -17,6 +17,7 @@ import type { RosterEntry } from '../api/overview'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 import type { PluginField } from '../lib/pluginSchemas'
 import { buildRows, resolveFields, roleOf, type Role } from '../lib/instancesModel'
+import { createTtlLoader } from '../lib/ttl'
 
 const SUPPORTED_SCHEMA_VERSION = 1
 
@@ -34,7 +35,7 @@ export const useInstancesStore = defineStore('instances', () => {
   const models = ref<Record<string, DeviceModel>>({})
   const devreg = ref<Record<string, DeviceEntry>>({})
 
-  async function load(): Promise<void> {
+  const loader = createTtlLoader(15_000, async () => {
     loading.value = true
     error.value = ''
     try {
@@ -54,13 +55,17 @@ export const useInstancesStore = defineStore('instances', () => {
         sources.value = plugins.sources ?? []
         sinks.value = plugins.sinks ?? []
       }
+      return true
     } catch (e) {
       roster.value = []
       error.value = msgOf(e, '加载实例失败')
+      return false
     } finally {
       loading.value = false
     }
-  }
+  })
+  /** RV-31：短 TTL（15s）缓存；force=true 强制重拉（重试/变更后）。 */
+  const load = (force = false) => loader.load(force)
 
   const rows = computed(() => buildRows(roster.value))
   const roleCounts = computed<Record<Role, number>>(() => {
@@ -76,23 +81,23 @@ export const useInstancesStore = defineStore('instances', () => {
   /** 保存实例；返回一次性 plugin_token（仅外部实例）。 */
   async function save(instId: string, object: unknown): Promise<string | undefined> {
     const r = await saveInstance(instId, object)
-    await load()
+    await load(true)
     return r?.plugin_token
   }
 
   async function remove(instId: string): Promise<void> {
     await deleteInstance(instId)
-    await load()
+    await load(true)
   }
 
   async function start(instId: string): Promise<void> {
     await startInstance(instId)
-    await load()
+    await load(true)
   }
 
   async function stop(instId: string): Promise<void> {
     await stopInstance(instId)
-    await load()
+    await load(true)
   }
 
   /** SSE state 帧：按 inst_id 更新 roster 运行态（未知实例忽略）。 */
@@ -101,6 +106,8 @@ export const useInstancesStore = defineStore('instances', () => {
     const hit = roster.value.find((r) => r.inst_id === frame.inst_id)
     if (hit) hit.state = frame.state
   }
+  /** 模型/设备在本页变更（如表单内新建模型）后强制重拉。 */
+  const refresh = () => loader.load(true)
 
-  return { loading, error, roster, sources, sinks, schemas, models, devreg, rows, roleCounts, load, schemaFor, save, remove, start, stop, applyState }
+  return { loading, error, roster, sources, sinks, schemas, models, devreg, rows, roleCounts, load, refresh, schemaFor, save, remove, start, stop, applyState }
 })

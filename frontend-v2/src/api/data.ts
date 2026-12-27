@@ -1,9 +1,10 @@
 // frontend-v2/src/api/data.ts
 // 数据域端点（AUV2-T7）：摘要/明细/标签/历史批量/统计/写命令。
 import { apiFetch } from './http'
-import type { RtSummary, RosterEntry } from './overview'
-import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
+import type { RtSummary } from './overview'
 import type { HistoryQuery, HistoryPoint, TagMap } from '../lib/dataModel'
+
+export { fetchRoster, fetchModels, fetchDevreg } from './instances'
 
 export const fetchSummary = () => apiFetch<RtSummary>('/rtdata/summary')
 
@@ -15,12 +16,6 @@ export const fetchRtByInst = (instId: string) =>
   apiFetch<Record<string, Record<string, unknown[]>>>(`/rtdatas`, { query: { inst_id: instId } })
 
 export const fetchTags = () => apiFetch<TagMap>('/tags')
-
-export const fetchRoster = () => apiFetch<RosterEntry[]>('/inst/roster')
-
-export const fetchModels = () => apiFetch<Record<string, DeviceModel>>('/devmodels')
-
-export const fetchDevreg = () => apiFetch<Record<string, DeviceEntry>>('/devreg')
 
 export interface HistoryBatchResult {
   dev_id: string

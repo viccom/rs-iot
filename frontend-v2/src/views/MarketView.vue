@@ -26,6 +26,7 @@ import { marketGate } from '../lib/capsModel'
 import { dryRunPackages, detachPackage } from '../api/scripts'
 import { cloneScriptPackage } from '../api/market'
 import { cloneModel, detachModel, fetchModel, retarget } from '../api/models'
+import { useToast } from '../lib/toast'
 
 const store = useMarketStore()
 const caps = useCapsStore()
@@ -39,12 +40,12 @@ const q = ref('')
 const sortBy = ref<'name' | 'version'>('name')
 const view = ref('cards')
 const projection = ref('rs-iot-edge@3')
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
-
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3200)
-}
+const { toast, showToast } = useToast(3200)
+/** RV-19：动作防重（弹窗 busy / 按钮禁用）。 */
+const cloning = ref(false)
+const detaching = ref(false)
+const installingId = ref('')
+const pullingId = ref('')
 
 onMounted(() => {
   void caps.load().then(() => {
@@ -109,12 +110,14 @@ const detailScript = ref<ScriptItem | null>(null)
 const detailModel = ref<ModelItem | null>(null)
 
 function openScript(s: ScriptItem) {
+  preflightSeq++
   detailScript.value = s
   detailModel.value = null
   preflight.value = null
   detailOpen.value = true
 }
 function openModel(m: ModelItem) {
+  preflightSeq++
   detailModel.value = m
   detailScript.value = null
   preflight.value = null
@@ -123,10 +126,13 @@ function openModel(m: ModelItem) {
 
 // ── 安装前预检（sync dry_run：不落盘） ──
 const preflight = ref<{ ok: boolean; lines: string[]; busy?: boolean } | null>(null)
+let preflightSeq = 0
 async function runPreflight(s: ScriptItem) {
+  const seq = ++preflightSeq
   preflight.value = { ok: false, lines: ['预检中…'], busy: true }
   try {
     const r = await dryRunPackages(`${s.id}@${s.version}`)
+    if (seq !== preflightSeq) return
     const apply = (r?.would_apply ?? r?.applied ?? []) as { id?: string; install_name?: string; version?: string }[]
     const fail = (r?.would_fail ?? r?.failed ?? []) as { id?: string; install_name?: string; message?: string }[]
     const lines: string[] = []
@@ -136,6 +142,7 @@ async function runPreflight(s: ScriptItem) {
     for (const w of r?.warnings ?? []) lines.push(`警告：${w}`)
     preflight.value = { ok: s.allowed && fail.length === 0, lines }
   } catch (e) {
+    if (seq !== preflightSeq) return
     preflight.value = { ok: false, lines: [`预检失败：${e instanceof Error ? e.message : '未知错误'}`] }
   }
 }
@@ -153,12 +160,13 @@ function openClone(kind: 'script' | 'model', item: ScriptItem | ModelItem) {
 }
 async function confirmClone() {
   const ask = cloneAsk.value
-  if (!ask) return
+  if (!ask || cloning.value) return
   const newId = cloneNew.value.trim()
   if (!newId) {
     showToast('新 ID 不能为空', 'bad')
     return
   }
+  cloning.value = true
   try {
     if (ask.kind === 'script') {
       const s = ask.item as ScriptItem
@@ -170,7 +178,7 @@ async function confirmClone() {
       const resp = await fetchModel(m.model_id)
       const model = Object.values(resp ?? {})[0]
       if (!model) throw new Error('未找到已安装模型详情（请先安装到本网关）')
-      await cloneModel({ ...model, model_id: newId, provenance: null })
+      await cloneModel(m.model_id, newId)
       let moved = 0
       let restart = false
       if (cloneRetarget.value) {
@@ -188,13 +196,16 @@ async function confirmClone() {
     detailOpen.value = false
   } catch (e) {
     showToast(e instanceof Error ? e.message : '复刻失败', 'bad')
+  } finally {
+    cloning.value = false
   }
 }
 
 const detachAsk = ref<{ kind: 'script' | 'model'; item: ScriptItem | ModelItem } | null>(null)
 async function confirmDetach() {
   const ask = detachAsk.value
-  if (!ask) return
+  if (!ask || detaching.value) return
+  detaching.value = true
   try {
     if (ask.kind === 'script') {
       const s = ask.item as ScriptItem
@@ -211,6 +222,8 @@ async function confirmDetach() {
     detailOpen.value = false
   } catch (e) {
     showToast(e instanceof Error ? e.message : '解除托管失败', 'bad')
+  } finally {
+    detaching.value = false
   }
 }
 
@@ -221,23 +234,32 @@ async function doInstallScript(s: ScriptItem) {
     showToast('publisher 不在信任白名单，安装会被拒绝', 'bad')
     return
   }
+  if (installingId.value) return
+  const key = `${s.id}@${s.version}`
+  installingId.value = key
   try {
-    const installed = await store.install(`${s.id}@${s.version}`)
+    const installed = await store.install(key)
     showToast(`已安装 ${installed.join(', ') || s.id}，可在采集实例中引用`)
     preflight.value = null
     detailOpen.value = false
     await store.loadScripts()
   } catch (e) {
     showToast(e instanceof Error ? e.message : '安装失败', 'bad')
+  } finally {
+    installingId.value = ''
   }
 }
 
 async function doPullModel(m: ModelItem) {
+  if (pullingId.value) return
+  pullingId.value = m.model_code
   try {
     const n = await store.pull({ projection: projection.value, models: [m.model_code] })
     showToast(`已拉取 ${m.model_code}（${n} 个模型落库）`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '拉取失败', 'bad')
+  } finally {
+    pullingId.value = ''
   }
 }
 </script>
@@ -300,7 +322,7 @@ async function doPullModel(m: ModelItem) {
     <Chip v-for="s in subtypes" :key="s.value" :pressed="subtype === s.value" :count="s.count" @click="subtype = s.value">{{ s.label }}</Chip>
   </div>
 
-  <div v-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
+  <div v-if="tab === 'scripts' ? store.scriptLoading && scripts.length === 0 : store.modelLoading && models.length === 0" class="card card-b"><Skeleton :rows="4" /></div>
 
   <template v-else-if="tab === 'scripts'">
     <div v-if="filteredScripts.length === 0"><EmptyState title="没有匹配的脚本包" message="切换状态/角色或清空搜索；Hub 未配置时目录为空" /></div>
@@ -316,7 +338,7 @@ async function doPullModel(m: ModelItem) {
           <span class="cell-sub">商店 · {{ s.publisher }}</span>
           <div class="mkt-actions">
             <Button v-if="scriptStatus(s) === '已安装' || scriptStatus(s) === '可升级'" size="sm" icon="copy" @click.stop="openClone('script', s)">复刻本地</Button>
-            <Button size="sm" variant="primary" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click.stop="doInstallScript(s)">{{ scriptStatus(s) === '可升级' ? '升级' : scriptStatus(s) === '已安装' ? '已安装' : '安装' }}</Button>
+            <Button size="sm" variant="primary" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装' || !!installingId" @click.stop="doInstallScript(s)">{{ scriptStatus(s) === '可升级' ? '升级' : scriptStatus(s) === '已安装' ? '已安装' : '安装' }}</Button>
           </div>
         </div>
       </article>
@@ -330,7 +352,7 @@ async function doPullModel(m: ModelItem) {
           <td><Badge :tone="scriptStatus(s) === '已安装' ? 'ok' : scriptStatus(s) === '未授权' ? 'bad' : 'info'">{{ scriptStatus(s) }}</Badge></td>
           <td><div class="row-actions">
             <Button v-if="scriptStatus(s) === '已安装' || scriptStatus(s) === '可升级'" size="sm" icon="copy" @click="openClone('script', s)">复刻本地</Button>
-            <Button size="sm" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装'" @click="doInstallScript(s)">安装</Button>
+            <Button size="sm" :disabled="!gate.ok || !s.allowed || scriptStatus(s) === '已安装' || !!installingId" @click="doInstallScript(s)">安装</Button>
           </div></td>
         </tr>
       </tbody>
@@ -351,7 +373,7 @@ async function doPullModel(m: ModelItem) {
           <span class="cell-sub">设备模型平台</span>
           <div class="mkt-actions">
             <Button v-if="m.synced" size="sm" icon="copy" @click.stop="openClone('model', m)">复刻本地</Button>
-            <Button size="sm" variant="primary" :disabled="!gate.ok || m.synced" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button>
+            <Button size="sm" variant="primary" :disabled="!gate.ok || m.synced || !!pullingId" @click.stop="doPullModel(m)">{{ m.synced ? '已安装' : '安装到本网关' }}</Button>
           </div>
         </div>
       </article>
@@ -365,7 +387,7 @@ async function doPullModel(m: ModelItem) {
           <td><Badge :tone="m.synced ? 'ok' : 'info'">{{ modelStatus(m) }}</Badge></td>
           <td><div class="row-actions">
             <Button v-if="m.synced" size="sm" icon="copy" @click="openClone('model', m)">复刻本地</Button>
-            <Button size="sm" :disabled="!gate.ok || m.synced" @click="doPullModel(m)">拉取</Button>
+            <Button size="sm" :disabled="!gate.ok || m.synced || !!pullingId" @click="doPullModel(m)">拉取</Button>
           </div></td>
         </tr>
       </tbody>
@@ -385,8 +407,8 @@ async function doPullModel(m: ModelItem) {
       </div>
       <div class="toolbar" style="margin-top: 12px">
         <Button v-if="scriptStatus(detailScript) !== '已安装' && scriptStatus(detailScript) !== '可升级'" :disabled="!gate.ok || !detailScript.allowed || !!preflight?.busy" @click="runPreflight(detailScript!)">安装前预检</Button>
-        <Button v-if="!preflight" variant="primary" :disabled="!gate.ok || !detailScript.allowed || scriptStatus(detailScript) === '已安装'" @click="doInstallScript(detailScript!)">{{ scriptStatus(detailScript) === '可升级' ? '升级' : '安装' }}</Button>
-        <Button v-else variant="primary" :disabled="!preflight.ok || !!preflight.busy" @click="doInstallScript(detailScript!)">确认安装</Button>
+        <Button v-if="!preflight" variant="primary" :disabled="!gate.ok || !detailScript.allowed || scriptStatus(detailScript) === '已安装' || !!installingId" @click="doInstallScript(detailScript!)">{{ scriptStatus(detailScript) === '可升级' ? '升级' : '安装' }}</Button>
+        <Button v-else variant="primary" :disabled="!preflight.ok || !!preflight.busy || !!installingId" @click="doInstallScript(detailScript!)">确认安装</Button>
         <template v-if="scriptStatus(detailScript) === '已安装' || scriptStatus(detailScript) === '可升级'">
           <Button icon="copy" @click="openClone('script', detailScript!)">复刻为本地</Button>
           <Button variant="danger" icon="unlink" @click="detachAsk = { kind: 'script', item: detailScript! }">解除托管</Button>
@@ -401,7 +423,7 @@ async function doPullModel(m: ModelItem) {
       <div class="field"><label>点数</label><span>{{ detailModel.points }}</span></div>
       <p class="note">安装走 <span class="mono">POST /devmodel/pull</span>（只新增平台托管只读版本，不改已有设备绑定）；已有设备换版本走「设备注册 / 批量升级」。</p>
       <div class="toolbar" style="margin-top: 12px">
-        <Button variant="primary" :disabled="!gate.ok || detailModel.synced" @click="doPullModel(detailModel!)">拉取到本网关</Button>
+        <Button variant="primary" :disabled="!gate.ok || detailModel.synced || !!pullingId" @click="doPullModel(detailModel!)">拉取到本网关</Button>
         <template v-if="detailModel.synced">
           <Button icon="copy" @click="openClone('model', detailModel!)">复刻为本地</Button>
           <Button variant="danger" icon="unlink" @click="detachAsk = { kind: 'model', item: detailModel! }">解除托管</Button>
@@ -415,6 +437,7 @@ async function doPullModel(m: ModelItem) {
     :open="!!cloneAsk"
     :title="cloneAsk ? `复刻为本地${cloneAsk.kind === 'script' ? '脚本' : '模型'} · ${cloneAsk.kind === 'script' ? (cloneAsk.item as ScriptItem).id : (cloneAsk.item as ModelItem).name || (cloneAsk.item as ModelItem).model_code}` : '复刻为本地'"
     icon="copy"
+    :busy="cloning"
     confirm-text="确认复刻"
     @cancel="cloneAsk = null"
     @confirm="confirmClone"
@@ -443,6 +466,7 @@ async function doPullModel(m: ModelItem) {
     :title="detachAsk ? `解除托管（原地） · ${detachAsk.kind === 'script' ? (detachAsk.item as ScriptItem).id : (detachAsk.item as ModelItem).model_id}` : '解除托管'"
     icon="unlink"
     danger
+    :busy="detaching"
     confirm-text="确认解除托管"
     @cancel="detachAsk = null"
     @confirm="confirmDetach"

@@ -16,6 +16,7 @@ import {
   RANGES,
   buildHistoryQueries,
   clampInterval,
+  isHistoryTruncated,
   numericValue,
   parseDateTimeLocal,
   resolveWindow,
@@ -50,6 +51,23 @@ const note = ref('')
 const resultSub = ref('')
 const statsBusy = ref(false)
 const statsRows = ref<{ tag: string; label: string; stats?: HistoryStats; error?: string }[]>([])
+/** RV-10：查询序号（连续点击/切设备时丢弃过期响应）。 */
+let runSeq = 0
+
+/** RV-15：切换设备清理旧变量/统计/结果，避免跨设备残留。 */
+function resetForDevice(nextVars: string[] = []) {
+  runSeq += 1
+  vars.value = nextVars
+  statsRows.value = []
+  statsBusy.value = false
+  hidden.value = []
+  note.value = ''
+  resultSub.value = ''
+  store.clearHistory()
+}
+function onDeviceSelect() {
+  resetForDevice([])
+}
 
 // 预设范围 → 回填自定义起止输入；手动改时间 → range 切 'custom'
 watch(
@@ -70,8 +88,12 @@ function onCustomTime() {
 watch(
   () => [props.initialDev, props.initialVars] as const,
   ([d, v]) => {
-    if (d) devid.value = d
-    if (v?.length) vars.value = [...v]
+    if (d && d !== devid.value) {
+      devid.value = d
+      resetForDevice(v?.length ? [...v] : [])
+    } else if (v?.length) {
+      vars.value = [...v]
+    }
   },
 )
 
@@ -161,28 +183,43 @@ async function run() {
   else note.value = ''
   const devId = devid.value
   const statVars = [...vars.value]
-  await store.runHistory(buildHistoryQueries(devId, statVars, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
-  // G 窗口统计（GET /history/stats）：与图表同一查询窗口；每序列独立调用、单条失败只标记该行
+  const seq = ++runSeq
+  // RV-30：历史窗口统计与 batch 并行（stats 只依赖窗口参数）
   statsBusy.value = true
   statsRows.value = []
-  try {
-    const rows = await Promise.all(
-      statVars.map(async (tag) => {
-        const label = varLabel(tag)
-        try {
-          const r = await fetchHistoryStats(devId, tag, w.start, w.end)
-          return { tag, label, stats: r?.stats }
-        } catch (e) {
-          return { tag, label, error: e instanceof Error ? e.message : '统计失败' }
-        }
-      }),
-    )
-    statsRows.value = rows
-  } finally {
-    statsBusy.value = false
+  const statsPromise = Promise.all(
+    statVars.map(async (tag) => {
+      const label = varLabel(tag)
+      try {
+        const r = await fetchHistoryStats(devId, tag, w.start, w.end)
+        return { tag, label, stats: r?.stats }
+      } catch (e) {
+        return { tag, label, error: e instanceof Error ? e.message : '统计失败' }
+      }
+    }),
+  ).then((rows) => {
+    if (seq === runSeq) {
+      statsRows.value = rows
+      statsBusy.value = false
+    }
+  })
+  await store.runHistory(buildHistoryQueries(devId, statVars, { ...w, agg: agg.value, interval: c.interval, limit: 10000 }))
+  if (seq !== runSeq) return // RV-10：期间切设备/重新查询 → 丢弃
+  await statsPromise
+  if (seq !== runSeq) return
+  if (store.historyError) {
+    // RV-12/15：查询失败不写「查询完成」成功文案
+    note.value = `查询失败：${store.historyError}`
+    resultSub.value = '查询失败'
+    return
   }
   const total = store.historyResults.reduce((n, r) => n + (r.points?.length ?? 0), 0)
-  note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
+  if (isHistoryTruncated(store.historyResults, 10000)) {
+    // RV-15：raw limit 取最旧 n 点，命中上限时提示窗口后半段未返回
+    note.value = `注意：结果达到 limit=10000（后端取时间最旧 n 点），窗口后半段未返回；请缩小时间范围或改用聚合（avg/max 等）`
+  } else {
+    note.value = note.value || `查询完成：${store.historyResults.length} 个序列 · ${total} 点`
+  }
   const aggLabel = AGGS_LIST.find((a) => a.value === agg.value)?.label ?? agg.value
   const intLabel = agg.value === 'raw' ? '原始点' : INTERVALS.find((i) => i.value === c.interval)?.label ?? `${c.interval}s`
   const hm = (t: string) => t.slice(11)
@@ -240,7 +277,7 @@ function exportCsv() {
   <div class="card">
     <div class="card-b">
       <div class="toolbar" style="margin-bottom: 10px">
-        <select v-model="devid" class="mini-select" aria-label="设备">
+        <select v-model="devid" class="mini-select" aria-label="设备" @change="onDeviceSelect">
           <option v-for="d in store.summary" :key="d.devid" :value="d.devid">{{ devLabel(d.devid) }}</option>
         </select>
         <span class="cell-sub">变量</span>
@@ -282,7 +319,7 @@ function exportCsv() {
     </div>
   </div>
 
-  <div v-if="statsRows.length || statsBusy" class="card" style="margin-top: 12px">
+  <div v-if="(statsRows.length || statsBusy) && !store.historyError" class="card" style="margin-top: 12px">
     <div class="card-h">
       窗口统计
       <span class="sub">GET /api/v1/history/stats?dev_id=&amp;tag=&amp;start=&amp;end= → {count,truncated,last,last_ts,last_quality,avg,min,max,sum}</span>

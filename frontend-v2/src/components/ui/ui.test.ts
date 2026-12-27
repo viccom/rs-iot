@@ -256,6 +256,19 @@ describe('Modal', () => {
     await btns[1].trigger('click')
     expect(w.emitted('confirm')).toHaveLength(1)
   })
+
+  it('RV-24：busy 时确认/取消禁用，Esc 不触发 cancel', async () => {
+    const w = mountWithPinia(Modal, {
+      props: { open: true, title: '执行中', busy: true },
+      slots: { default: '<p>处理中</p>' },
+    })
+    const btns = w.findAll('.actions button')
+    expect(btns[0].attributes('disabled')).toBeDefined()
+    expect(btns[1].attributes('disabled')).toBeDefined()
+    await w.find('.modal').trigger('keydown', { key: 'Escape' })
+    await btns[0].trigger('click')
+    expect(w.emitted('cancel')).toBeUndefined()
+  })
 })
 
 describe('PageHead', () => {

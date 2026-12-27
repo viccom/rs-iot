@@ -22,6 +22,7 @@ import { buildBatchDevices, parseAdoptJson, type BatchDeviceRow, type ModelRow }
 import { fmtAgo, fmtTime } from '../lib/format'
 import type { DeviceModel } from '../lib/devmeta'
 import { ApiError } from '../api/http'
+import { useToast } from '../lib/toast'
 
 const store = useModelsStore()
 const tab = ref('models')
@@ -29,7 +30,7 @@ const q = ref('')
 const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editing = ref<DeviceModel | null>(null)
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, showToast } = useToast(3000)
 
 const rows = computed(() => {
   const needle = q.value.trim().toLowerCase()
@@ -49,11 +50,6 @@ const localModelOptions = computed(() =>
   store.rows.filter((r) => !r.managed).map((r) => ({ model_id: r.model_id, name: r.name })),
 )
 
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3000)
-}
-
 onMounted(() => void store.load())
 
 function openCreate() {
@@ -63,7 +59,8 @@ function openCreate() {
 }
 function openEdit(id: string) {
   formMode.value = 'edit'
-  editing.value = store.models[id] ?? null
+  // RV-12：store.models 键可能带 revision 或与 model_id 不同，回退按字段匹配，避免编辑抽屉拿到空模型
+  editing.value = store.models[id] ?? Object.values(store.models).find((m) => m.model_id === id) ?? null
   formOpen.value = true
 }
 
@@ -97,9 +94,10 @@ function openClone(id: string) {
   cloneNew.value = `${r.model_id}-local`
   cloneRetarget.value = false
 }
+const cloning = ref(false)
 async function confirmClone() {
   const src = cloneSrc.value
-  if (!src) return
+  if (!src || cloning.value) return
   const newId = cloneNew.value.trim()
   if (!newId) {
     showToast('新模型 ID 不能为空', 'bad')
@@ -114,6 +112,7 @@ async function confirmClone() {
     showToast('模型对象缺失，无法复刻', 'bad')
     return
   }
+  cloning.value = true
   try {
     const r = await store.clone(m, newId, cloneRetarget.value && src.refs > 0)
     cloneSrc.value = null
@@ -123,32 +122,42 @@ async function confirmClone() {
     )
   } catch (e) {
     showToast(e instanceof Error ? e.message : '复刻失败', 'bad')
+  } finally {
+    cloning.value = false
   }
 }
 
 // ── 解除托管 / 删除 二次确认 ──
 const detachAsk = ref('')
+const detaching = ref(false)
 async function confirmDetach() {
   const id = detachAsk.value
-  if (!id) return
+  if (!id || detaching.value) return
+  detaching.value = true
   try {
     await store.detach(id)
     detachAsk.value = ''
     showToast('已解除托管，转为本地可编辑')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '解除托管失败', 'bad')
+  } finally {
+    detaching.value = false
   }
 }
 const delAsk = ref('')
+const deleting = ref(false)
 async function confirmDelete() {
   const id = delAsk.value
-  if (!id) return
+  if (!id || deleting.value) return
+  deleting.value = true
   try {
     await store.remove(id)
     delAsk.value = ''
     showToast(`已删除 ${id}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '删除失败', 'bad')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -171,11 +180,21 @@ function openAdopt() {
   adoptOpen.value = true
 }
 function onAdoptFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0]
+  const input = e.target as HTMLInputElement
+  const f = input.files?.[0]
   if (!f) return
+  if (f.size > 8 * 1024 * 1024) {
+    adoptError.value = `文件过大（${(f.size / 1024 / 1024).toFixed(1)} MiB），上限 8 MiB`
+    input.value = ''
+    return
+  }
+  adoptError.value = ''
   const rd = new FileReader()
   rd.onload = () => {
     adoptJson.value = String(rd.result ?? '')
+  }
+  rd.onerror = () => {
+    adoptError.value = '读取文件失败，请重试或直接粘贴 JSON'
   }
   rd.readAsText(f)
 }
@@ -295,19 +314,35 @@ const upgradableCount = computed(() => {
   return Object.values(store.devreg).filter((d) => (revs[d.model.split('@')[0]] ?? 0) > 1).length
 })
 
+const upBusy = ref(false)
+function openUpgrade() {
+  upFrom.value = ''
+  upTo.value = ''
+  upDevids.value = []
+  upError.value = ''
+  upOpen.value = true
+}
+function closeUpgrade() {
+  upOpen.value = false
+  upDevids.value = []
+}
 async function doUpgrade() {
+  if (upBusy.value) return
   upError.value = ''
   if (!upFrom.value || !upTo.value) {
     upError.value = '选择源模型与目标模型'
     return
   }
+  upBusy.value = true
   try {
     const r = await store.upgrade({ from_model: upFrom.value, to_model: upTo.value, devids: upDevids.value.length ? upDevids.value : undefined })
-    upOpen.value = false
+    closeUpgrade()
     showToast(`已升级 ${r?.retargeted ?? candidates.value.length} 台${r?.restart_required ? ' · 运行中实例需重启' : ''}`)
   } catch (e) {
     const details = e instanceof ApiError ? JSON.stringify(e.details ?? {}) : ''
     upError.value = `${e instanceof Error ? e.message : '升级失败'} ${details}`
+  } finally {
+    upBusy.value = false
   }
 }
 </script>
@@ -323,7 +358,7 @@ async function doUpgrade() {
 
   <Tabs v-model="tab" :tabs="tabs" label="模型页签" />
 
-  <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load()">重试</Button></div>
+  <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
   <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="5" /></div>
 
   <template v-else-if="tab === 'models'">
@@ -336,7 +371,7 @@ async function doUpgrade() {
       </div>
       <div><div class="cell-sub">托管模型</div><div>{{ managedCount }}</div></div>
       <div><div class="cell-sub">最近同步</div><div>{{ fmtTime(store.syncInfo.lastSync) }}</div></div>
-      <Button icon="refresh" @click="store.load()">刷新状态</Button>
+      <Button icon="refresh" @click="store.load(true)">刷新状态</Button>
     </div>
 
     <div class="toolbar">
@@ -396,7 +431,7 @@ async function doUpgrade() {
       </div>
       <div><div class="cell-sub">可升级设备</div><div>{{ upgradableCount }}</div></div>
       <Button icon="plus" title="POST /api/v1/devreg/batch · 整批原子" @click="openBatch()">批量登记</Button>
-      <Button variant="primary" icon="trend-up" @click="upOpen = true">批量升级向导</Button>
+      <Button variant="primary" icon="trend-up" @click="openUpgrade()">批量升级向导</Button>
     </div>
 
     <div class="card">
@@ -426,7 +461,7 @@ async function doUpgrade() {
     v-else
     :local-models="localModelOptions"
     @count="(n) => (discCount = n)"
-    @changed="store.load()"
+    @changed="store.load(true)"
     @notify="(m, t) => showToast(m, t)"
   />
 
@@ -448,6 +483,7 @@ async function doUpgrade() {
     :open="!!cloneSrc"
     :title="`复刻为本地模型 · ${cloneSrc?.model_id ?? ''}`"
     icon="copy"
+    :busy="cloning"
     confirm-text="确认复刻"
     @cancel="cloneSrc = null"
     @confirm="confirmClone"
@@ -471,6 +507,7 @@ async function doUpgrade() {
     :title="`解除托管（原地） · ${detachAsk}`"
     icon="unlink"
     danger
+    :busy="detaching"
     confirm-text="确认解除托管"
     @cancel="detachAsk = ''"
     @confirm="confirmDetach"
@@ -487,6 +524,7 @@ async function doUpgrade() {
     :title="`删除模型 · ${delAsk}`"
     icon="trash"
     danger
+    :busy="deleting"
     confirm-text="删除"
     @cancel="delAsk = ''"
     @confirm="confirmDelete"
@@ -497,10 +535,10 @@ async function doUpgrade() {
   </Modal>
 
   <!-- 批量升级向导 -->
-  <Modal :open="upOpen" title="批量升级向导" icon="trend-up" confirm-text="执行升级" @cancel="upOpen = false" @confirm="doUpgrade">
+  <Modal :open="upOpen" title="批量升级向导" icon="trend-up" :busy="upBusy" confirm-text="执行升级" @cancel="closeUpgrade" @confirm="doUpgrade">
     <div class="field">
       <label for="up-from">源模型</label>
-      <select id="up-from" v-model="upFrom" class="input" @change="upTo = ''">
+      <select id="up-from" v-model="upFrom" class="input" @change="upTo = ''; upDevids = []">
         <option value="">选择…</option>
         <option v-for="m in fromModelOptions" :key="m" :value="m">{{ m }}</option>
       </select>

@@ -1,6 +1,7 @@
 // frontend-v2/src/api/models.ts
 // 设备模型/设备注册/平台同步端点（AUV2-T9，契约见 rest-api §4.16/§4.17）。
 import { apiFetch, apiFetchBlob } from './http'
+import { fetchDevreg, fetchModels } from './instances'
 import type { ManagedModelStatus } from '../lib/modelsModel'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
@@ -9,15 +10,19 @@ export interface SyncStatus {
   models?: ManagedModelStatus[]
 }
 
-export const fetchDevmodels = () => apiFetch<Record<string, DeviceModel>>('/devmodels')
+export const fetchDevmodels = fetchModels
 export const fetchModel = (modelId: string) =>
   apiFetch<Record<string, DeviceModel>>('/devmodels', { query: { model_id: modelId } })
-export const fetchDevreg = () => apiFetch<Record<string, DeviceEntry>>('/devreg')
+export { fetchDevreg }
 export const fetchSyncStatus = () => apiFetch<SyncStatus>('/sync/status')
 
 export const createModel = (model: DeviceModel) => apiFetch<{ status?: string }>('/devmodel/set', { method: 'POST', body: model })
 export const updateModel = (model: DeviceModel) => apiFetch<{ status?: string; restart_required?: boolean }>('/devmodel/update', { method: 'POST', body: model })
-export const cloneModel = (model: DeviceModel) => apiFetch<{ status?: string; model_id?: string }>('/devmodel/clone', { method: 'POST', body: model })
+export const cloneModel = (sourceModelId: string, newModelId: string) =>
+  apiFetch<{ status?: string; model_id?: string }>('/devmodel/clone', {
+    method: 'POST',
+    body: { source_model_id: sourceModelId, new_model_id: newModelId },
+  })
 export const deleteModel = (modelId: string) => apiFetch<{ status?: string }>('/devmodel/delete', { method: 'POST', body: { model_id: modelId } })
 export const detachModel = (modelId: string) => apiFetch<{ status?: string }>('/sync/detach', { method: 'POST', body: { model_id: modelId } })
 export const exportModelUrl = (modelId: string) => `/api/v1/devmodel/${encodeURIComponent(modelId)}/export`

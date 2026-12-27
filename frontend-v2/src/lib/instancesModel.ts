@@ -169,21 +169,28 @@ export function filterRows(rows: InstRow[], opts: FilterOpts): InstRow[] {
   })
 }
 
+/** 实例化参数值：数值默认走数字输入，非数值默认（如 auto / 串口名）保留原字符串（RV-38）。 */
+export type ParamMap = Record<string, number | string>
+
 export interface BatchOpts {
   pattern: string
   count: number
   start: number
-  params: Record<string, number>
+  params: ParamMap
   /** 地址块类参数（如 hbase）：按 step 递增；io/dev 等不递增。 */
   stepParams: string[]
   step: number
 }
 
-export function expandBatch(opts: BatchOpts): { devid: string; params: Record<string, number> }[] {
+export function expandBatch(opts: BatchOpts): { devid: string; params: ParamMap }[] {
   const n = Math.max(0, Math.floor(opts.count))
   return Array.from({ length: n }, (_, i) => {
     const params = { ...opts.params }
-    for (const k of opts.stepParams) params[k] = (Number(opts.params[k]) || 0) + opts.step * i
+    for (const k of opts.stepParams) {
+      const base = opts.params[k]
+      const num = typeof base === 'number' ? base : base !== '' && Number.isFinite(Number(base)) ? Number(base) : null
+      params[k] = num === null ? base : num + opts.step * i
+    }
     return { devid: opts.pattern.replaceAll('{n}', String(opts.start + i)), params }
   })
 }
@@ -261,11 +268,16 @@ export function isStepParam(name: string): boolean {
   return /hbase|h_base|base|addr_base|start_addr/i.test(name)
 }
 
-/** 模型实例化默认参数（取参数默认值）。 */
-export function defaultParams(model: DeviceModel | null | undefined): Record<string, number> {
-  const out: Record<string, number> = {}
+/** 模型实例化默认参数：数值默认转数字；非数值字符串默认原样保留（不静默变 0）；无默认值按 0。 */
+export function defaultParams(model: DeviceModel | null | undefined): ParamMap {
+  const out: ParamMap = {}
   for (const name of model?.params ?? []) {
-    const n = Number(model?.param_specs?.[name]?.default)
+    const raw = model?.param_specs?.[name]?.default
+    if (typeof raw === 'string' && raw.trim() !== '' && !Number.isFinite(Number(raw))) {
+      out[name] = raw
+      continue
+    }
+    const n = raw === null || raw === undefined || raw === '' ? 0 : Number(raw)
     out[name] = Number.isFinite(n) ? n : 0
   }
   return out

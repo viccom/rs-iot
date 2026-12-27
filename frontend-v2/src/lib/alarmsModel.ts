@@ -133,6 +133,8 @@ export function applyAlarmFrame(rows: AlarmRow[], f: AlarmFrame): AlarmRow[] {
       message: f.message ?? cur.message,
       source: f.source ?? cur.source,
       devid: f.devid ?? cur.devid,
+      // RV-16：重复 fire 累加次数（帧不带 count；清确认态不动）
+      count: cur.count + 1,
     }
     const copy = [...rows]
     copy[idx] = next

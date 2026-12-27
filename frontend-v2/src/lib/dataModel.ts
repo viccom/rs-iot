@@ -195,3 +195,11 @@ export function numericValue(v: unknown): number | null {
   if (typeof v === 'boolean') return v ? 1 : 0
   return null
 }
+
+/** RV-15：历史 raw 查询 limit 取「最旧 n 点」；命中上限说明窗口后半段未返回，需要给用户显式提示。 */
+export function isHistoryTruncated(
+  results: { points?: unknown[]; count?: number }[],
+  limit = 10000,
+): boolean {
+  return results.some((r) => (r.points?.length ?? 0) >= limit || (typeof r.count === 'number' && r.count > (r.points?.length ?? 0)))
+}

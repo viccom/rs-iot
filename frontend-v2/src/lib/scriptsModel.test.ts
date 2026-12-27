@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/scriptsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { TEMPLATE_BODIES, luaInstanceIds, parseRole, roleHint, roleOk, sortVersions, validateMessage } from './scriptsModel'
+import { TEMPLATE_BODIES, buildPackageRows, luaInstanceIds, parseRole, roleHint, roleOk, sortVersions, validateMessage } from './scriptsModel'
 
 describe('parseRole：-- @role 头部声明', () => {
   it('识别 collector/transform/mqtt-north；无声明返回空', () => {
@@ -50,6 +50,21 @@ describe('FIX4 roleOk / roleHint：角色必需函数启发式（原型 luaRoleO
     expect(miss.text).toContain('collect()')
     const ok = roleHint('-- @role transform\nfunction on_rtdata(ctx) end')
     expect(ok).toEqual({ role: 'transform', ok: true, text: '角色必需函数齐全' })
+  })
+})
+
+describe('RV-17 buildPackageRows：roles 数组保留 roleList（供筛选，不按逗号拆分）', () => {
+  it('roles 数组/字符串两种来源都归一为 roleList；模板展示用 join', () => {
+    const rows = buildPackageRows([
+      { install_name: 'p1', id: 'pub/p1', version: '1.0.0', roles: ['collector', 'transform'], referenced_by: ['inst1'] },
+      { install_name: 'p2', id: 'pub/p2', version: '1.0.0', roles: 'mqtt-north' },
+      { install_name: 'p3', id: 'pub/p3', version: '1.0.0' },
+    ])
+    expect(rows[0].roleList).toEqual(['collector', 'transform'])
+    expect(rows[0].roles).toBe('collector / transform')
+    expect(rows[1].roleList).toEqual(['mqtt-north'])
+    expect(rows[2].roleList).toEqual([])
+    expect(rows[2].roles).toBe('')
   })
 })
 

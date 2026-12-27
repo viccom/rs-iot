@@ -44,9 +44,12 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('@T9 模型表：平台托管只读、复刻/解除托管动作', async ({ page }) => {
+  // RV-01：后端 CloneReq{source_model_id,new_model_id}
   let cloned = ''
+  let cloneBody: Record<string, unknown> = {}
   await page.route('**/api/v1/devmodel/clone', async (r) => {
-    cloned = r.request().postDataJSON().model_id
+    cloneBody = r.request().postDataJSON()
+    cloned = String(cloneBody.new_model_id ?? '')
     await r.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"ok"}' })
   })
   await page.goto('/models')
@@ -67,6 +70,7 @@ test('@T9 模型表：平台托管只读、复刻/解除托管动作', async ({ 
   await expect(cloneModal).toContainText('同时把引用该模型的 1 台设备切到本地副本')
   await cloneModal.getByRole('button', { name: '确认复刻' }).click()
   await expect.poll(() => cloned).toBe('wm-basic@2-local')
+  expect(cloneBody).toEqual({ source_model_id: 'wm-basic@2', new_model_id: 'wm-basic@2-local' })
   await expect(page.locator('.toast.show')).toContainText('已复刻为 wm-basic@2-local')
   // FIX4：解除托管二次确认（危险动作）
   await managedRow.getByRole('button', { name: '解除托管' }).click()
@@ -102,6 +106,9 @@ test('@T9 新建本地模型：基本信息 + 标签模板保存走 devmodel/set
   await drawer.getByLabel('tag 1 名称').fill('flow')
   await drawer.getByLabel('tag 1 地址').fill('holding:{hbase}:f32:ABCD')
   await drawer.getByLabel('tag 1 描述').fill('瞬时流量')
+  // RV-18/38：死区输入后清空 → 提交归一为 null（而不是 ''）
+  await drawer.getByLabel('tag 1 死区').fill('1.5')
+  await drawer.getByLabel('tag 1 死区').fill('')
   await drawer.getByRole('button', { name: '添加标签' }).click()
   await drawer.getByRole('button', { name: '添加标签' }).count()
   await drawer.getByRole('button', { name: '创建本地模型' }).click()
@@ -111,12 +118,13 @@ test('@T9 新建本地模型：基本信息 + 标签模板保存走 devmodel/set
   expect(sent.protocol).toBe('Modbus TCP')
   expect(sent.param_specs).toMatchObject({ hbase: { desc: '寄存器起始', default: '0' } })
   expect((sent.tags as { desc?: string }[])[0].desc).toBe('瞬时流量')
+  expect((sent.tags as { props?: { deadband?: unknown } }[])[0].props?.deadband).toBeNull()
 })
 
 test('@FIX4 模型详情抽屉 + 复刻勾选 retarget 引用设备', async ({ page }) => {
   await page.route('**/api/v1/devmodel/clone', async (r) => {
     const body = r.request().postDataJSON()
-    await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', model_id: body.model_id }) })
+    await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', model_id: body.new_model_id }) })
   })
   const retargets: Record<string, unknown>[] = []
   await page.route('**/api/v1/devreg/retarget', async (r) => {

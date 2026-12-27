@@ -8,6 +8,7 @@ import EmptyState from '../../ui/EmptyState.vue'
 import TrendChart, { type Series } from './TrendChart.vue'
 import { useDataStore } from '../../../stores/data'
 import { isWritable, qualityView, numericValue, type HistoryPoint } from '../../../lib/dataModel'
+import { parseWriteValue } from '../../../lib/controlModel'
 import { useRealtimeStore } from '../../../stores/realtime'
 import type { RtdataFrame } from '../../../lib/realtimeModel'
 import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
@@ -56,6 +57,11 @@ const flash = ref<string | null>(null)
 const histBusy = ref(false)
 const histPoints = ref<HistoryPoint[]>([])
 const histMeta = ref('')
+const loadError = ref('')
+/** RV-12：详情加载请求序号（防陈旧响应）。 */
+let loadSeq = 0
+/** RV-27：写后闪烁定时器句柄（卸载/重开时清理）。 */
+let flashTimer: ReturnType<typeof setTimeout> | null = null
 
 const rows = computed(() => {
   const out: {
@@ -103,16 +109,35 @@ function toggle(field: string) {
 
 watch(
   () => [props.open, props.devid] as const,
-  async ([open]) => {
+  async ([open, devid]) => {
     if (!open) return
+    const seq = ++loadSeq
     q.value = ''
     derivedOnly.value = false
     selected.value = new Set()
     panel.value = null
     writeResult.value = null
-    await store.loadDevice(props.devid)
+    loadError.value = ''
+    histMeta.value = ''
+    try {
+      await store.loadDevice(devid)
+    } catch (e) {
+      if (seq !== loadSeq) return
+      loadError.value = e instanceof Error ? e.message : '设备明细加载失败'
+    }
   },
 )
+
+async function refreshDevice() {
+  const seq = ++loadSeq
+  loadError.value = ''
+  try {
+    await store.loadDevice(props.devid)
+  } catch (e) {
+    if (seq !== loadSeq) return
+    loadError.value = e instanceof Error ? e.message : '设备明细加载失败'
+  }
+}
 
 function openWrite(field: string) {
   panel.value = { kind: 'write', field }
@@ -127,14 +152,22 @@ async function doWrite(field: string) {
   writeResult.value = null
   try {
     const cur = store.cells[field]?.value
-    const value: unknown = typeof cur === 'boolean' || cur === 'true' || cur === 'false' ? writeValue.value === 'true' : Number(writeValue.value)
-    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('写入值必须是数字')
-    const r = await store.write(props.devid, field, value, ack.value)
+    const { dataType } = store.tagMeta(props.devid, field)
+    const parsed = parseWriteValue(writeValue.value, dataType, cur)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const r = await store.write(props.devid, field, parsed.value, ack.value)
     writeResult.value = { ok: true, text: `已投递${r?.acked ? '并收到回执' : ''}${r?.request_id ? ` · request_id=${r.request_id}` : ''}` }
-    await store.loadDevice(props.devid)
+    // 写入已成功：回读失败不回滚成功结果（RV-12）
+    try {
+      await store.loadDevice(props.devid)
+    } catch {
+      /* 回读失败保留成功回执，后续可手动刷新 */
+    }
     // 写后数值闪烁 1.5s（原型 rtFlash）
     flash.value = field
-    setTimeout(() => {
+    if (flashTimer) clearTimeout(flashTimer)
+    flashTimer = setTimeout(() => {
+      flashTimer = null
       if (flash.value === field) flash.value = null
     }, 1500)
   } catch (e) {
@@ -148,9 +181,15 @@ async function openHist(field: string, secs: number) {
   panel.value = { kind: 'hist', field }
   histBusy.value = true
   histPoints.value = []
+  histMeta.value = ''
   try {
     const end = Math.floor(Date.now() / 1000)
     await store.runHistory([{ dev_id: props.devid, tag: field, start: end - secs, end, limit: 10000 }])
+    if (panel.value?.kind !== 'hist' || panel.value.field !== field) return // 切换字段/收起后丢弃
+    if (store.historyError) {
+      histMeta.value = `历史查询失败：${store.historyError}` // RV-12：失败不伪装成无数据
+      return
+    }
     histPoints.value = store.historyResults[0]?.points ?? []
     const vals = histPoints.value.map((p) => numericValue(p.value)).filter((v): v is number => v !== null)
     if (vals.length) {
@@ -165,6 +204,11 @@ async function openHist(field: string, secs: number) {
     histBusy.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = null
+})
 
 const histSeries = computed<Series[]>(() => [{ name: panel.value?.field ?? 'value', points: histPoints.value }])
 
@@ -182,6 +226,7 @@ function viewHistory() {
     width="wider"
     @close="emit('close')"
   >
+    <div v-if="loadError" class="note warn" role="alert">{{ loadError }}<Button size="sm" @click="refreshDevice()">重试</Button></div>
     <div class="stat-list">
       <div><div class="k">设备 ID</div><div class="v mono">{{ devid }}</div></div>
       <div><div class="k">模型</div><div class="v mono">{{ meta?.modelId || '—' }}</div></div>
@@ -195,7 +240,7 @@ function viewHistory() {
       <label class="rt-opt"><input v-model="derivedOnly" type="checkbox" />仅看派生点</label>
       <span class="spacer" />
       <span class="cell-sub">{{ rows.length }} / {{ Object.keys(store.cells).length }} 点</span>
-      <Button size="sm" icon="refresh" @click="store.loadDevice(devid)">刷新</Button>
+      <Button size="sm" icon="refresh" @click="refreshDevice()">刷新</Button>
     </div>
 
     <div class="table-wrap">

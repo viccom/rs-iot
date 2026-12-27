@@ -8,7 +8,7 @@ import Icon from '../../ui/Icon.vue'
 import Modal from '../../ui/Modal.vue'
 import Skeleton from '../../ui/Skeleton.vue'
 import { adoptDiscoveries, clearDiscoveries, fetchDiscoveries, type Discovery } from '../../../api/discovery'
-import { createModel } from '../../../api/models'
+import { createModel, deleteModel } from '../../../api/models'
 import {
   NEW_MODEL_OPTION,
   adoptRowDefaults,
@@ -95,7 +95,7 @@ const adoptModel = ref('')
 const adoptNewId = ref('')
 const adoptError = ref('')
 const adoptBusy = ref(false)
-const DATA_TYPES = ['f32', 'u16', 'i16', 'u32', 'bool', 'string']
+const DATA_TYPES = ['f32', 'f64', 'u16', 'i16', 'u32', 'i32', 'bool', 'string']
 
 function openAdopt(keys: string[]) {
   const items = list.value.filter((d) => keys.includes(discoveryKey(d)))
@@ -141,6 +141,7 @@ async function submitAdopt() {
   }
   adoptBusy.value = true
   adoptError.value = ''
+  let createdNew = false
   try {
     let modelId = isNew ? newId : adoptModel.value
     if (isNew) {
@@ -155,6 +156,7 @@ async function submitAdopt() {
         params: [],
         tags: [],
       })
+      createdNew = true
       modelId = newId
     }
     const r = await adoptDiscoveries(modelId, tags)
@@ -164,7 +166,19 @@ async function submitAdopt() {
     emit('changed')
     emit('notify', `已采纳并入 ${modelId}（POST /api/v1/discovery/adopt · merged=${r?.merged ?? tags.length} · swept=${r?.swept ?? 0}）`)
   } catch (e) {
-    adoptError.value = e instanceof Error ? e.message : '采纳失败'
+    let msg = e instanceof Error ? e.message : '采纳失败'
+    if (createdNew) {
+      // RV-12：adopt 失败时回滚刚建的骨架模型，避免留下空模型孤儿；回滚本身失败仅附加提示
+      try {
+        await deleteModel(newId)
+        msg += '（已回滚新建的空模型）'
+        emit('changed')
+      } catch {
+        msg += `（新建的空模型 ${newId} 回滚失败，请手动删除）`
+      }
+      emit('count', list.value.length)
+    }
+    adoptError.value = msg
   } finally {
     adoptBusy.value = false
   }

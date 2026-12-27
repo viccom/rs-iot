@@ -19,6 +19,7 @@ import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 import type { HistoryQuery, TagMap } from '../lib/dataModel'
 import { ownerInstOf, parseCell, type CellInfo } from '../lib/dataModel'
 import { applyRtdataToCells, type RtdataFrame } from '../lib/realtimeModel'
+import { createTtlLoader } from '../lib/ttl'
 
 export const useDataStore = defineStore('data', () => {
   const loading = ref(false)
@@ -34,8 +35,11 @@ export const useDataStore = defineStore('data', () => {
   const historyResults = ref<HistoryBatchResult[]>([])
   const historyBusy = ref(false)
   const historyError = ref('')
+  /** RV-10：历史查询序号，丢弃过期响应。 */
+  let historySeq = 0
+  let deviceSeq = 0
 
-  async function load(): Promise<void> {
+  const loader = createTtlLoader(10_000, async () => {
     loading.value = true
     error.value = ''
     try {
@@ -46,22 +50,28 @@ export const useDataStore = defineStore('data', () => {
         fetchModels().catch(() => ({})),
         fetchDevreg().catch(() => ({})),
       ])
-      summary.value = sum?.devices ?? []
-      tags.value = t ?? {}
-      roster.value = r ?? []
+      summary.value = Array.isArray(sum?.devices) ? sum.devices : []
+      tags.value = t && typeof t === 'object' ? t : {}
+      roster.value = Array.isArray(r) ? r : []
       models.value = m ?? {}
       devreg.value = d ?? {}
+      return true
     } catch (e) {
       summary.value = []
       error.value = e instanceof ApiError || e instanceof Error ? e.message : '加载实时数据失败'
+      return false
     } finally {
       loading.value = false
     }
-  }
+  })
+  /** RV-31：10s 短 TTL，返回数据页复用摘要/标签；刷新/重试传 force=true。 */
+  const load = (force = false) => loader.load(force)
 
   async function loadDevice(devid: string): Promise<void> {
+    const seq = ++deviceSeq
     activeDev.value = devid
     const raw = await fetchDevices(devid)
+    if (seq !== deviceSeq || activeDev.value !== devid) return // RV-10：丢弃过期设备响应
     const dev = raw?.[devid] ?? {}
     const out: Record<string, CellInfo> = {}
     for (const [field, cell] of Object.entries(dev)) {
@@ -88,21 +98,33 @@ export const useDataStore = defineStore('data', () => {
     if (!inst) throw new Error('无法解析该设备的归属实例，不能下置')
     const { addr } = tagMeta(devid, field)
     if (!addr) throw new Error('该点缺少协议地址（模型未声明 addr），不能下置')
-    return sendCommand(inst, devid, { address: addr, value }, ack)
+    // RV-03：后端按 tag（展开后点表）解析写入目标；OPC UA 只认 node_id/tag，Modbus/S7 参数化地址也需 tag 展开。
+    return sendCommand(inst, devid, { tag: field, value }, ack)
   }
 
   async function runHistory(queries: HistoryQuery[]): Promise<void> {
+    const seq = ++historySeq
     historyBusy.value = true
     historyError.value = ''
     try {
       const res = await fetchHistoryBatch(queries)
-      historyResults.value = res?.results ?? []
+      if (seq !== historySeq) return
+      historyResults.value = Array.isArray(res?.results) ? res.results : []
     } catch (e) {
+      if (seq !== historySeq) return
       historyResults.value = []
       historyError.value = e instanceof ApiError || e instanceof Error ? e.message : '历史查询失败'
     } finally {
-      historyBusy.value = false
+      if (seq === historySeq) historyBusy.value = false
     }
+  }
+
+  /** 清除历史查询结果（RV-15：切设备时清空旧结果，避免跨设备残留）。 */
+  function clearHistory(): void {
+    historySeq += 1
+    historyResults.value = []
+    historyError.value = ''
+    historyBusy.value = false
   }
 
   /** SSE rtdata 帧 → 当前设备 cells（未打开设备/不命中则忽略）。 */
@@ -132,6 +154,7 @@ export const useDataStore = defineStore('data', () => {
     ownerOf,
     write,
     runHistory,
+    clearHistory,
     applyRtFrame,
   }
 })

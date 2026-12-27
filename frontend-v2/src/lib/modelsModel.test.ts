@@ -108,6 +108,9 @@ describe('AUV2-F buildBatchDevices（devreg/batch 前置校验）', () => {
     expect(badModel.ok === false && badModel.error).toContain('模型不存在')
     const badId = buildBatchDevices([{ devid: 'a b', model: 'm', params: '' }], ['m'])
     expect(badId.ok === false && badId.error).toContain('devid 非法')
+    // RV-18：devid 与后端一致：不允许 '.'，允许首字符字母/数字与后续 _/-
+    expect(buildBatchDevices([{ devid: 'dev.wm1', model: 'm', params: '' }], ['m']).ok).toBe(false)
+    expect(buildBatchDevices([{ devid: 'dev_wm-1', model: 'm', params: '' }], ['m']).ok).toBe(true)
     expect(parseParamsText('a=1 b=2，c=3')).toEqual({ a: '1', b: '2', c: '3' })
   })
 })

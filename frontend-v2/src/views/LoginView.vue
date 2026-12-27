@@ -6,6 +6,7 @@ import Button from '../components/ui/Button.vue'
 import { useAuthStore } from '../stores/auth'
 import { useTheme } from '../lib/theme'
 import { ApiError } from '../api/http'
+import { safeRedirectPath } from '../lib/session'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -27,7 +28,7 @@ async function submit() {
   busy.value = true
   try {
     await auth.login(userId.value, pass.value)
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/overview'
+    const redirect = safeRedirectPath(route.query.redirect)
     await router.push(redirect)
   } catch (e) {
     error.value = e instanceof ApiError || e instanceof Error ? e.message : '登录失败'

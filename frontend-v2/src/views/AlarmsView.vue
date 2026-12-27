@@ -11,6 +11,7 @@ import Skeleton from '../components/ui/Skeleton.vue'
 import { ackAlarms, clearAlarm, fetchAlarms } from '../api/alarms'
 import { ackSummary, applyAlarmFrame, buildAlarmRows, countByAck, countByPriority, filterRows, type AckFilter, type AlarmFrame, type Priority } from '../lib/alarmsModel'
 import { useRealtimeStore } from '../stores/realtime'
+import { useToast } from '../lib/toast'
 
 const loading = ref(true)
 const error = ref('')
@@ -20,25 +21,23 @@ const levels = ref<Priority[]>([])
 const ackFilter = ref<AckFilter>('all')
 const q = ref('')
 const busy = ref(false)
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, showToast } = useToast(2600)
 
 const rt = useRealtimeStore()
 let unsubAlarm: (() => void) | null = null
+let unsubReconnect: (() => void) | null = null
 
 const rows = computed(() => filterRows(rowsAll.value, { levels: levels.value.length ? levels.value : 'all', ack: ackFilter.value, q: q.value }))
 const counts = computed(() => countByPriority(rowsAll.value))
 const ackCounts = computed(() => countByAck(rowsAll.value))
 
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 2600)
-}
-
+/** RV-16：列表上限 1000（与后端最大 limit 对齐），避免活跃告警 >200 时计数偏小。 */
+const ALARM_LIMIT = 1000
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    rowsAll.value = buildAlarmRows(await fetchAlarms({ limit: 200 }))
+    rowsAll.value = buildAlarmRows(await fetchAlarms({ limit: ALARM_LIMIT }))
     selected.value = new Set()
   } catch (e) {
     rowsAll.value = []
@@ -52,10 +51,16 @@ onMounted(() => {
   void load()
   // SSE alarm 帧（fire/clear/ack）→ 增量合并（FIX2）；无需刷新按钮
   unsubAlarm = rt.subscribe('alarm', (raw) => {
+    if (!raw || typeof raw !== 'object') return
     rowsAll.value = applyAlarmFrame(rowsAll.value, raw as AlarmFrame)
   })
+  // RV-25：SSE 断线重连后补拉一次快照，避免断线期间漏帧
+  unsubReconnect = rt.onReconnect(() => void load())
 })
-onBeforeUnmount(() => unsubAlarm?.())
+onBeforeUnmount(() => {
+  unsubAlarm?.()
+  unsubReconnect?.()
+})
 
 function toggleLevel(p: Priority) {
   levels.value = levels.value.includes(p) ? levels.value.filter((x) => x !== p) : [...levels.value, p]

@@ -34,8 +34,10 @@ export function guessDataType(sample: unknown): string {
   if (/^-?\d+$/.test(s)) {
     const n = Number(s)
     if (n >= 0 && n <= 65535) return 'u16'
+    if (n > 65535 && n <= 4294967295) return 'u32'
     if (n >= -32768 && n < 0) return 'i16'
-    return 'u32'
+    if (n >= -2147483648 && n < -32768) return 'i32'
+    return 'f64'
   }
   if (/^-?\d+\.\d+([eE][-+]?\d+)?$/.test(s) || /^-?\d+[eE][-+]?\d+$/.test(s)) return 'f32'
   return 'string'

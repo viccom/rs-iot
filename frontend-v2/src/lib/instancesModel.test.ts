@@ -5,6 +5,7 @@ import {
   appsForRole,
   bindDefaults,
   buildRows,
+  defaultParams,
   expandBatch,
   familyCounts,
   familyOf,
@@ -271,5 +272,25 @@ describe('AUV2-H trace 支持判定与剩余秒数', () => {
     expect(traceStatusText(false, null)).toBe('未激活')
     expect(traceStatusText(true, 42)).toBe('已激活 · 剩余 42s')
     expect(traceStatusText(true, null)).toBe('已激活')
+  })
+})
+
+describe('RV-38 defaultParams / expandBatch：非数值默认值不被静默转 0', () => {
+  it('数值/空/缺失默认值 → 数字；非数值字符串默认值原样保留', () => {
+    const model = {
+      model_id: 'm@1', vendor: null, model_no: null, category: null, desc: null,
+      params: ['hbase', 'io', 'mode', 'missing'],
+      param_specs: {
+        hbase: { default: '100' },
+        io: { default: '' },
+        mode: { default: 'auto' },
+      },
+      tags: [],
+    } as never
+    expect(defaultParams(model)).toEqual({ hbase: 100, io: 0, mode: 'auto', missing: 0 })
+  })
+  it('expandBatch 只对数值步长参数递增，非数值字符串步长参数保持不变', () => {
+    const out = expandBatch({ pattern: 'd{n}', count: 2, start: 1, params: { hbase: 0, mode: 'auto' }, stepParams: ['hbase', 'mode'], step: 100 })
+    expect(out.map((d) => d.params)).toEqual([{ hbase: 0, mode: 'auto' }, { hbase: 100, mode: 'auto' }])
   })
 })

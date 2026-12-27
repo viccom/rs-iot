@@ -41,7 +41,7 @@ describe('groupConfig：五组只读视图', () => {
       expect.arrayContaining([
         expect.objectContaining({ key: 'API 端口', value: '20000' }),
         expect.objectContaining({ key: '绑定地址', value: '0.0.0.0' }),
-        expect.objectContaining({ key: 'JWT 密钥', value: '***', mono: true, warn: true }),
+        expect.objectContaining({ key: 'JWT 密钥', value: '***', mono: true, warn: false }),
       ]),
     )
     expect(groups[1].items).toEqual(expect.arrayContaining([expect.objectContaining({ key: '历史存储', value: '已启用 · 30 天' })]))
@@ -54,6 +54,7 @@ describe('weakJwt：开发弱密钥提示', () => {
     expect(weakJwt('')).toBe(true)
     expect(weakJwt('rsiot-dev-jwt-secret')).toBe(true)
     expect(weakJwt('Zx9!kLm2#Qp7$Rt4&Wv8*Nb3@Hs6%Yd1')).toBe(false)
+    expect(weakJwt('***')).toBe(false) // RV-13 掩码值不误报
   })
 })
 

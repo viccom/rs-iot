@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchOverview, type OverviewData } from '../api/overview'
 import { ApiError } from '../api/http'
+import { createTtlLoader } from '../lib/ttl'
 import {
   buildAlarmRows,
   buildChain,
@@ -24,22 +25,26 @@ export const useOverviewStore = defineStore('overview', () => {
   const spark = ref<number[]>([])
   const lastLoadedAt = ref<number | null>(null)
 
-  async function load(): Promise<void> {
+  const loader = createTtlLoader(5_000, async () => {
     loading.value = true
     error.value = ''
     try {
       const d = await fetchOverview()
       data.value = d
-      const points = d.summary.devices.reduce((n, x) => n + x.points, 0)
+      const points = d.summary.devices.reduce((n, x) => n + (Number(x?.points) || 0), 0)
       spark.value = [...spark.value, points].slice(-SPARK_MAX)
       lastLoadedAt.value = Date.now()
+      return true
     } catch (e) {
       data.value = null
       error.value = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '加载总览失败'
+      return false
     } finally {
       loading.value = false
     }
-  }
+  })
+  /** RV-31：5s 短 TTL，路由返回复用缓存；刷新按钮/重试/SSE 重连传 force=true。 */
+  const load = (force = false) => loader.load(force)
 
   const metrics = computed(() => {
     const d = data.value

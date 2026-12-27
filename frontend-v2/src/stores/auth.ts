@@ -5,21 +5,22 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { apiFetch } from '../api/http'
 import { TOKEN_KEY, USER_KEY, clearSession } from '../lib/session'
+import { safeGet, safeRemove, safeSet } from '../lib/storage'
 
 // 旧键一次性迁移（rsiot_* / hmi_* → webhmi_*）：与 v1/hmi-studio 互通。
 function migrateLegacyKeys() {
-  if (!localStorage.getItem(TOKEN_KEY)) {
-    const legacy = localStorage.getItem('rsiot_token') ?? localStorage.getItem('hmi_token')
-    if (legacy) localStorage.setItem(TOKEN_KEY, legacy)
+  if (!safeGet(TOKEN_KEY)) {
+    const legacy = safeGet('rsiot_token') ?? safeGet('hmi_token')
+    if (legacy) safeSet(TOKEN_KEY, legacy)
   }
-  if (!localStorage.getItem(USER_KEY)) {
-    const legacy = localStorage.getItem('rsiot_user') ?? localStorage.getItem('hmi_user')
-    if (legacy) localStorage.setItem(USER_KEY, legacy)
+  if (!safeGet(USER_KEY)) {
+    const legacy = safeGet('rsiot_user') ?? safeGet('hmi_user')
+    if (legacy) safeSet(USER_KEY, legacy)
   }
-  localStorage.removeItem('rsiot_token')
-  localStorage.removeItem('rsiot_user')
-  localStorage.removeItem('hmi_token')
-  localStorage.removeItem('hmi_user')
+  safeRemove('rsiot_token')
+  safeRemove('rsiot_user')
+  safeRemove('hmi_token')
+  safeRemove('hmi_user')
 }
 
 /** webhmi_user 有两种写入方（纯显示名 / JSON 对象），读取时归一为显示名。 */
@@ -38,15 +39,15 @@ function readUserDisplay(raw: string | null): string {
 
 export const useAuthStore = defineStore('auth', () => {
   migrateLegacyKeys()
-  const token = ref(localStorage.getItem(TOKEN_KEY) || '')
-  const user = ref(readUserDisplay(localStorage.getItem(USER_KEY)))
+  const token = ref(safeGet(TOKEN_KEY) || '')
+  const user = ref(readUserDisplay(safeGet(USER_KEY)))
   const authed = computed(() => !!token.value)
 
   function setAuth(t: string, u: string) {
     token.value = t
     user.value = u
-    localStorage.setItem(TOKEN_KEY, t)
-    localStorage.setItem(USER_KEY, u)
+    safeSet(TOKEN_KEY, t)
+    safeSet(USER_KEY, u)
   }
 
   function clear() {

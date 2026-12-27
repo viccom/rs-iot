@@ -50,7 +50,7 @@ describe('data store', () => {
     const call = fetchMock.mock.calls.find((c) => String(c[0]).includes('/command/send'))!
     const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body))
     expect(body.instance).toBe('mb1')
-    expect(body.data).toContain('holding:10:f32:ABCD')
+    expect(JSON.parse(body.data)).toEqual({ tag: 'sp', value: 42 })
   })
 
   it('下置：模型无地址时给明确错误（不盲发）', async () => {

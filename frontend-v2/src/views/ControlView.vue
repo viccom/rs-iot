@@ -10,10 +10,11 @@ import Badge from '../components/ui/Badge.vue'
 import { fetchDevices, fetchDevreg, fetchModels, fetchTags, sendCommand } from '../api/data'
 import { fetchRoster } from '../api/instances'
 import { ApiError } from '../api/http'
-import { allTags, buildWriteCommand, buildRawCommand, outcomeText, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
+import { allTags, buildWriteCommand, buildRawCommand, outcomeText, parseWriteValue, validatePayload, writableTags, TEMPLATES, type RecentOp } from '../lib/controlModel'
 import { numericValue, parseCell, type TagMap } from '../lib/dataModel'
 import { stripDevPrefix, type RtdataFrame } from '../lib/realtimeModel'
 import { useRealtimeStore } from '../stores/realtime'
+import { useToast } from '../lib/toast'
 import type { RosterEntry } from '../api/overview'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
 
@@ -38,8 +39,9 @@ const confirmOpen = ref(false)
 const busy = ref(false)
 const rt = useRealtimeStore()
 let unsubRt: (() => void) | null = null
+let unsubReconnect: (() => void) | null = null
 const recent = ref<RecentOp[]>([])
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
+const { toast, showToast } = useToast(3000)
 
 const running = computed(() => roster.value.filter((r) => r.state === 'running'))
 /** 目标实例展示名：内置 self 无 app_code → 标「内置」。 */
@@ -65,10 +67,18 @@ function addrOf(field: string): string {
   return model?.tags?.find((t) => t.name === field)?.addr ?? ''
 }
 
+const writeDataType = computed(() => {
+  const entry = devreg.value[devid.value]
+  const model = entry ? models.value[entry.model] : undefined
+  return model?.tags?.find((t) => t.name === tag.value)?.data_type ?? ''
+})
+/** RV-03/04：写入值解析与校验（独立于 cells，SSE 帧不再触发预览重算）。 */
+const writeCheck = computed(() => parseWriteValue(value.value, writeDataType.value, cells.value[tag.value]?.value))
 const payloadText = computed(() => {
   if (mode.value === 'write') {
+    if (!writeCheck.value.ok) return `（写入值非法：${writeCheck.value.error}）`
     return JSON.stringify(
-      buildWriteCommand({ instance: instanceId.value, devid: devid.value, address: addrOf(tag.value), value: coerce(value.value), ack: ack.value }),
+      buildWriteCommand({ instance: instanceId.value, devid: devid.value, tag: tag.value, value: writeCheck.value.value, ack: ack.value }),
       null,
       2,
     )
@@ -76,27 +86,20 @@ const payloadText = computed(() => {
   return JSON.stringify(buildRawCommand(instanceId.value, devid.value, cmd.value, payload.value, ack.value), null, 2)
 })
 
-function coerce(v: string): unknown {
-  const cur = cells.value[tag.value]?.value
-  if (typeof cur === 'boolean') return v === 'true'
-  const n = Number(v)
-  return Number.isFinite(n) ? n : v
-}
-
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3000)
-}
-
 onMounted(async () => {
   // SSE rtdata 帧：当前设备最新值实时刷新（FIX2，只更新 cells，不覆盖用户输入）
   unsubRt = rt.subscribe('rtdata', (raw) => {
+    if (!raw || typeof raw !== 'object') return
     const f = raw as RtdataFrame
-    const sample = (f.samples ?? []).find((s) => s && s.devid === devid.value)
+    const sample = (Array.isArray(f.samples) ? f.samples : []).find((s) => s && s.devid === devid.value)
     if (!sample?.values) return
     const next = { ...cells.value }
     for (const [k, v] of Object.entries(sample.values)) next[stripDevPrefix(k, devid.value)] = { value: v }
     cells.value = next
+  })
+  // RV-25：SSE 重连后刷新当前设备实时值
+  unsubReconnect = rt.onReconnect(() => {
+    if (devid.value) void loadDeviceValues(devid.value)
   })
   try {
     const [r, t, m, d] = await Promise.all([fetchRoster(), fetchTags(), fetchModels(), fetchDevreg()])
@@ -113,18 +116,20 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unsubRt?.()
   unsubRt = null
+  unsubReconnect?.()
+  unsubReconnect = null
 })
 
 watch(instanceId, () => {
   devid.value = devices.value[0] ?? ''
 })
 
-watch(devid, async (d) => {
-  tag.value = d ? writableTags(tags.value, d)[0] ?? '' : ''
-  cells.value = {}
-  if (!d) return
+let cellsSeq = 0
+async function loadDeviceValues(d: string) {
+  const seq = ++cellsSeq
   try {
     const raw = await fetchDevices(d)
+    if (seq !== cellsSeq || d !== devid.value) return // RV-10：切换设备/重连后丢弃过期响应
     const out: Record<string, { value: unknown }> = {}
     for (const [field, cell] of Object.entries(raw?.[d] ?? {})) {
       const info = parseCell(cell)
@@ -136,6 +141,13 @@ watch(devid, async (d) => {
   } catch {
     /* 读不到当前值不阻断表单 */
   }
+}
+
+watch(devid, (d) => {
+  tag.value = d ? writableTags(tags.value, d)[0] ?? '' : ''
+  cells.value = {}
+  if (!d) return
+  void loadDeviceValues(d)
 })
 
 watch(tag, (t) => {
@@ -178,6 +190,12 @@ function requestConfirm() {
       return
     }
   }
+  if (mode.value === 'write') {
+    if (!writeCheck.value.ok) {
+      showToast(writeCheck.value.error, 'bad')
+      return
+    }
+  }
   confirmOpen.value = true
 }
 
@@ -187,7 +205,8 @@ async function execute() {
   try {
     let result
     if (mode.value === 'write') {
-      const data = { address: addrOf(tag.value), value: coerce(value.value) }
+      if (!writeCheck.value.ok) throw new Error(writeCheck.value.error)
+      const data = { tag: tag.value, value: writeCheck.value.value }
       result = await sendCommand(instanceId.value, devid.value, data, ack.value)
     } else {
       const parsed = validatePayload(payload.value)
@@ -208,7 +227,7 @@ async function execute() {
   }
 }
 
-const selectedBool = computed(() => typeof cells.value[tag.value]?.value === 'boolean')
+const selectedBool = computed(() => writeDataType.value === 'bool' || typeof cells.value[tag.value]?.value === 'boolean' || cells.value[tag.value]?.value === 'true' || cells.value[tag.value]?.value === 'false')
 </script>
 
 <template>

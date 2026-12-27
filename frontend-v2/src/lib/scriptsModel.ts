@@ -99,7 +99,10 @@ export interface PackageRow {
   id: string
   version: string
   channel: string
+  /** 展示文本（' / ' 连接）。 */
   roles: string
+  /** RV-17：结构化角色列表，筛选/chip 使用。 */
+  roleList: string[]
   trust: string
   refs: string
   modified: boolean
@@ -113,17 +116,24 @@ export function buildPackageRows(pkgs: Record<string, unknown>[]): PackageRow[] 
         id?: string
         version?: string
         channel?: string
-        roles?: string[]
+        roles?: string[] | string
         trust?: string
         referenced_by?: string[]
         modified?: boolean
       }
+      // RV-17：后端 roles 为数组；旧/异常字符串来源也归一为列表，避免 .join 崩溃与按逗号误拆
+      const roleList = Array.isArray(g.roles)
+        ? g.roles.filter((r): r is string => typeof r === 'string' && !!r)
+        : typeof g.roles === 'string' && g.roles
+          ? [g.roles]
+          : []
       return {
         install_name: g.install_name ?? '',
         id: g.id ?? '',
         version: g.version ?? '',
         channel: g.channel ?? '',
-        roles: (g.roles ?? []).join(' / '),
+        roles: roleList.join(' / '),
+        roleList,
         trust: g.trust ?? '',
         refs: (g.referenced_by ?? []).join(', '),
         modified: !!g.modified,

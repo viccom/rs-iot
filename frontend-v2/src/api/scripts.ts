@@ -137,6 +137,8 @@ export const importPackage = (file: File, opts: { subset?: string; overwrite?: b
       'Content-Type': LUABUNDLE_RE.test(file.name) ? 'application/vnd.iot.luabundle' : 'application/vnd.iot.luapkg',
     },
     query: { packages: opts.subset?.trim() || undefined, overwrite_modified: opts.overwrite ? 'true' : undefined },
+    // RV-23：≤8 MiB 上传 + 验签/重载给 120s 预算
+    timeoutMs: 120_000,
   })
 
 export const removePackage = (installName: string, purgeCache = false) =>

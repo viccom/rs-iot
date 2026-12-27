@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 脚本（AUV2-T10；FIX4）：本地脚本（搜索/编辑/申请发布）/ 已安装托管包（源状态条/同步/角色筛选/详情抽屉）双 Tab；
 // 编辑器：角色徽标+必需函数提示（保存前拦截）/校验/保存并重载/新建测试实例/运行反馈四页签；托管包 复刻/回滚/解除托管（二次确认）。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import PageHead from '../components/ui/PageHead.vue'
 import Button from '../components/ui/Button.vue'
@@ -38,6 +38,7 @@ import { parseCell, qualityView, type Quality } from '../lib/dataModel'
 import { packetRow, type PacketRow } from '../lib/realtimeModel'
 import { fmtTime } from '../lib/format'
 import type { Alarm } from '../api/overview'
+import { useToast } from '../lib/toast'
 
 interface PkgDetail {
   install_name?: string
@@ -60,11 +61,7 @@ interface PkgDetail {
 const store = useScriptsStore()
 const router = useRouter()
 const tab = ref('local')
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3000)
-}
+const { toast, showToast } = useToast(3000)
 
 const caps = useCapsStore()
 onMounted(() => {
@@ -96,7 +93,6 @@ const content = ref('')
 const isNew = ref(false)
 const template = ref<ScriptRole>('collector')
 const saving = ref(false)
-const logs = ref<LogEntry[]>([])
 const logInst = ref('')
 const instances = ref<string[]>([])
 const fbTab = ref<'log' | 'rt' | 'alarm' | 'pkt'>('log')
@@ -107,15 +103,38 @@ const fbPkts = ref<PacketRow[]>([])
 const fbBusy = ref(false)
 const fbError = ref('')
 
-const hint = computed(() => roleHint(content.value))
+/** RV-27/RV-28：角色提示防抖 200ms，避免每次按键遍历脚本全文。 */
+const hint = ref(roleHint(''))
+let hintTimer: ReturnType<typeof setTimeout> | null = null
+function refreshHint() {
+  if (hintTimer) {
+    clearTimeout(hintTimer)
+    hintTimer = null
+  }
+  hint.value = roleHint(content.value)
+}
+watch(content, (v) => {
+  if (hintTimer) clearTimeout(hintTimer)
+  hintTimer = setTimeout(() => {
+    hintTimer = null
+    hint.value = roleHint(v)
+  }, 200)
+})
+onBeforeUnmount(() => {
+  if (hintTimer) clearTimeout(hintTimer)
+  hintTimer = null
+})
 
+let editSeq = 0
 async function createScript() {
+  editSeq++
   isNew.value = true
   editName.value = ''
   content.value = TEMPLATE_BODIES.collector
+  refreshHint()
   store.validate = null
   editorOpen.value = true
-  logs.value = []
+  fbError.value = ''
   fbLogs.value = []
   fbRt.value = []
   fbAlarms.value = []
@@ -124,19 +143,28 @@ async function createScript() {
   instances.value = luaInstanceIds(await fetchRoster().catch(() => []))
 }
 
+/** RV-12：编辑加载序号，防快速切换脚本时陈旧响应覆盖；失败给出提示不弹空编辑器。 */
 async function editScript(name: string) {
+  const seq = ++editSeq
   isNew.value = false
   editName.value = name
-  await store.open(name)
-  content.value = store.current?.content ?? ''
-  editorOpen.value = true
-  logs.value = []
-  fbLogs.value = []
-  fbRt.value = []
-  fbAlarms.value = []
-  fbPkts.value = []
-  logInst.value = store.scripts.find((s) => s.name === name)?.referenced_by?.[0] ?? ''
-  instances.value = luaInstanceIds(await fetchRoster().catch(() => []))
+  try {
+    await store.open(name)
+    if (seq !== editSeq) return
+    content.value = store.current?.content ?? ''
+    refreshHint()
+    editorOpen.value = true
+    fbError.value = ''
+    fbLogs.value = []
+    fbRt.value = []
+    fbAlarms.value = []
+    fbPkts.value = []
+    logInst.value = store.scripts.find((s) => s.name === name)?.referenced_by?.[0] ?? ''
+    const ids = luaInstanceIds(await fetchRoster().catch(() => []))
+    if (seq === editSeq) instances.value = ids
+  } catch (e) {
+    if (seq === editSeq) showToast(e instanceof Error ? e.message : '脚本加载失败', 'bad')
+  }
 }
 
 function applyTemplate() {
@@ -219,7 +247,6 @@ async function loadFeedback() {
   try {
     if (fbTab.value === 'log') {
       fbLogs.value = await fetchRecentLogs(logInst.value, 50)
-      logs.value = fbLogs.value
     } else if (fbTab.value === 'rt') {
       const raw = await fetchRtByInst(logInst.value)
       const rows: { key: string; value: string; quality: string }[] = []
@@ -253,7 +280,7 @@ const pkgRoleFilter = ref('all')
 const pkgRoleCounts = computed(() => {
   const counts: Record<string, number> = { all: pkgRows.value.length }
   for (const p of pkgRows.value) {
-    const role = String(p.roles ?? '').split(',')[0]?.trim() || '—'
+    const role = p.roleList?.[0] || '—'
     counts[role] = (counts[role] ?? 0) + 1
   }
   return counts
@@ -261,7 +288,7 @@ const pkgRoleCounts = computed(() => {
 const pkgRoleChips = computed(() => Object.keys(pkgRoleCounts.value))
 const filteredPkgRows = computed(() => {
   if (pkgRoleFilter.value === 'all') return pkgRows.value
-  return pkgRows.value.filter((p) => String(p.roles ?? '').split(',')[0]?.trim() === pkgRoleFilter.value)
+  return pkgRows.value.filter((p) => (p.roleList?.[0] || '—') === pkgRoleFilter.value)
 })
 
 const syncing = ref(false)
@@ -273,7 +300,7 @@ async function doSync() {
     const skipped = (r?.skipped ?? []).length
     const failed = (r?.failed ?? r?.would_fail ?? []).length
     showToast(`同步完成：更新 ${applied} · 跳过 ${skipped} · 失败 ${failed}${(r?.warnings ?? []).length ? ` · 警告 ${(r?.warnings ?? []).length}` : ''}`)
-    await store.load()
+    await store.load(true)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '同步失败', 'bad')
   } finally {
@@ -284,19 +311,24 @@ async function doSync() {
 // 包详情抽屉（结构化）
 const detailOpen = ref(false)
 const detailBusy = ref(false)
+const detailError = ref('')
 const detail = ref<PkgDetail | null>(null)
 const detailName = ref('')
+let detailSeq = 0
 async function doDetail(name: string) {
+  const seq = ++detailSeq
   detailName.value = name
   detail.value = null
+  detailError.value = ''
   detailOpen.value = true
   detailBusy.value = true
   try {
-    detail.value = (await packageDetail(name)) as PkgDetail
+    const r = (await packageDetail(name)) as PkgDetail
+    if (seq === detailSeq) detail.value = r
   } catch (e) {
-    showToast(e instanceof Error ? e.message : '包详情加载失败', 'bad')
+    if (seq === detailSeq) detailError.value = e instanceof Error ? e.message : '包详情加载失败'
   } finally {
-    detailBusy.value = false
+    if (seq === detailSeq) detailBusy.value = false
   }
 }
 const detailFiles = computed(() => Object.entries(detail.value?.files ?? {}))
@@ -326,6 +358,9 @@ const rbOpen = ref(false)
 const rbTarget = ref('')
 const rbVersion = ref('')
 const detachAsk = ref('')
+const cloning = ref(false)
+const rbBusy = ref(false)
+const detaching = ref(false)
 
 function askClone(name: string) {
   cloneTarget.value = name
@@ -333,12 +368,16 @@ function askClone(name: string) {
   cloneOpen.value = true
 }
 async function doClone() {
+  if (cloning.value) return
+  cloning.value = true
   try {
     await store.clone(cloneTarget.value, cloneNew.value)
     cloneOpen.value = false
     showToast(`已复刻为本地脚本 ${cloneNew.value}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '复刻失败', 'bad')
+  } finally {
+    cloning.value = false
   }
 }
 function askRollback(name: string, version: string) {
@@ -347,17 +386,22 @@ function askRollback(name: string, version: string) {
   rbOpen.value = true
 }
 async function doRollbackPkg() {
+  if (rbBusy.value) return
+  rbBusy.value = true
   try {
     await store.rollbackPkg(rbTarget.value, rbVersion.value)
     rbOpen.value = false
     showToast(`已回滚 ${rbTarget.value} → ${rbVersion.value}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '回滚失败', 'bad')
+  } finally {
+    rbBusy.value = false
   }
 }
 async function confirmDetach() {
   const name = detachAsk.value
-  if (!name) return
+  if (!name || detaching.value) return
+  detaching.value = true
   try {
     await store.detach(name)
     detachAsk.value = ''
@@ -365,6 +409,8 @@ async function confirmDetach() {
     showToast('已解除托管（原地，保留安装名与引用）')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '解除托管失败', 'bad')
+  } finally {
+    detaching.value = false
   }
 }
 
@@ -410,7 +456,16 @@ function openImport() {
   importOpen.value = true
 }
 function onImportFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0] ?? null
+  const input = e.target as HTMLInputElement
+  const f = input.files?.[0] ?? null
+  if (f && f.size > 8 * 1024 * 1024) {
+    importFile.value = null
+    importFileName.value = ''
+    importError.value = `文件过大（${(f.size / 1024 / 1024).toFixed(1)} MiB），导入上限 8 MiB`
+    input.value = ''
+    return
+  }
+  importError.value = ''
   importFile.value = f
   importFileName.value = f ? `${f.name} · ${Math.ceil(f.size / 1024)} KB` : ''
 }
@@ -491,7 +546,7 @@ function openPublish(name: string) {
 
   <Tabs v-model="tab" :tabs="tabs" label="脚本页签" />
 
-  <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load()">重试</Button></div>
+  <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
   <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
 
   <template v-else-if="tab === 'local'">
@@ -767,7 +822,6 @@ function openPublish(name: string) {
     <p class="note" style="margin-top: 10px">
       边界：本地脚本当前没有浏览器内执行/试运行；<span class="mono">validate</span> 仅编译不执行（语法错误带行号），角色契约缺失只作 warning——保存前由头部 <span class="mono">@role</span> 与必需函数启发式拦截，权威拒载仍由实例启动期 dry-run 承担。
     </p>
-    <p v-if="logs.length === 0" class="cell-sub" style="display: none">占位</p>
 
     <template #footer>
       <Button @click="editorOpen = false">关闭</Button>
@@ -784,6 +838,7 @@ function openPublish(name: string) {
     @close="detailOpen = false"
   >
     <div v-if="detailBusy" class="card-b"><Skeleton :rows="4" /></div>
+    <div v-else-if="detailError" class="note warn" role="alert">{{ detailError }}<Button size="sm" @click="doDetail(detailName)">重试</Button></div>
     <template v-else-if="detail">
       <div class="sec-title">声明</div>
       <div class="field"><label>本地状态</label><span><Badge tone="ok">已安装 {{ detail.version }}</Badge> <Badge v-if="detail.modified" tone="warn">本地已修改</Badge></span></div>
@@ -812,12 +867,12 @@ function openPublish(name: string) {
 
   <PublishDrawer :open="publishOpen" :target="publishTarget" @close="publishOpen = false" />
 
-  <Modal :open="cloneOpen" title="复刻为本地" icon="copy" confirm-text="复刻" @cancel="cloneOpen = false" @confirm="doClone">
+  <Modal :open="cloneOpen" title="复刻为本地" icon="copy" :busy="cloning" confirm-text="复刻" @cancel="cloneOpen = false" @confirm="doClone">
     <p class="cell-sub" style="font-size: 13px">复制整包为新本地脚本并去掉 .package.json；原托管包保留，仍可接收升级。</p>
     <div class="field"><label for="cl-new">新脚本名</label><input id="cl-new" v-model="cloneNew" class="input" /></div>
   </Modal>
 
-  <Modal :open="rbOpen" title="回滚托管包版本" icon="archive" confirm-text="回滚" @cancel="rbOpen = false" @confirm="doRollbackPkg">
+  <Modal :open="rbOpen" title="回滚托管包版本" icon="archive" :busy="rbBusy" confirm-text="回滚" @cancel="rbOpen = false" @confirm="doRollbackPkg">
     <div class="field"><label for="rb-ver">目标版本</label><input id="rb-ver" v-model="rbVersion" class="input" /></div>
   </Modal>
 
@@ -826,6 +881,7 @@ function openPublish(name: string) {
     :title="`解除托管（原地） · ${detachAsk}`"
     icon="unlink"
     danger
+    :busy="detaching"
     confirm-text="确认解除托管"
     @cancel="detachAsk = ''"
     @confirm="confirmDetach"

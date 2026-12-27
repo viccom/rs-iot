@@ -1,7 +1,8 @@
 // frontend-v2/src/lib/configModel.ts
 // 系统配置/设计规范纯逻辑（AUV2-T13）：敏感项脱敏、五组只读映射、弱密钥判定、WCAG 对比度实算。
 
-const SENSITIVE = /token|password|passwd|secret|api_?key/i
+// RV-21：边界匹配的敏感键（token/password/pass/pwd/secret/private_key/credential/jwt/signing…）
+const SENSITIVE = /(^|_)(pass|pwd|password|passwd|token|secret|api_?key|private_?key|access_?key|credential|jwt|signing)(_|$)|token|password|secret/i
 
 export function maskSecrets<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => maskSecrets(v)) as unknown as T
@@ -139,6 +140,8 @@ export function groupConfig(cfg: Record<string, unknown>, version?: string | nul
 
 /** 开发默认/弱密钥判定（长度 < 32 或含 dev/default/secret/changeme 视为弱）。 */
 export function weakJwt(secret: string): boolean {
+  // RV-13：/config 对 jwt_secret 脱敏为 ***，掩码值不参与弱密钥判定（避免恒真误报）。
+  if (secret === '***') return false
   if (!secret || secret.length < 32) return true
   return /dev|default|secret|changeme|password/i.test(secret)
 }

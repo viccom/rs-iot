@@ -26,7 +26,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
     role="dialog"
     aria-modal="true"
     :aria-label="title"
-    @keydown.esc="emit('cancel')"
+    @keydown.esc="!busy && emit('cancel')"
   >
     <div class="modal-box" :class="{ wide }">
       <h3>
@@ -35,7 +35,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
       </h3>
       <slot />
       <div class="actions">
-        <button type="button" class="btn" @click="emit('cancel')">{{ cancelText }}</button>
+        <button type="button" class="btn" :disabled="busy" @click="!busy && emit('cancel')">{{ cancelText }}</button>
         <button
           type="button"
           class="btn"

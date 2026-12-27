@@ -23,6 +23,7 @@ import { deleteDevice, reloadInstance, saveDevice } from '../api/instances'
 import { createModel } from '../api/models'
 import { FAMILIES, ROLE_NOTES, ROLE_TABS, familyCounts, filterRows, roleOfApp, type Family, type InstRow, type Role } from '../lib/instancesModel'
 import type { DeviceEntry, DeviceModel } from '../lib/devmeta'
+import { useToast } from '../lib/toast'
 
 const store = useInstancesStore()
 const rt = useRealtimeStore()
@@ -58,14 +59,14 @@ const delId = ref('')
 const busy = ref(false)
 const tokenOpen = ref(false)
 const tokenInfo = ref({ instId: '', token: '' })
-
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
-let toastTimer: ReturnType<typeof setTimeout> | null = null
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (toast.value.show = false), 2600)
+/** RV-19：关闭一次性 token 弹窗即清空内存中的明文 token。 */
+function closeToken() {
+  tokenOpen.value = false
+  tokenInfo.value = { instId: '', token: '' }
 }
+
+const { toast, showToast } = useToast(2600)
+const toggling = ref<Set<string>>(new Set())
 
 onMounted(() => {
   void store.load()
@@ -114,12 +115,18 @@ function askDelete(row: InstRow) {
 }
 
 async function toggle(row: InstRow) {
+  if (toggling.value.has(row.inst_id)) return
+  toggling.value = new Set(toggling.value).add(row.inst_id)
   try {
     if (row.state === 'running') await store.stop(row.inst_id)
     else await store.start(row.inst_id)
     showToast(`${row.state === 'running' ? '已停止' : '已启动'} ${row.inst_id}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '操作失败', 'bad')
+  } finally {
+    const next = new Set(toggling.value)
+    next.delete(row.inst_id)
+    toggling.value = next
   }
 }
 
@@ -188,7 +195,7 @@ function exportJson() {
   a.href = url
   a.download = 'rsiot-instances.json'
   a.click()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
   showToast('已导出实例配置 JSON')
 }
 
@@ -197,7 +204,7 @@ async function createModelFromForm(m: DeviceModel) {
   try {
     await createModel(m)
     modelFormOpen.value = false
-    await store.load()
+    await store.refresh()
     pickModelId.value = m.model_id
     showToast(`已新建本地模型 ${m.model_id}，已选为当前设备模型`)
   } catch (e) {
@@ -233,7 +240,7 @@ async function createModelFromForm(m: DeviceModel) {
 
   <div v-if="store.error" class="note warn" role="alert">
     <Icon name="alert" size="sm" /> 实例加载失败：{{ store.error }}
-    <Button size="sm" @click="store.load()">重试</Button>
+    <Button size="sm" @click="store.load(true)">重试</Button>
   </div>
   <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="6" /></div>
   <InstancesTable v-else :rows="rows" :trace-active="trace.active" @detail="(id) => openDetail(rows.find((r) => r.inst_id === id)!)" @edit="(id) => openEdit(rows.find((r) => r.inst_id === id)!)" @toggle="toggle" @remove="(id) => askDelete(rows.find((r) => r.inst_id === id)!)" />
@@ -250,6 +257,7 @@ async function createModelFromForm(m: DeviceModel) {
     :devreg="store.devreg"
     :pick-model-id="pickModelId"
     :preset="formPreset"
+    :existing-ids="store.roster.map((r) => r.inst_id)"
     @close="formOpen = false"
     @submit="onFormSubmit"
     @request-new-model="modelFormOpen = true"
@@ -257,6 +265,6 @@ async function createModelFromForm(m: DeviceModel) {
   />
   <ModelFormDrawer :open="modelFormOpen" mode="create" :model="null" @close="modelFormOpen = false" @submit="createModelFromForm" />
   <DeleteCascadeModal :open="delOpen" :inst-id="delId" :busy="busy" @cancel="delOpen = false" @confirm="confirmDelete" />
-  <TokenOnceModal :open="tokenOpen" :inst-id="tokenInfo.instId" :token="tokenInfo.token" @close="tokenOpen = false" />
+  <TokenOnceModal :open="tokenOpen" :inst-id="tokenInfo.instId" :token="tokenInfo.token" @close="closeToken()" />
   <Toast :show="toast.show" :message="toast.message" :tone="toast.tone" />
 </template>

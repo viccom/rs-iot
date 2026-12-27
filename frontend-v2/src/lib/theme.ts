@@ -1,6 +1,7 @@
 // frontend-v2/src/lib/theme.ts
 // v2 独立主题（AUV2-T4 / D5）：键 rsiot_admin_v2_theme，默认浅色；不与 v1 webhmi_theme 耦合。
 import { ref } from 'vue'
+import { safeGet, safeSet } from './storage'
 
 export type ThemeName = 'light' | 'dark'
 
@@ -11,13 +12,11 @@ export function resolveInitialTheme(saved: string | null): ThemeName {
 }
 
 export function readStoredTheme(): ThemeName {
-  if (typeof localStorage === 'undefined') return 'light'
-  return resolveInitialTheme(localStorage.getItem(THEME_KEY))
+  return resolveInitialTheme(safeGet(THEME_KEY))
 }
 
 export function persistTheme(theme: ThemeName): void {
-  if (typeof localStorage === 'undefined') return
-  localStorage.setItem(THEME_KEY, theme)
+  safeSet(THEME_KEY, theme)
 }
 
 /** 同步到 documentElement[data-theme]（.app 自身再由组件绑定；两者并存便于嵌入宿主）。 */

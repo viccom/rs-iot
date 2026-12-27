@@ -16,7 +16,6 @@ import { fetchAlarms } from '../api/alarms'
 import { fetchSysStatus, type HistoryStatus } from '../api/overview'
 import { useCapsStore } from '../stores/caps'
 import { historyGate } from '../lib/capsModel'
-import { ownerInstOf } from '../lib/dataModel'
 import { isPlatformManaged } from '../lib/devmeta'
 import type { SummaryDevice } from '../api/overview'
 
@@ -44,6 +43,13 @@ export interface DevMeta {
   managed: boolean
 }
 
+/** RV-30：设备归属实例映射一次构建（O(instances×devices)），三处查找 O(1)。 */
+const ownerMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const r of store.roster) for (const d of r.devices ?? []) if (d?.devid && !map.has(d.devid)) map.set(d.devid, r.inst_id)
+  return map
+})
+
 /** 设备卡/抽屉元信息：模型名/协议/平台托管 + 归属实例（从 devreg/models/roster 派生）。 */
 const metaMap = computed<Record<string, DevMeta>>(() => {
   const out: Record<string, DevMeta> = {}
@@ -53,7 +59,7 @@ const metaMap = computed<Record<string, DevMeta>>(() => {
     const modelId = entry?.model ?? ''
     const model = modelId ? (store.models[modelId] ?? list.find((m) => m.model_id === modelId)) : undefined
     out[d.devid] = {
-      inst: ownerInstOf(store.roster, d.devid) ?? '—',
+      inst: ownerMap.value.get(d.devid) ?? '—',
       modelId: modelId || '—',
       modelName: model?.name || modelId || '—',
       protocol: model?.protocol || model?.category || '—',
@@ -67,7 +73,7 @@ const metaMap = computed<Record<string, DevMeta>>(() => {
 const instOptions = computed(() => {
   const counts: Record<string, number> = {}
   for (const d of store.summary) {
-    const inst = ownerInstOf(store.roster, d.devid)
+    const inst = ownerMap.value.get(d.devid)
     if (inst) counts[inst] = (counts[inst] ?? 0) + 1
   }
   return Object.entries(counts)
@@ -80,7 +86,7 @@ const alarmDevCount = computed(() => store.summary.filter((d) => alarmCounts.val
 const devices = computed(() => {
   let list = store.summary
   if (filter.value === 'alarm') list = list.filter((d) => alarmCounts.value[d.devid])
-  else if (filter.value.startsWith('inst:')) list = list.filter((d) => ownerInstOf(store.roster, d.devid) === filter.value.slice(5))
+  else if (filter.value.startsWith('inst:')) list = list.filter((d) => ownerMap.value.get(d.devid) === filter.value.slice(5))
   const needle = q.value.trim().toLowerCase()
   if (!needle) return list
   return list.filter((d) => {
@@ -103,15 +109,17 @@ onMounted(async () => {
       sysHist.value = s?.history ?? null
     })
     .catch(() => {})
-  await store.load()
-  try {
-    const alarms = await fetchAlarms()
-    const counts: Record<string, number> = {}
-    for (const a of alarms) if (a.devid) counts[a.devid] = (counts[a.devid] ?? 0) + 1
-    alarmCounts.value = counts
-  } catch {
-    alarmCounts.value = {}
-  }
+  // RV-30：摘要与告警计数并行拉取（互不依赖）
+  const alarmPromise = fetchAlarms()
+    .then((alarms) => {
+      const counts: Record<string, number> = {}
+      for (const a of (Array.isArray(alarms) ? alarms : [])) if (a.devid) counts[a.devid] = (counts[a.devid] ?? 0) + 1
+      alarmCounts.value = counts
+    })
+    .catch(() => {
+      alarmCounts.value = {}
+    })
+  await Promise.all([store.load(), alarmPromise])
 })
 
 function openDevice(devid: string) {
@@ -130,7 +138,7 @@ function toHistory(payload: { devid: string; vars: string[] }) {
 <template>
   <PageHead title="数据" sub="已绑定采集实例的设备 · 宫格总览，点击卡片查看点位明细；历史数据在历史存储启用时可用">
     <template #actions>
-      <Button icon="refresh" :disabled="store.loading" @click="store.load()">刷新</Button>
+      <Button icon="refresh" :disabled="store.loading" @click="store.load(true)">刷新</Button>
     </template>
   </PageHead>
 
@@ -152,7 +160,7 @@ function toHistory(payload: { devid: string; vars: string[] }) {
       <span class="cell-sub">{{ store.totalPoints }} 点</span>
     </div>
 
-    <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load()">重试</Button></div>
+    <div v-if="store.error" class="note warn" role="alert">{{ store.error }}<Button size="sm" @click="store.load(true)">重试</Button></div>
     <div v-else-if="store.loading" class="card card-b"><Skeleton :rows="4" /></div>
     <EmptyState v-else-if="devices.length === 0" title="没有设备" message="先建采集实例并绑定设备；实时数据在本页展示" />
     <DeviceGrid v-else :devices="devices" :alarm-counts="alarmCounts" :meta="metaMap" :tags="store.tags" @open="openDevice" />

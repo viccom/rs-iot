@@ -26,10 +26,12 @@ import {
   actionView,
   colLabel,
   configPayload,
+  configSubmitKeys,
   flattenFields,
   kvRowsOf,
   panelList,
   panelType,
+  sanitizeConfigValues,
   stateView,
   tableColumns,
   tableRowsOf,
@@ -42,6 +44,7 @@ import { fmtTime } from '../lib/format'
 import { useRealtimeStore } from '../stores/realtime'
 import { useCapsStore } from '../stores/caps'
 import type { LogEntry } from '../api/instances'
+import { useToast } from '../lib/toast'
 
 const rt = useRealtimeStore()
 const caps = useCapsStore()
@@ -53,11 +56,7 @@ const items = ref<IntegrationStatus[]>([])
 const q = ref('')
 const stateFilter = ref('all')
 
-const toast = ref({ show: false, message: '', tone: 'info' as 'info' | 'bad' })
-function showToast(message: string, tone: 'info' | 'bad' = 'info') {
-  toast.value = { show: true, message, tone }
-  setTimeout(() => (toast.value.show = false), 3200)
-}
+const { toast, showToast } = useToast(3200)
 
 async function load() {
   loading.value = true
@@ -86,6 +85,7 @@ const states = computed(() => [...new Set(items.value.map((i) => i.state))])
 const detailOpen = ref(false)
 const detail = ref<IntegrationDetail | null>(null)
 const detailLoading = ref(false)
+const detailError = ref('')
 const tab = ref('overview')
 const logs = ref<LogEntry[]>([])
 const panelMap = ref<Record<string, unknown>>({})
@@ -205,9 +205,21 @@ function setConfigField(key: string, e: Event) {
   configValues.value[key] = (e.target as HTMLSelectElement | HTMLTextAreaElement).value
 }
 
+let detailSeq = 0
+let logsSeq = 0
+/** manifest 声明的 secret 键集合（manifest.secrets + schema 中 type=secret）。 */
+function secretKeysOf(manifest: IntegrationDetail['manifest']): Set<string> {
+  const keys = new Set<string>(manifest.secrets ?? [])
+  for (const sec of manifest.config_schema ?? []) for (const f of sec.fields ?? []) if (f.type === 'secret') keys.add(f.key)
+  return keys
+}
 async function openDetail(id: string) {
+  const seq = ++detailSeq
+  logsSeq++
   detailOpen.value = true
   detailLoading.value = true
+  detailError.value = ''
+  detail.value = null
   tab.value = 'overview'
   logs.value = []
   panelMap.value = {}
@@ -215,18 +227,19 @@ async function openDetail(id: string) {
   logQ.value = ''
   testState.value = { state: 'idle', lines: [] }
   try {
-    detail.value = await fetchIntegration(id)
-    configValues.value = { ...(detail.value.config ?? {}) }
+    const d = await fetchIntegration(id)
+    if (seq !== detailSeq) return
+    detail.value = d
+    // RV-02：只回填 manifest 表单键（剔除后端响应里的 *_configured 等脱敏回显字段，避免回传未知键 400）
+    configValues.value = sanitizeConfigValues(d.config ?? {}, d.manifest)
     clears.value = {}
     // secret 不回显：清空输入（secrets 列表 + schema 里 type=secret 的字段都算）
-    const secretKeys = new Set<string>(detail.value.manifest.secrets ?? [])
-    for (const sec of detail.value.manifest.config_schema ?? []) for (const f of sec.fields ?? []) if (f.type === 'secret') secretKeys.add(f.key)
-    for (const s of secretKeys) if (s in configValues.value) configValues.value[s] = ''
+    for (const s of secretKeysOf(d.manifest)) if (s in configValues.value) configValues.value[s] = ''
     await loadPanels(id)
   } catch (e) {
-    showToast(e instanceof Error ? e.message : '集成详情加载失败', 'bad')
+    if (seq === detailSeq) detailError.value = e instanceof Error ? e.message : '集成详情加载失败'
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -234,8 +247,10 @@ async function openDetail(id: string) {
 async function refreshDetail() {
   const id = detail.value?.manifest.id
   if (!id) return
+  const seq = detailSeq
   try {
     const nd = await fetchIntegration(id)
+    if (seq !== detailSeq || detail.value?.manifest.id !== id) return
     detail.value = nd
     await loadPanels(id)
   } catch {
@@ -245,8 +260,11 @@ async function refreshDetail() {
 
 watch(tab, async (t) => {
   if (!detail.value) return
+  const id = detail.value.manifest.id
   if (t === 'logs') {
-    logs.value = (await fetchIntegrationLogs(detail.value.manifest.id).catch(() => ({ logs: [] }))).logs ?? []
+    const seq = ++logsSeq
+    const r = await fetchIntegrationLogs(id).catch(() => ({ logs: [] }))
+    if (seq === logsSeq && detail.value?.manifest.id === id) logs.value = r.logs ?? []
   }
 })
 
@@ -254,9 +272,16 @@ async function saveConfig() {
   if (!detail.value) return
   saving.value = true
   try {
-    const payload = configPayload(configValues.value, clears.value)
-    const r = await putIntegrationConfig(detail.value.manifest.id, payload)
-    if (r.config) configValues.value = { ...r.config }
+    const manifest = detail.value.manifest
+    const keys = configSubmitKeys(manifest)
+    const payload = configPayload(configValues.value, clears.value, keys)
+    const r = await putIntegrationConfig(manifest.id, payload)
+    if (r.config) {
+      const cleaned = sanitizeConfigValues(r.config, manifest)
+      configValues.value = { ...cleaned }
+      for (const s of secretKeysOf(manifest)) if (s in configValues.value) configValues.value[s] = ''
+    }
+    clears.value = {}
     showToast('配置已保存（secret 只写不回显）')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '保存失败', 'bad')
@@ -344,32 +369,60 @@ function actionFor(id: string) {
 
 function copyText(text: string, label: string) {
   if (!text) return
-  const done = () => showToast(`已复制${label}：${text}`)
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(done, done)
-  } else done()
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+    showToast(`复制失败：当前环境不支持剪贴板 API，请手动复制${label}`, 'bad')
+    return
+  }
+  navigator.clipboard.writeText(text).then(
+    () => {
+      showToast(`已复制${label}`)
+    },
+    () => {
+      showToast(`复制失败：浏览器未授权或剪贴板不可用，请手动复制${label}`, 'bad')
+    },
+  )
 }
 
 let unsubRt: (() => void) | null = null
+let sseTimer: ReturnType<typeof setTimeout> | null = null
+let lastSseKey = ''
+let lastSseAt = 0
+async function refreshFromSse() {
+  sseTimer = null
+  if (detailOpen.value && detail.value?.manifest.id) await refreshDetail()
+  try {
+    const r = await fetchIntegrations()
+    items.value = r?.integrations ?? items.value
+  } catch {
+    /* 保留旧列表 */
+  }
+}
 onMounted(() => {
   void caps.load()
   void load()
   unsubRt = rt.subscribe('integration', (raw) => {
     const f = raw as { id?: string; event?: string; action?: string; ok?: boolean; error?: string; summary?: string }
     if (!f?.id) return
-    showToast(
-      `${f.id}${f.action ? ` · ${f.action}` : ''}：${f.ok ? f.summary || '完成' : f.error || '失败'}`,
-      f.ok ? 'info' : 'bad',
-    )
-    if (detailOpen.value && detail.value?.manifest.id === f.id) void refreshDetail()
-    void fetchIntegrations()
-      .then((r) => {
-        items.value = r?.integrations ?? items.value
-      })
-      .catch(() => {})
+    // RV-24：同一事件 1s 内重复帧只提示一次；刷新合并为 250ms 去抖
+    const key = `${f.id}|${f.event ?? ''}|${f.action ?? ''}|${f.ok}|${f.summary ?? ''}|${f.error ?? ''}`
+    const now = Date.now()
+    if (key !== lastSseKey || now - lastSseAt > 1000) {
+      lastSseKey = key
+      lastSseAt = now
+      showToast(
+        `${f.id}${f.action ? ` · ${f.action}` : ''}：${f.ok ? f.summary || '完成' : f.error || '失败'}`,
+        f.ok ? 'info' : 'bad',
+      )
+    }
+    if (sseTimer) clearTimeout(sseTimer)
+    sseTimer = setTimeout(() => void refreshFromSse(), 250)
   })
 })
-onBeforeUnmount(() => unsubRt?.())
+onBeforeUnmount(() => {
+  unsubRt?.()
+  if (sseTimer) clearTimeout(sseTimer)
+  sseTimer = null
+})
 </script>
 
 <template>
@@ -439,6 +492,7 @@ onBeforeUnmount(() => unsubRt?.())
 
   <Drawer :open="detailOpen" :title="detail ? `${detail.status.name} · ${detail.status.id}` : '集成详情'" icon="plug" width="int" @close="detailOpen = false">
     <div v-if="detailLoading" class="card-b"><Skeleton :rows="4" /></div>
+    <div v-else-if="detailError" class="note warn" role="alert">{{ detailError }}<Button size="sm" @click="detailOpen = false">关闭</Button></div>
     <template v-else-if="detail">
       <Tabs v-model="tab" :tabs="tabs" label="集成详情页签" />
 

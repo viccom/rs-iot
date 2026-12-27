@@ -119,6 +119,8 @@ test('@T12 详情抽屉五页签：配置 secret 只写、动作可用性、日�
   await drawer.getByRole('button', { name: '保存配置' }).click()
   await expect.poll(() => put.subdomain).toBe('new')
   expect('server_token' in put).toBe(false)
+  // RV-02：不回传脱敏回显字段（*_configured）等 manifest 未知键
+  expect('server_token_configured' in put).toBe(false)
   expect(put.runtime_mode).toBe('managed')
   expect(put.note).toBe('n2')
 

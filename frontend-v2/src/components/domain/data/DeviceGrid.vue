@@ -2,6 +2,7 @@
 // 设备宫格（AUV2-T7；FIX3）：ID/模型来源/在线/关键值（描述+单位）/点数/最近更新/归属实例/告警数；点击开抽屉。
 import Tag from '../../ui/Tag.vue'
 import Badge from '../../ui/Badge.vue'
+import { computed } from 'vue'
 import { fmtAgo, fmtInt, fmtValue } from '../../../lib/format'
 import type { SummaryDevice } from '../../../api/overview'
 import type { TagMap } from '../../../lib/dataModel'
@@ -31,7 +32,7 @@ function metaLine(d: SummaryDevice): string {
 }
 
 function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
-  return Object.entries(d.values)
+  return Object.entries(d.values ?? {})
     .slice(0, 2)
     .map(([k, v]) => {
       const t = props.tags?.[`${d.devid}.${k}`]
@@ -40,36 +41,49 @@ function keyValues(d: SummaryDevice): { k: string; v: string; unit: string }[] {
       return { k: desc, v: fmtValue(v), unit }
     })
 }
+/** RV-30：卡片行预计算（父重渲染/搜索输入时不重复 metaLine+keyValues+fmtValue）。 */
+const cards = computed(() =>
+  props.devices.map((d) => ({
+    d,
+    meta: metaLine(d),
+    kv: keyValues(d),
+    inst: props.meta?.[d.devid]?.inst || '—',
+    managed: !!props.meta?.[d.devid]?.managed,
+  })),
+)
 </script>
 
 <template>
   <div class="dev-grid">
-    <button
-      v-for="d in devices"
-      :key="d.devid"
-      type="button"
+    <div
+      v-for="c in cards"
+      :key="c.d.devid"
       class="dev-card"
-      :class="{ nodata: !d.online }"
-      @click="emit('open', d.devid)"
+      :class="{ nodata: !c.d.online }"
+      role="button"
+      tabindex="0"
+      @click="emit('open', c.d.devid)"
+      @keydown.enter.prevent="emit('open', c.d.devid)"
+      @keydown.space.prevent="emit('open', c.d.devid)"
     >
       <div class="dev-top">
-        <span class="dev-id">{{ d.devid }}</span>
-        <Tag v-if="meta?.[d.devid]?.managed" variant="managed">平台托管</Tag>
+        <span class="dev-id">{{ c.d.devid }}</span>
+        <Tag v-if="c.managed" variant="managed">平台托管</Tag>
         <Tag v-else>本地</Tag>
-        <span style="margin-left: auto"><Badge :tone="d.online ? 'ok' : 'off'">{{ d.online ? '在线' : '无数据' }}</Badge></span>
+        <span style="margin-left: auto"><Badge :tone="c.d.online ? 'ok' : 'off'">{{ c.d.online ? '在线' : '无数据' }}</Badge></span>
       </div>
-      <div class="dev-name">{{ metaLine(d) }}</div>
+      <div class="dev-name">{{ c.meta }}</div>
       <div class="dev-kv">
-        <template v-for="kv in keyValues(d)" :key="kv.k">
+        <template v-for="kv in c.kv" :key="kv.k">
           <div><div class="k">{{ kv.k }}</div><div class="v">{{ kv.v }} <span style="font-weight: 400; color: var(--iot-muted); font-size: 11px">{{ kv.unit }}</span></div></div>
         </template>
-        <div><div class="k">点位</div><div class="v">{{ fmtInt(d.points) }}</div></div>
-        <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(d.last_ts) }}</div></div>
+        <div><div class="k">点位</div><div class="v">{{ fmtInt(c.d.points) }}</div></div>
+        <div><div class="k">最近更新</div><div class="v">{{ fmtAgo(c.d.last_ts) }}</div></div>
       </div>
       <div class="dev-foot">
-        <span class="mono">{{ meta?.[d.devid]?.inst || '—' }}</span>
-        <span v-if="alarmCounts[d.devid]" class="alarm-n">告警 {{ alarmCounts[d.devid] }}</span>
+        <span class="mono">{{ c.inst }}</span>
+        <span v-if="alarmCounts[c.d.devid]" class="alarm-n">告警 {{ alarmCounts[c.d.devid] }}</span>
       </div>
-    </button>
+    </div>
   </div>
 </template>

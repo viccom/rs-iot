@@ -1,6 +1,6 @@
 // frontend-v2/src/lib/integrationsModel.test.ts
 import { describe, expect, it } from 'vitest'
-import { actionView, colLabel, configPayload, flattenFields, kvRowsOf, panelLabel, panelList, panelType, stateView, tableColumns, tableRowsOf, tunnelSubdomain } from './integrationsModel'
+import { actionView, colLabel, configPayload, configFormKeys, configSubmitKeys, flattenFields, kvRowsOf, panelLabel, panelList, panelType, sanitizeConfigValues, stateView, tableColumns, tableRowsOf, tunnelSubdomain } from './integrationsModel'
 
 describe('stateView：集成状态语义', () => {
   it('running/not_configured/offline 等映射中文与色调', () => {
@@ -30,6 +30,22 @@ describe('configPayload：secret 只写、留空保持、显式清除', () => {
   it('空 secret 不出现在载荷；clear_* 显式传 true', () => {
     const p = configPayload({ server: 'wss://a', server_token: '', node_token: 'tok', subdomain: 'edge' }, { clear_server_token: true })
     expect(p).toEqual({ server: 'wss://a', node_token: 'tok', subdomain: 'edge', clear_server_token: true })
+  })
+  it('RV-02：白名单过滤脱敏回显键（*_configured）只保留 schema 字段 + secrets + clear_*', () => {
+    const manifest = {
+      id: 'mole',
+      config_schema: [{ section: '连接', fields: [{ key: 'server', label: '服务端', type: 'string' }] }],
+      secrets: ['server_token'],
+    }
+    expect(configFormKeys(manifest)).toEqual(['server', 'server_token'])
+    expect([...configSubmitKeys(manifest)]).toEqual(['server', 'server_token', 'clear_server_token'])
+    expect(configSubmitKeys(manifest).has('server_token_configured')).toBe(false)
+    const raw = { server: 'wss://a', server_token: '', server_token_configured: true, stray: 1 }
+    expect(sanitizeConfigValues(raw, manifest)).toEqual({ server: 'wss://a', server_token: '' })
+    expect(configPayload(raw, { clear_server_token: true }, configSubmitKeys(manifest))).toEqual({
+      server: 'wss://a',
+      clear_server_token: true,
+    })
   })
 })
 

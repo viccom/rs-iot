@@ -15,6 +15,7 @@ import { useRealtimeStore } from '../stores/realtime'
 const store = useOverviewStore()
 const rt = useRealtimeStore()
 let unsubState: (() => void) | null = null
+let unsubReconnect: (() => void) | null = null
 onMounted(() => {
   void store.load()
   // SSE state 帧：实例状态变化即时更新 KPI 与实例状态表（FIX2）
@@ -22,21 +23,26 @@ onMounted(() => {
     const f = raw as { inst_id?: string; state?: string }
     if (f?.inst_id && f.state) store.applyInstanceState(f.inst_id, f.state)
   })
+  // RV-25：SSE 重连后补拉总览（断线期间可能漏掉 state 帧）
+  unsubReconnect = rt.onReconnect(() => void store.load(true))
 })
-onBeforeUnmount(() => unsubState?.())
+onBeforeUnmount(() => {
+  unsubState?.()
+  unsubReconnect?.()
+})
 </script>
 
 <template>
   <PageHead title="总览" sub="网关健康、数据链路与活跃告警">
     <template #actions>
-      <Button icon="refresh" :disabled="store.loading" @click="store.load()">刷新</Button>
+      <Button icon="refresh" :disabled="store.loading" @click="store.load(true)">刷新</Button>
     </template>
   </PageHead>
 
   <div v-if="store.error" class="note warn" role="alert">
     <Icon name="alert" size="sm" />
     总览加载失败：{{ store.error }}
-    <Button size="sm" @click="store.load()">重试</Button>
+    <Button size="sm" @click="store.load(true)">重试</Button>
   </div>
 
   <template v-else-if="store.loading && !store.data">
