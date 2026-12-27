@@ -253,12 +253,14 @@ describe('gateway 部署差异（VITE_API_BASE）', () => {
 
   it('gateway 模式下 apiFetchBlob 同样拼 gateway 前缀（导出模型等下载不走旁路）', async () => {
     vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1')
-    fetchMock.mockResolvedValue(
-      new Response(new Blob([JSON.stringify({ model_id: 'm@1' })]), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="m.json"' },
-      }),
-    )
+    // duck-typed response（同本文件既有 apiFetchBlob 用例）：真 `new Response(Blob)`
+    // 在 CI 的 node/undici 下 .blob() 走 stream 路径，jsdom Blob 无 stream 会抛错。
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-disposition': 'attachment; filename="m.json"' }),
+      blob: async () => new Blob(['{"model_id":"m@1"}']),
+    } as unknown as Response)
     await apiFetchBlob('/devmodel/m@1/export')
     expect(fetchMock.mock.calls[0][0]).toBe('/api/rsiot/api/v1/devmodel/m@1/export')
   })
