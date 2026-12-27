@@ -249,6 +249,9 @@ impl Sink for LuaNorth {
         );
         let mut vm_restarts: u64 = 0;
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst.inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst.inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
         // T7 stat 计数（Q5）：发布成败与重连次数（flush 点落 extra）。
@@ -333,6 +336,21 @@ impl Sink for LuaNorth {
                 // 重连退避到期（仅 pending 时启用；Instant 固定，每轮重建 future 无漂移）。
                 _ = tokio::time::sleep_until(reconnect_at), if reconnect_pending => {
                     Evt::ReconnectNow
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[luaNorth] inst {} 运行状态: session={} health={} ticks={} fails={} published={} publish_fail={} reconnects={} down_skipped={}",
+                        inst.inst_id,
+                        if connected { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        publish_ok,
+                        publish_fail,
+                        reconnect_count,
+                        down_skipped
+                    );
+                    continue;
                 }
                 _ = flush_ticker.tick() => {
                     sync_north_stats(

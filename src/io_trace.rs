@@ -1,10 +1,17 @@
 //! 报文 trace:per-instance 运行时开关 + 字节 dump(裸报文调试)。
 //!
-//! spec: `docs/designs/2026-08-10-packet-trace-design.md`。
+//! spec: `docs/designs/2026-08-10-packet-trace-design.md`；覆盖/豁免清单与接入
+//! 规范见 `docs/guides/plugin-development-guide.md` §4.12。
 //!
-//! 分层:dump 层统一(所有插件一个 `dump` 函数);拦截层按协议二选一——
-//! modbus 用 `TraceIo<T>` 包装 transport(字节被 tokio-modbus 吞);lua 用 io_engine
-//! direct dump(frame 已在手)。trace 关闭时 `dump` 快速路径仅一次 DashMap get + AtomicBool load。
+//! 分层:dump 层统一(所有插件一个 `dump` 函数);拦截层按协议形态三选一——
+//! - `TraceIo<T>` 包装底层异步 IO:modbus 4 传输 / pmu / dlt645 / s7ppi /
+//!   iec101 / fins(TCP) / dlms；
+//! - 协议层直接调 `dump`（帧已在手或非 AsyncRead/Write 语义）:lua io_engine、
+//!   ethercat FrameTrace hook、fins UDP 收发点；
+//! - 豁免面（库自管 socket 无法注入，§4.12 豁免清单）:opcua / s7 / iec104 /
+//!   melsec / eip / sidecar。
+//!
+//! trace 关闭时 `dump` 快速路径仅一次 DashMap get + AtomicBool load。
 
 use dashmap::DashMap;
 use std::pin::Pin;
@@ -125,17 +132,23 @@ impl TraceRegistry {
     }
 }
 
-/// 单条报文 dump 的字节上限。超出部分截断并追加 `…(+N bytes)` 标记。
+/// 单条报文 dump 的字节上限。超出部分只 dump 前 `MAX_DUMP_BYTES` 字节。
 ///
-/// 动机：GI 全数据（iec104）、PMU 数据帧、大点表批量读等场景一条帧可达数 KB～MB 级，
-/// 全量 hex 会把 ring buffer / SSE / 前端报文流一次灌爆。规范见
+/// 动机：大点表批量读、大帧等场景一条报文可达数 KB～MB 级，全量 hex 会把
+/// ring buffer / SSE / 前端报文流一次灌爆。规范见
 /// `docs/guides/plugin-development-guide.md` §4.12。
+///
+/// 截断**不改写 `hex` 字段语义**：`hex` 始终是纯字节对（空格分隔），原始帧总长
+/// 走独立的 `total_len` 字段（`EventPayload::Packet.total_len` / tracing 事件
+/// 字段 `total_len`）——前端按空白切分 hex 即得字节数组（2026-12-27 审查：
+/// 曾把 `…(+N bytes)` 文本拼进 hex，被前端 `packetRow` 当成字节计数）。
 pub const MAX_DUMP_BYTES: usize = 4096;
 
 /// dump 一段字节(查 registry → 未激活/超时则跳过;激活则 tracing 输出)。
 ///
 /// 快速路径(未激活):一次 `DashMap::get` + `AtomicBool::load`,不格式化、不输出。
-/// 超过 [`MAX_DUMP_BYTES`] 的帧截断输出,尾部标注实际总长。
+/// 超过 [`MAX_DUMP_BYTES`] 的帧只输出前 `MAX_DUMP_BYTES` 字节，完整字节数见
+/// `total_len` 字段。
 pub fn dump(registry: &TraceRegistry, inst_id: &str, dir: Dir, bytes: &[u8]) {
     let Some(state) = registry.get(inst_id) else {
         return;
@@ -143,21 +156,15 @@ pub fn dump(registry: &TraceRegistry, inst_id: &str, dir: Dir, bytes: &[u8]) {
     if !state.check_alive() {
         return;
     }
-    let (shown, total) = if bytes.len() > MAX_DUMP_BYTES {
-        (&bytes[..MAX_DUMP_BYTES], bytes.len())
-    } else {
-        (bytes, bytes.len())
-    };
-    let mut hex_str = hex(shown);
-    if shown.len() < total {
-        use std::fmt::Write;
-        let _ = write!(hex_str, " …(+{} bytes)", total - shown.len());
-    }
+    let total = bytes.len();
+    let shown = &bytes[..total.min(MAX_DUMP_BYTES)];
+    let hex_str = hex(shown);
     tracing::trace!(
         target: "io_trace",
         inst_id,
         dir = ?dir,
         hex = %hex_str,
+        total_len = total,
     );
     // 扇出到 SSE 事件总线(阶段一):前端报文流实时滚动。复用 hex_str 避免重复格式化。
     registry
@@ -166,6 +173,7 @@ pub fn dump(registry: &TraceRegistry, inst_id: &str, dir: Dir, bytes: &[u8]) {
             inst_id: inst_id.to_string(),
             dir: dir.as_str(),
             hex: hex_str,
+            total_len: total,
             ts: crate::event_bus::now_iso8601(),
         });
 }
@@ -215,6 +223,70 @@ impl<T> TraceIo<T> {
             registry,
         }
     }
+}
+
+/// 只透传写、不自动 dump 的借用视图（`TraceIo::write_all_redacted` 用）。
+struct Untraced<'a, T>(&'a mut T);
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Untraced<'_, T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.0).poll_shutdown(cx)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> TraceIo<T> {
+    /// 写出 `buf` 的全部字节，但 TX dump 改用调用方给的**脱敏副本** `redacted`。
+    ///
+    /// 用于线缆上带凭据的帧（DL/T 645 写帧的密码/操作者码域、DLMS 关联请求的口令）：
+    /// 真实字节原样发出；进 ring buffer / SSE 的只有脱敏副本。透传/部分写/错误语义与
+    /// 普通 `write_all` 一致，差别只在 dump 内容（副本由调用方构造，帧长不变）。
+    pub async fn write_all_redacted(&mut self, buf: &[u8], redacted: &[u8]) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        {
+            let mut untraced = Untraced(&mut self.inner);
+            untraced.write_all(buf).await?;
+        }
+        dump(&self.registry, &self.inst_id, Dir::Tx, redacted);
+        Ok(())
+    }
+}
+
+/// 生成脱敏副本：把 `buf` 中每一处与 `secret` 相同的字节串替换为 0x00。
+///
+/// 用于字节级脱敏（如 DLMS AARQ 里以明文出现的 LLS 口令）：`secret` 为空时原样返回。
+/// 匹配是字节级的——短口令可能连带掩掉同值的无关字节（只会多掩、不会漏掩），
+/// 可读性略降但保证凭据不落日志。
+#[must_use]
+pub fn redact_bytes(buf: &[u8], secret: &[u8]) -> Vec<u8> {
+    let mut out = buf.to_vec();
+    if secret.is_empty() || secret.len() > out.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + secret.len() <= out.len() {
+        if &out[i..i + secret.len()] == secret {
+            out[i..i + secret.len()].fill(0);
+            i += secret.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for TraceIo<T> {
@@ -340,7 +412,7 @@ mod tests {
 
     #[tokio::test]
     async fn dump_truncates_frames_over_max_dump_bytes() {
-        // 超限帧:hex 只含前 MAX_DUMP_BYTES 字节,尾部追加 …(+N bytes) 标记。
+        // 超限帧:hex 只含前 MAX_DUMP_BYTES 字节的纯字节对,原始总长走 total_len 字段。
         let bus = crate::event_bus::EventBus::new(16);
         let mut rx = bus.subscribe();
         let r = TraceRegistry::with_sender(bus);
@@ -350,11 +422,14 @@ mod tests {
             .collect();
         dump(&r, "inst", Dir::Tx, &frame);
         match rx.recv().await.unwrap() {
-            crate::event_bus::EventPayload::Packet { hex: got, .. } => {
-                assert!(got.ends_with("…(+100 bytes)"), "尾标: {got}");
-                // 前缀 = MAX_DUMP_BYTES 字节的 hex（每字节 3 字符），后接尾标
-                let expected = format!("{} …(+100 bytes)", hex(&frame[..MAX_DUMP_BYTES]));
-                assert_eq!(got, expected);
+            crate::event_bus::EventPayload::Packet {
+                hex: got,
+                total_len,
+                ..
+            } => {
+                assert_eq!(got, hex(&frame[..MAX_DUMP_BYTES]), "hex = 前 MAX 字节");
+                assert!(!got.contains('…'), "hex 不得夹带截断文本: {got}");
+                assert_eq!(total_len, MAX_DUMP_BYTES + 100, "total_len = 原始帧总长");
             }
             other => panic!("应收到 Packet 事件,实得 {other:?}"),
         }
@@ -362,7 +437,7 @@ mod tests {
 
     #[tokio::test]
     async fn dump_within_limit_not_truncated() {
-        // 恰好等于上限:不截断、无尾标。
+        // 恰好等于上限:不截断,total_len == 字节数。
         let bus = crate::event_bus::EventBus::new(16);
         let mut rx = bus.subscribe();
         let r = TraceRegistry::with_sender(bus);
@@ -370,8 +445,85 @@ mod tests {
         let frame: Vec<u8> = (0..MAX_DUMP_BYTES).map(|i| (i % 256) as u8).collect();
         dump(&r, "inst", Dir::Rx, &frame);
         match rx.recv().await.unwrap() {
-            crate::event_bus::EventPayload::Packet { hex: got, .. } => {
+            crate::event_bus::EventPayload::Packet {
+                hex: got,
+                total_len,
+                ..
+            } => {
                 assert_eq!(got, hex(&frame), "不超限应原样输出");
+                assert_eq!(total_len, MAX_DUMP_BYTES);
+            }
+            other => panic!("应收到 Packet 事件,实得 {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn trace_io_active_publishes_packet_event() {
+        // TraceIo 激活时:写入透传 + 扇出 Packet 事件(TX 字节 + total_len)。2026-12-27
+        // 审查：此前 TraceIo→Packet 通路没有任何断言。
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let registry = TraceRegistry::with_sender(bus);
+        registry.activate("inst", future_deadline_ms(60_000));
+        let (client, mut server) = duplex(64);
+        let mut traced = TraceIo::new(client, "inst".into(), registry);
+        traced.write_all(&[0x01, 0x03, 0xAB]).await.unwrap();
+        let mut buf = [0u8; 3];
+        server.read_exact(&mut buf).await.unwrap();
+        match rx.recv().await.unwrap() {
+            crate::event_bus::EventPayload::Packet {
+                inst_id,
+                dir,
+                hex: got,
+                total_len,
+                ..
+            } => {
+                assert_eq!(inst_id, "inst");
+                assert_eq!(dir, "tx");
+                assert_eq!(got, "01 03 AB");
+                assert_eq!(total_len, 3);
+            }
+            other => panic!("应收到 Packet 事件,实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn redact_bytes_masks_every_occurrence() {
+        // 两处口令都被置 0；其余字节原样、长度不变。
+        let buf = b"\x01 pw=SECRET pw=SECRET \xff";
+        let out = redact_bytes(buf, b"SECRET");
+        let mut expect = buf.to_vec();
+        expect[5..11].fill(0);
+        expect[15..21].fill(0);
+        assert_eq!(out, expect);
+        // 空 secret / 未命中：原样
+        assert_eq!(redact_bytes(buf, b""), buf.to_vec());
+        assert_eq!(redact_bytes(buf, b"NOPE"), buf.to_vec());
+    }
+
+    #[tokio::test]
+    async fn trace_io_write_all_redacted_sends_original_dumps_masked() {
+        // 真实字节原样到对端；Packet 事件里是脱敏副本（且 total_len 一致）。
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let registry = TraceRegistry::with_sender(bus);
+        registry.activate("inst", future_deadline_ms(60_000));
+        let (client, mut server) = duplex(64);
+        let mut traced = TraceIo::new(client, "inst".into(), registry);
+        let real = [0x68u8, 0xAA, 0xBB, 0xCC, 0x16];
+        let masked = [0x68u8, 0xAA, 0x00, 0x00, 0x16];
+        traced.write_all_redacted(&real, &masked).await.unwrap();
+        let mut buf = [0u8; 5];
+        server.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, real, "对端收到真实字节");
+        match rx.recv().await.unwrap() {
+            crate::event_bus::EventPayload::Packet {
+                hex: got,
+                total_len,
+                ..
+            } => {
+                assert_eq!(got, "68 AA 00 00 16", "dump 是脱敏副本");
+                assert_eq!(total_len, 5);
             }
             other => panic!("应收到 Packet 事件,实得 {other:?}"),
         }

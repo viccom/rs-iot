@@ -45,6 +45,10 @@
 
 lua 保留自己的 `consecutive_fail` + `cfg.fail_threshold`（默认 10）判定 degraded，用 `StatTracker::set_status` 覆盖 StatTracker 内部固定阈值（DEGRADED_AFTER_FAILS=3）。其余插件用 StatTracker 默认阈值。
 
+## 7. 日志 ring buffer 容量（2026-12-27）
+
+`[log].ring_buffer_capacity`（默认 2000）是**进程级单池**，所有实例共享。各插件 60s 周期运行摘要（§4.8.1）也占池：实例数 N 时任意实例 warn/error 在 `/logs/recent` 快照里的可见窗口约 `2000 ÷ (N/60)` 秒（N=100 约 20 分钟，N=500 约 4 分钟；落盘 daily 文件不受影响）。多实例部署按 `N × 60` 量级评估并上调容量。
+
 ## 接入清单
 
 | 实例类型 | 接入方式 | tick 语义 |

@@ -68,7 +68,8 @@ impl std::error::Error for Dlt645Error {}
 
 /// 一条 DL/T 645 链路（单请求串行、单响应）。
 pub(crate) struct Dlt645Link {
-    io: Box<dyn AsyncReadWrite>,
+    /// 包了 `TraceIo` 的链路（具体类型而非 trait 对象：写帧要调 `write_all_redacted`）。
+    io: crate::io_trace::TraceIo<Box<dyn AsyncReadWrite>>,
     addr: frame::MeterAddr,
     preamble: bool,
     decoder: FrameDecoder,
@@ -86,13 +87,9 @@ impl Dlt645Link {
         // 报文 trace（§4.12）：645 是自持 socket 的裸报文协议，TCP/串口两条面都包
         // TraceIo（trace 关闭时几乎零成本）。
         let traced = |io: Box<dyn AsyncReadWrite>| {
-            Box::new(crate::io_trace::TraceIo::new(
-                io,
-                inst_id.to_string(),
-                trace_registry.clone(),
-            )) as Box<dyn AsyncReadWrite>
+            crate::io_trace::TraceIo::new(io, inst_id.to_string(), trace_registry.clone())
         };
-        let io: Box<dyn AsyncReadWrite> = match cfg.transport {
+        let io: crate::io_trace::TraceIo<Box<dyn AsyncReadWrite>> = match cfg.transport {
             TransportKind::Tcp => {
                 let target = format!("{}:{}", cfg.host, cfg.port);
                 let stream = tokio::select! {
@@ -150,7 +147,7 @@ impl Dlt645Link {
         cancel: &CancellationToken,
     ) -> Result<SampleValue, Dlt645Error> {
         let frame = self
-            .exchange(CTL_READ, &spec.di.wire(), timeout, cancel)
+            .exchange(CTL_READ, &spec.di.wire(), None, timeout, cancel)
             .await?;
         if frame.control == follow_control(CTL_READ) {
             return Err(Dlt645Error::Biz(
@@ -190,7 +187,15 @@ impl Dlt645Link {
         data.extend_from_slice(&password);
         data.extend_from_slice(&operator);
         data.extend_from_slice(payload);
-        let frame = self.exchange(CTL_WRITE, &data, timeout, cancel).await?;
+        // 报文 trace 脱敏（§4.12）：数据域布局 = DI(4) + 密码(4) + 操作者码(4) + 数据。
+        // 真实帧照发；进 ring buffer / SSE 的 TX dump 用密码/操作者码置 0 的副本。
+        let mut redacted = data.clone();
+        if redacted.len() >= 12 {
+            redacted[4..12].fill(0);
+        }
+        let frame = self
+            .exchange(CTL_WRITE, &data, Some(&redacted), timeout, cancel)
+            .await?;
         if !frame.data.is_empty() {
             return Err(Dlt645Error::Conn(format!(
                 "DL/T 645 写正常应答数据域应为空，实际 {} 字节",
@@ -204,11 +209,20 @@ impl Dlt645Link {
         &mut self,
         request_control: u8,
         data: &[u8],
+        redacted_data: Option<&[u8]>,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Frame, Dlt645Error> {
         let req = frame::encode(self.addr, request_control, data, self.preamble)
             .map_err(|e| Dlt645Error::Conn(format!("构造 DL/T 645 请求失败: {e}")))?;
+        // 带凭据的帧（写）：TX dump 用脱敏副本编码出的帧（长度与真实帧一致）。
+        let redacted_req = match redacted_data {
+            Some(d) => Some(
+                frame::encode(self.addr, request_control, d, self.preamble)
+                    .map_err(|e| Dlt645Error::Conn(format!("构造 DL/T 645 脱敏帧失败: {e}")))?,
+            ),
+            None => None,
+        };
         self.decoder.clear();
         let deadline = tokio::time::Instant::now() + timeout;
 
@@ -219,7 +233,10 @@ impl Dlt645Link {
             )));
         }
         let write = async {
-            self.io.write_all(&req).await?;
+            match redacted_req.as_deref() {
+                Some(red) => self.io.write_all_redacted(&req, red).await?,
+                None => self.io.write_all(&req).await?,
+            }
             self.io.flush().await?;
             Ok::<(), std::io::Error>(())
         };

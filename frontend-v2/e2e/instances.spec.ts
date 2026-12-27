@@ -3,12 +3,13 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const roster = [
-  { inst_id: 'mb_gateway', app_code: 'modbusClient', app_type: 'south', state: 'running', app_config: { endpoint: '10.0.0.5:502', period: 2 }, devices: [{ devid: 'dev_wm1', bind: { slave_id: '1' } }] },
-  { inst_id: 'ua_meters', app_code: 'opcuaClient', app_type: 'south', state: 'running', app_config: { endpoint: 'opc.tcp://10.0.0.9:4840', period: 2 }, devices: [] },
-  { inst_id: 's7_line1', app_code: 's7Client', app_type: 'south', state: 'stopped', app_config: { endpoint: '10.0.0.7:102' }, devices: [] },
-  { inst_id: 'cx_power', app_code: 'luaTransform', app_type: 'south', state: 'running', app_config: { period: 1 }, devices: [] },
-  { inst_id: 'mqtt_out', app_code: 'luaNorth', app_type: 'north', state: 'running', app_config: { broker: 'tcp://10.0.0.3:1883' }, devices: [] },
-  { inst_id: 'ext1', app_code: 'sidecarClient', app_type: 'south', host_kind: 'external', state: 'stopped', app_config: {}, devices: [] },
+  // trace_capable 由后端 roster 派生（SourceEntry.trace）：前端不再维护 app_code 白名单
+  { inst_id: 'mb_gateway', app_code: 'modbusClient', app_type: 'south', state: 'running', trace_capable: true, app_config: { endpoint: '10.0.0.5:502', period: 2 }, devices: [{ devid: 'dev_wm1', bind: { slave_id: '1' } }] },
+  { inst_id: 'ua_meters', app_code: 'opcuaClient', app_type: 'south', state: 'running', trace_capable: false, app_config: { endpoint: 'opc.tcp://10.0.0.9:4840', period: 2 }, devices: [] },
+  { inst_id: 's7_line1', app_code: 's7Client', app_type: 'south', state: 'stopped', trace_capable: false, app_config: { endpoint: '10.0.0.7:102' }, devices: [] },
+  { inst_id: 'cx_power', app_code: 'luaTransform', app_type: 'south', state: 'running', trace_capable: false, app_config: { period: 1 }, devices: [] },
+  { inst_id: 'mqtt_out', app_code: 'luaNorth', app_type: 'north', state: 'running', trace_capable: false, app_config: { broker: 'tcp://10.0.0.3:1883' }, devices: [] },
+  { inst_id: 'ext1', app_code: 'sidecarClient', app_type: 'south', host_kind: 'external', state: 'stopped', trace_capable: false, app_config: {}, devices: [] },
 ]
 
 async function mockAll(page: Page) {

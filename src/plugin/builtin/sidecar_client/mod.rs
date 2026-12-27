@@ -442,6 +442,10 @@ impl Source for SidecarClient {
         // M-3 DataUp 校验闸拒绝计数（flush 落 stat `gate_rejected`）。
         let gate_rejected: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
 
+        // 周期运行摘要（§4.8.1）：建在外层——跨外部重连存续，不随每次连接重建。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
+
         'outer: loop {
             let (stream, peer_ver) = tokio::select! {
                 _ = token.cancelled() => break 'outer,
@@ -718,6 +722,18 @@ impl Source for SidecarClient {
                             }
                         }
                     }
+                    _ = status_log_ticker.tick() => {
+                        // 摘要只在内层（已连接）被轮询，session 恒为 connected。
+                        tracing::info!(
+                            "[sidecarClient] inst {inst_id} 运行状态: session=connected health={} ticks={} fails={} reconnects={} gate_rejected={} pending_acks={}",
+                            tracker.status(),
+                            tracker.tick_count(),
+                            tracker.fail_count(),
+                            reconnects,
+                            gate_rejected.load(std::sync::atomic::Ordering::Relaxed),
+                            pending_acks.len()
+                        );
+                    }
                     _ = flush_ticker.tick() => {
                         tracker.flush_if_due().await;
                     }
@@ -893,6 +909,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "sidecarClient",
         create: || Box::new(SidecarClient),
+        trace: false,
     }
 }
 

@@ -292,6 +292,7 @@ async fn events_filter_excludes_other_kinds() {
         inst_id: "x".into(),
         dir: "tx",
         hex: "01 02".into(),
+        total_len: 2,
         ts: "2026-08-11T00:00:00Z".into(),
     });
 

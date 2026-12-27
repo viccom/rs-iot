@@ -53,6 +53,8 @@ export interface PacketInput {
   fields?: Record<string, unknown> | null
   dir?: string
   hex?: string
+  /** 原始帧字节总数（后端结构化字段；> hex 字节数表示已截断）。SSE 帧在顶层，日志快照在 fields 里。 */
+  total_len?: number | string
 }
 
 export interface PacketRow {
@@ -61,6 +63,8 @@ export interface PacketRow {
   len: number
   hex: string
   ascii: string
+  /** 后端截断过（total_len > 本帧 hex 字节数）：len 显示原始总长，ascii 末尾带 `…`。 */
+  truncated: boolean
 }
 
 /** 报文字节（hex 空格分隔或 message 里首个 hex 串）→ ASCII：可打印 0x20..0x7E 原样，其余 `·`。 */
@@ -73,17 +77,24 @@ export function bytesToAscii(bytes: string[]): string {
   return out
 }
 
-/** LogEntry / SSE packet 帧 → 报文行（方向、字节数=长度、hex、ASCII、时间）。 */
+/** LogEntry / SSE packet 帧 → 报文行（方向、字节数=长度、hex、ASCII、时间）。
+ *
+ * 字节 token 只认两位十六进制字节对：后端 hex 字段契约为纯字节对（截断信息走
+ * `total_len`），过滤同时兼容旧版 ring buffer 里带 `…(+N bytes)` 文本尾标的条目。
+ */
 export function packetRow(input: PacketInput): PacketRow {
   const f = input.fields ?? {}
   const dir = String(input.dir ?? f.dir ?? '').toLowerCase()
   const rawHex = String(input.hex ?? f.hex ?? '').trim() || (input.message ?? '').trim()
-  const bytes = rawHex ? rawHex.split(/\s+/).filter(Boolean) : []
+  const bytes = rawHex ? rawHex.split(/\s+/).filter((t) => /^[0-9A-Fa-f]{2}$/.test(t)) : []
+  const total = Number(input.total_len ?? f.total_len)
+  const truncated = Number.isFinite(total) && total > bytes.length
   return {
     ts: fmtTime(input.ts),
     dir: dir ? dir.toUpperCase() : '—',
-    len: bytes.length,
+    len: truncated ? total : bytes.length,
     hex: bytes.join(' '),
-    ascii: bytesToAscii(bytes),
+    ascii: truncated ? `${bytesToAscii(bytes)}…` : bytesToAscii(bytes),
+    truncated,
   }
 }

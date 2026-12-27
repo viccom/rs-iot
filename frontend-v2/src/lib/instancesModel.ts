@@ -288,13 +288,17 @@ export type { DeviceEntry, DeviceModel }
 // ── AUV2-H 实例报文 trace（POST/GET/DELETE /inst/trace） ──
 export type TraceSupport = 'ok' | 'no-link' | 'no-raw' | 'not-running'
 
-/** 已接入 io_trace（可显示裸报文）的采集插件；OPC UA/S7/DLT645 等库自管传输，无裸报文 hook。 */
-export const TRACE_CAPABLE_APPS = ['modbusClient', 'eipClient', 'ethercatClient', 'luaClient', 'luaNorth'] as const
-
-/** trace 仅对运行中、且已接入 io_trace 的采集实例开放；无裸报文能力的插件单列 no-raw 说明原因。 */
-export function traceSupport(role: Role, state: string, appCode?: string): TraceSupport {
+/**
+ * trace 仅对运行中、且已接入 io_trace 的采集实例开放；无裸报文能力的插件单列 no-raw 说明原因。
+ *
+ * `traceCapable` 来自后端 roster 的 `trace_capable` 字段（后端 `SourceEntry.trace`
+ * 单一事实源，§4.12）——前端不再维护 app_code 白名单（硬编码名单曾与后端接入面
+ * 脱节：新接入 trace 的插件在前端被误判为「未接入」）。`undefined`（老后端/无
+ * app_code 的运行态条目）按「可用」处理，行为向后兼容。
+ */
+export function traceSupport(role: Role, state: string, traceCapable?: boolean): TraceSupport {
   if (role !== 'collect') return 'no-link'
-  if (appCode && !(TRACE_CAPABLE_APPS as readonly string[]).includes(appCode)) return 'no-raw'
+  if (traceCapable === false) return 'no-raw'
   if (state !== 'running') return 'not-running'
   return 'ok'
 }

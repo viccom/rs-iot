@@ -35,6 +35,7 @@ impl Source for ImmediateExitSource {
 inventory::submit!(SourceEntry {
     name: "__test_immediate_exit",
     create: || -> Box<dyn Source> { Box::new(ImmediateExitSource) },
+    trace: false,
 });
 
 /// mock source：run() 内 panic。
@@ -58,6 +59,7 @@ impl Source for PanicSource {
 inventory::submit!(SourceEntry {
     name: "__test_panic",
     create: || -> Box<dyn Source> { Box::new(PanicSource) },
+    trace: false,
 });
 
 /// mock source：常驻直到 token cancel（模拟正常运行的实例）。
@@ -81,6 +83,7 @@ impl Source for ObedientSource {
 inventory::submit!(SourceEntry {
     name: "__test_obedient",
     create: || -> Box<dyn Source> { Box::new(ObedientSource) },
+    trace: false,
 });
 
 fn inst(id: &str, app_code: &str) -> InstConfig {
@@ -269,6 +272,7 @@ impl Source for SlowStartSource {
 inventory::submit!(SourceEntry {
     name: "__test_slow_start",
     create: || -> Box<dyn Source> { Box::new(SlowStartSource) },
+    trace: false,
 });
 
 /// P1 回归：`claim_starting` 置 Starting 与 `handles.insert` 之间有一个 await

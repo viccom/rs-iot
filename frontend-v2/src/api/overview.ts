@@ -24,6 +24,8 @@ export interface RosterEntry {
   app_type: 'south' | 'north' | string
   state: string
   host_kind?: 'builtin' | 'external' | string
+  /** 报文 trace 能力位：后端 `SourceEntry.trace` 派生（无 app_code 的运行态条目无此字段）。 */
+  trace_capable?: boolean
   auto_start?: boolean
   app_config?: { period?: number } & Record<string, unknown>
   devices?: { devid: string; bind?: Record<string, string> }[]

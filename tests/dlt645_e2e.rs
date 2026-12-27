@@ -249,6 +249,10 @@ struct Env {
     shutdown: CancellationToken,
     mgr: Arc<InstanceManager>,
     inst: String,
+    /// 报文 trace 开关注册表（用例可 activate 后从 `packets` 收 Packet 事件）。
+    trace_registry: rs_iot::io_trace::TraceRegistry,
+    /// setup 时就订阅好的事件总线接收端（激活前的历史事件也会在这里）。
+    packets: tokio::sync::broadcast::Receiver<rs_iot::event_bus::EventPayload>,
 }
 
 async fn teardown(env: Env) {
@@ -314,6 +318,10 @@ async fn setup(
     }
 
     let metrics = Arc::new(rs_iot::process_metrics::ProcessMetrics::new());
+    // 真实事件总线 + 订阅：报文 trace 的 Packet 事件从这里断言（此前 setup 用 dummy）。
+    let bus = rs_iot::event_bus::EventBus::new(256);
+    let packets = bus.subscribe();
+    let trace_registry = rs_iot::io_trace::TraceRegistry::with_sender(bus.clone());
     let ctx = HostContext {
         rtdata_lux: client.clone(),
         lux: client.clone(),
@@ -322,8 +330,8 @@ async fn setup(
         ctl_registry: CtlRegistry::new(metrics.clone()),
         bridge_registry: BridgeRegistry::new(),
         metrics,
-        trace_registry: rs_iot::io_trace::TraceRegistry::new(),
-        event_tx: rs_iot::event_bus::EventBus::dummy(),
+        trace_registry: trace_registry.clone(),
+        event_tx: bus,
         history: None,
     };
     let (hub_tx, hub_rx) = tokio::sync::mpsc::channel::<Sample>(64);
@@ -365,6 +373,8 @@ async fn setup(
         shutdown: ctx.shutdown,
         mgr,
         inst: inst_id.to_string(),
+        trace_registry,
+        packets,
     }
 }
 
@@ -494,6 +504,83 @@ async fn dlt645_write_round_trip_with_readback() {
         Some(&vec![0x15])
     );
     wait_rtdata_f64(&env, "period", |v| v == 15.0).await;
+    teardown(env).await;
+}
+
+/// 报文 trace 通路（2026-12-27 审查：6 个新接入插件此前无「激活后产生报文」的断言）
+/// + 写帧脱敏：激活后收发字节进 Packet 事件；写请求的密码域（config password
+/// "04000000" → 线缆 [04 00 00 00] +0x33 编码 = 37 33 33 33）在 dump 里被置 0。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlt645_trace_emits_packets_and_masks_write_password() {
+    use rs_iot::event_bus::EventPayload;
+    let slave = MockSlave::spawn().await;
+    let mut env = setup(
+        "trace",
+        &slave.url,
+        vec![
+            child("period", "04000103:u16", "u16"),
+            child("voltage", "02010100:f32", "f32"),
+        ],
+        json!({}),
+        None,
+    )
+    .await;
+    wait_rtdata_f64(&env, "period", |v| v == 1.0).await;
+    let deadline = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 60_000;
+    env.trace_registry.activate(env.inst.as_str(), deadline);
+
+    write_and_ack(&env, "devM", json!({"tag": "period", "value": 15}))
+        .await
+        .expect("写最大需量周期应成功");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let mut tx_hex: Vec<String> = Vec::new();
+    let mut rx_count = 0usize;
+    while let Ok(ev) = env.packets.try_recv() {
+        if let EventPayload::Packet {
+            inst_id,
+            dir,
+            hex,
+            total_len,
+            ..
+        } = ev
+        {
+            if inst_id != env.inst {
+                continue;
+            }
+            assert!(!hex.is_empty());
+            assert!(
+                total_len >= hex.split(' ').count(),
+                "total_len 不小于本帧字节数"
+            );
+            if dir == "tx" {
+                tx_hex.push(hex);
+            } else {
+                rx_count += 1;
+            }
+        }
+    }
+    assert!(!tx_hex.is_empty(), "激活 trace 后应有 TX 报文事件");
+    assert!(rx_count > 0, "激活 trace 后应有 RX 报文事件");
+    // 写请求帧：控制码 0x14、长度 0x0D。数据域 = DI(4) + 密码(4) + 操作者码(4) + 数据(1)。
+    // 配置 password "04000000" → [04,00,00,00]，+0x33 编码后密码首字节应为 0x37；
+    // 脱敏后密码/操作者码 8 字节全为 0x33（0x00+0x33）。DI 编码为 36 34 33 37。
+    let write = tx_hex
+        .iter()
+        .find(|h| h.contains("68 14 0D"))
+        .expect("应有写请求 TX 帧");
+    assert!(
+        write.contains("36 34 33 37 33 33 33 33 33 33 33 33 48"),
+        "写帧 dump 的密码/操作者码域应被置 0（8 个 33）: {write}"
+    );
+    assert!(
+        !write.contains("36 34 33 37 37 33 33 33"),
+        "写帧 dump 不得含密码原值编码（37 33 33 33）: {write}"
+    );
     teardown(env).await;
 }
 

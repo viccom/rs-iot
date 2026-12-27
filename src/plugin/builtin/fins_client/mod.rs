@@ -474,21 +474,33 @@ impl FinsLink {
                     inst_id,
                     trace_registry,
                 } => {
-                    crate::io_trace::dump(trace_registry, inst_id, crate::io_trace::Dir::Tx, frame);
-                    sock.send(frame)
+                    // dump 时机与 TraceIo 对齐：send 成功后才 dump 实际发出的字节
+                    //（此前先 dump 后 send——发送失败/被超时取消时会留下一条从未
+                    // 发出的 TX，2026-12-27 审查）。UDP 一次 send 要么全发要么报错。
+                    let sent = sock
+                        .send(frame)
                         .await
                         .map_err(|e| RespErr::Conn(format!("FINS/UDP 发送失败: {e}")))?;
+                    crate::io_trace::dump(
+                        trace_registry,
+                        inst_id,
+                        crate::io_trace::Dir::Tx,
+                        &frame[..sent],
+                    );
                     let mut buf = vec![0u8; 4096];
                     let n = sock
                         .recv(&mut buf)
                         .await
                         .map_err(|e| RespErr::Conn(format!("FINS/UDP 接收失败: {e}")))?;
-                    crate::io_trace::dump(
-                        trace_registry,
-                        inst_id,
-                        crate::io_trace::Dir::Rx,
-                        &buf[..n],
-                    );
+                    // 0 字节数据报不 dump（TraceIo 对空读同样跳过）。
+                    if n > 0 {
+                        crate::io_trace::dump(
+                            trace_registry,
+                            inst_id,
+                            crate::io_trace::Dir::Rx,
+                            &buf[..n],
+                        );
+                    }
                     link::parse_response(&buf[..n], sid)
                 }
                 Self::Tcp {
@@ -1157,9 +1169,8 @@ impl Source for FinsClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let mut link: Option<FinsLink> = None;
@@ -1219,10 +1230,12 @@ impl Source for FinsClient {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[finsClient] inst {inst_id} 运行状态: session={} ticks={} fails={} reconnects={}",
+                        "[finsClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} reconnects={}",
                         if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
                         tracker.tick_count(),
                         tracker.fail_count(),
+                        point_bad,
                         reconnects,
                     );
                 }
@@ -1345,6 +1358,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "finsClient",
         create: || Box::new(FinsClient),
+        trace: true,
     }
 }
 

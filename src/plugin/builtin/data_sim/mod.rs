@@ -66,6 +66,9 @@ impl Source for DataSim {
             ctx.lux.clone(),
         );
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst.inst_id.as_str());
+        // 周期运行摘要（§4.8.1）：60s、首拍在 60s 后、按 inst_id 散相。
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst.inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -87,6 +90,16 @@ impl Source for DataSim {
                     // None 空过会让 select 立即重 Poll 热转）。
                     let Some(m) = msg else { break 'run };
                     tracing::info!("[dataSim] inst {} cmd: {} (devid={})", inst.inst_id, m.cmd, m.devid);
+                }
+                _ = status_log_ticker.tick() => {
+                    tracing::info!(
+                        "[dataSim] inst {} 运行状态: health={} ticks={} fails={} devices={}",
+                        inst.inst_id,
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
+                        devices.len()
+                    );
                 }
                 _ = flush_ticker.tick() => {
                     tracker.flush_if_due().await;
@@ -164,6 +177,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dataSim",
         create: || Box::new(DataSim),
+        trace: false,
     }
 }
 

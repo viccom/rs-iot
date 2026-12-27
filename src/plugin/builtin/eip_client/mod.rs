@@ -1273,9 +1273,8 @@ impl Source for EipClientPlugin {
         // T2.5：写后回读观测（失败/超时分类/耗时，进 stat extra）。
         let mut verify_metrics = crate::plugin::write_verify::VerifyMetrics::default();
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         // F-7：tick 超 period 的告警限流状态。
         let mut overrun = OverrunWarn::default();
         let mut counters = RoundCounters::default();
@@ -1331,8 +1330,9 @@ impl Source for EipClientPlugin {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[eipClient] inst {inst_id} 运行状态: session={} ticks={} fails={} point_failures={} batch_retries={} reconnects={}",
+                        "[eipClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_failures={} batch_retries={} reconnects={}",
                         if client.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
                         tracker.tick_count(),
                         tracker.fail_count(),
                         counters.point_failures,
@@ -1624,6 +1624,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "eipClient",
         create: || Box::new(EipClientPlugin),
+        trace: false,
     }
 }
 

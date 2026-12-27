@@ -850,9 +850,8 @@ impl Source for Iec101Client {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let t0 = std::time::Instant::now();
@@ -1152,8 +1151,12 @@ impl Source for Iec101Client {
                     }
                     _ = status_log_ticker.tick() => {
                         tracing::info!(
-                            "[iec101Client] inst {inst_id} 运行状态: link={} gi={} gi_con={} unknown={} decode_errors={} reconnects={}",
-                            if ever_connected { "up" } else { "down" },
+                            // 摘要只在会话内（链路已打开）被轮询，session 恒为 open；
+                            // 不要用 `ever_connected`（"曾经连上过"，首次打开后恒 true）冒充链路态。
+                            "[iec101Client] inst {inst_id} 运行状态: session=open health={} ticks={} fails={} gi={} gi_con={} unknown={} decode_errors={} reconnects={}",
+                            tracker.status(),
+                            tracker.tick_count(),
+                            tracker.fail_count(),
                             counters.gi_count,
                             counters.gi_con,
                             counters.unknown_updates,
@@ -1202,6 +1205,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "iec101Client",
         create: || Box::new(Iec101Client),
+        trace: true,
     }
 }
 

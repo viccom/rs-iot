@@ -134,9 +134,9 @@ function startPkt() {
   if (unsubPkt || !props.entry) return
   const id = props.entry.inst_id
   unsubPkt = rt.subscribe('packet', (raw) => {
-    const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string } | null
+    const f = raw as { inst_id?: string; dir?: string; hex?: string; ts?: string; total_len?: number } | null
     if (!f || typeof f !== 'object' || f.inst_id !== id) return
-    pendingPkts.push({ ...packetRow({ ts: f.ts, dir: f.dir, hex: f.hex }), __seq: nextPktSeq++ })
+    pendingPkts.push({ ...packetRow({ ts: f.ts, dir: f.dir, hex: f.hex, total_len: f.total_len }), __seq: nextPktSeq++ })
     schedulePktFlush()
   })
 }
@@ -223,7 +223,7 @@ function stopClock() {
 }
 const entryId = computed(() => props.entry?.inst_id ?? '')
 const traceState = computed(() =>
-  props.entry ? traceSupport(roleOf(props.entry), props.entry.state, props.entry.app_code) : 'no-link',
+  props.entry ? traceSupport(roleOf(props.entry), props.entry.state, props.entry.trace_capable) : 'no-link',
 )
 const traceIsActive = computed(() => !!entryId.value && trace.isActive(entryId.value))
 const traceRemaining = computed(() => traceRemainingSecs(trace.deadlineOf(entryId.value), nowMs.value))
@@ -473,7 +473,7 @@ const filteredPackets = computed(() => {
           :icon="traceIsActive ? 'x' : 'zap'"
           :variant="traceIsActive ? 'danger' : 'default'"
           :disabled="busy || traceBusy || traceState !== 'ok'"
-          :title="traceState === 'ok' ? '' : traceState === 'not-running' ? '实例未运行：POST /api/v1/inst/trace 返回 404' : traceState === 'no-raw' ? '该插件未接入裸报文 trace（如 OPC UA/S7 由协议库自管传输），运行日志仍可用' : '非采集实例无收发报文链路'"
+          :title="traceState === 'ok' ? '' : traceState === 'not-running' ? '实例未运行：POST /api/v1/inst/trace 返回 404' : traceState === 'no-raw' ? '该插件未接入裸报文 trace，运行日志仍可用' : '非采集实例无收发报文链路'"
           @click="toggleTrace()"
         >
           {{ traceIsActive ? '提前关闭' : '激活 trace 60s' }}
@@ -493,7 +493,7 @@ const filteredPackets = computed(() => {
             <tr v-if="filteredPackets.length === 0">
               <td colspan="5">
                 <div class="muted-box">
-                  {{ traceState === 'no-raw' ? `插件 ${entry?.app_code ?? ''} 未接入裸报文 trace（协议库自管传输），没有裸报文可显示；请在「运行日志」查看采集与连接日志` : traceState === 'ok' ? '暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）' : '暂无报文' }}
+                  {{ traceState === 'no-raw' ? `插件 ${entry?.app_code ?? ''} 未接入裸报文 trace，没有裸报文可显示；请在「运行日志」查看采集与连接日志` : traceState === 'ok' ? '暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）' : '暂无报文' }}
                 </div>
               </td>
             </tr>

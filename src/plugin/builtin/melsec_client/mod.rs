@@ -918,9 +918,8 @@ impl Source for MelsecClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let io_timeout = Duration::from_millis(cfg.timeout_ms);
@@ -981,8 +980,9 @@ impl Source for MelsecClient {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[melsecClient] inst {inst_id} 运行状态: session={} ticks={} fails={} point_bad={} reconnects={}",
+                        "[melsecClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} reconnects={}",
                         if client.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
                         tracker.tick_count(),
                         tracker.fail_count(),
                         point_bad,
@@ -1104,6 +1104,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "melsecClient",
         create: || Box::new(MelsecClient),
+        trace: false,
     }
 }
 

@@ -342,11 +342,23 @@ impl DlmsLink {
     ) -> Result<Self, String> {
         let mut link = Self::connect(cfg, inst_id, trace_registry).await?;
         let mut state = AssocState::Disconnected;
-        link.associate(cfg.io_timeout(), &mut state).await?;
+        link.associate(
+            cfg.io_timeout(),
+            &mut state,
+            cfg.password.as_deref().map(str::as_bytes),
+        )
+        .await?;
         Ok(link)
     }
 
-    async fn associate(&mut self, timeout: Duration, state: &mut AssocState) -> Result<(), String> {
+    /// 发 AARQ 并等 AARE。`password` 是 LLS 认证口令字节（用于 TX dump 脱敏：
+    /// 口令以明文出现在 AARQ 的认证值里，真实帧照发，dump 副本把口令字节置 0）。
+    async fn associate(
+        &mut self,
+        timeout: Duration,
+        state: &mut AssocState,
+        password: Option<&[u8]>,
+    ) -> Result<(), String> {
         let mut out = [0u8; 1024];
         let n = self
             .session
@@ -356,14 +368,15 @@ impl DlmsLink {
         // R8：send 与 recv 共享同一关联预算；否则对端只收不回（或只写不动）时
         // 关联阶段没有总时限，采集循环与停机都会被拖住。
         let apdu = tokio::time::timeout(timeout, async {
-            Self::send(
-                &mut self.stream,
-                self.client_sap,
-                self.server_sap,
-                &out[..n],
-            )
-            .await
-            .map_err(DlmsErr::msg)?;
+            let framed = wrap_sap(self.client_sap, self.server_sap, &out[..n])?;
+            let redacted = match password {
+                Some(pw) if !pw.is_empty() => crate::io_trace::redact_bytes(&framed, pw),
+                _ => framed.clone(),
+            };
+            self.stream
+                .write_all_redacted(&framed, &redacted)
+                .await
+                .map_err(|e| format!("DLMS 发送失败: {e}"))?;
             Self::recv(&mut self.stream, &mut self.decoder, timeout)
                 .await
                 .map_err(DlmsErr::msg)
@@ -1035,9 +1048,8 @@ impl Source for DlmsClient {
         let mut tracker =
             crate::plugin::stat_tracker::StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let mut link: Option<DlmsLink> = None;
@@ -1096,10 +1108,12 @@ impl Source for DlmsClient {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[dlmsClient] inst {inst_id} 运行状态: session={} ticks={} fails={} associates={}",
+                        "[dlmsClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} associates={}",
                         if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
                         tracker.tick_count(),
                         tracker.fail_count(),
+                        point_bad,
                         associates,
                     );
                 }
@@ -1236,6 +1250,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dlmsClient",
         create: || Box::new(DlmsClient),
+        trace: true,
     }
 }
 
@@ -1324,7 +1339,7 @@ mod tests {
             .expect("TCP connect 应成功");
         let mut state = AssocState::Disconnected;
         let started = std::time::Instant::now();
-        let err = match link.associate(cfg.io_timeout(), &mut state).await {
+        let err = match link.associate(cfg.io_timeout(), &mut state, None).await {
             Err(e) => e,
             Ok(()) => panic!("对端不回 AARE 必须超时失败"),
         };
@@ -1335,6 +1350,111 @@ mod tests {
             started.elapsed()
         );
         server.abort();
+    }
+
+    /// 2026-12-27 审查：DLMS 关联请求（AARQ）里的 LLS 口令在线缆上明文——真实帧照发，
+    /// 报文 trace 的 TX dump 必须脱敏（口令字节置 0）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn associate_trace_dump_masks_lls_password() {
+        use dlms_cosem_kit::acse::{
+            Aare, AssociationResult, AuthMechanism, Diagnostic, UserDiagnostic,
+        };
+        use dlms_cosem_kit::codec::Encode;
+        use dlms_cosem_kit::xdlms::Apdu;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn wrap(apdu: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            dlms_cosem_kit::transport::wrapper::Wpdu::new(SERVER_SAP, CLIENT_SAP, apdu)
+                .unwrap()
+                .encode(&mut out)
+                .unwrap();
+            out
+        }
+        let mut aare_apdu = Vec::new();
+        Apdu::Aare(Aare {
+            result: AssociationResult::Accepted,
+            diagnostic: Diagnostic::User(UserDiagnostic::Null),
+            // 客户端以 low 机制关联时，AARE 必须回同样的 mechanism_name，否则库判
+            // AuthenticationRequired（session.rs:576）。
+            mechanism_name: Some(AuthMechanism::Low),
+            ..Default::default()
+        })
+        .encode(&mut aare_apdu)
+        .unwrap();
+        let aare = wrap(&aare_apdu);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (raw_tx, raw_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut h = [0u8; 8];
+            sock.read_exact(&mut h).await.unwrap();
+            let len = u16::from_be_bytes([h[6], h[7]]) as usize;
+            let mut payload = vec![0u8; len];
+            sock.read_exact(&mut payload).await.unwrap();
+            let mut raw = h.to_vec();
+            raw.extend_from_slice(&payload);
+            let _ = raw_tx.send(raw);
+            sock.write_all(&aare).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+
+        let cfg = parse_cfg(&json!({
+            "endpoint": format!("127.0.0.1:{port}"),
+            "timeout_ms": 2000,
+            "auth": "low",
+            "password": "S3CRET",
+        }))
+        .unwrap();
+        let bus = crate::event_bus::EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let registry = crate::io_trace::TraceRegistry::with_sender(bus);
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        registry.activate("inst", deadline);
+        let mut link = DlmsLink::connect(&cfg, "inst", &registry).await.unwrap();
+        let mut state = AssocState::Disconnected;
+        link.associate(cfg.io_timeout(), &mut state, Some(b"S3CRET"))
+            .await
+            .unwrap();
+        assert_eq!(state, AssocState::Associated);
+
+        let raw = raw_rx.await.unwrap();
+        assert!(
+            raw.windows(6).any(|w| w == b"S3CRET"),
+            "线缆上的 AARQ 必须带口令（真实帧不脱敏）"
+        );
+        // 总线里先 TX 后 RX（关联请求先发、AARE 后收）；取 TX 那条断言。
+        loop {
+            match rx.recv().await.unwrap() {
+                crate::event_bus::EventPayload::Packet {
+                    dir,
+                    hex,
+                    total_len,
+                    ..
+                } => {
+                    if dir != "tx" {
+                        continue;
+                    }
+                    assert_eq!(total_len, raw.len(), "total_len = 真实帧长");
+                    assert!(
+                        !hex.contains("53 33 43 52 45 54"),
+                        "TX dump 不得含口令 hex（S3CRET）: {hex}"
+                    );
+                    assert!(
+                        hex.contains("00 00 00 00 00 00"),
+                        "口令 6 字节应被置 0: {hex}"
+                    );
+                    break;
+                }
+                other => panic!("应收到 Packet 事件,实得 {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1567,7 +1687,9 @@ mod tests {
             .await
             .unwrap();
         let mut state = AssocState::Disconnected;
-        link.associate(cfg.io_timeout(), &mut state).await.unwrap();
+        link.associate(cfg.io_timeout(), &mut state, None)
+            .await
+            .unwrap();
         assert_eq!(state, AssocState::Associated);
 
         let items = vec![

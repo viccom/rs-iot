@@ -67,6 +67,18 @@ fn merge_roster(cfgs: serde_json::Value, stats: &HashMap<String, InstState>) -> 
                     .and_then(|s| serde_json::to_value(s).ok())
                     .unwrap_or_else(|| serde_json::json!("stopped"));
                 m.insert("state".into(), state);
+                // 报文 trace 能力位：`SourceEntry.trace` 是唯一事实源（§4.12），
+                // 前端「实例详情 → 报文」据此开放/禁用「激活 trace」入口——
+                // 前端不维护 app_code 白名单（2026-12-27 审查：硬编码名单曾与
+                // 后端接入面脱节，新接入插件在前端不可达）。
+                if let Some(code) = m
+                    .get("app_code")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                {
+                    let capable = crate::plugin::registry::source_trace_capable(&code);
+                    m.insert("trace_capable".into(), serde_json::json!(capable));
+                }
             }
             out.push(entry);
         }
@@ -507,6 +519,47 @@ mod tests {
             cfgless.get("state").and_then(|v| v.as_str()),
             Some("running"),
             "运行态多余实例带 state"
+        );
+    }
+
+    // ===== 报文 trace 能力位（2026-12-27 审查修复：后端 SourceEntry.trace 驱动）=====
+
+    /// roster 给带 `app_code` 的条目附 `trace_capable`（未注册 / 未接入 → false）。
+    #[test]
+    fn merge_roster_attaches_trace_capable_from_registry() {
+        let cfgs = serde_json::json!({
+            "s-unknown": {"inst_id": "s-unknown", "app_code": "noSuchPlugin"},
+            "s-datasim": {"inst_id": "s-datasim", "app_code": "dataSim"}
+        });
+        let roster = merge_roster(cfgs, &HashMap::new());
+        let arr = roster.as_array().expect("roster is array");
+        let cap = |id: &str| {
+            arr.iter()
+                .find(|e| e.get("inst_id").and_then(|v| v.as_str()) == Some(id))
+                .and_then(|e| e.get("trace_capable"))
+                .and_then(|v| v.as_bool())
+        };
+        assert_eq!(
+            cap("s-unknown"),
+            Some(false),
+            "未注册插件 → trace_capable=false"
+        );
+        assert_eq!(cap("s-datasim"), Some(false), "dataSim 未接入报文 trace");
+    }
+
+    /// 已接入 trace 的插件（modbusClient）在 roster 里标 `trace_capable=true`。
+    #[cfg(feature = "modbus")]
+    #[test]
+    fn merge_roster_marks_trace_capable_plugin_true() {
+        let cfgs = serde_json::json!({
+            "m-1": {"inst_id": "m-1", "app_code": "modbusClient"}
+        });
+        let roster = merge_roster(cfgs, &HashMap::new());
+        let e = &roster.as_array().expect("roster is array")[0];
+        assert_eq!(
+            e.get("trace_capable").and_then(|v| v.as_bool()),
+            Some(true),
+            "modbusClient 已接入 TraceIo"
         );
     }
 

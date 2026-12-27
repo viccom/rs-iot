@@ -92,7 +92,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | Method | Path | Body/Query | 成功响应 |
 |---|---|---|---|
 | GET | `/api/v1/insts` | — | `{<inst_id>:<InstConfig>}` |
-| GET | `/api/v1/inst/roster` | — | `[{<InstConfig>, "state":"<running\|stopped\|...>"}, ...]`（配置全集 ∪ 运行态合并） |
+| GET | `/api/v1/inst/roster` | — | `[{<InstConfig>, "state":"<running\|stopped\|...>", "trace_capable":<bool>}, ...]`（配置全集 ∪ 运行态合并；`trace_capable` 由后端 `SourceEntry.trace` 派生，前端据此开放「激活 trace」入口） |
 | GET | `/api/v1/inst/get` | `?inst_id=` | `{<inst_id>:<InstConfig>}`，无则 `{}` |
 | POST | `/api/v1/inst/set` | `{"inst_id":"...","object":<InstConfig>}` | `{"status":"ok"}`；外部插件额外 `{"status":"ok","plugin_token":"<hex>"}`；非法配置 **400** + 统一错误信封 `validation_failed`（含 `inst_id`） |
 | POST | `/api/v1/inst/delete` | `{"inst_id":"..."}` | `{"status":"deleted"}` |
@@ -101,7 +101,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - `inst/set` 会**强校验** `object` 反序列化为 `InstConfig`（避免存入非法配置延迟到 startinst 才报错）
 - **外部插件**（`host_kind:"external"`）：每次 `set` 调 `ext_token::issue` **覆盖旧 token**（旧 token 即失效），明文 `plugin_token` 仅此次返回（管理员交付外部进程）。重复 set 同实例 = 轮换 token
 - `inst/delete` 连带清除外插件 token + 该实例全部 Lua kv（`luakv`）
-- **`inst/roster` 是实例名册的单一权威数据源**：`/inststatus`（`mgr.status()`）只含已 start 过的实例，`auto_start=false` 从未启动的配置实例会缺席。roster 合并 lux `instances` 配置全集与运行态——未在运行态的实例标 `state:"stopped"`；运行态中配置没有的实例（config.toml/代码启动）追加仅含 `inst_id`+`state` 的条目。回显经 M3 脱敏（`app_config.password` 字面值遮 `"***"`，`secret:` 引用原样），MCP `rsiot_list_instances` 同源
+- **`inst/roster` 是实例名册的单一权威数据源**：`/inststatus`（`mgr.status()`）只含已 start 过的实例，`auto_start=false` 从未启动的配置实例会缺席。roster 合并 lux `instances` 配置全集与运行态——未在运行态的实例标 `state:"stopped"`；运行态中配置没有的实例（config.toml/代码启动）追加仅含 `inst_id`+`state` 的条目。带 `app_code` 的条目附 `trace_capable: bool`（后端 `SourceEntry.trace` 单一事实源，见 §4.10 `/inst/trace`）。回显经 M3 脱敏（`app_config.password` 字面值遮 `"***"`，`secret:` 引用原样），MCP `rsiot_list_instances` 同源
 - **`purge` 是危险操作**（前端已接二次确认）：`scope=all` 遍历全部实例逐个级联删除（停 task + 清 rtdata/stat/trace/配置/token/luakv），再兜底 `KEYS` 清 `rtdata:*`/`stat:*`/`luakv:*` 孤儿残留；**绝不碰** `users`/`passwords`/`groups`/`accesskey`/`ext_tokens` 系统数据。`scope=rtdata` 只清实时数据缓存（保留实例配置）；**两者都会 `DEL dev2inst`**（归属表随数据清空，D-OWN-2）；未知 scope 返回 **400** 统一错误信封 `validation_failed`（含 `scope`）
 
 **建普通采集实例示例**（modbus，RS485 多 slave 单实例）：
@@ -292,10 +292,10 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 
 **`/api/v1/inst/stats`**（M4；缺 `inst_id` 时返回**全实例数组**）：替代废弃的 `/api/v1/lua/stats`，**全部内置插件**（dataSim/opcua/modbus/s7/lua/sidecar）+ 北向 luaNorth 统一经 `StatTracker` 写 lux `stat:<inst>` InstanceStat。核心 6 字段：`status`（running/degraded/stopped）/`tick_count`/`fail_count`/`last_activity_ts`/`last_activity_duration_ms`/`last_err`；插件扩展字段经 `extra` 透传（如 opcua `reconnect_count`、modbus `exception_count`、lua `vm_restart_count`/`script_version`、内置轮询插件 `collect_groups`（`{组名: {interval_ms,tick_count,fail_count,last_duration_ms}}`，T1.5））。写后回读指标同样在 `extra`：`write_verify_fail_count`/`write_verify_timeout_count`/`write_verify_duration_ms`（T2.5）。
 
-**`/api/v1/inst/trace`**（P1 #2，报文 trace 开关）：per-instance 运行时激活收发字节 hex dump（裸报文调试）。激活后该实例收发字节进 tracing target `io_trace`（抓包风格 `[inst_id] TX/RX <hex>`，惰性超时关闭）。**覆盖 lua（io_engine direct dump：request TX/RX + recv_idle 被动 RX 三点）+ modbus 4 传输（`TraceIo<T>` 包底层 IO——TCP/RTU serial/RTU tcp/RTU udp）**；opcua/s7（非裸报文协议）/sidecar（bridge IPC 帧）后置。
+**`/api/v1/inst/trace`**（P1 #2，报文 trace 开关）：per-instance 运行时激活收发字节 hex dump（裸报文调试）。激活后该实例收发字节进 tracing target `io_trace`（抓包风格 `[inst_id] TX/RX <hex>`，惰性超时关闭）。**覆盖（2026-12-27 复核，权威清单见 plugin-development-guide §4.12）**：lua（io_engine direct dump）、ethercat（FrameTrace hook）、modbus（4 传输）、pmu、dlt645、s7ppi、iec101、fins、dlms；opcua/s7/iec104/melsec/eip/sidecar 为豁免面。前端能力由 `roster.trace_capable` 驱动（不维护白名单）。**截断**：单条 dump 上限 `MAX_DUMP_BYTES=4096` 字节，`hex` 保持纯字节对、原始总长走 `total_len` 字段。**敏感帧脱敏**：dlt645 写帧的密码/操作者码域、DLMS `auth=low` 关联请求的 LLS 口令在 TX dump 中置 0（真实帧照发）。
 
 **`/api/v1/logs/recent`**（P1 #3，日志 ring buffer 快照）：内存 ring buffer 截获最近 N 条日志（`[log].ring_buffer_capacity` 默认 2000），结构化 `LogEntry{ts, level, target, message, fields}`。`level=`（>= 给定，如 `warn` → error+warn）/`target=`（精确，如 `io_trace`）/`inst_id=`（按实例过滤，匹配 `fields.inst_id`——实例任务由 `instance.rs` 的 `plugin_instance` span 注入；同插件多实例共用 target，只能靠它精分；空串视为不过滤，未知实例返回 `[]` 而非 404；**过滤先于 `limit`**，避免别的实例占满窗口导致漏条目）/`level_exact=`（V2B-17，精确级别——如 `warn` → **仅** warn，与阈值 `level` 同给时以 `level_exact` 为准；未知级别串按 INFO 匹配不报错）
-/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。
+/`limit=`（默认 200）。**报文 trace 衔接**：`?target=io_trace` 拉报文 hex（ring buffer 用独立 filter `info,io_trace=trace` 抓 trace level；报文条目 `fields` 含 `dir`/`hex`/`total_len`/`inst_id`）。内存态（重启清空，"最近"快照），常规运行日志落盘靠 daily 文件（M3）。**容量**：ring buffer 为进程级单池（所有实例共享），各插件 60s 周期运行摘要会占用其份额——实例数 N 时 warn/error 的快照可见窗口约 `2000 ÷ (N/60)` 秒，多实例部署按 `N × 60` 量级上调 `[log].ring_buffer_capacity`。
 
 > **报文 trace 按设计不落盘**：trace 报文（trace level）只进内存 ring buffer（2000 条/实例，按需激活、用完关闭），不写入日志文件——避免 hex 数据撑爆磁盘；常规运行日志（info/warn/error）才 daily 落盘。
 
@@ -366,7 +366,7 @@ curl -X DELETE -H "Authorization: <token>" "localhost:8790/api/v1/alarms?key=dev
 |---|---|---|---|---|
 | GET | `/api/v1/events` | JWT | `?types=<逗号分隔 kind>`（缺省/空 = 全推） | `text/event-stream`：每事件一帧 `event: <kind>\ndata: <json>\n\n` |
 
-- **kind 七种**（V2B-11 增 `integration`）：`rtdata`（实时数据批量帧，Q6 带值：`{dev_ids,count,samples,ts}`——50ms 攒批窗口按 dev 聚合，**不是每点一次**；单批超过点数/字节预算时拆成多个有界事件（每个事件带本块 `dev_ids/samples`，`count` 仍为整批 Sample 条数），不丢点；lagged 丢帧/dev 超限截断时数据不全，前端靠既有 2s 轮询 `GET /rtdatas` 兜底）/ `alarm`（告警 fire/clear）/ `log`（与 `/api/v1/logs/recent` 同构的 LogEntry）/ `packet`（报文 trace hex dump：`{inst_id,dir:"tx"\|"rx",hex,ts}`）/ `state`（实例状态变更：`{inst_id,state,app_code,host_kind,ts}`）/ `screen`（画面/主题文档变更，§4.19）/ `integration`（外部集成动作完成/配置写入：`{id,"event":"action"|"config",action?,ok,error?,summary,ts}`——`summary` 为 provider 脱敏摘要，详细状态走 §4.22 `GET /integrations/{id}`）
+- **kind 七种**（V2B-11 增 `integration`）：`rtdata`（实时数据批量帧，Q6 带值：`{dev_ids,count,samples,ts}`——50ms 攒批窗口按 dev 聚合，**不是每点一次**；单批超过点数/字节预算时拆成多个有界事件（每个事件带本块 `dev_ids/samples`，`count` 仍为整批 Sample 条数），不丢点；lagged 丢帧/dev 超限截断时数据不全，前端靠既有 2s 轮询 `GET /rtdatas` 兜底）/ `alarm`（告警 fire/clear）/ `log`（与 `/api/v1/logs/recent` 同构的 LogEntry）/ `packet`（报文 trace hex dump：`{inst_id,dir:"tx"\|"rx",hex,total_len,ts}`——`hex` 纯字节对（空格分隔），`total_len` 为原始帧字节总数（> `hex` 字节数表示已按 4096 截断））/ `state`（实例状态变更：`{inst_id,state,app_code,host_kind,ts}`）/ `screen`（画面/主题文档变更，§4.19）/ `integration`（外部集成动作完成/配置写入：`{id,"event":"action"|"config",action?,ok,error?,summary,ts}`——`summary` 为 provider 脱敏摘要，详细状态走 §4.22 `GET /integrations/{id}`）
 - **rtdata 帧 samples 形状（QLY-T-Q4）**：`samples:[{devid, values:{<tag>:value}, ts, quality?:{<tag>:{q,reason?}}}]`——`quality` 为可选键（缺省 = 全 good；只含非 good 条目，旧消费者忽略）；值聚合语义不变
 - **alarm 帧** data 形状：`{"kind":"alarm","action":"fire"|"clear"|"ack","key","level","source","devid","message","first_ts","ack_by","ack_ts","ts"}`（`source` 为宿主注入的实例 ID，不可伪造；`devid` 为 V2G-G8 新增——脚本 `ctx:fire_event` 第 4 参显式传入且宿主校验归属，内建系统告警为 `null`；`first_ts`/`ack_by`/`ack_ts` 为 ALM-T3 新增，`ack_*` 未确认时 `null`；一次 `addEventListener("alarm")` 覆盖 fire/clear/ack 三向）——**仅首次确认发 `ack` 帧**（重复 ack 不发，前端不闪）
 - **screen 帧** data 形状（P0 版本管理，§4.19 发布点 routes_meta）：`{"kind":"screen","id","resource":"screen"|"theme"|"symbol","action":"put"|"delete"|"rollback","version","actor","ts"}`——判重命中（内容未变）**不发帧**；`actor` = JWT sub（hmi-mcp 专用 sub 天然可分辨人/AI）。前端 `addEventListener("screen")` 感知「画面已被他人/AI 修改」（`resource:"symbol"` 为 P3a 符号模板变更，前端按 resource 过滤不误报画面横幅）

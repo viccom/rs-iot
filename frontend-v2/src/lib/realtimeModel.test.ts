@@ -61,4 +61,21 @@ describe('FIX2 packetRow：io_trace 报文 → 表格行（方向/长度/hex/ASC
   it('bytesToAscii：可打印 ASCII 原样，其他为 ·', () => {
     expect(bytesToAscii(['68', '69', '20', '7E', '00', 'FF'])).toBe('hi ~··')
   })
+
+  it('截断帧：hex 为纯字节对，len 取 total_len，ascii 末尾带 …；旧版尾标文本被过滤', () => {
+    const row = packetRow({ ts: '2026-12-27T00:00:00Z', fields: { dir: 'TX', hex: '01 02 03', total_len: '5000' } })
+    expect(row.len).toBe(5000)
+    expect(row.hex).toBe('01 02 03')
+    expect(row.ascii).toBe('···…')
+    expect(row.truncated).toBe(true)
+
+    const viaSse = packetRow({ ts: '2026-12-27T00:00:01Z', dir: 'rx', hex: 'AA BB', total_len: 4097 })
+    expect(viaSse.len).toBe(4097)
+    expect(viaSse.dir).toBe('RX')
+    // 兼容旧 ring buffer 条目：hex 里带 `…(+N bytes)` 文本尾标时不把它当字节
+    const legacy = packetRow({ ts: '2026-12-27T00:00:02Z', fields: { dir: 'RX', hex: '01 02 03 …(+100 bytes)' } })
+    expect(legacy.len).toBe(3)
+    expect(legacy.hex).toBe('01 02 03')
+    expect(legacy.truncated).toBe(false)
+  })
 })

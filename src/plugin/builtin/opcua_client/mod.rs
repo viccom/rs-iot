@@ -100,9 +100,6 @@ const ENDPOINT_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 const BAD_QUALITY_WARN_WINDOW: Duration = Duration::from_secs(60);
 /// 一轮超 period 的 warn 限流窗口（F-7）。
 const OVER_PERIOD_WARN_WINDOW: Duration = Duration::from_secs(60);
-/// 运行状态心跳日志周期：插件正常稳态不会产生任何日志（仅连接/异常时打点），
-/// 导致实例详情「运行日志」长期为空；每 60s 输出一行状态摘要（进 log ring/SSE）。
-const STATUS_LOG_INTERVAL_SECS: u64 = 60;
 
 /// 从 `app_config` 解析的插件配置。
 #[derive(Debug)]
@@ -797,12 +794,9 @@ impl Source for OpcuaClient {
         let mut bad_warn = RateLimit::new(BAD_QUALITY_WARN_WINDOW);
         let mut over_warn = RateLimit::new(OVER_PERIOD_WARN_WINDOW);
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 运行状态心跳日志（首拍在 60s 后，跳过错过的拍避免恢复时连发）
-        let mut status_log_ticker = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
-            Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
-        );
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 运行状态摘要日志（§4.8.1 helper：60s 周期、首拍在 60s 后、按 inst_id 散相）
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         // 启动即落一次初始 stat（ticker 首拍带相位延迟，见 stat_tracker::flush_ticker）。
         tracker.flush().await;
 
@@ -983,8 +977,11 @@ impl Source for OpcuaClient {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[opcuaClient] inst {inst_id} 运行状态: session={} mode={:?} connects={} reconnects={} points={declared_points} bad_quality={} timeouts={} sub_fallbacks={} sub_bad_items={}",
+                        "[opcuaClient] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} mode={:?} connects={} reconnects={} points={declared_points} bad_quality={} timeouts={} sub_fallbacks={} sub_bad_items={}",
                         if session.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
+                        tracker.tick_count(),
+                        tracker.fail_count(),
                         mode_eff,
                         connects,
                         connects.saturating_sub(1),
@@ -1652,5 +1649,6 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "opcuaClient",
         create: || Box::new(OpcuaClient),
+        trace: false,
     }
 }

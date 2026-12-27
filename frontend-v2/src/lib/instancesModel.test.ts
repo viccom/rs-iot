@@ -259,16 +259,15 @@ describe('FIX6 targetOf：仅内置自监控使用「本进程 · Ns」', () => 
 })
 
 describe('AUV2-H trace 支持判定与剩余秒数', () => {
-  it('仅运行中且接入 io_trace 的采集实例可激活 trace', () => {
+  it('仅运行中且 trace_capable 的采集实例可激活 trace', () => {
+    // traceCapable 由后端 roster.trace_capable 透传（SourceEntry.trace 单一事实源）
     expect(traceSupport('collect', 'running')).toBe('ok')
-    expect(traceSupport('collect', 'running', 'modbusClient')).toBe('ok')
-    expect(traceSupport('collect', 'running', 'eipClient')).toBe('ok')
+    expect(traceSupport('collect', 'running', true)).toBe('ok')
     expect(traceSupport('collect', 'stopped')).toBe('not-running')
     expect(traceSupport('transform', 'running')).toBe('no-link')
     expect(traceSupport('system', 'running')).toBe('no-link')
-    // OPC UA / S7 等协议库自管传输，无裸报文 hook：显示原因而不是给可点却无输出的 trace 按钮
-    expect(traceSupport('collect', 'running', 'opcuaClient')).toBe('no-raw')
-    expect(traceSupport('collect', 'running', 's7Client')).toBe('no-raw')
+    expect(traceSupport('collect', 'running', false)).toBe('no-raw')
+    expect(traceSupport('collect', 'stopped', false)).toBe('no-raw')
   })
   it('traceRemainingSecs / traceStatusText', () => {
     expect(traceRemainingSecs(1000 + 12_100, 1000)).toBe(13)

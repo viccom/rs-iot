@@ -66,14 +66,20 @@ pub enum EventPayload {
         #[serde(flatten)]
         entry: std::sync::Arc<LogEntry>,
     },
-    /// 一帧报文（io_trace dump：modbus/lua 收发字节 hex）。
+    /// 一帧报文（io_trace dump：接入报文 trace 的插件收发字节 hex）。
     Packet {
         /// 实例 ID。
         inst_id: String,
         /// 方向："tx"（发送）/ "rx"（接收）。
         dir: &'static str,
-        /// hex dump（大写空格分隔，如 "01 03 0A FF"）。
+        /// hex dump（大写空格分隔字节对，如 "01 03 0A FF"）。
+        ///
+        /// **纯字节契约**：字段里只有字节对，不夹带截断标记等文本——超过
+        /// `io_trace::MAX_DUMP_BYTES` 的帧只含前 MAX_DUMP_BYTES 字节，原始总长见
+        /// `total_len`。消费方按空白切分即为字节数组。
         hex: String,
+        /// 原始帧的字节总数（未截断时等于 `hex` 的字节数；更大表示帧已被截断）。
+        total_len: usize,
         /// 时间戳（ISO8601/RFC3339）。
         ts: String,
     },

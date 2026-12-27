@@ -625,9 +625,8 @@ impl Source for Dlt645Client {
 
         let mut tracker = StatTracker::new(inst.inst_id.to_string(), ctx.lux.clone());
         let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id.as_str());
-        // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-        let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-        status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
         tracker.flush().await;
 
         let mut link: Option<Dlt645Link> = None;
@@ -673,8 +672,9 @@ impl Source for Dlt645Client {
                 }
                 _ = status_log_ticker.tick() => {
                     tracing::info!(
-                        "[dlt645Client] inst {inst_id} 运行状态: session={} ticks={} fails={} point_bad={} reconnects={}",
+                        "[dlt645Client] inst {inst_id} 运行状态: session={} health={} ticks={} fails={} point_bad={} reconnects={}",
                         if link.is_some() { "connected" } else { "disconnected" },
+                        tracker.status(),
                         tracker.tick_count(),
                         tracker.fail_count(),
                         point_bad,
@@ -827,6 +827,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "dlt645Client",
         create: || Box::new(Dlt645Client),
+        trace: true,
     }
 }
 

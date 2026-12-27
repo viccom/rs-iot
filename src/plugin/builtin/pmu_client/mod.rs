@@ -451,6 +451,7 @@ async fn run_session(
     counters: &mut Counters,
     ctx: &HostContext,
     inst_id: &str,
+    status_log_ticker: &mut tokio::time::Interval,
 ) -> SessionOutcome {
     let mut mgmt = match connect(
         &cfg.host,
@@ -544,9 +545,6 @@ async fn run_session(
         heartbeat_period,
     );
     let mut flush_ticker = crate::plugin::stat_tracker::flush_ticker(inst_id);
-    // 周期运行摘要（§4.8.1）：稳态期实例详情「运行日志」不能长期为空。
-    let mut status_log_ticker = tokio::time::interval(Duration::from_secs(60));
-    status_log_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -649,7 +647,10 @@ async fn run_session(
             }
             _ = status_log_ticker.tick() => {
                 tracing::info!(
-                    "[pmuClient] inst {inst_id} 运行状态: data_port={} frames={} bad_frames={} corrupt_bytes={} reconnects={}",
+                    "[pmuClient] inst {inst_id} 运行状态: session=open health={} ticks={} fails={} data_port={} frames={} bad_frames={} corrupt_bytes={} reconnects={}",
+                    tracker.status(),
+                    tracker.tick_count(),
+                    tracker.fail_count(),
                     data_port,
                     counters.frames,
                     counters.bad_frames,
@@ -699,6 +700,10 @@ impl Source for PmuClient {
         let mut tracker = StatTracker::new(inst_id.to_string(), ctx.lux.clone());
         tracker.flush().await;
         let mut counters = Counters::default();
+        // 周期运行摘要（§4.8.1）：ticker 建在会话之外——不随 run_session 每次重连
+        // 重建（重连后立即再打一条摘要的旧行为）。（首拍在 60s 后 + 相位散列）
+        let mut status_log_ticker =
+            crate::plugin::stat_tracker::status_log_ticker(inst_id.as_str());
 
         loop {
             if token.is_cancelled() {
@@ -715,6 +720,7 @@ impl Source for PmuClient {
                 &mut counters,
                 &ctx,
                 inst_id.as_str(),
+                &mut status_log_ticker,
             )
             .await
             {
@@ -744,6 +750,7 @@ inventory::submit! {
     crate::plugin::registry::SourceEntry {
         name: "pmuClient",
         create: || Box::new(PmuClient),
+        trace: true,
     }
 }
 
