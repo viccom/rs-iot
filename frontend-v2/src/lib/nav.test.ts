@@ -8,7 +8,7 @@ describe('导航结构（设计标准 §6.1 / 原型）', () => {
   it('3 组、顺序与菜单名逐字一致，无右侧补充字符', () => {
     expect(NAV_GROUPS.map((g) => g.title)).toEqual(['监控', '模型与脚本', '系统'])
     expect(NAV_GROUPS[0].items.map((i) => i.label)).toEqual(['总览', '实例', '数据', '告警', '控制'])
-    expect(NAV_GROUPS[1].items.map((i) => i.label)).toEqual(['设备模型', '脚本', '云端市场'])
+    expect(NAV_GROUPS[1].items.map((i) => i.label)).toEqual(['设备模型', '脚本和包', '云端市场'])
     expect(NAV_GROUPS[2].items.map((i) => i.label)).toEqual(['系统日志', '外部集成', '系统配置'])
     expect(NAV_FOOT.map((i) => i.label)).toEqual(['设计规范'])
   })

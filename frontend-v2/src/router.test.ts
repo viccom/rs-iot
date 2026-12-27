@@ -11,7 +11,7 @@ const BUSINESS = [
   { path: '/alarms', name: 'alarms', title: '告警', group: 'monitor' },
   { path: '/control', name: 'control', title: '控制', group: 'monitor' },
   { path: '/models', name: 'models', title: '设备模型', group: 'assets' },
-  { path: '/scripts', name: 'scripts', title: '脚本', group: 'assets' },
+  { path: '/scripts', name: 'scripts', title: '脚本和包', group: 'assets' },
   { path: '/market', name: 'market', title: '云端市场', group: 'assets' },
   { path: '/syslogs', name: 'syslogs', title: '系统日志', group: 'system' },
   { path: '/integrations', name: 'integrations', title: '外部集成', group: 'system' },

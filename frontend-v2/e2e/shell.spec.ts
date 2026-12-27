@@ -9,7 +9,7 @@ const BUSINESS = [
   { path: '/alarms', group: '监控', title: '告警' },
   { path: '/control', group: '监控', title: '控制' },
   { path: '/models', group: '模型与脚本', title: '设备模型' },
-  { path: '/scripts', group: '模型与脚本', title: '脚本' },
+  { path: '/scripts', group: '模型与脚本', title: '脚本和包' },
   { path: '/market', group: '模型与脚本', title: '云端市场' },
   { path: '/syslogs', group: '系统', title: '系统日志' },
   { path: '/integrations', group: '系统', title: '外部集成' },

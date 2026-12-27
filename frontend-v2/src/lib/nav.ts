@@ -31,7 +31,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: '模型与脚本',
     items: [
       { name: 'models', label: '设备模型', icon: 'cpu' },
-      { name: 'scripts', label: '脚本', icon: 'code' },
+      { name: 'scripts', label: '脚本和包', icon: 'code' },
       { name: 'market', label: '云端市场', icon: 'store' },
     ],
   },

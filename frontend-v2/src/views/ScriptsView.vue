@@ -537,7 +537,7 @@ function openPublish(name: string) {
 </script>
 
 <template>
-  <PageHead title="脚本" sub="本地脚本与已安装托管包 · 脱离平台本地脚本照常运行；云端脚本请到「市场」浏览安装">
+  <PageHead title="脚本和包" sub="本地脚本与已安装托管包 · 脱离平台本地脚本照常运行；云端脚本请到「市场」浏览安装">
     <template #actions>
       <RouterLink class="btn" :to="{ name: 'market' }"><Icon name="store" />浏览脚本市场</RouterLink>
       <Button variant="primary" icon="plus" @click="createScript()">新建脚本</Button>

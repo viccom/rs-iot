@@ -55,7 +55,7 @@ export const appRoutes: RouteRecordRaw[] = [
     path: '/scripts',
     name: 'scripts',
     component: () => import('./views/ScriptsView.vue'),
-    meta: { title: '脚本', navGroup: 'assets', auth: true },
+    meta: { title: '脚本和包', navGroup: 'assets', auth: true },
   },
   {
     path: '/market',
