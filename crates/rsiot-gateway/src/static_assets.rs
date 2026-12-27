@@ -1,4 +1,4 @@
-//! 前端静态资源服务：rust-embed 嵌入 frontend/dist，SPA fallback 到 index.html。
+//! 前端静态资源服务：rust-embed 嵌入 frontend-v2/dist（管理台 v2），SPA fallback 到 index.html。
 //!
 //! 路由策略（app.rs 注册顺序）：`/api/*` 走反代（auth_middleware 鉴权），其余走静态资源
 //! （fallback，公开——前端 SPA 登录页本身要先加载）。
@@ -15,13 +15,17 @@ use axum::Router;
 use rust_embed::RustEmbed;
 use tower_http::services::ServeDir;
 
-/// 嵌入 frontend/dist 构建产物。
+/// 嵌入管理台 v2 构建产物（`frontend-v2/dist`）。
 ///
 /// 相对路径以 `CARGO_MANIFEST_DIR`（crates/rsiot-gateway/）为基准解析
 /// （rust-embed 默认行为，对标 rs-iot 主 crate `src/api/frontend.rs`）。
-/// `../../frontend/dist` → 仓库根 frontend/dist。
+/// `../../frontend-v2/dist` → 仓库根 frontend-v2/dist。
+///
+/// 2026-12-28 阶段 B 切换：由 v1 `frontend/dist` 改指 v2；v1 源码归档为
+/// `frontend-v1/`（git 历史 + `bin-backup/frontend-v1/` 的 dist 快照可回退）。
+/// 切换记录与回滚步骤见 `docs/ops/frontend-v2-cutover.md`。
 #[derive(RustEmbed)]
-#[folder = "../../frontend/dist"]
+#[folder = "../../frontend-v2/dist"]
 struct FrontendAsset;
 
 /// 静态资源 handler（build_router 的 fallback）：从路径取文件名，命中则返文件，

@@ -299,19 +299,22 @@ jobs:
           bash scripts/ecat-assert-real-run.sh kickcat-diff -j 2 --no-default-features --features "lua,ethercat" --test ecat_kickcat_diff
 
   frontend:
-    # 前端类型 + 单测 + 构建门禁（审查 P1：rust-embed 产物此前零 CI 覆盖）。
-    # 不依赖 lux/chronix-fork，恒定可执行。
+    # 管理台 v2（frontend-v2，当前主线）类型 + 单测 + 构建门禁：`npm run build` =
+    # vue-tsc --noEmit + vite build。不依赖 lux/chronix-fork，恒定可执行。
+    # 2026-12-28 阶段 B 切换：此前本 job 跑的是 v1 `frontend/`（已归档为
+    # `frontend-v1/`，不再构建）；gateway 嵌入的 `frontend-v2/dist` 自此有 CI 覆盖。
+    # Playwright e2e 需 Chromium，仍在本机跑（AGENTS.md 前端验证规则）。
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: frontend
+        working-directory: frontend-v2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: frontend-v2/package-lock.json
       - run: npm ci
       - run: npm run test -- --run
       - run: npm run build

@@ -24,7 +24,7 @@
 
 - 根 `README.md`（项目门面）、`AGENTS.md`（AI 协作指令 + 项目地图）
 - `examples/*/README.md`、`field-kit/README.md`（代码资产的就近说明，随资产移动）
-- 子 crate（`crates/*`）与 `frontend/` 的 README 应随各自演进补建
+- 子 crate（`crates/*`）的 README 应随各自演进补建；管理台前端 README 在 `frontend-v2/README.md`
 
 ## 1.5 职责矩阵与详略基准（谁细化、谁精炼）
 
@@ -144,6 +144,7 @@
 - **单一权威源**：一个主题一个权威文档，其他文档只链接不复制。协议细节以 `reference/external-plugin-protocol.md` 为准，指南不复述字段表。
 - 引用已归档文档时写明「已归档，git 历史 66945dd 可溯」式标注，不留死链接。
 - **文档 ↔ 代码双向链接**：设计文档头部 `**代码**` 字段指向落地代码（doc → code）；落地代码的模块头 `//!` doc 注释注明设计文档路径（code → doc，如 `src/io_trace.rs:3`）。新模块/子系统落地时必须补反向链接，让追溯双向可走。
+- **整目录归档不改写冻结文档**：designs/decisions 里的代码路径是定稿时的事实，目录归档改名后**不回改**这些正文。做法是在 `scripts/check_docs.py` 的 `ARCHIVED_PREFIXES` 登记一条别名（旧前缀 → 归档前缀 + 日期），校验时旧路径解析到归档位置。活文档（guides/reference/ops/AGENTS/README）里的路径则**必须**同步改成新位置。
 
 ## 6. 生命周期与归档
 
@@ -153,6 +154,7 @@
    `superseded` + `**取代者**` 指针——**禁止**让旧文档保持 `implemented` 而与新事实并存
    （这是"同名文档两套事实"的唯一根因，2026-10-27 审查实证）。
 3. **归档**：被新版本替代或内容全面过时 → `git rm`（git 历史即归档，不建 `.bak/` 物理副本——2026-08-17 的 `.bak/` 物理保留实践已被证明无人维护）→ **清理全部引用**（见第 7 节清单）→ 提交信息注明 `chore(docs): 归档 N 个过时文档（<原因>）`。
+   - **代码目录归档**（整块前端/子 crate 下线）另有两条路：需要保留可构建的回退副本时用 `git mv <dir> <dir>-v1`（未跟踪的 `node_modules`/`dist` 随目录搬走，不删），否则 `git rm -r`（历史即归档）。两种都要登记 `scripts/check_docs.py` 的 `ARCHIVED_PREFIXES` 别名（§5），并把活文档里的路径改到新位置。先例：管理台 v1 `frontend/` → `frontend-v1/`（2026-12-28，`docs/ops/frontend-v2-cutover.md`）。
 
 ## 7. 移动 / 改名 / 归档检查清单
 
@@ -180,8 +182,9 @@
 3. designs/decisions/guides/reference/ops 每篇在 `docs/README.md` 有**独立索引行**（表格行以文件名链接单元格开头），designs/decisions 另校验状态标记与头部一致；`ops/releases/`
    为不可变发布档案，豁免索引与状态词（但仍须状态块）；
 4. 全部 git 跟踪 md 的相对链接目标存在；
-5. **正文反引号内的 `src|tests|crates|frontend/src` 路径必须真实存在**（跨仓 tsink/lux、
-   上游 crate、显式标注"已删除/已退役"、计划稿候选路径豁免——按**同行**判定）；
+5. **正文反引号内的 `src|tests|crates|frontend*/` 路径必须真实存在**（跨仓 tsink/lux、
+   上游 crate、显式标注"已删除/已退役"、计划稿候选路径豁免——按**同行**判定；已登记
+   `ARCHIVED_PREFIXES` 的旧前缀解析到归档目录，见 §5）；
 6. **`docs/plans/` 不得存在**（2026-10-27 已并入 `designs/`；新计划放 designs + 日期前缀）。
 7. **易腐坏快照计数**（§1.5 防腐第 2 条）：活文档与 `AGENTS.md` 正文中的
    `[0-9]+ 个 (routes|builtin|内置插件|插件|测试|md|补丁|端点|family)` 必须同行带

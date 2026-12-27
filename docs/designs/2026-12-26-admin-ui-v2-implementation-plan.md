@@ -5,7 +5,7 @@
 > **实施**：2026-12-26 T0–T14 全部完成（逐任务 commit 见 §7 状态列；收尾 `a79337f` T14）；审计修复 `df96e01`（FIX1 A1–A6）；原型跑通 `c02b6ec`（FIX2 契约/实时/能力位/实例详情）、`babbee8`（FIX3 实例表单/数据/控制/日志/规范）、`aca26e4`（FIX4 模型/脚本/市场/集成）；真实后端逐页自测 `6cfac42`（FIX5 self 实例渲染崩溃）、`49b8068`（FIX6 数据格式化/配置映射/脚本本地Tab/市场按需/双列布局/favicon）；后端能力 A–J 原型增补 `1ef2fee`、实现 `2709a9d`；审查修复 `f1c6f81`（RV-01–RV-40）；CLOSE-1 `fa4d5cf`（日志窗口/文档回写/v1 归档准备）
 > **代码**：`frontend-v2/`（独立 Vite 工程，入口 `frontend-v2/src/main.ts`，README 在 `frontend-v2/README.md`；v1 `frontend/` 零改动，见 §11 D-01/D-04）
 > **测试**：Vitest 228 用例 + Playwright 82 用例 + `vue-tsc --noEmit` + `vite build` 全绿（2026-12-27）；视觉以像素/DOM 程序化核验（D-03）+ Chromium 对真实后端（rs-iot 20000）逐页只读/交互自测
-> **遗留**：原型内功能已全部跑通（FIX2–FIX6）+ 后端已具备能力 A–J（发现队列/secret/stdlib/包导入移除/adopt·retire/devreg batch/history stats/trace 开关/版本/checktoken）已补齐（AUV2-A–J，见 §11.1）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04，预案见 [`docs/ops/frontend-v2-cutover.md`](../ops/frontend-v2-cutover.md)）；审计 B 级项已在 CLOSE-1 处置/裁决（见 §11.1 末）
+> **遗留**：原型内功能已全部跑通（FIX2–FIX6）+ 后端已具备能力 A–J（发现队列/secret/stdlib/包导入移除/adopt·retire/devreg batch/history stats/trace 开关/版本/checktoken）已补齐（AUV2-A–J，见 §11.1）；阶段 B 切换（gateway 指向 `frontend-v2/dist`）与 v1 归档为部署动作（D-04）——**已于 2026-12-28 执行**（实施记录、验收证据与两处切换时发现的缺陷见 [`docs/ops/frontend-v2-cutover.md`](../ops/frontend-v2-cutover.md) §9）；审计 B 级项已在 CLOSE-1 处置/裁决（见 §11.1 末）
 > **任务前缀**：AUV2
 > **关联**：[前端设计标准 v1](2026-12-24-frontend-design-system.md)（§3–§6 视觉/信息架构基线）、[重构原型](2026-12-24-admin-ui-redesign-prototype.html)（唯一视觉与交互目标）、[REST API](../reference/rest-api.md)（契约唯一权威）、[前端 v2 后端适配缺口](2026-12-25-frontend-v2-backend-gaps-todo.md)（G1–G8 已落地）、[二轮后端适配](2026-12-26-frontend-v2-round2-backend-adaptation.md)（V2B 已落地部分）、[任务跟踪规范](../conventions/task-tracking.md)
 

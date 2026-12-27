@@ -124,19 +124,24 @@ mosquitto_sub -h broker.emqx.io -t '+/devA/datas' -v   # 北向发布
 
 ### 前端（改 `frontend-v2/` 后）
 
-管理台 v2 是当前主线（独立工程 `frontend-v2/`）；v1 `frontend/` 为 legacy，阶段 B 切换与归档待用户指令，详见 [docs/ops/frontend-v2-cutover.md](../ops/frontend-v2-cutover.md)。
+管理台 v2 是当前主线（独立工程 `frontend-v2/`，gateway 嵌入其 `dist/`）；v1 已归档为 `frontend-v1/`（2026-12-28），不再构建、不再测试，详见 [docs/ops/frontend-v2-cutover.md](../ops/frontend-v2-cutover.md)。
 
 ```bash
 cd frontend-v2
 npm ci
-npx vitest run                  # 单元/组件/store（当前 228 用例 / 36 文件）
+npx vitest run                  # 单元/组件/store（当前 256 用例 / 37 文件，2026-12-28）
 npx vue-tsc --noEmit            # 类型检查
 npm run build                   # vue-tsc + vite build → frontend-v2/dist/
-npx playwright test             # e2e（自动起 Vite :5296；先停 5280 dev 防 Vite command lock）
+npx playwright test             # e2e（自动起 Vite :5296；先停 5280 dev 防 Vite command lock）；83 例 + 1 条网关验收 skip
+cargo test -j 2 -p rsiot-gateway  # 仓库根执行；含嵌入内容守卫（见下）
+# 网关部署验收（真实 gateway + rs-iot 在跑；新二进制先起旁路端口）：
+GW_BASE=http://127.0.0.1:18089 npx playwright test e2e/gateway-deploy.spec.ts
 ```
 
+- **经 gateway 部署的差异必须单独验**：dev/e2e 是「直连 rs-iot」形态（基址 `/api/v1`、API mock），而生产是「经 gateway」（基址 `/api/rsiot/api/v1`、登录走 `/api/gw/login`）。2026-12-28 切换时两处差异都出过缺陷而 dev e2e 全绿——改 `src/api/`、登录/会话、或 gateway 嵌入后，跑一次 `gateway-deploy.spec.ts`（`frontend-v2/README.md` 有对照表）。
+
 - **dev**：`RSIOT_PROXY_TARGET=http://127.0.0.1:20000 npm run dev -- --host 192.168.123.1 --port 5280 --strictPort`（真实后端冒烟指向 :20000；缺省代理 :8080 gateway）。
-- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 当前编译期嵌入 v1 `frontend/dist/`。仅 `npm run build` 不会更新 gateway 二进制；改嵌入目录后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 再重建 gateway。**阶段 B 切换前**，`frontend-v2/dist/` 不会自动进入 gateway `/`；切换步骤/验收/回滚按 [切换预案](../ops/frontend-v2-cutover.md) 执行（待用户指令）。
+- **rust-embed 重建陷阱**：`crates/rsiot-gateway/src/static_assets.rs` 编译期嵌入 `frontend-v2/dist/`。仅 `npm run build` 不会更新 gateway 二进制；改 dist 后必须 `touch crates/rsiot-gateway/src/static_assets.rs` 再重建 gateway。回归守卫：`cargo test -j 2 -p rsiot-gateway --test static_assets_e2e`（`embedded_index_is_the_frontend_v2_build` 断言嵌入的 index.html 与磁盘 `frontend-v2/dist/index.html` 逐字节一致——嵌错目录或忘了重建都会红）。
 - 计划、审查修复与 CLOSE-1 记录：`../designs/2026-12-26-admin-ui-v2-implementation-plan.md`、`../designs/2026-12-27-frontend-v2-review-fix-list.md`。
 
 ## 二、集成测试索引（`tests/`，数量 `ls tests/*.rs | wc -l`，命名规约见下）

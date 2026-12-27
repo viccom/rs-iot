@@ -131,6 +131,35 @@ export function apiBase(): string {
   return base && base.length ? base.replace(/\/$/, '') : '/api/v1'
 }
 
+/**
+ * 是否经 gateway 部署：生产构建设了 `VITE_API_BASE`（`frontend-v2/vite.config.ts` 的 `define`，production 模式默认 `/api/rsiot/api/v1`）。
+ * gateway 部署与直连 rs-iot 的差别只有一处——登录入口（见 [`loginPath`]）。
+ */
+export function isGatewayDeploy(): boolean {
+  const base = import.meta.env.VITE_API_BASE as string | undefined
+  return Boolean(base && base.length)
+}
+
+/**
+ * 登录端点：登录请求身上没有 token，必须走免鉴权入口。
+ * - 经 gateway：只有 `/api/gw/login` 免 JWT（它转发 rs-iot `/user/login`，响应体与
+ *   `Set-Cookie` 原样透传，形状与直连一致）；`${apiBase()}/user/login` 会被 gateway
+ *   的鉴权中间件以 401 拦下（2026-12-28 阶段 B 切换实测）。
+ * - 直连 rs-iot（dev / 冒烟）：`/user/login` 自身免鉴权。
+ */
+export function loginPath(): string {
+  return isGatewayDeploy() ? '/api/gw/login' : '/user/login'
+}
+
+/**
+ * 请求 URL：以 `/api/` 开头的 path 是**站点根路径**（gateway 自有端点，如
+ * `/api/gw/login`），原样使用；其余是相对 `apiBase()` 的端点路径（如 `/rtdatas`）。
+ */
+export function apiUrl(path: string, query?: Record<string, QueryValue>): string {
+  const rooted = path.startsWith('/api/')
+  return `${rooted ? '' : apiBase()}${path}${buildQuery(query)}`
+}
+
 export function buildQuery(query?: Record<string, QueryValue>): string {
   if (!query) return ''
   const params = new URLSearchParams()
@@ -205,7 +234,7 @@ export async function apiFetch<T = unknown>(
   const token = tokenProvider()
   if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`
   const payload = toBodyInit(body, headers)
-  const url = `${apiBase()}${path}${buildQuery(query)}`
+  const url = apiUrl(path, query)
   const ctl = beginRequest(path, timeoutMs, signal)
 
   try {
@@ -257,7 +286,7 @@ export async function apiFetchBlob(
   const token = tokenProvider()
   if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`
   const payload = toBodyInit(body, headers)
-  const url = `${apiBase()}${path}${buildQuery(query)}`
+  const url = apiUrl(path, query)
   const ctl = beginRequest(path, timeoutMs, signal)
 
   try {

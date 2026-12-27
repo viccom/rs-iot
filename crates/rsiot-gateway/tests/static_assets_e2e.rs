@@ -1,7 +1,7 @@
 //! Task1 静态资源服务端到端测。
 //!
 //! 验证 gateway `build_router` fallback 到 `static_assets::serve` 的两条关键路径：
-//! 1. 根路径 `/` 返回嵌入的 index.html（rust-embed 嵌入 frontend/dist）。
+//! 1. 根路径 `/` 返回嵌入的 index.html（rust-embed 嵌入 frontend-v2/dist）。
 //! 2. SPA fallback：未命中的非文件路径（如 `/login`）回退 index.html（vue-router history 模式）。
 //!
 //! 另验证静态资源与 `/api/*` 反代不互相串扰（fallback 优先级低于 nest_service）——
@@ -42,7 +42,7 @@ fn test_state() -> Arc<GwState> {
 
 /// `GET /` 返回嵌入的 index.html，状态 200。
 ///
-/// 验证意图（规则7）：rust-embed 在编译期把 frontend/dist/index.html 嵌入二进制，
+/// 验证意图（规则7）：rust-embed 在编译期把 frontend-v2/dist/index.html 嵌入二进制，
 /// fallback 必须把它吐出来——这是 gateway 作为前端入口的存在性判据。
 ///
 /// 断言特征：真实 Vue 构建的 index.html 必含 `<div id="app">`（Vue mount 点）。
@@ -63,6 +63,81 @@ async fn root_serves_index_html() {
     assert!(
         body.contains("<div id=\"app\">"),
         "expected embedded Vue index.html (app mount point); got:\n{body}"
+    );
+}
+
+/// 嵌入的必须是**管理台 v2**（`frontend-v2/dist`）：`GET /` 的响应体与磁盘上的
+/// `frontend-v2/dist/index.html` 逐字节一致。
+///
+/// 验证意图（2026-12-28 阶段 B 切换）：v1/v2 的 index.html 都含 `<div id="app">`，
+/// 上面的用例对「嵌错目录」不敏感——本用例把 embed 目录钉死到 v2 构建产物，
+/// 谁把 `#[folder]` 改回 v1（或任何别的目录）都会在这里红。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_index_is_the_frontend_v2_build() {
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend-v2/dist");
+    let on_disk = std::fs::read(dist.join("index.html"))
+        .expect("frontend-v2/dist/index.html 须存在（先 cd frontend-v2 && npm run build）");
+    let gw = spawn(build_router(test_state())).await;
+    let resp = reqwest::get(format!("{gw}/")).await.expect("request");
+    assert_eq!(resp.status(), 200);
+    let body = resp.bytes().await.expect("body");
+    assert_eq!(
+        body.as_ref(),
+        on_disk.as_slice(),
+        "嵌入的 index.html 与 frontend-v2/dist/index.html 不一致：#[folder] 指错了目录，或改了 dist 后没重建 gateway"
+    );
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("<title>rs-iot 管理台</title>"),
+        "管理台 v2 标题；实为 v1 或其它构建"
+    );
+    // v2 入口引用的每个 hash 资源都必须已嵌入（防只嵌了 index 的半截构建）；
+    // 文件名随构建变化，从 index.html 动态取。
+    let mut entry_asset = String::new();
+    for cap in text
+        .split("src=\"/")
+        .skip(1)
+        .chain(text.split("href=\"/").skip(1))
+    {
+        let name = cap.split('"').next().expect("asset name");
+        if !name.starts_with("assets/") {
+            continue;
+        }
+        let r = reqwest::get(format!("{gw}/{name}")).await.expect("asset");
+        assert_eq!(r.status(), 200, "index.html 引用的资源 {name} 未嵌入");
+        if name.ends_with(".js") && entry_asset.is_empty() {
+            entry_asset = name.to_string();
+        }
+    }
+
+    // 嵌入的入口 bundle 必须按 **gateway 基址**构建（`VITE_API_BASE=/api/rsiot/api/v1`，
+    // 见 `frontend-v2/.env.production`）：gateway 只反代 `/api/rsiot/*`，`/api/v1/*`
+    // 会落到本文件的 SPA fallback 返回 index.html——页面能打开但所有 API 拿到 HTML
+    // （2026-12-28 切换首次部署实测）。基址字面量在编译期被 Vite 内联进入口 bundle，
+    // 故直接查 bundle 内容。
+    assert!(
+        !entry_asset.is_empty(),
+        "index.html 未引用任何 .js 入口；v2 构建形态变了，本守卫需同步"
+    );
+    let js = reqwest::get(format!("{gw}/{entry_asset}"))
+        .await
+        .expect("entry asset")
+        .text()
+        .await
+        .expect("entry asset body");
+    assert!(
+        js.contains("/api/rsiot/api/v1"),
+        "嵌入的入口 bundle 不含 gateway API 基址 `/api/rsiot/api/v1`：\
+         这是不带 frontend-v2/.env.production 的构建（或该文件被改坏），经 gateway 部署后\
+         页面能打开但所有 API 请求拿到 HTML"
+    );
+    // 登录入口同理：经 gateway 部署时登录必须走免鉴权的 `/api/gw/login`（gateway 的
+    // JWT 中间件会拦下 `/api/rsiot/api/v1/user/login`）。字面量在两种构建里都在
+    // （由 VITE_API_BASE 在运行时分支），这里只防"gateway 登录入口被整个删掉"；
+    // 真实链路由 `frontend-v2/e2e/gateway-deploy.spec.ts`（设 GW_BASE）端到端覆盖。
+    assert!(
+        js.contains("/api/gw/login"),
+        "嵌入的入口 bundle 不含 gateway 免鉴权登录入口 `/api/gw/login`"
     );
 }
 

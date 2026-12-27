@@ -5,6 +5,9 @@ import {
   ApiError,
   apiFetch,
   apiFetchBlob,
+  apiUrl,
+  isGatewayDeploy,
+  loginPath,
   normalizeError,
   setTokenProvider,
   setUnauthorizedHandler,
@@ -178,5 +181,87 @@ describe('FIX4 apiFetchBlob：下载带鉴权与文件名；错误按统一信�
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+// 2026-12-28 阶段 B 切换实测的两处「只在经 gateway 部署时才坏」：
+// ① 默认基址 `/api/v1` 不是 gateway 的反代路由（gateway 只挂 `/api/rsiot`）→ API 拿到 SPA 的 HTML；
+// ② 登录请求没有 token，经 gateway 必须走免鉴权入口 `/api/gw/login`。
+// 两者都由构建期 `VITE_API_BASE`（frontend-v2/vite.config.ts 的 define）切换，此处用 stubEnv 覆盖两种模式。
+describe('gateway 部署差异（VITE_API_BASE）', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    setTokenProvider(() => null)
+    setUnauthorizedHandler(null)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    setTokenProvider(() => null)
+    setUnauthorizedHandler(null)
+  })
+
+  it('直连模式（未设 VITE_API_BASE）：登录走 /user/login，端点拼缺省基址 /api/v1', () => {
+    vi.stubEnv('VITE_API_BASE', '')
+    expect(isGatewayDeploy()).toBe(false)
+    expect(loginPath()).toBe('/user/login')
+    expect(apiUrl(loginPath())).toBe('/api/v1/user/login')
+    expect(apiUrl('/rtdatas', { inst_id: 'x' })).toBe('/api/v1/rtdatas?inst_id=x')
+  })
+
+  it('gateway 模式：登录走免鉴权入口 /api/gw/login（不拼基址），其余端点拼 gateway 前缀', () => {
+    vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1')
+    expect(isGatewayDeploy()).toBe(true)
+    expect(loginPath()).toBe('/api/gw/login')
+    expect(apiUrl(loginPath())).toBe('/api/gw/login')
+    expect(apiUrl('/rtdatas')).toBe('/api/rsiot/api/v1/rtdatas')
+    expect(apiUrl('/events')).toBe('/api/rsiot/api/v1/events')
+  })
+
+  it('基址尾斜杠被规整（apiBase 直接拼 `${path}`）', () => {
+    vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1/')
+    expect(apiUrl('/rtdatas')).toBe('/api/rsiot/api/v1/rtdatas')
+  })
+
+  it('gateway 模式下登录请求实际打到 /api/gw/login，且不带 Authorization', async () => {
+    vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1')
+    fetchMock.mockResolvedValue(json({ status: 'ok', token: 't1', user: { user_id: 'admin' } }))
+    const r = await apiFetch<{ token?: string }>(loginPath(), {
+      method: 'POST',
+      body: { user_id: 'admin', pass: 'admin' },
+      skipUnauthorized: true,
+    })
+    expect(r.token).toBe('t1')
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/gw/login')
+    expect((init.headers as Record<string, string>).Authorization).toBeUndefined()
+  })
+
+  it('gateway 模式下普通端点实际打到 /api/rsiot/api/v1/...，并带 Bearer', async () => {
+    vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1')
+    setTokenProvider(() => 'jwt-xyz')
+    fetchMock.mockResolvedValue(json({ status: 'ok' }))
+    await apiFetch('/inst/roster')
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/rsiot/api/v1/inst/roster')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer jwt-xyz')
+  })
+
+  it('gateway 模式下 apiFetchBlob 同样拼 gateway 前缀（导出模型等下载不走旁路）', async () => {
+    vi.stubEnv('VITE_API_BASE', '/api/rsiot/api/v1')
+    // duck-typed response（同本文件既有 apiFetchBlob 用例）：真 `new Response(Blob)`
+    // 在 CI 的 node/undici 下 .blob() 走 stream 路径，jsdom Blob 无 stream 会抛错。
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-disposition': 'attachment; filename="m.json"' }),
+      blob: async () => new Blob(['{"model_id":"m@1"}']),
+    } as unknown as Response)
+    await apiFetchBlob('/devmodel/m@1/export')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/rsiot/api/v1/devmodel/m@1/export')
   })
 })
