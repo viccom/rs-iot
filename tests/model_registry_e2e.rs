@@ -715,30 +715,31 @@ async fn discoveries_api_requires_jwt() {
     common::stop_lux(handle).await;
 }
 
-// 与其它测试文件并行时偶发失败（本文件独立跑 3/3 稳定）：发现引擎是**进程级 OnceLock
-// 单例**（`model/discovery.rs:73 ENGINE`），同进程内多测试共享 discoveries 队列；
-// 单独运行稳定。`just test` 串行化整个 e2e 目标即可规避（cargo test 默认按文件并行）。
+// 发现引擎是**进程级 OnceLock 单例**（`model/discovery.rs:73 ENGINE`），同进程内
+// 多测试共享 pending 计数：**并列的用例若用同一 (devid, tag)，count 会在全局累积**
+// （2026-12-27 CI 实测 list 用例读到 4 而非 3，与 clear 用例并行触发）。
+// 约定：本文件每个发现用例用**测试独占**的 devid/tag，互不污染（勿复用 key）。
 #[tokio::test]
 async fn discovery_list_sorted_by_count_and_filtered_by_dev() {
     let (app, handle) = test_app("m4-disc-list").await;
     let token = jwt(&app).await;
-    discover(&handle, "ddA", "x", 1).await;
-    discover(&handle, "ddB", "y", 3).await;
+    discover(&handle, "ddL1", "xL", 1).await;
+    discover(&handle, "ddL2", "yL", 3).await;
 
     let (st, v) = get_json(&app, &token, "/api/v1/discoveries").await;
     assert_eq!(st, StatusCode::OK, "{v:?}");
     let arr = v.as_array().expect("数组载荷（count 降序）");
     assert_eq!(arr.len(), 2, "{v:?}");
-    assert_eq!(arr[0]["tag"], serde_json::json!("y"), "count 高在前");
+    assert_eq!(arr[0]["tag"], serde_json::json!("yL"), "count 高在前");
     assert_eq!(arr[0]["count"], serde_json::json!(3));
-    assert_eq!(arr[0]["devid"], serde_json::json!("ddB"));
+    assert_eq!(arr[0]["devid"], serde_json::json!("ddL2"));
     assert_eq!(arr[1]["count"], serde_json::json!(1));
 
-    let (st, v) = get_json(&app, &token, "/api/v1/discoveries?dev_id=ddA").await;
+    let (st, v) = get_json(&app, &token, "/api/v1/discoveries?dev_id=ddL1").await;
     assert_eq!(st, StatusCode::OK);
     let arr = v.as_array().unwrap();
     assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["tag"], serde_json::json!("x"));
+    assert_eq!(arr[0]["tag"], serde_json::json!("xL"));
     common::stop_lux(handle).await;
 }
 
@@ -746,14 +747,14 @@ async fn discovery_list_sorted_by_count_and_filtered_by_dev() {
 async fn discovery_clear_scoped_by_device_and_all() {
     let (app, handle) = test_app("m4-disc-clear").await;
     let token = jwt(&app).await;
-    discover(&handle, "ddA", "x", 1).await;
-    discover(&handle, "ddB", "y", 1).await;
+    discover(&handle, "ddK1", "xK", 1).await;
+    discover(&handle, "ddK2", "yK", 1).await;
 
     let (st, v) = post_json(
         &app,
         &token,
         "/api/v1/discovery/clear",
-        serde_json::json!({"dev_id": "ddA"}),
+        serde_json::json!({"dev_id": "ddK1"}),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{v:?}");
