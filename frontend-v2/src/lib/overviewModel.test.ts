@@ -72,9 +72,9 @@ describe('buildChain', () => {
   it('四节点：现场设备(在线数)/采集实例/lux/Chronix，状态语义正确', () => {
     const nodes = buildChain(data())
     expect(nodes.map((n) => n.label)).toEqual(['现场设备', '采集实例', 'lux 实时库', 'Chronix 历史'])
-    expect(nodes[0].sub).toBe('1/2 在线')
+    expect(nodes[0].sub).toBe('2 台设备')
     expect(nodes[0].tone).toBe('warn')
-    expect(nodes[1].sub).toBe('6/8 运行')
+    expect(nodes[1].sub).toBe('Modbus + OPC UA + 仿真')
     expect(nodes[2].sub).toBe('48 点')
     expect(nodes[3].sub).toBe('154 series')
     expect(nodes[3].tone).toBe('ok')

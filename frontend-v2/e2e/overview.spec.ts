@@ -63,9 +63,16 @@ test('@T5 总览：KPI/链路/告警/实例表按真实数据渲染', async ({ p
   const nodes = page.locator('.chain .node')
   await expect(nodes).toHaveCount(4)
   await expect(nodes.nth(0)).toContainText('现场设备')
-  await expect(nodes.nth(1)).toContainText('3/4 运行')
+  await expect(nodes.nth(1)).toContainText('Modbus + OPC UA')
   await expect(nodes.nth(2)).toContainText('68 点')
   await expect(nodes.nth(3)).toContainText('154 series')
+  // 数据链路样式（原型 .chain）：横向 flex + 四节点等宽等高（此前缺 CSS 退化为纵向堆叠）
+  await expect(page.locator('.chain')).toHaveCSS('display', 'flex')
+  const boxes = await nodes.evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect()
+    return `${Math.round(r.width)}x${Math.round(r.height)}`
+  }))
+  expect(new Set(boxes).size).toBe(1)
 
   // 活跃告警：等级徽标 + 键名
   const rows = page.locator('.alarm-row')

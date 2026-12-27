@@ -111,6 +111,28 @@ export function buildKpis(data: OverviewData, spark: number[] = []): KpiView[] {
   ]
 }
 
+/** 采集协议族摘要（原型「Modbus + OPC UA」）：按 app_code 前缀归类，只取真正的采集器（排除 lua 加工/仿真外的订阅型）。 */
+const PROTOCOL_LABELS: [RegExp, string][] = [
+  [/^modbus/i, 'Modbus'],
+  [/^opcua/i, 'OPC UA'],
+  [/^s7/i, 'S7'],
+  [/^iec/i, 'IEC 60870'],
+  [/^(dlt645|dlms)/i, '电表规约'],
+  [/^dataSim/i, '仿真'],
+  [/^sidecar/i, 'Sidecar'],
+  [/^lua/i, 'Lua'],
+]
+export function collectorProtocolSummary(rows: RosterEntry[]): string {
+  const out: string[] = []
+  for (const r of rows) {
+    const code = (r.app_code ?? '').toLowerCase()
+    if (code.startsWith('lua')) continue // luaTransform 是订阅型加工，不算采集器
+    const hit = PROTOCOL_LABELS.find(([re]) => re.test(code))?.[1]
+    if (hit && !out.includes(hit)) out.push(hit)
+  }
+  return out.length ? out.slice(0, 3).join(' + ') : `${rows.length} 个实例`
+}
+
 export function buildChain(data: OverviewData): ChainNode[] {
   const devices = data.summary.devices
   const online = devices.filter((d) => d.online).length
@@ -127,14 +149,14 @@ export function buildChain(data: OverviewData): ChainNode[] {
     {
       label: '现场设备',
       icon: 'cpu',
-      sub: `${online}/${devices.length} 在线`,
+      sub: `${devices.length} 台设备`,
       tone: devTone,
       badge: devTone === 'ok' ? '在线' : devTone === 'off' ? '无设备' : '部分离线',
     },
     {
       label: '采集实例',
       icon: 'box',
-      sub: `${run}/${south.length} 运行`,
+      sub: collectorProtocolSummary(south),
       tone: instTone,
       badge: instTone === 'ok' ? '运行中' : instTone === 'off' ? '未配置' : '有停止',
     },

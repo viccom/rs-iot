@@ -1875,3 +1875,44 @@ th .sort-btn {
   width: 100%;
   box-sizing: border-box;
 }
+
+
+/* 总览数据链路（原型 .chain；AUV2-T5）：四节点等宽（flex:1）等高（stretch），箭头垂直居中 */
+.chain {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 4px 0;
+  overflow-x: auto;
+}
+.chain .node {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--iot-border);
+  border-radius: var(--iot-radius-sm);
+  background: var(--iot-surface-2);
+}
+.chain .node b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.chain .node b .ico {
+  flex: none;
+}
+.chain .node span {
+  display: block;
+  font-size: 12px;
+  color: var(--iot-muted);
+}
+.chain .arrow {
+  flex: none;
+  width: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--iot-muted);
+}
