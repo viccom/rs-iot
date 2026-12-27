@@ -494,6 +494,21 @@ cd ../rs-iot-auv2-T<n>
 
 证据：Vitest 201（新增 discovery/secret/stdlib/models/instances/config/http 用例）+ Playwright 80（新增 `e2e/capabilities.spec.ts`；data/config-design/instances 同步）+ `vue-tsc`/`vite build` 全绿；真实后端浏览器自测（发现队列 32 条与采纳弹窗、密钥新增→掩码→删除清理、stdlib 9 文件、包移除 409 referenced 阻断、历史窗口统计 850 点、trace 激活/倒计时/关闭闭环、版本 `20250123`、无效 token 401 回登录）0 pageerror；`GET /inst/trace` 与 `GET /secret/list` 清理后为空。
 
+**DMP 设备模型市场接通（2026-12-27 运维处置）**
+
+前端「设备模型市场（DMP）」此前显示不可达，根因是三层叠加，不是前端或网络问题：
+
+1. warden `rs-iot.toml` 未配置 `devmodel_catalog_url` / `devmodel_catalog_token` → rs-iot `GET /devmodel/catalog` 返回 400 `catalog_invalid`（前端显示「未配置设备模型平台」）。
+2. px 服务器 DMP 二进制为 2026-12-24 构建（8771ed8），当时还没有 `/api/v1/sync/catalog`（`ca51de4`，2026-12-25 才加入）→ 即使配了 URL 也 404。
+3. px DMP 数据库为空（0 型号 / 0 投影）。
+
+处置（2026-12-27）：
+- px DMP 升级到 `ca51de4`（开发机构建，`objdump` 最高 `GLIBC_2.34`，目标机 2.35 可运行）；升级前备份二进制/配置/SQLite 到 `/opt/device-model-platform/backup/20261227-pre-ca51de4/`，服务重启后 `/healthz`、`/readyz` 正常。
+- 在 px DMP 创建并发布投影 `rs-iot-edge@3`（`output_schema=1`，默认 `include: tags=all / comm_profiles=all / extensions=x_*`），目录端点由 404 变 200。
+- `warden/config/rs-iot.toml` 顶层加入 `devmodel_catalog_url = "https://models.px.metme.top"`、`devmodel_catalog_token`（px DMP bootstrap token，文件已 0600）、`devmodel_projection = "rs-iot-edge@3"`，经 warden 重启 rs-iot。
+
+现状：`GET /api/v1/devmodel/catalog?projection=rs-iot-edge@3` → 200 `{projection, schema:1, items:[]}`；前端市场 Tab 显示「已连接 · 0 个型号」，配置页显示平台目录源/消费投影/目录 token（脱敏）。DMP 侧仍无型号数据——在 `https://models.px.metme.top` 管理台创建型号 → 建版本 → 发布后，目录自动出现（投影 include 为 all），rs-iot 市场页随之可见。
+
 **仍待排期（审计 B 级小项）**：`/alarms` 与 `/logs/recent` 仍用客户端过滤（>200 条窗口不完整）、市场排序「引用最多」无数据源、市场「已转本地」状态无可靠判据。
 
 ---
