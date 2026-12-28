@@ -32,13 +32,24 @@ pub trait Source: Send + Sync {
     );
 }
 
-/// 北向：消费数据。`luaNorth` 等发布插件实现此 trait。
+/// 北向：**数据出口插件**（指南 §5，2026-12-28 语义宽化）。两种角色：
+///
+/// - **D1 推送型**（现役唯一实现 `luaNorth`）：本地主动把数据发往外部（MQTT PUBLISH 等）。
+/// - **D2 服务端/从站型**（规划中：Modbus slave / IEC-104 从站等）：监听端口接受外部主站
+///   接入，按请求从 rtdata 现算应答（pull + 现算，不引入第二缓存）。
+///
+/// `rx` 是为**未来 push 型逐 tag 低延迟发布**保留的通道，pipeline 当前不向 Sink
+/// fan-out（`start_sink` 的发送端不写入，rx 收不到样本）——**D1/D2 均忽略 `rx`、
+/// 自行从 lux rtdata pull**，这是契约的一部分而非疏漏。D2 的服务端生命周期
+/// （accept 循环、多主站连接、优雅停机）在 `run` 的 `token.cancelled()` 分支内自管，
+/// 与 Source 同构。主站写值经 `ctx.ctl_registry` 下行（见指南 §5.6）。
 #[async_trait]
 pub trait Sink: Send + Sync {
     /// 插件名（注册表 key）。
     fn name(&self) -> &'static str;
 
-    /// 运行发布循环：从 `rx` 消费样本发布，命令从 `cmd_rx` 消费，`token` 取消时退出。
+    /// 运行出口循环：D1 消费 `rx`（当前无产出，实际走 pull）或周期发布；D2 在
+    /// 本函数内 accept 外部主站。命令从 `cmd_rx` 消费，`token` 取消时退出。
     async fn run(
         &self,
         ctx: HostContext,

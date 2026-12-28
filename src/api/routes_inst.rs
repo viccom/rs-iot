@@ -77,7 +77,7 @@ fn merge_roster(cfgs: serde_json::Value, stats: &HashMap<String, InstState>) -> 
                     .and_then(|v| v.as_str())
                     .map(str::to_owned)
                 {
-                    let kind = crate::plugin::registry::source_trace_kind(&code);
+                    let kind = crate::plugin::registry::plugin_trace_kind(&code);
                     m.insert("trace_capable".into(), serde_json::json!(kind.capable()));
                     m.insert("trace_kind".into(), serde_json::json!(kind.as_str()));
                 }
@@ -547,7 +547,10 @@ mod tests {
     fn merge_roster_attaches_trace_fields_from_registry() {
         let cfgs = serde_json::json!({
             "s-unknown": {"inst_id": "s-unknown", "app_code": "noSuchPlugin"},
-            "s-datasim": {"inst_id": "s-datasim", "app_code": "dataSim"}
+            "s-datasim": {"inst_id": "s-datasim", "app_code": "dataSim"},
+            // 北向 Sink 也走统一查询入口（plugin_trace_kind 双表）：luaNorth 是 D1
+            // 推送型（§5.5 仅日志档）→ false / "none"。
+            "n-mqtt": {"inst_id": "n-mqtt", "app_code": "luaNorth", "app_type": "North"}
         });
         let roster = merge_roster(cfgs, &HashMap::new());
         assert_eq!(
@@ -558,6 +561,7 @@ mod tests {
             trace_fields(&roster, "s-datasim"),
             (Some(false), Some("none"))
         );
+        assert_eq!(trace_fields(&roster, "n-mqtt"), (Some(false), Some("none")));
     }
 
     /// 裸报文面：modbusClient（TraceIo）→ `trace_capable=true, trace_kind="raw"`。

@@ -92,7 +92,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 | Method | Path | Body/Query | 成功响应 |
 |---|---|---|---|
 | GET | `/api/v1/insts` | — | `{<inst_id>:<InstConfig>}` |
-| GET | `/api/v1/inst/roster` | — | `[{<InstConfig>, "state":"<running\|stopped\|...>", "trace_capable":<bool>, "trace_kind":"none"\|"raw"\|"semantic"}, ...]`（配置全集 ∪ 运行态合并；两者由后端 `SourceEntry.trace` 派生：`trace_capable` 决定是否开放「激活 trace」入口，`trace_kind` 决定激活后是裸报文 hex 还是语义日志） |
+| GET | `/api/v1/inst/roster` | — | `[{<InstConfig>, "state":"<running\|stopped\|...>", "trace_capable":<bool>, "trace_kind":"none"\|"raw"\|"semantic"}, ...]`（配置全集 ∪ 运行态合并；两者由后端 `registry::plugin_trace_kind`（Source/Sink 两表统一查）派生：`trace_capable` 决定是否开放「激活 trace」入口，`trace_kind` 决定激活后是裸报文 hex 还是语义日志） |
 | GET | `/api/v1/inst/get` | `?inst_id=` | `{<inst_id>:<InstConfig>}`，无则 `{}` |
 | POST | `/api/v1/inst/set` | `{"inst_id":"...","object":<InstConfig>}` | `{"status":"ok"}`；外部插件额外 `{"status":"ok","plugin_token":"<hex>"}`；非法配置 **400** + 统一错误信封 `validation_failed`（含 `inst_id`） |
 | POST | `/api/v1/inst/delete` | `{"inst_id":"..."}` | `{"status":"deleted"}` |
@@ -101,7 +101,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - `inst/set` 会**强校验** `object` 反序列化为 `InstConfig`（避免存入非法配置延迟到 startinst 才报错）
 - **外部插件**（`host_kind:"external"`）：每次 `set` 调 `ext_token::issue` **覆盖旧 token**（旧 token 即失效），明文 `plugin_token` 仅此次返回（管理员交付外部进程）。重复 set 同实例 = 轮换 token
 - `inst/delete` 连带清除外插件 token + 该实例全部 Lua kv（`luakv`）
-- **`inst/roster` 是实例名册的单一权威数据源**：`/inststatus`（`mgr.status()`）只含已 start 过的实例，`auto_start=false` 从未启动的配置实例会缺席。roster 合并 lux `instances` 配置全集与运行态——未在运行态的实例标 `state:"stopped"`；运行态中配置没有的实例（config.toml/代码启动）追加仅含 `inst_id`+`state` 的条目。带 `app_code` 的条目附 `trace_capable: bool` 与 `trace_kind: "none"|"raw"|"semantic"`（后端 `SourceEntry.trace` 单一事实源，见 §4.10 `/inst/trace`）。回显经 M3 脱敏（`app_config.password` 字面值遮 `"***"`，`secret:` 引用原样），MCP `rsiot_list_instances` 同源
+- **`inst/roster` 是实例名册的单一权威数据源**：`/inststatus`（`mgr.status()`）只含已 start 过的实例，`auto_start=false` 从未启动的配置实例会缺席。roster 合并 lux `instances` 配置全集与运行态——未在运行态的实例标 `state:"stopped"`；运行态中配置没有的实例（config.toml/代码启动）追加仅含 `inst_id`+`state` 的条目。带 `app_code` 的条目附 `trace_capable: bool` 与 `trace_kind: "none"|"raw"|"semantic"`（后端 `registry::plugin_trace_kind` 统一查 Source/Sink 两表的单一事实源——北向 Sink 亦可声明诊断面，见 plugin-development-guide §5.5；见 §4.10 `/inst/trace`）。回显经 M3 脱敏（`app_config.password` 字面值遮 `"***"`，`secret:` 引用原样），MCP `rsiot_list_instances` 同源
 - **`purge` 是危险操作**（前端已接二次确认）：`scope=all` 遍历全部实例逐个级联删除（停 task + 清 rtdata/stat/trace/配置/token/luakv），再兜底 `KEYS` 清 `rtdata:*`/`stat:*`/`luakv:*` 孤儿残留；**绝不碰** `users`/`passwords`/`groups`/`accesskey`/`ext_tokens` 系统数据。`scope=rtdata` 只清实时数据缓存（保留实例配置）；**两者都会 `DEL dev2inst`**（归属表随数据清空，D-OWN-2）；未知 scope 返回 **400** 统一错误信封 `validation_failed`（含 `scope`）
 
 **建普通采集实例示例**（modbus，RS485 多 slave 单实例）：

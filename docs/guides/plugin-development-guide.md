@@ -15,8 +15,8 @@
 - [3. 目录结构规范](#3-目录结构规范)
 - [4. 内置 Source 开发（南向采集）](#4-内置-source-开发南向采集)
   - [4.13 同步 / 阻塞协议库接入规范（强制）](#413-同步--阻塞协议库接入规范强制)
-- [5. 内置 Sink 开发（北向发布）](#5-内置-sink-开发北向发布)
-- [6. Processor 开发（L2 数据转换）](#6-processor-开发l2-数据转换)
+- [5. 内置 Sink 开发（北向出口）](#5-内置-sink-开发北向出口)
+- [6. 订阅型变换与 Processor](#6-订阅型变换与-processor)
 - [7. 外部插件开发（sidecar bridge）](#7-外部插件开发sidecar-bridge)
 - [8. 通用数据契约](#8-通用数据契约)
 - [9. 测试规范](#9-测试规范)
@@ -659,6 +659,12 @@ inventory::submit! {
 - `eip`：`rust-ethernet-ip` 在 `EipClient::connect` 内部自建并独占 TCP 流，外层拿不到裸
   `TcpStream`，`TraceIo<T>` 无处包装（诊断走库日志 + `/logs/recent`）
 - `sidecar`：bridge 是 IPC 帧，已有 DataUp/Command 帧级日志
+- `dataSim` / `selfMonitor` / `luaTransform`：**无外部协议连接**（合成源 / 进程内自监控 /
+  订阅 EventBus 的总线变换），报文 trace 不适用（`TraceKind::None`）；可观测性走日志基线
+  （§4.8；luaTransform 另按 §6.1 强化条款）。（2026-12-28 登记）
+- **Sink 侧（北向）**：`luaNorth`（D1 推送型）豁免裸报文——MQTT 载荷自描述、无外部
+  请求-响应（`SinkEntry.trace = None`，2026-12-28 登记）。**D2 服务端/从站型不是豁免**——
+  按 §5.5 三档取 `Raw` / `Semantic` /（仅加密协议）`None`。
 
 **接入步骤（新增插件必须三处同步）**：
 1. 底层 IO：自己持有 socket 的包一层 `TraceIo<T>`（trace 关闭时 dump 快速路径几乎零成本）；**UDP 等非 AsyncRead/AsyncWrite 语义的传输**，在收发调用点直接调 `io_trace::dump(registry, inst_id, Dir::Tx/Rx, bytes)`——**send/recv 成功之后**再 dump 实际字节（与 `TraceIo` 语义一致；不要在 send 之前 dump 未发出的帧）；带凭据的帧走脱敏路径。
@@ -779,11 +785,20 @@ rs-iot 的全部 Source 共享同一个 tokio runtime（pipeline worker、REST�
 
 ---
 
-## 5. 内置 Sink 开发（北向发布）
+## 5. 内置 Sink 开发（北向出口）
 
-Sink 消费数据发往外部（MQTT broker / 数据库 / 云）。**现役唯一 Sink = `luaNorth`**
-（MQTT 北向，Lua 脚本可编程发布面）；独立 `mqttPub` 插件已删——T8（2026-08）把 `[mqtt]` 配置
-无损迁移为**默认 luaNorth 实例** `mqtt-pub-default`（内置 mqttPub 兼容脚本）。
+Sink = **北向出口插件**：数据从 rs-iot 流向外部。2026-12-28 按对外角色分两型，
+**同一 `Sink` trait、同一 `SinkEntry` 注册、同一 `app_type=north` 启动路由**承载
+（宽化裁决：不新增 `NorthServer` trait——`rx` 通道已死、D2 从 rtdata 现算不经 rx，
+扩 `AppType` 枚举横切面大且可回退性差；未来 D2 多到语义混淆成灾再拆）：
+
+| 型 | 定义 | 现役/规划 | rs-iot 角色 |
+|---|---|---|---|
+| **D1 推送型** | 本地主动把数据发往外部（周期 pull rtdata → PUBLISH/INSERT/…） | `luaNorth`（MQTT，唯一现役）| 客户端 |
+| **D2 服务端/从站型** | 监听端口接受外部主站接入，**按请求从 rtdata 现算应答**（pull + 现算，**不引入第二缓存**，D3 裁决见 `docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md` §3） | 规划：Modbus slave / IEC-104 从站 / OPC UA Server（AGENTS 待办 T3.3 等） | 服务端 |
+
+独立 `mqttPub` 插件已删——T8（2026-08）把 `[mqtt]` 配置无损迁移为**默认 luaNorth 实例**
+`mqtt-pub-default`（内置 mqttPub 兼容脚本）。
 
 ### 5.1 Sink trait 契约
 
@@ -799,13 +814,20 @@ pub trait Sink: Send + Sync {
 }
 ```
 
-### 5.2 两种范式
+**`rx` 通道契约（钉死，防「为什么没人喂 rx」的困惑）**：`rx` 是为未来 push 型逐 tag
+低延迟发布保留的通道，pipeline 当前**不向 Sink fan-out**（`start_sink` 的发送端不写入，
+`rx` 收不到样本）。**D1/D2 均忽略 `rx`、自行从 lux rtdata pull**——这是契约的一部分而非
+疏漏。D2 的服务端生命周期（accept 循环、多主站连接、优雅停机）在 `run` 的
+`token.cancelled()` 分支内自管，与 Source 同构；`InstanceManager::stop` 的 3s 超时同样适用，
+故 accept 与每连接处理都必须在 token 取消后及时退出。
 
-- **pull 模式**（luaNorth 现状）：Sink 不从 `rx` 消费 Sample，而是 mqtt task 独占网络 IO、
-  BatchTick 经 lux `pull` 收拢批量（`KEYS rtdata:*` → 批量取值 → PUBLISH）。多 Source 产出
-  汇 lux，pull 天然聚合 + 单一发布点；`rx` 通道当前是黑洞（`SampleSender::untracked`）。
-- **push 模式**：Sink 从 `rx` 消费 Sample（`InstanceManager::start_sink` 接入）。trait 保留此
-  能力，pipeline 尚不 fan-out 到 sink——留给 v2 逐 tag 低延迟发布场景。
+### 5.2 两种数据范式
+
+- **pull 模式**（D1 luaNorth 现状，D2 唯一许可模式）：task 独占网络 IO，BatchTick 经 lux
+  `pull` 收拢批量（`KEYS rtdata:*` → 批量取值 → PUBLISH / 应答编码）。多 Source 产出汇 lux，
+  pull 天然聚合 + 单一真相源（rtdata 不落盘语义不因北向改变）。
+- **push 模式**（未接线）：Sink 从 `rx` 消费 Sample。trait 保留此能力，留给 v2 逐 tag 低延迟
+  发布场景；启用前须先解决 pipeline fan-out 与 §5.1 契约注释的同步修订。
 
 ### 5.3 北向现状与扩展路径
 
@@ -814,22 +836,83 @@ pub trait Sink: Send + Sync {
   InstanceManager 全套生命周期管理（supervisor/Failed 状态/stat 埋点一体）。
 - **luaNorth 脚本契约**：`auth/up/down/on_connack/on_disconnect` 回调（`down` 即
   `<hwid>/command` 命令订阅转发），详见 `docs/guides/lua-script-guide.md` 北向章节。
-- **新增北向协议**：优先评估 **luaNorth + Lua 脚本**（零编译，MQTT 之外协议再议）；
-  确需 Rust 进程内实现时：实现 `Sink` trait + `inventory::submit! { SinkEntry {...} }`，
-  `startinst` 对 `app_type=north` 走 `start_sink`（R4 起支持，此前被 400 拒）。
+- **新增北向协议**：D1 型优先评估 **luaNorth + Lua 脚本**（零编译）；D2 服务端形态 Lua
+  脚本不适用（无 listen 语义），走 Rust 进程内：实现 `Sink` trait +
+  `inventory::submit! { SinkEntry { name, create, trace } }`（`trace` 按 §5.5 三档取），
+  `startinst` 对 `app_type=north` 走 `start_sink`（R4 起支持）。D2 必须独立 feature 门 +
+  优雅降级测试（对标南向协议插件的 §3.4 四步）。
+
+### 5.4 北向日志基线（D1/D2 都强制，继承并强化 §4.8）
+
+在 §4.8 全部条款（tracing / `[pluginName]` 前缀 / 级别 / `status_log_ticker` 周期摘要 /
+不输出敏感信息）之上，北向特有的三条：
+
+1. **摘要行含出口指标**：D1 = 已发布批量数/点数、broker 连接态、发布失败数；D2 = **在线主站
+   连接数**、累计请求数/应答失败数/未映射点命中数。字段语义真实性要求同 §4.8.1。
+2. **会话日志（D2 强制，D1 适用）**：外部对端接入/断开各一行 info，**带对端标识**——D1 为
+   broker 端点，D2 为主站来源地址 + 协议侧身份（Modbus unit id / 104 主站公共地址 /
+   OPC UA Session 信息）。每个 D2 连接都是外部系统，接入面必须可审计。
+3. **下行命令链路日志（D2 强制）**：主站写 → `ctl_registry` 投递南向 → 实例回执 → 回答主站，
+   这条链每步可查（受理/转发/成功/失败/超时/目标实例未注册）。REST/MQTT 写入口的
+   `declare_write_ack`/`finish_write` 语义（§4.6）同样适用于 D2——主站写的结果必须真实回给
+   主站，不得先回成功后异步改口。
+
+### 5.5 北向报文诊断三档（`SinkEntry.trace`，对齐 §4.12 机制）
+
+机制与南向同源（`TraceRegistry` 按 `inst_id` 键控、按需激活、不落盘、`MAX_DUMP_BYTES` 截断、
+敏感帧脱敏、roster `trace_capable`/`trace_kind` 由注册表派生——`plugin_trace_kind` 统一查
+Source/Sink 两表，**Sink 接入诊断面时 API/前端零改动**）。差异在**接入义务按角色定档**：
+
+| 档 | `TraceKind` | 适用 | 要求 |
+|---|---|---|---|
+| **仅日志** | `None` | D1 全部（载荷自描述、无外部请求-响应，线缆报文无诊断价值）；D2 中会话加密的协议（OPC UA Server——安全层使裸字节无意义，同南向 opcua 豁免逻辑） | §5.4 基线全部满足 |
+| **语义行** | `Semantic` | D2 中协议库自管 socket 的（104 从站若用现成库、OPC UA Server） | §4.12「语义日志标准」5 条**原样适用且天然契合服务端**：主站每请求一行（`dir=tx`→应答、`dir=rx`→请求）、未映射点单独一行、写命令请求/确认/回读一行；**每行带主站标识** |
+| **完整报文** | `Raw` | D2 中自研栈/自持监听 socket 的（Modbus slave 用 `tokio-modbus` server——待评估能否拿到裸流；104 从站自研） | 收发点包 `TraceIo<T>` 或直接 `io_trace::dump`（§4.12 接入步骤）；敏感帧（带口令的写帧）脱敏 |
+
+**方向语义（D2 必须按此定义，否则 dump 读反）**：`Dir::Rx` = 收到主站请求，`Dir::Tx` = 发出
+响应——与南向（rs-iot 发起请求）**相反**。语义行/报文的 `dir` 字段一律按本表取。
+
+**激活盲区**：D2 的流量触发方是外部——激活 trace 后若主站无请求，无报文是**正常状态**不是
+bug；验收用例（§4.12 步骤 3）须自带流量（测试内扮演主站发一条请求再断言诊断行）。
+
+**D2 现役无实例**：本档为规范先行；首个从站插件（T3.3 北向 Modbus slave）落地时按接入步骤
+回填 `trace` 字段与激活用例，并在本节登记为范例。
 
 ---
 
-## 6. Processor 开发（L2 数据转换）——**冻结**
+## 6. 订阅型变换与 Processor
+
+### 6.1 luaTransform（C 类：总线变换 / 订阅型处理器）——日志强化（强制）
+
+`luaTransform` 是 Source 订阅型：订阅 EventBus 点值变更 → Lua 脚本计算 → 衍生点/告警经
+`SampleSender` 回 hub（不占 Processor 位）。它**无外部协议连接**，报文 trace 不适用
+（`SourceEntry.trace = None`，豁免理由对标 dataSim：非网络 IO），但**脚本与订阅面必须有
+专属可观测性**。在 §4.8 通用条款之上，追加四条：
+
+1. **脚本执行可观测**：每拍脚本耗时计入 StatTracker（`tick_ok(elapsed_ms)`）；脚本超时/
+   异常必打 warn，**含脚本名与出错位置**（Lua error 的消息串带 `文件:行号` 前缀，原样输出，
+   不得只打 "script error"）。
+2. **订阅规模入摘要**：周期摘要行必含 **订阅点数 / 每拍处理条数 / EventBus 丢弃计数**
+   （`subscribe_fail` 类计数器）——EventBus 积压/丢弃是 C 类特有故障模式，缺这一条则
+   「衍生点不更新」无从定位。
+3. **产出记账**：每拍产出衍生点数、告警触发/清除数进摘要（对标 `limit_alarm` 的
+   `[alarm]` 前缀行——告警写动作逐条 info，计数进摘要）。
+4. **脚本版本变更日志**：脚本热更/托管包版本切换打 info（脚本名 + 新旧版本/哈希 + 生效
+   实例）；`vm_restart_count`/`script_version` 进 `extra`（已有项，摘要行引用其值）。
+
+新增同类「订阅内部总线做计算」的插件按本节全部条款执行；数据加工需求**一律优先
+luaTransform 范式**（§6.2 冻结裁决不变）。
+
+### 6.2 Processor（L2 数据转换）——**冻结**
 
 Processor 在 pipeline 内转换 Sample（hub → Processor → lux rtdata）。
 
 > **Q7 裁决（2026-08）：冻结不接线**。`lib.rs` 构建 pipeline 时**恒用 `Passthrough`**
 > （rhai 不经配置切换）；feature `transform` 已出 default，仅为保留解冻入口。
 > **数据加工一律走 `luaTransform`**（Source 订阅型：消费 EventBus 上的点值变更做计算/衍生点，
-> 产出经 SampleSender 回 hub，不占 Processor 位）——新增转换需求先看 luaTransform 范式。
+> 产出经 SampleSender 回 hub，不占 Processor 位）——新增转换需求先看 §6.1 luaTransform 范式。
 
-### 6.1 Processor trait 契约
+#### 6.2.1 Processor trait 契约
 
 ```rust
 #[async_trait]
@@ -839,12 +922,12 @@ pub trait Processor: Send + Sync {
 }
 ```
 
-### 6.2 现有实现
+#### 6.2.2 现有实现
 
 - `transform::passthrough::Passthrough`：恒定使用，原样透传
 - `transform::rhai::RhaiProcessor`（feature `transform`，**冻结 deprecated**）：存在但不被接线
 
-### 6.3 新增 Processor
+#### 6.2.3 新增 Processor
 
 原则上不新增（见本节开头冻结裁决）。确需解冻：实现 trait + `src/transform/` 新文件 +
 `lib.rs` 接线选择逻辑——须先在 decisions 登记推翻 Q7 的新裁决。
@@ -1110,6 +1193,19 @@ Rust 模块系统对 `foo.rs` vs `foo/mod.rs` 透明，迁移**零代码改动**
 - [ ] `pub` 项有 `///` doc 注释（中文）
 - [ ] 单测覆盖纯函数（解析/编解码/类型映射）
 - [ ] 本机 `just check` 全绿（fmt / docs / layers / clippy 四档 / test / check-s7-eip / check-protocols / check-ecat，见 §10）
+
+新增内置 **Sink**（北向出口）时，在上方通用条目（命名/日志/`StatTracker`/配置容错/取消/
+feature 门/测试门槛同样适用）之上，逐项确认：
+
+- [ ] 判定角色：D1 推送型（能用 Lua 脚本就别写 Rust，§5.3）还是 D2 服务端/从站型
+- [ ] `inventory::submit! { SinkEntry { name, create, trace } }`——`trace` 按 [§5.5](#55-北向报文诊断三档sinkentrytrace对齐-412-机制) 三档取
+- [ ] 忽略 `rx`、从 lux rtdata pull（§5.1 契约）；**不引入第二缓存**（D3 裁决）
+- [ ] 日志基线三条齐（§5.4）：摘要含出口指标 / 会话日志带对端标识 / D2 下行链路每步可查
+- [ ] D2：`dir` 语义按 §5.5 定义（Rx=主站请求、Tx=响应，与南向相反）
+- [ ] D2：主站写经 `ctx.ctl_registry` 下行 + `declare_write_ack`/`finish_write` 回执真实回主站（§4.6）
+- [ ] D2：accept 与每连接处理在 `token.cancelled()` 后及时退出（stop 3s 超时）
+- [ ] 激活用例自带流量（测试内扮演主站/发布者，§5.5 激活盲区）
+- [ ] 独立 feature 门 + 关档优雅降级测试（`find_sink` 路径，对标 §3.4）
 - [ ] **平台受限依赖**：用 `target.'cfg(...)'.dependencies` 隔离；非目标平台 feature 可被请求但插件不注册，`find_source` 优雅降级（`ethercatClient` 是现行范例）
 - [ ] **PDO 写回执语义**：回执只能在写入序号随一次成功 `tx_rx` 上线后返回；代际切换/链路故障时必须回错，不得静默丢写（`ethercatClient` 的 `write_seq`/`flushed_seq`）
 - [ ] **受限协议 e2e**：无 root/外部 C++ 对端时，Lane B 无特权对端必须真跑；Lane A 等需 root 的路径不进主 CI，报告须明写未跑（`ethercatClient` §6/§11）

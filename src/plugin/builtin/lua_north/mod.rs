@@ -643,9 +643,12 @@ fn sync_north_stats(
 }
 
 // 静态注册到 inventory（编译期，编进单一二进制）——SinkEntry 首个接线者。
+// trace = None：D1 推送型北向（指南 §5.5 三档中的「仅日志」档）——MQTT 载荷自描述、
+// 无外部请求-响应，线缆报文无诊断价值，可观测性走日志基线（§5.4）与 io 回调日志。
 inventory::submit! {
     crate::plugin::registry::SinkEntry {
         name: "luaNorth",
         create: || Box::new(LuaNorth),
+        trace: crate::plugin::registry::TraceKind::None,
     }
 }
