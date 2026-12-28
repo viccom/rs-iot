@@ -28,7 +28,7 @@
 
 中间件按顺序判定，**任一通过即放行**：
 
-1. **白名单**：`/api/v1/user/login`、`/api/v1/user/register`（注：`register` 路由**当前未注册**，白名单项悬空）、`/metrics`（Prometheus 抓取，机器出口）、`/apitest*`
+1. **白名单**：`/api/v1/user/login`、`/api/v1/user/register`（注：`register` 路由**当前未注册**，白名单项悬空）、`/metrics`（Prometheus 抓取，机器出口）
 2. **`X-Access-Key` 直通**：请求头 `x-access-key` 与 lux `GET accesskey` 的值非空且相等 → 放行（机器对机器，对标 Lite_IOT `globalAccessKey`）
 3. **JWT**：`Authorization: Bearer <jwt>` 或裸 `<jwt>`（中间件自动剥离可选的 `Bearer ` 前缀，`auth.rs` auth_middleware）或 Cookie `token=<jwt>`，HS256 校验
 
@@ -268,12 +268,11 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
   验证实时数据只能走本端点（或 §4.14 SSE）；配置类数据（users/instances/devmodels/devreg…）
   才在 RESP 口
 
-### 4.9 静态前端（`frontend.rs`，rust-embed）
+### 4.9 静态前端
 
-| Method | Path | 鉴权 | 响应 |
-|---|---|---|---|
-| GET | `/apitest` | 公开 | 内嵌 apiTest 页面（`index.html`） |
-| GET | `/` | JWT | 302 → `/apitest`（未带凭据访问根路径会得 401） |
+**核心程序（`rs-iot`）不提供任何前端**（2026-12-28 决策，见 [core-drops-embedded-frontend](../decisions/2026-12-28-core-drops-embedded-frontend.md)）——它只提供核心功能与 REST/SSE API；本端口（默认 `:8790`）是纯 API，`GET /` 无页面。曾内嵌的 `/apitest`（apiTest）与 `/scada`（SCADA 终端）两页已随之删除。
+
+管理台（v2）及其后续各版本前端**不嵌进核心**，由网关/独立前端服务提供：当前 `rsiot-gateway` 编译期嵌入 `frontend-v2/dist`，在 `:18080` 的 `/` 提供（见 [前端 v2 切换记录](../ops/frontend-v2-cutover.md)）。
 
 ### 4.10 可观测性（`routes_metrics.rs` / `routes_stat.rs` / `routes_trace.rs` / `routes_logs.rs`）
 

@@ -14,7 +14,6 @@ use lux::EmbeddedClient;
 use std::sync::Arc;
 
 pub mod auth;
-pub mod frontend;
 pub mod routes_alarm;
 pub mod routes_command;
 pub mod routes_device;
@@ -95,7 +94,7 @@ pub struct AppState {
 pub const PUBLIC_PATHS: &[&str] = &["/api/v1/user/login", "/api/v1/user/register", "/metrics"];
 
 pub fn is_public(path: &str) -> bool {
-    PUBLIC_PATHS.contains(&path) || path.starts_with("/apitest") || path.starts_with("/scada")
+    PUBLIC_PATHS.contains(&path)
 }
 
 /// 统一 JSON 错误响应：`{"error":{"code","message",...extra}}`。
@@ -442,11 +441,7 @@ pub fn build_router(state: AppState) -> axum::Router {
         // 日志 ring buffer 快照(最近 N 条结构化日志;默认 JWT 保护)
         .route("/api/v1/logs/recent", get(routes_logs::recent))
         // SSE 实时推送(日志/报文/实例状态;默认 JWT 保护,走 cookie)
-        .route("/api/v1/events", get(routes_events::events))
-        // 静态前端
-        .route("/apitest", get(frontend::index_redirect))
-        .route("/scada", get(frontend::scada_terminal))
-        .route("/", get(frontend::root_redirect));
+        .route("/api/v1/events", get(routes_events::events));
 
     // Lua stdlib 清单/同步（设计 §3.5/§3.6 D1）：handler 依赖 lua_core → lua 门控；
     // sync 另需 reqwest → lua-http 门控。裁剪 feature 时端点随编译缺席（handler 同名

@@ -511,7 +511,7 @@ pub async fn run_app_with_shutdown(
     let axum_handle = tokio::spawn(async move {
         match tokio::net::TcpListener::bind((api_bind_host.as_str(), api_port)).await {
             Ok(listener) => {
-                tracing::info!("REST API listening on :{api_port} (apiTest: http://localhost:{api_port}/apitest)");
+                tracing::info!("REST API listening on :{api_port} (核心不内嵌前端，管理台经 gateway / 独立前端服务提供)");
                 if let Err(e) = axum::serve(listener, app).await {
                     tracing::error!("axum serve error: {e}");
                 }

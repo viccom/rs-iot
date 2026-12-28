@@ -69,8 +69,9 @@ curl -H "Authorization: <token>" "localhost:8790/api/v1/inst/stats?inst_id=mb1" 
 curl -X POST -H "Authorization: <token>" -H 'Content-Type: application/json' \
   -d '{"inst_id":"mb1","duration_secs":60}' localhost:8790/api/v1/inst/trace       # 激活报文 trace
 curl -H "Authorization: <token>" "localhost:8790/api/v1/logs/recent?level=warn&limit=20"  # 最近日志快照
-# 浏览器：http://localhost:8790/apitest
+# 核心程序不内嵌前端（2026-12-28 决策）：本端口是纯 API；管理台经 gateway 提供
 ```
+> 本端口（默认 `:8790`）只服务 REST/SSE API，无页面。管理台 v2 由 `rsiot-gateway` 在 `:18080/` 提供（[切换记录](docs/ops/frontend-v2-cutover.md)）。
 
 ## 服务化
 

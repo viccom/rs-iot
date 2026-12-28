@@ -94,8 +94,8 @@ tower-http = { version = "0.6", features = ["trace", "cors"] }
 # lux ≥0.37.1 用 aws_lc_rs，feature 合一后若两侧各启一个 → 运行时 panic
 # "Could not automatically determine the process-level CryptoProvider"）。
 jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
-rust-embed = { version = "8", features = ["mime-guess"] }
-mime_guess = "2"
+# lua_core/stdlib.rs 嵌入 stdlib 种子用；mime-guess feature 随 api 静态前端移除而不再需要。
+rust-embed = "8"
 
 # OPC UA 南向插件（async-opcua：freeopcua 社区接棒 locka99 的现代纯 async 实现）
 async-opcua = { version = "0.19", default-features = false, features = ["client"], optional = true }
