@@ -5,7 +5,7 @@
 > **决策人**：用户（形态清单与四项裁决见 §1/§4/§5）；结构分析与分期为 Agent 建议
 > **实施**：2026-12-28 **P0（rsiot-web 正式化，§4.2 清单 1-2）**——`cargo build --release -p rsiot-web` 落 `bin-backup/rsiot-web/20261228-7d371a1/`（5.3 MiB stripped，buildinfo 在案）；warden 服务 `rsiot-web` 注册并启动（配置 `warden/config/rsiot-web.toml`，health tcp:20020），手工 debug 进程已停；验收：静态 200 / SPA fallback / 带扩展名 404 / 登录转发 + 反代认证边界（401/200）/ SSE 实时帧 / 局域网入口，全过
 > **代码**：`crates/rsiot-web/src/main.rs`（路由与配置）、`crates/rsiot-web/src/proxy.rs`（反代/登录转发）、`crates/rsiot-web/src/static_assets.rs`（嵌入 dist）
-> **遗留**：P1（nginx 托管样例 + 部署 README + 核心首启安全引导 + rsiot-mcp 并入 A）、P2（B 进程内 HTTP MCP、（若立项）RBAC/审计）、P3（薄客户端 A）、P4（薄客户端 B → gateway 下线）；gateway 下线的前置条件（`/hmi` 归宿）未决
+> **遗留**：P1（nginx 托管样例 + 部署 README + 核心首启安全引导 + rsiot-mcp 并入 A）、P2（B 进程内 HTTP MCP、（若立项）RBAC/审计）、P3（薄客户端 A）、P4（薄客户端 B）；gateway 已按用户裁决于 2026-12-28 提前下线（§4.3 执行记录），`/hmi` 托管暂无归宿
 > **取代/收敛**：本文 §4.3 取代「多系统网关分层」（`docs/designs/2026-08-18-multi-system-gateway-design.md`，旧项 accepted 未实施，已回写 superseded）——gateway 终局为冻结下线而非分层扩展
 > **关联**：[核心去前端 ADR](../decisions/2026-12-28-core-drops-embedded-frontend.md)（本文全部形态的前置决策）；[前端 v2 切换记录](../ops/frontend-v2-cutover.md)
 > **任务前缀**：PDF
@@ -69,7 +69,7 @@
 - **即刻起功能冻结**：只修缺陷不加功能。AI 面（serve 反代 / providers / attachments / token 桥）的后续演进全部转向薄客户端 B（§6）；SCADA 平台能力不投 gateway（§5 暂缓）。
 - **现存职能的归宿**：`/api/rsiot/*` 反代 + 嵌入前端 + 登录 → rsiot-web 已平替；层1 JWT → 刻意不再需要（核心自鉴权，rsiot-web 无 secret）；`/hmi` + `/hmi/widgets` 托管 → 下线前须有归宿（候选：rsiot-web 扩 hmi_router / nginx 样例如 `hmi-studio-v2` 静态目录约定 / 并入平台版），这是下线的**前置条件**；`iot.gxai.site` 公网入口 → 切到 rsiot-web（warden 反代加一条路由即可，模式同 `sim`/`warden` 子域）。
 - **下线触发**：薄客户端 B 成型 + `/hmi` 归宿落地后，gateway 退役归档（文档回写 `superseded`，二进制移 archive）。过渡期保持现状运行，不拆不删。
-- 旧设计 `2026-08-18-multi-system-gateway-design.md`（workspace 拆 crate + 配置 v2）：被本文收敛，不再按该路线实施。
+- **执行记录（2026-12-28，用户裁决提前下线）**：warden `rsiot-gateway` 已 `stopped`（18080 无监听）；warden 反代 `iot.gxai.site` / `*.iot.gxai.site` 改指 `rsiot-web:20020`（HTTPS 实测 200），`warden.iot.gxai.site`/`sim.`/`simv2.` 路由不受影响；`/hmi`（HMI 托管）随之下线、暂无宿主——若后续需要，按上文候选方案补（rsiot-web hmi 路由或 nginx 静态托管）；`rs-iot/gateway.toml` 与配置保留作回滚材料，warden 服务条目保留（stopped，不再启用）。复活方式：warden `start rsiot-gateway` + 反代路由临时指回 18080。
 
 ### 4.4 前端宿主契约（写为规范条款）
 
