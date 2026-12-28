@@ -13,22 +13,26 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8"
-tower = "0.5"
 # stream feature：SSE 裸字节流透传用 bytes_stream()（对标 gateway proxy.rs §五关键决策）。
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+# signal：SIGTERM/SIGINT 优雅停机；sync：停机广播用的 watch 通道。
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 futures-util = "0.3"
 # 静态前端嵌入（与 rsiot-gateway 同栈同目录，二进制独立部署不需随附静态文件）。
-rust-embed = { version = "8", features = ["mime-guess"] }
+rust-embed = "8"
 mime_guess = "2"
+# trace：请求级日志/耗时骨架；catch-panic：handler panic 转 500 而非断连（对标 gateway 未做、本次补齐）。
+tower-http = { version = "0.6", features = ["trace", "catch-panic"] }
+# 静态资源零拷贝响应体：Bytes::from_static/from(Vec) 避免每个请求 memcpy 一份嵌入文件。
+bytes = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
+# 集成测试用 ServiceExt::oneshot 直接驱动 Router（不再依赖 cargo run + 手工端口）。
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"

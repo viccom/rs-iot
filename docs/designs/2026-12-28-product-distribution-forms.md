@@ -64,6 +64,8 @@
 3. 分发件：`rsiot-web` 二进制 + `rsiot-web.toml` 模板 + **nginx 托管样例**（`/api/rsiot/* → 核心` 反代 + `/api/gw/login → /api/v1/user/login` 转发 + 静态 dist，同源零 CORS）+ 一页部署 README；
 4. （可选）公网入口反代域名。
 
+**深度审查与修复（2026-12-28，P0 完成后）**：对 `crates/rsiot-web` 做两份独立审查（自审 + 独立 reviewer），发现并修复 18 项（`file:line` 与实测证据见提交信息）：高——配置加载静默降级（改 fail-fast）· 上游无读超时（改 30s 超时 → 504）· 无优雅停机（改有界 drain 5s）· 公开域名下 `/metrics` 匿名可读（跨仓，待裁）；中——多值响应头被折叠（改 `append`）· `login` 读体失败洗成 200（改回 502）· Authorization 重复注入（改去重 + query token 优先）· `rsiot_base` 尾斜杠/缺 scheme 无校验（改启动期拒绝 + 去尾斜杠）· 无请求日志与 panic 隔离（加 `TraceLayer`/`CatchPanicLayer`）；低——静态零拷贝 · ETag/304 · `/api/*` 未知前缀 404 · 方法限制 405 · `Connection` 点名头摘除 · content-type 透传 · 依赖清理 · 非 TTY 关色。**补齐测试缺口**：拆 `lib.rs`+`main.rs`，新增 9 条集成测试（反代/登录/静态行为路径，此前零覆盖）。所有修复以 release 构建实测复核（配/超时/停机/多值头/去重/抓包基线全部复现修复后行为）。
+
 ### 4.3 rsiot-gateway：功能冻结 → 最终下线（用户裁决）
 
 - **即刻起功能冻结**：只修缺陷不加功能。AI 面（serve 反代 / providers / attachments / token 桥）的后续演进全部转向薄客户端 B（§6）；SCADA 平台能力不投 gateway（§5 暂缓）。
