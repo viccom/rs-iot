@@ -3,7 +3,7 @@
 > **状态**：partially-implemented（P0 已执行；P1–P4 待排期）
 > **日期**：2026-12-28
 > **决策人**：用户（形态清单与四项裁决见 §1/§4/§5）；结构分析与分期为 Agent 建议
-> **实施**：2026-12-28 **P0（rsiot-web 正式化，§4.2 清单 1-2）**——`cargo build --release -p rsiot-web` 落 `bin-backup/rsiot-web/20261228-7d371a1/`（5.3 MiB stripped，buildinfo 在案）；warden 服务 `rsiot-web` 注册并启动（配置 `warden/config/rsiot-web.toml`，health tcp:20020），手工 debug 进程已停；验收：静态 200 / SPA fallback / 带扩展名 404 / 登录转发 + 反代认证边界（401/200）/ SSE 实时帧 / 局域网入口，全过
+> **实施**：2026-12-28 **P0（rsiot-web 正式化，§4.2 清单 1-2）**——`cargo build --release -p rsiot-web` 落 `bin-backup/rsiot-web/20261228-7d371a1/`（5.3 MiB stripped，buildinfo 在案；**2026-12-28 审查修复后部署副本更新为 `bin-backup/rsiot-web/20261228-67e6d90/`**，旧副本按用户裁决不保留）；warden 服务 `rsiot-web` 注册并启动（配置 `warden/config/rsiot-web.toml`，health tcp:20020），手工 debug 进程已停；验收：静态 200 / SPA fallback / 带扩展名 404 / 登录转发 + 反代认证边界（401/200）/ SSE 实时帧 / 局域网入口，全过
 > **代码**：`crates/rsiot-web/src/main.rs`（路由与配置）、`crates/rsiot-web/src/proxy.rs`（反代/登录转发）、`crates/rsiot-web/src/static_assets.rs`（嵌入 dist）
 > **遗留**：P1（nginx 托管样例 + 部署 README + 核心首启安全引导 + rsiot-mcp 并入 A）、P2（B 进程内 HTTP MCP、（若立项）RBAC/审计）、P3（薄客户端 A）、P4（薄客户端 B）；gateway 已按用户裁决于 2026-12-28 提前下线（§4.3 执行记录），`/hmi` 托管暂无归宿
 > **取代/收敛**：本文 §4.3 取代「多系统网关分层」（`docs/designs/2026-08-18-multi-system-gateway-design.md`，旧项 accepted 未实施，已回写 superseded）——gateway 终局为冻结下线而非分层扩展
