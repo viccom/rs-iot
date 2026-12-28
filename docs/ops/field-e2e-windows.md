@@ -13,7 +13,7 @@
                           │                                            │
  浏览器 :8080 ──► rsiot-gateway ─┬─ /api/rsiot/* ► rs-iot REST :8790 ◄─┤ modbus-tcp 实例 ─► 模拟器 :502
  (嵌入前端 dist)                 └─ /api/agent/* ► reasonix serve :8787 ◄─┤ modbus-rtu 实例 ─► COM2 ⇄ COM3(模拟器 RTU 从站)
-                                     └─ stdio spawn rsiot-mcp.exe        └─ opcua 实例 ────► 模拟器 opc.tcp://127.0.0.1:4840
+                                     └─ stdio spawn rs-iot mcp           └─ opcua 实例 ────► 模拟器 opc.tcp://127.0.0.1:4840
  rs-iot 内嵌 lux RESP :6390（redis-cli 直查）        模拟器控制台 :8090
  北向 MQTT：broker.emqx.io:1883（上行 <hwid>/<devid>/datas，下行 <hwid>/command）
 ```
@@ -22,7 +22,7 @@
 |---|---|---|
 | 设备模拟器 simulator | Modbus TCP :502 / RTU COM3 / OPC UA :4840 / 控制台 :8090 | 100 点表（四种 Modbus 区、全部数据类型、多种源），源码 `G:\github\simulator` |
 | rs-iot 主程序 | REST :8790 / lux :6390 | 工业采集核心 |
-| reasonix serve | :8787 | AI agent 宿主（token 鉴权），spawn rsiot-mcp |
+| reasonix serve | :8787 | AI agent 宿主（token 鉴权），spawn `rs-iot mcp`（薄壳 `rsiot-mcp` 兼容） |
 | rsiot-gateway | :8080 | 前端入口 + 反代 rs-iot/reasonix |
 | warden | :8789 | 进程监护（启停/健康检查/日志/崩溃自愈/Job Object 清进程树） |
 
@@ -32,7 +32,7 @@
 
 | 文件 | 来源 |
 |---|---|
-| `bin/rs-iot.exe`、`bin/rsiot-gateway.exe`、`bin/rsiot-mcp.exe` | rs-iot 仓库 `cargo build -j 2 --release -p rs-iot -p rsiot-gateway -p rsiot-mcp`（前端改动需先 `cd frontend && npm run build` 再重编 gateway 嵌入） |
+| `bin/rs-iot.exe`、`bin/rsiot-gateway.exe`、`bin/rsiot-mcp.exe` | rs-iot 仓库 `cargo build -j 2 --release -p rs-iot -p rsiot-gateway`（`rsiot-mcp.exe` 是主 crate 的兼容薄壳，随 `-p rs-iot` 一起产出；主形态为 `rs-iot mcp`） |
 | `warden/warden.exe` | warden 仓库（`E:\github.com\warden`）`cargo build --release` |
 | `bin/reasonix.exe` | Reasonix 官方发布单二进制（Go） |
 | `simulator/dist/simulator.exe` | 模拟器仓库（`G:\github\simulator`）发行包 **simulator-dist.zip 解压即用，必备** |
@@ -117,7 +117,7 @@ warden 是 supervisord 风格的监护 daemon：统一拉起/监护/观测一组
 | `priority` | 小者先启动、后停止（本场：模拟器 0 → rs-iot 1 → reasonix 5 → gateway 10） |
 | `auto_start` | warden daemon 启动时是否自动拉起。**本场全 false**——reasonix 需先注入 JWT，顺序编排由 start-rsiot.bat 走 API 完成 |
 | `auto_restart` | 崩溃自愈（指数退避，超限熔断进 Failed 等手动重启）。核心服务 true，agent false |
-| `graceful_timeout_secs` | 优雅停止等待，超时强杀**整棵进程树**（Windows Job Object，杀 reasonix 连带 rsiot-mcp 孙进程无孤儿） |
+| `graceful_timeout_secs` | 优雅停止等待，超时强杀**整棵进程树**（Windows Job Object，杀 reasonix 连带 `rs-iot mcp` 孙进程无孤儿） |
 | `[service.health]` | TCP 端口探测，状态机 unknown→healthy/failed |
 | `environment` | 注入环境变量（reasonix 的 REASONIX_HOME 等） |
 

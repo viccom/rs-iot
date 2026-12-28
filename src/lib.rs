@@ -40,6 +40,9 @@ pub mod io_trace;
 mod log_cleanup;
 /// 日志 ring buffer（P1 子系统 3）：tracing layer 截获最近 N 条日志到内存。
 pub mod log_ringbuffer;
+/// MCP server（A：`rs-iot mcp` stdio 子命令 + `rsiot-mcp` 兼容薄壳）。
+#[cfg(feature = "mcp")]
+pub mod mcp;
 /// 设备模型注册表（物模型）域：地址参数化/属性合并/类型校验/存储/迁移。
 pub mod model;
 /// mole 反代编排域（RPX P0 只读）：client/server 探针，默认关零出网。

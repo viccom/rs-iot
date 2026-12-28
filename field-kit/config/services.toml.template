@@ -46,11 +46,11 @@ type = "tcp"
 host = "127.0.0.1"
 port = 8790
 
-# ── 2. reasonix serve（AI agent 宿主 :8787，spawn rsiot-mcp）──────
+# ── 2. reasonix serve（AI agent 宿主 :8787，spawn `rs-iot mcp`）──────
 [[service]]
 name         = "reasonix"
 display_name = "Reasonix AI Agent"
-description  = "AI agent 宿主，:8787，stdio spawn rsiot-mcp"
+description  = "AI agent 宿主，:8787，stdio spawn rs-iot mcp"
 command      = "__ROOT__/bin/reasonix.exe"
 args         = ["serve", "-addr", "127.0.0.1:8787", "--no-open"]
 working_dir  = "__ROOT__/work"
@@ -58,7 +58,7 @@ environment  = { REASONIX_HOME = "__ROOT__/home", REASONIX_CREDENTIALS_STORE = "
 priority     = 5
 auto_start   = false
 auto_restart = false                 # agent 交互进程，崩溃经 warden UI 手动重启
-graceful_timeout_secs = 15           # 给 stdio plugin（rsiot-mcp）清理留时间
+graceful_timeout_secs = 15           # 给 stdio plugin（rs-iot mcp）清理留时间
 [service.health]
 type = "tcp"
 host = "127.0.0.1"

@@ -81,11 +81,11 @@ pub async fn auth_middleware(State(st): State<AppState>, req: Request, next: Nex
         .get("x-access-key")
         .and_then(|v| v.to_str().ok())
     {
-        if let Ok(lux::EmbeddedValue::Simple(stored)) =
-            st.lux.execute_value("GET", &["accesskey"]).await
-        {
-            if !stored.is_empty() && stored == ak {
-                return next.run(req).await;
+        if let Ok(value) = st.lux.execute_value("GET", &["accesskey"]).await {
+            if let Some(stored) = embedded_key(&value) {
+                if !stored.is_empty() && stored == ak {
+                    return next.run(req).await;
+                }
             }
         }
     }
@@ -127,6 +127,18 @@ pub async fn auth_middleware(State(st): State<AppState>, req: Request, next: Nex
     }
 }
 
+/// 从 lux `GET` 结果取字符串：**RESP GET 返回 `Bulk`**，而 `SET` 的 `+OK` 是 `Simple`。
+///
+/// 历史实现只匹配 `Simple`（2026-12-28 实测：`X-Access-Key` 直通恒 401），
+/// 这里同时接受两种字符串载体，其余类型视为无值。
+fn embedded_key(value: &lux::EmbeddedValue) -> Option<String> {
+    match value {
+        lux::EmbeddedValue::Simple(s) => Some(s.clone()),
+        lux::EmbeddedValue::Bulk(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => None,
+    }
+}
+
 /// 已认证操作者（auth_middleware 注入；审计 who 的唯一来源）。
 #[derive(Debug, Clone)]
 pub struct AuthedUser {
@@ -148,7 +160,23 @@ fn cookie_token(cookie_header: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::cookie_token;
+    use super::{cookie_token, embedded_key};
+    use lux::EmbeddedValue;
+
+    /// 回归：RESP `GET` 返回 **Bulk**，历史实现只认 `Simple` → accesskey 直通一直 401。
+    #[test]
+    fn embedded_key_accepts_simple_and_bulk() {
+        assert_eq!(
+            embedded_key(&EmbeddedValue::Simple("k1".into())).as_deref(),
+            Some("k1")
+        );
+        assert_eq!(
+            embedded_key(&EmbeddedValue::Bulk(bytes::Bytes::from_static(b"k2"))).as_deref(),
+            Some("k2")
+        );
+        assert_eq!(embedded_key(&EmbeddedValue::Nil), None);
+        assert_eq!(embedded_key(&EmbeddedValue::Int(7)), None);
+    }
 
     /// 基本形态：单对 token cookie。
     #[test]

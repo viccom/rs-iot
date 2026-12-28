@@ -184,10 +184,31 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
             json!({}),
         );
     };
-    let token = q
-        .catalog_token
-        .clone()
-        .or_else(|| st.config.devmodel_catalog_token.clone());
+    if let Err(message) = crate::api::catalog_policy::validate_catalog_url(&base) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            message,
+            json!({}),
+        );
+    }
+    // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
+    let token = match crate::api::catalog_policy::resolve_catalog_token(
+        q.catalog_url.as_deref(),
+        st.config.devmodel_catalog_url.as_deref(),
+        q.catalog_token.as_deref(),
+        st.config.devmodel_catalog_token.as_deref(),
+    ) {
+        Ok(token) => token,
+        Err(message) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "catalog_invalid",
+                message,
+                json!({}),
+            );
+        }
+    };
     let projection =
         match resolve_projection(q.projection.as_deref(), &st.config.devmodel_projection) {
             Ok(value) => value,
@@ -254,10 +275,31 @@ pub async fn pull(State(st): State<AppState>, Json(req): Json<PullBody>) -> Resp
             json!({}),
         );
     };
-    let token = req
-        .catalog_token
-        .clone()
-        .or_else(|| st.config.devmodel_catalog_token.clone());
+    if let Err(message) = crate::api::catalog_policy::validate_catalog_url(&base) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            message,
+            json!({}),
+        );
+    }
+    // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
+    let token = match crate::api::catalog_policy::resolve_catalog_token(
+        req.catalog_url.as_deref(),
+        st.config.devmodel_catalog_url.as_deref(),
+        req.catalog_token.as_deref(),
+        st.config.devmodel_catalog_token.as_deref(),
+    ) {
+        Ok(token) => token,
+        Err(message) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "catalog_invalid",
+                message,
+                json!({}),
+            );
+        }
+    };
     let projection =
         match resolve_projection(req.projection.as_deref(), &st.config.devmodel_projection) {
             Ok(value) => value,

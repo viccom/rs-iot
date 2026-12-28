@@ -36,6 +36,9 @@ enum Command {
     Install,
     /// 卸载系统服务
     Uninstall,
+    /// 以 stdio 运行 MCP server（reasonix `[[plugins]]` spawn 入口）
+    #[cfg(feature = "mcp")]
+    Mcp,
     /// 被 SCM 调用的服务入口（Windows only，由 install 注册的 binPath 触发）
     #[cfg(windows)]
     Service,
@@ -59,6 +62,10 @@ async fn main() -> anyhow::Result<()> {
             let (_log_guard, _ring_buffer, _event_bus) =
                 rs_iot::init_tracing(None, rs_iot::config::DEFAULT_EVENT_BUS_CAPACITY);
             service::install()?
+        }
+        #[cfg(feature = "mcp")]
+        Command::Mcp => {
+            rs_iot::mcp::run_stdio().await?;
         }
         Command::Uninstall => {
             // init_tracing(None) 恒返回 None guard（仅终端），ring_buffer/event_bus 不用丢弃

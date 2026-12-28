@@ -6,7 +6,7 @@
 
 轻量跨平台工业 IoT 边缘框架（Rust），Go 项目 Lite_IOT（本机 `D:\Go_Codes\Lite_IOT`，对标参考实现）的 Rust 重写与增强。内嵌两个进程内 lux runtime：**配置 runtime**（RESP :6390 + Tiered WAL 持久化）与 **rtdata 内存 runtime**（`Memory + Ephemeral`，不落盘、无监听）——lux 为**同级目录** `../lux` 的 path 依赖，新机器需先按 `docs/ops/lux-upstream-sync-strategy.md` §一.5 恢复（clone 官方 + 从私人 fork 拉补丁）。
 
-**Cargo workspace 结构**（2026-08 起，AI Agent 集成项目引入）：根 `rs-iot` crate（主程序，工业数采核心）+ `crates/rsiot-mcp`（reasonix `[[plugins]]` 子进程，MCP 工具→rs-iot REST 翻译层，照 dbx-mcp 范本）+ `crates/rsiot-gateway`（v3 独立 API Gateway，纯反代 rs-iot+reasonix serve，见 `docs/designs/2026-08-11-ai-agent-integration-v3-design.md`）+ `crates/rsiot-web`（极简独立前端宿主，嵌 frontend-v2/dist + 反代 rsiot API，2026-12-28 核心去前端后新增）。**子 crate 解耦**：核心数据流（pipeline/lux/采集）只在主 crate，AI 集成/前端宿主全在子 crate——改子 crate 零影响主 crate（子 crate 均不依赖主 crate，`Cargo.toml` 可验）。改子 crate：`cargo build -p rsiot-mcp` / `-p rsiot-gateway` / `-p rsiot-web`。
+**Cargo workspace 结构**（2026-08 起，AI Agent 集成项目引入；2026-12-28 mcp 并入核心）：根 `rs-iot` crate（主程序，工业数采核心 + `src/mcp/` MCP 工具→rs-iot REST 翻译层，feature `mcp` 默认开，`rs-iot mcp` stdio 子命令，另带 `rsiot-mcp` 兼容薄壳）+ `crates/rsiot-gateway`（v3 独立 API Gateway，纯反代 rs-iot+reasonix serve，见 `docs/designs/2026-08-11-ai-agent-integration-v3-design.md`）+ `crates/rsiot-web`（极简独立前端宿主，嵌 frontend-v2/dist + 反代 rsiot API，2026-12-28 核心去前端后新增）。**子 crate 解耦**：核心数据流（pipeline/lux/采集）只在主 crate，前端宿主在子 crate——改子 crate 零影响主 crate（子 crate 均不依赖主 crate，`Cargo.toml` 可验）。改子 crate：`cargo build -p rsiot-gateway` / `-p rsiot-web`；MCP 随主 crate 构建（`--no-default-features` 可裁）。
 
 **数据流（hub 模式 + 双总线）**——这是理解全项目的关键。**两条总线**：数据上行（采集→入库）+ 控制下行（写命令→设备）：
 
@@ -43,11 +43,11 @@ POST /api/v1/command/send ─┼─► CtlRegistry.try_send(64) ──► 实例
 
 | crate | 职责 | 现状 |
 |---|---|---|
-| `crates/rsiot-mcp` | reasonix `[[plugins]]` spawn 的 stdio 子进程，把 MCP 工具调用翻译成 rs-iot loopback REST（照 dbx-mcp 范本：rmcp 2.2 + `#[tool]` 宏 + WebBackend JWT）。`server.rs` 声明 25 工具（含 query percent-encode 输入边界防护），`backend.rs` 调 REST | 25 工具完成（list_devices/read_tags/get_status/list_instances/get_recent_logs/send_device_command/start_instance/stop_instance/save_lua_script/get_config）+ risk 三档框架（CriticalWrite 关键设备禁写 P1 后置）+ query encode 单测；48 单测全绿。**已裁决并入核心**（feature `mcp` 默认开 + `rs-iot mcp` 子命令，A 先行、B 进程内 Streamable HTTP 随后，见 [产品形态规划](docs/designs/2026-12-28-product-distribution-forms.md) §4.1） |
+| `src/mcp/`（主 crate 内，feature `mcp`） | reasonix `[[plugins]]` spawn 的 stdio 入口，把 MCP 工具调用翻译成 rs-iot loopback REST（rmcp 3.12 + `#[tool]` 宏 + WebBackend JWT）。`server.rs` 声明 **92 工具**（含 query percent-encode 输入边界防护；`TOOL_RISKS` 为唯一权威源），`tools_{ops,lua,hmi}.rs` 按族分文件，`backend.rs` 调 REST | 92 工具 = 45 只读 / 14 写 / 33 关键写（2026-12-28 扩面+审查修复实测）；58 mcp 单测 + 6 协议测 + 2 CLI/薄壳冒烟。A 阶段（并入 + `rs-iot mcp` + 薄壳）与覆盖扩面已完成；远程授权 `RSIOT_ACCESS_KEY`/`RSIOT_JWT` + 可调超时；B 阶段进程内 Streamable HTTP 端点随后，见 [mcp 并入核心实施计划](docs/designs/2026-12-28-rsiot-mcp-core-merge-plan.md) §九 |
 | `crates/rsiot-gateway` | v3 独立 API Gateway，纯反代 rs-iot:8790 + reasonix serve:8787（`docs/decisions/2026-08-12-gateway-tech-selection.md`：axum 0.8 + reqwest 手写）。`proxy.rs` `forward()` 裸字节流透传（**不用** axum Sse/Event）+ rsiot 凭证转换（query token→Authorization）+ token 防泄漏，`auth.rs` 层1 JWT（复用主 crate jwt_secret）。**前端宿主**：编译期嵌入管理台 v2 `frontend-v2/dist`（2026-12-28 起；核心程序不内嵌前端，见 `docs/decisions/2026-12-28-core-drops-embedded-frontend.md`）；更多前端入口/AI 助手是 gateway 侧后续演进 | B1 全完成（SSE 裸透传 + serve cookie 注入 + health 聚合 + rsiot 鉴权转发）；rust-embed 静态前端嵌入 + SPA fallback；58 测全绿（2026-10-28 实测）。OS 服务化已由 warden 进程监护承担（2026-10-29：systemd 常驻 warden :8789 托管 rs-iot/rsiot-gateway 启停，见「常用命令」warden 注记） |
 | `crates/rsiot-web` | **极简独立前端宿主**（2026-12-28 新增，核心去前端后「各功能版本前端换新方案」的第一个载体）：rust-embed 嵌入 `frontend-v2/dist`（与 gateway 同一份产物）+ `/api/rsiot/*` 反代（REST/SSE 裸透传）+ `/api/gw/login` 登录转发。不做 serve 反代/供应商管理/附件/JWT 本地验签（API 鉴权由 rs-iot 完成，本 crate 不持 jwt_secret）。路由形状对齐 gateway 前端契约（`VITE_API_BASE=/api/rsiot/api/v1` + `loginPath=/api/gw/login`），同一 dist 两宿主通用 | 已落地并本机运行（`:20020`，配置 `rsiot-web.toml` gitignore）；4 单测（hop-by-hop/query token/Bearer 提取） |
 
-子 crate 与主 crate 的耦合边界：gateway/rsiot-web 只透传主 crate REST（零改动）；rsiot-mcp 调主 crate REST，主 crate 已补 2 端点（`POST /api/v1/lua/script/save` 路径白名单 + `GET /api/v1/config` 脱敏，属主 crate 自身能力补全，已实现）。
+子 crate 与主 crate 的耦合边界：gateway/rsiot-web 只透传主 crate REST（零改动）；`src/mcp/` 是主 crate 内的 REST 客户端（不依赖 `crate::api`，分层无环），主 crate 已补 2 端点（`POST /api/v1/lua/script/save` 路径白名单 + `GET /api/v1/config` 脱敏，属主 crate 自身能力补全，已实现）。
 
 **前端工程（管理台 v2，当前主线：`frontend-v2/`）**：独立 Vue3 + Vite + TypeScript + Pinia + vue-router 工程（2026-12-28 阶段 B 已切换：gateway 编译期嵌入 `frontend-v2/dist`；v1 源码归档为 `frontend-v1/`，只读不再构建）。12 条业务路由（总览/实例/数据/告警/控制/设备模型/脚本和包/云端市场/系统日志/外部集成/系统配置/设计规范）+ 登录 + 404；目录 `src/api/`（错误归一化/401/超时）、`src/lib/`（纯函数/域模型/图标/令牌）、`src/stores/`（auth/overview/instances/data/models/scripts/market/syslogs/realtime/trace/caps/system）、`src/components/{ui,layout,domain}/`、`src/views/`、`styles/`；基线 `../docs/designs/2026-12-24-admin-ui-redesign-prototype.html`。**当前交付门禁**（2026-12-28）：Vitest **256 测（37 文件）** + Playwright **83 例**（另有 1 条网关验收需 `GW_BASE`，缺省跳过）+ `vue-tsc --noEmit` + `vite build`；dev `http://192.168.123.1:5280`（`RSIOT_PROXY_TARGET` 缺省 `http://127.0.0.1:8080`，真实后端用 `:20000`）、e2e 端口 `:5296`。切换记录、验收证据与回滚步骤见 [docs/ops/frontend-v2-cutover.md](docs/ops/frontend-v2-cutover.md)（CLOSE-2 已于 2026-12-28 执行）。前端审查修复 RV-01–RV-40 与 CLOSE-1 已完成（见 `docs/designs/2026-12-27-frontend-v2-review-fix-list.md`）。
 
@@ -86,7 +86,7 @@ path 依赖（`../lux` / `../chronix-fork`）、端口与日志配置——**详
 4. **北向 Modbus TCP/RTU Slave**（`T3.3`）——待实施，`tokio-modbus` 自带 server、零新增依赖 → [s7-analog-dlt645-northbound-modbus-todo.md](docs/designs/2026-12-16-s7-analog-dlt645-northbound-modbus-todo.md)
 5. **Chronix compaction 收敛 T0–T8**——已批准（S+C+A、R=4），未动代码 → [history-chronix-compaction-convergence-plan.md](docs/designs/2026-12-11-history-chronix-compaction-convergence-plan.md)
 6. **Lua 单实例多 VM（T-L1–T-L4）**——待实施，收益最大的是 `vm_shards` 分片并行 → [lua-capacity-and-multi-vm-todo.md](docs/designs/2026-12-18-lua-capacity-and-multi-vm-todo.md)
-7. **产品形态规划（`PDF`，2026-12-28 定稿待实施）**——五形态/三档产品；已裁决 rsiot-mcp 并入核心（A 子命令先行）、rsiot-web 正式化、gateway 功能冻结→下线、SCADA 衍生线仅记录不实施；P0=rsiot-web 正式化 → [product-distribution-forms.md](docs/designs/2026-12-28-product-distribution-forms.md)（其 §4.3 取代旧「多系统网关分层」设计）
+7. **产品形态规划（`PDF`）**——五形态/三档产品；rsiot-mcp 并入核心 A 已落地（`src/mcp/` + `rs-iot mcp`，2026-12-28）、B（进程内 Streamable HTTP）待排期；rsiot-web 正式化、gateway 功能冻结→下线、SCADA 衍生线仅记录不实施 → [product-distribution-forms.md](docs/designs/2026-12-28-product-distribution-forms.md)（§4.3 取代旧「多系统网关分层」设计）；A 实施计划见 [mcp 并入核心实施计划](docs/designs/2026-12-28-rsiot-mcp-core-merge-plan.md)
 
 ## 架构原则
 
@@ -102,7 +102,7 @@ rs-iot 是**工业协议网关**：南向 N 种设备协议 × 北向 M 种对�
 | 写入口 | 新代码调 `CtlRegistry::send` / `InstanceManager::send_ctl`（MQTT/REST/服务器回调） | 南向 `cmd_rx` 逻辑、其他写入口 |
 | Processor | `transform/xxx.rs` 实现 Processor trait | 南向/北向 |
 | REST 端点 | `routes_xxx.rs` + `build_router` 注册一行 | 数据面/控制面 |
-| MCP 工具（给 AI agent） | `crates/rsiot-mcp/src/server.rs` 加 `#[tool]` 方法 + 映射主 crate REST | 主 crate 核心数据流/其他工具 |
+| MCP 工具（给 AI agent） | `src/mcp/server.rs` 加 `#[tool]` 方法 + 映射主 crate REST | 主 crate 核心数据流/其他工具 |
 | gateway 路由 | `crates/rsiot-gateway` 加路由（不动主 crate） | 主 crate（gateway 视角零改动）|
 
 **低耦合五机制**：① trait 契约（Source/Sink/Processor，框架依赖抽象）② channel 解耦（hub 512 / cmd 64，异步边界 + 背压）③ lux 作进程内数据总线（RESP 契约，上下游无直接引用）④ `inventory` 静态注册（编译期发现，无注册顺序依赖）⑤ `CancellationToken` + `try_send`（独立启停 + 控制面不阻塞数据面）。
@@ -113,7 +113,7 @@ rs-iot 是**工业协议网关**：南向 N 种设备协议 × 北向 M 种对�
 
 ```bash
 cargo build -j 2                       # debug（主 crate）
-cargo build -j 2 -p rsiot-mcp          # 只编 MCP 子 crate（AI Agent 集成）
+cargo build -j 2 --no-default-features --features "lua,mcp"  # 只编核心 + MCP（默认已含 mcp）
 cargo build -j 2 -p rsiot-gateway      # 只编 gateway 子 crate
 cargo build -j 2 --release             # release（lto=thin + strip）
 cargo test -j 2                        # 全量（CI 用 --all-targets）
@@ -127,8 +127,9 @@ cargo audit                            # 依赖安全（CI 中 continue-on-error
 RUST_LOG=debug ./target/debug/rs-iot         # 日志级别（缺省 info）
 rs-iot install / uninstall        # 服务化（Windows: sc create / Linux: systemd）
 
-./target/debug/rsiot-mcp          # MCP server（stdio，被 reasonix spawn）
-RSIOT_BASE=http://127.0.0.1:8790 RSIOT_JWT=<token> ./target/debug/rsiot-mcp   # MCP 带配置
+./target/debug/rs-iot mcp        # MCP server（stdio，被 reasonix spawn；主形态）
+RSIOT_BASE=http://127.0.0.1:8790 RSIOT_JWT=<token> ./target/debug/rs-iot mcp   # MCP 带配置
+./target/debug/rsiot-mcp          # 兼容薄壳（等价 `rs-iot mcp`，旧配置零改动）
 
 ./target/debug/rsiot-gateway gateway.toml      # gateway 前台运行
 RSIOT_GW_CONFIG=gateway.toml ./target/debug/rsiot-gateway   # gateway 配置走环境变量
@@ -159,7 +160,7 @@ cd frontend-v2 && npm run test -- --run  # 管理台 v2 单测（Vitest，244 �
 - **经 gateway 部署的两处差异**（dev/e2e 走 Vite 代理或 mock，覆盖不到——2026-12-28 切换实测两处都栽过）：
   - API 基址：gateway 只反代 `/api/rsiot/*`；正式构建由 `frontend-v2/vite.config.ts` 的 `define` 把 `VITE_API_BASE` 默认设为 `/api/rsiot/api/v1`（production 模式；dev/test 留空 → `/api/v1`）。**不要**绕过 `apiBase()` 硬编码 `/api/v1/...`；改 `vite.config.ts` 时保留该默认（`frontend-v2/src/api/prodEnv.test.ts` 守卫）。
   - 登录入口：经 gateway 必须走免鉴权的 `/api/gw/login`（`loginPath()`）；`${apiBase()}/user/login` 会被 gateway 的 JWT 中间件拦下。
-  - 前端改动不碰归档的 `frontend-v1/`（2026-12-28 起只读）；不碰主 crate / rsiot-mcp（gateway 是唯一对接点）。
+  - 前端改动不碰归档的 `frontend-v1/`（2026-12-28 起只读）；不碰主 crate 与 `src/mcp/`（gateway 是唯一对接点）。
 
 ### Feature 裁剪（内置协议可选）
 

@@ -12,10 +12,10 @@ default:
 
 # 全套：格式 + 文档 + 分层 + lint 三档（含 workspace）+ 单测 + s7/eip、四协议、101/PMU、S7 PPI 显式档
 [group('quality')]
-check: fmt docs layers lint test check-s7-eip check-protocols check-southbound-extra check-s7ppi check-dlt645 check-ecat
+check: fmt docs layers lint test check-mcp check-s7-eip check-protocols check-southbound-extra check-s7ppi check-dlt645 check-ecat
     @echo "✅ rs-iot 本地门禁全过"
 
-# 全 workspace 门禁（含 crates/rsiot-mcp 与 crates/rsiot-gateway）
+# 全 workspace 门禁（含 crates/rsiot-gateway 与 crates/rsiot-web）
 [group('quality')]
 check-ws:
     cargo clippy --workspace --all-targets -- -D warnings
@@ -56,6 +56,16 @@ lint:
     else \
         cargo clippy --all-features --all-targets -- -D warnings; \
     fi
+
+# MCP 并入核心（feature `mcp`，2026-12-28）：模块单测 + 协议层/子命令冒烟 +
+# 裁剪档断言（--no-default-features --features lua 不得带入 rmcp；fail-closed：
+# cargo tree 失败或输出为空均判红）。
+[group('quality')]
+check-mcp:
+    cargo test -j 2 --lib mcp::
+    cargo test -j 2 --test mcp_protocol --test mcp_cli
+    @tree="$$(cargo tree --no-default-features --features lua -e normal,build)" && \
+        test -n "$$tree" && ! printf '%s\n' "$$tree" | grep -q rmcp
 
 # 单测 + e2e（默认 feature 面；history 档由 lint 的 all-features 覆盖）
 [group('quality')]

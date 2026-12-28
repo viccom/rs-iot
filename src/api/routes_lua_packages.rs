@@ -317,6 +317,14 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
             serde_json::json!({}),
         );
     };
+    if let Err(message) = crate::api::catalog_policy::validate_catalog_url(&catalog_url) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            message,
+            serde_json::json!({}),
+        );
+    }
     let mode = match body.mode.as_deref().unwrap_or("pin") {
         "pin" => manage::SyncMode::Pin,
         "latest" => manage::SyncMode::Latest,
@@ -348,10 +356,23 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
         overwrite_modified: body.overwrite_modified,
         allowed_publishers: trust.allowed_publishers,
     };
-    let token = body
-        .catalog_token
-        .clone()
-        .or_else(|| st.config.lua_package_catalog_token.clone());
+    // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
+    let token = match crate::api::catalog_policy::resolve_catalog_token(
+        body.catalog_url.as_deref(),
+        st.config.lua_package_catalog_url.as_deref(),
+        body.catalog_token.as_deref(),
+        st.config.lua_package_catalog_token.as_deref(),
+    ) {
+        Ok(token) => token,
+        Err(message) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "catalog_invalid",
+                message,
+                serde_json::json!({}),
+            );
+        }
+    };
     let root = root(&st);
     let mut outcome = match manage::sync_packages(
         &root,
@@ -430,6 +451,14 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
             serde_json::json!({}),
         );
     };
+    if let Err(message) = crate::api::catalog_policy::validate_catalog_url(&catalog_url) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "catalog_invalid",
+            message,
+            serde_json::json!({}),
+        );
+    }
     let trust = match manage::catalog_verify_keys(
         &catalog_url,
         &st.config.lua_package_catalog_trust,
@@ -443,10 +472,23 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
         channel: q.channel.clone().unwrap_or_else(|| "stable".into()),
         allowed_publishers: trust.allowed_publishers,
     };
-    let token = q
-        .catalog_token
-        .clone()
-        .or_else(|| st.config.lua_package_catalog_token.clone());
+    // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
+    let token = match crate::api::catalog_policy::resolve_catalog_token(
+        q.catalog_url.as_deref(),
+        st.config.lua_package_catalog_url.as_deref(),
+        q.catalog_token.as_deref(),
+        st.config.lua_package_catalog_token.as_deref(),
+    ) {
+        Ok(token) => token,
+        Err(message) => {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "catalog_invalid",
+                message,
+                serde_json::json!({}),
+            );
+        }
+    };
     match manage::fetch_catalog(&root(&st), request, &trust.keys, token).await {
         Ok(listing) => Json(listing).into_response(),
         Err(error) => map_error(error),

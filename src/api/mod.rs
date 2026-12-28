@@ -14,6 +14,8 @@ use lux::EmbeddedClient;
 use std::sync::Arc;
 
 pub mod auth;
+#[cfg(feature = "lua-http")]
+pub(crate) mod catalog_policy;
 pub mod routes_alarm;
 pub mod routes_command;
 pub mod routes_device;
@@ -440,6 +442,8 @@ pub fn build_router(state: AppState) -> axum::Router {
         )
         // 日志 ring buffer 快照(最近 N 条结构化日志;默认 JWT 保护)
         .route("/api/v1/logs/recent", get(routes_logs::recent))
+        // 历史日志文件 tail（M3：远程 Agent 诊断早于 ring buffer 的问题；JWT 保护）
+        .route("/api/v1/logs/file", get(routes_logs::file_tail))
         // SSE 实时推送(日志/报文/实例状态;默认 JWT 保护,走 cookie)
         .route("/api/v1/events", get(routes_events::events));
 

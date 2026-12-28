@@ -26,7 +26,7 @@ mkdir E:\rsiot-field && cd /d E:\rsiot-field
 xcopy <仓库>\field-kit . /E
 
 :: 2. 摆二进制（见手册 §2.1 来源表）：
-::    bin\rs-iot.exe / rsiot-gateway.exe / rsiot-mcp.exe / reasonix.exe
+::    bin\rs-iot.exe / rsiot-gateway.exe / rsiot-mcp.exe（兼容薄壳）/ reasonix.exe
 ::    warden\warden.exe
 ::    simulator\dist\（simulator-dist.zip 解压 + 覆盖 config\simulator-config.yaml→config.yaml）
 ::    simulator\com0com\（虚拟串口驱动包）
@@ -41,7 +41,7 @@ start-rsiot.bat
 
 | 二进制 | 来源 |
 |---|---|
-| rs-iot 三件套 | 本仓库 `cargo build -j 2 --release -p rs-iot -p rsiot-gateway -p rsiot-mcp` |
+| rs-iot 三件套 | 本仓库 `cargo build -j 2 --release -p rs-iot -p rsiot-gateway`（`rsiot-mcp.exe` 为兼容薄壳，随 `-p rs-iot` 产出；主形态 `rs-iot mcp`） |
 | warden.exe | warden 仓库 `cargo build --release` |
 | reasonix.exe | Reasonix 官方发布（**v1.25.3** 为本套件基线；**v2.35.0+ / v2.58.1** 换用 `reasonix-v2.35.toml.template` 并按 [版本兼容文档](../docs/ops/reasonix-version-compat.md) 调整启动参数与 MCP 审批步骤；v2.58.1 为代码核对，现场升级后需复验端到端） |
 | simulator-dist.zip | simulator 仓库（github.com/viccom/simulator）发行包 |

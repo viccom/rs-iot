@@ -3,9 +3,9 @@
 > **状态**：partially-implemented（P0 已执行；P1–P4 待排期）
 > **日期**：2026-12-28
 > **决策人**：用户（形态清单与四项裁决见 §1/§4/§5）；结构分析与分期为 Agent 建议
-> **实施**：2026-12-28 **P0（rsiot-web 正式化，§4.2 清单 1-2）**——`cargo build --release -p rsiot-web` 落 `bin-backup/rsiot-web/20261228-7d371a1/`（5.3 MiB stripped，buildinfo 在案；**2026-12-28 审查修复后部署副本更新为 `bin-backup/rsiot-web/20261228-67e6d90/`**，旧副本按用户裁决不保留）；warden 服务 `rsiot-web` 注册并启动（配置 `warden/config/rsiot-web.toml`，health tcp:20020），手工 debug 进程已停；验收：静态 200 / SPA fallback / 带扩展名 404 / 登录转发 + 反代认证边界（401/200）/ SSE 实时帧 / 局域网入口，全过
+> **实施**：2026-12-28 **P0（rsiot-web 正式化，§4.2 清单 1-2）**——`cargo build --release -p rsiot-web` 落 `bin-backup/rsiot-web/20261228-7d371a1/`（5.3 MiB stripped，buildinfo 在案；**2026-12-28 审查修复后部署副本更新为 `bin-backup/rsiot-web/20261228-67e6d90/`**，旧副本按用户裁决不保留）；warden 服务 `rsiot-web` 注册并启动（配置 `warden/config/rsiot-web.toml`，health tcp:20020），手工 debug 进程已停；验收：静态 200 / SPA fallback / 带扩展名 404 / 登录转发 + 反代认证边界（401/200）/ SSE 实时帧 / 局域网入口，全过；同日 **rsiot-mcp 并入核心 A 完成**（`src/mcp/` + `rs-iot mcp` + `rsiot-mcp` 兼容薄壳，质量/体积实测见 [实施计划](2026-12-28-rsiot-mcp-core-merge-plan.md) §八）
 > **代码**：`crates/rsiot-web/src/main.rs`（路由与配置）、`crates/rsiot-web/src/proxy.rs`（反代/登录转发）、`crates/rsiot-web/src/static_assets.rs`（嵌入 dist）
-> **遗留**：P1（nginx 托管样例 + 部署 README + 核心首启安全引导 + rsiot-mcp 并入 A）、P2（B 进程内 HTTP MCP、（若立项）RBAC/审计）、P3（薄客户端 A）、P4（薄客户端 B）；gateway 已按用户裁决于 2026-12-28 提前下线（§4.3 执行记录），`/hmi` 托管暂无归宿
+> **遗留**：P1（nginx 托管样例 + 部署 README + 核心首启安全引导；rsiot-mcp 并入 A 已于 2026-12-28 完成）、P2（B 进程内 HTTP MCP、（若立项）RBAC/审计）、P3（薄客户端 A）、P4（薄客户端 B）；gateway 已按用户裁决于 2026-12-28 提前下线（§4.3 执行记录），`/hmi` 托管暂无归宿
 > **取代/收敛**：本文 §4.3 取代「多系统网关分层」（`docs/designs/2026-08-18-multi-system-gateway-design.md`，旧项 accepted 未实施，已回写 superseded）——gateway 终局为冻结下线而非分层扩展
 > **关联**：[核心去前端 ADR](../decisions/2026-12-28-core-drops-embedded-frontend.md)（本文全部形态的前置决策）；[前端 v2 切换记录](../ops/frontend-v2-cutover.md)
 > **任务前缀**：PDF
@@ -53,6 +53,14 @@
 - **A（先做）**：`crates/rsiot-mcp` 源码迁入主 crate，**独立模块** + **feature 开关 `mcp`（默认开启）**；经 `rs-iot mcp` 子命令以 stdio 模式运行——reasonix `[[plugins]]` 的 spawn 模型零改动，分发包收敛为单一核心二进制。工具实现、risk 三档、25 工具语义全部保持；原 `crates/rsiot-mcp` 目录随迁移移除，workspace 回归三 crate。
 - **B（随后）**：核心进程内 Streamable HTTP MCP 端点（挂在 API 服务上，鉴权复用 JWT / X-Access-Key），面向云端 IDE / 远程 Agent 直连；与 A 共用同一套工具实现。**崩溃隔离评估**：进程内端点的解析异常不得影响采集主链路（rmcp handler 与数据面 task 隔离；评估不过则 B 降级为独立 listener task 仍同进程）。
 - 成本记录义务：rmcp 进默认 feature 的编译时间与体积增量，落地时实测写入本文。
+
+**A 阶段实施记录（2026-12-28）**：`crates/rsiot-mcp` 迁入 `src/mcp/`（feature `mcp` 默认开），
+新增 `rs-iot mcp` stdio 子命令；按 R2 裁决保留 `rsiot-mcp` 薄壳二进制（旧 reasonix 配置零改动），
+新部署主形态为 `rs-iot` + `args = ["mcp"]`。43 模块单测 + 6 协议测 + 2 CLI/薄壳冒烟全过，
+真实核心 stdio 闭环 `rsiot_read_tags` 返回现场值。成本实测（release，`-j 2`，lto=thin）：
+默认档 `rs-iot` 32,536,184 B vs 裁剪档 30,291,784 B，**+2.14 MiB（+7.4%）**；增量重编
+**+107 s（约 +43%）**（含 rmcp/schemars 从零编译与重链）。方法与明细见
+[mcp 并入核心实施计划](2026-12-28-rsiot-mcp-core-merge-plan.md) §8.2。
 - 边界原则（不变）：核心只暴露 API/MCP **契约**；agent 运行时（reasonix 等）住在客户端侧，不进核心分发。
 
 ### 4.2 rsiot-web 正式化（形态 2 交付件）
@@ -118,7 +126,7 @@
 | 期 | 内容 | 依赖 |
 |---|---|---|
 | **P0** | rsiot-web 正式化（§4.2 清单 1-2） | 无 |
-| **P1** | 形态 2 成品化：nginx 样例 + 部署 README + 核心首启安全引导（§8）+ rsiot-mcp 并入 A（§4.1） | P0 |
+| **P1** | 形态 2 成品化：nginx 样例 + 部署 README + 核心首启安全引导（§8）+ rsiot-mcp 并入 A（§4.1，**已实施 2026-12-28**） | P0 |
 | **P2** | 核心演进项：Streamable HTTP MCP 端点（§4.1 B）；（立项则加 RBAC/审计——未立项则跳过） | P1 |
 | **P3** | 薄客户端 A（含 `/hmi` 归宿方案定案——gateway 下线前置） | P1 |
 | **P4** | 薄客户端 B → 触发 §4.3 gateway 退役归档 | P3 |

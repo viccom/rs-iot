@@ -1,11 +1,12 @@
 [workspace]
 resolver = "2"
-# rs-iot 主 crate（root）+ AI Agent 集成新增的独立 crate。
-# - rsiot-mcp：reasonix 的 [[plugins]] 子进程，把 MCP 工具调用翻译成 rs-iot REST（照 dbx-mcp 范本）。
+# rs-iot 主 crate（root）+ 两个独立子 crate。
+# - rsiot-mcp：2026-12-28 已并入主 crate（`src/mcp/`，feature `mcp` + `rs-iot mcp`
+#   子命令 + `rsiot-mcp` 兼容薄壳）；不再作为独立 workspace 成员。
 # - rsiot-gateway：v3 独立 API Gateway，纯反代 rs-iot + reasonix serve（照 plan-gateway-tech-selection.md）。
 # - rsiot-web：极简独立前端宿主（嵌入 frontend-v2/dist + 反代 rsiot API，2026-12-28 核心去前端后新增）。
-# 两个子 crate 与主 crate 解耦：核心数据流（pipeline/lux/采集）零改动是硬约束。
-members = [".", "crates/rsiot-mcp", "crates/rsiot-gateway", "crates/rsiot-web"]
+# 子 crate 与主 crate 解耦：核心数据流（pipeline/lux/采集）零改动是硬约束。
+members = [".", "crates/rsiot-gateway", "crates/rsiot-web"]
 
 [workspace.package]
 edition = "2021"
@@ -22,6 +23,16 @@ rust-version = { workspace = true }
 description = "Lightweight cross-platform industrial IoT edge framework (Rust), with embedded lux as an in-process Redis-compatible database."
 license = { workspace = true }
 repository = { workspace = true }
+
+# 主二进制 + MCP 兼容薄壳（薄壳只在 feature `mcp` 下构建；等价 `rs-iot mcp`）。
+[[bin]]
+name = "rs-iot"
+path = "src/main.rs"
+
+[[bin]]
+name = "rsiot-mcp"
+path = "src/bin/rsiot-mcp.rs"
+required-features = ["mcp"]
 
 [dependencies]
 # 嵌入式内存数据库：对外 RESP + Tiered 持久化
@@ -73,6 +84,11 @@ bcrypt = "0.17"
 
 # trait async
 async-trait = "0.1"
+
+# MCP server（feature `mcp`，默认开启）：stdio 子命令 `rs-iot mcp` + 兼容薄壳
+# `rsiot-mcp`。rmcp 3 的 `#[tool]` 宏 + stdio transport；工具参数的 JsonSchema
+# 直接用 `rmcp::schemars` 重导出（不另声明直接依赖）。
+rmcp = { version = "3", features = ["transport-io", "macros"], optional = true }
 
 # M2: 插件系统 + MQTT 北向 + 数据转换
 rumqttc = { version = "0.25", features = ["url"] }
@@ -195,18 +211,23 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # 上游发布节奏问题，两者为独立 crate 无版本耦合）。default-features = false 裁掉
 # rustls/websocket——测试只用明文 TCP v4 listener。
 rumqttd = { version = "0.20", default-features = false }
+# MCP 协议层测试：duplex + rmcp client 真实握手（含 client feature）。
+rmcp = { version = "3", features = ["client", "transport-io", "transport-child-process"] }
 
 [features]
 # 默认编译面（2026-08-26 用户裁决）：datasim(无条件)+lua/lua-http+modbus+opcua。
 # s7/eip 出默认——显式 `--features s7,eip` 启用（find_source 优雅降级不变）；
 # transform（Q7 冻结不接线）同样出默认，留 feature 供未来解冻。
-default = ["lua", "lua-http", "opcua", "modbus"]
+default = ["lua", "lua-http", "opcua", "modbus", "mcp"]
 # L2 数据转换（rhai 脚本——已冻结 deprecated：Q7 定案不接线不投入，数据加工走 luaTransform）
 transform = ["dep:rhai"]
 # Lua 动态脚本采集（luaClient，默认开启）；ed25519-dalek = stdlib sync index 验签（T9）
 lua = ["dep:mlua", "dep:notify", "dep:ed25519-dalek", "dep:zip", "dep:semver"]
 # Lua HTTP 出站（ctx:http_get/http_post，默认随 lua 开；独立可关以裁 release / 减出站风险面）
 lua-http = ["lua", "dep:reqwest"]
+# MCP server（A：stdio 子命令；2026-12-28 由独立 crate rsiot-mcp 并入）。
+# 只是 REST 翻译层，不碰数据面；`--no-default-features` 可整体裁掉。
+mcp = ["dep:rmcp", "dep:reqwest"]
 # 内置南向协议插件（各自独立开关；默认面见上方 `default`）。现场可
 # `--no-default-features --features "..."` 按需裁剪（减二进制体积 / 省编译时间）。
 # 关掉某协议后，该 app_code 建实例会返回 "source plugin not found"

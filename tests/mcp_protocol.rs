@@ -8,12 +8,14 @@
 //!
 //! 这是 reasonix `[[plugins]]` spawn rsiot-mcp 后真实经历的路径。
 
+#![cfg(feature = "mcp")]
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use rmcp::model::CallToolRequestParams;
 use rmcp::ServiceExt;
-use rsiot_mcp::{RsiotBackend, RsiotMcpServer};
+use rs_iot::mcp::{RsiotBackend, RsiotMcpServer};
 use serde_json::{json, Value};
 
 /// 假 backend：所有 get 返预设 JSON，所有 post 返 {status:ok}。
@@ -24,13 +26,24 @@ struct FakeBackend {
 
 #[async_trait]
 impl RsiotBackend for FakeBackend {
-    async fn get(&self, _path: &str) -> Result<Value, rsiot_mcp::BackendError> {
+    async fn get(&self, _path: &str) -> Result<Value, rs_iot::mcp::BackendError> {
         Ok(self.get_value.clone())
     }
-    async fn post(&self, _path: &str, _body: &Value) -> Result<Value, rsiot_mcp::BackendError> {
+    async fn post(&self, _path: &str, _body: &Value) -> Result<Value, rs_iot::mcp::BackendError> {
         Ok(json!({"status": "ok"}))
     }
-    async fn delete(&self, _path: &str) -> Result<Value, rsiot_mcp::BackendError> {
+    async fn put(&self, _path: &str, _body: &Value) -> Result<Value, rs_iot::mcp::BackendError> {
+        Ok(json!({"status": "ok"}))
+    }
+    async fn post_bytes(
+        &self,
+        _path: &str,
+        _content_type: &str,
+        _body: Vec<u8>,
+    ) -> Result<Value, rs_iot::mcp::BackendError> {
+        Ok(json!({"status": "ok"}))
+    }
+    async fn delete(&self, _path: &str) -> Result<Value, rs_iot::mcp::BackendError> {
         Ok(json!({"status": "ok"}))
     }
 }
@@ -45,7 +58,7 @@ async fn spawn_handshake(
     rmcp::service::RunningService<rmcp::RoleClient, ()>,
     tokio::task::JoinHandle<()>,
 ) {
-    spawn_handshake_with_policy(get_value, rsiot_mcp::RiskPolicy::default()).await
+    spawn_handshake_with_policy(get_value, rs_iot::mcp::RiskPolicy::default()).await
 }
 
 /// 同 spawn_handshake，但注入硬闸策略（RSIOT_MCP_DENY_CRITICAL_WRITES=1 场景）。
@@ -55,13 +68,13 @@ async fn spawn_handshake_deny(
     rmcp::service::RunningService<rmcp::RoleClient, ()>,
     tokio::task::JoinHandle<()>,
 ) {
-    spawn_handshake_with_policy(get_value, rsiot_mcp::RiskPolicy::deny_all()).await
+    spawn_handshake_with_policy(get_value, rs_iot::mcp::RiskPolicy::deny_all()).await
 }
 
 /// 握手公共实现（默认/deny 两种策略共用）。
 async fn spawn_handshake_with_policy(
     get_value: Value,
-    policy: rsiot_mcp::RiskPolicy,
+    policy: rs_iot::mcp::RiskPolicy,
 ) -> (
     rmcp::service::RunningService<rmcp::RoleClient, ()>,
     tokio::task::JoinHandle<()>,
@@ -85,7 +98,7 @@ async fn spawn_handshake_with_policy(
     (client, server_task)
 }
 
-/// 协议握手 + list_tools：25 个工具全部暴露。
+/// 协议握手 + list_tools：工具清单与 `TOOL_RISKS` 完全一致。
 ///
 /// 验证意图（规则7）：`#[tool_router]` 宏注册的工具必须在 list_tools 出现——
 /// 漏一个说明宏配置错或工具方法签名错（reasonix 会看不到该工具）。
@@ -95,43 +108,28 @@ async fn handshake_lists_all_tools() {
     let tools = client.peer().list_tools(None).await.expect("list_tools");
     let names: Vec<&str> = tools.tools.iter().map(|t| t.name.as_ref()).collect();
 
-    // 25 个工具全在（漏一个 = 宏没注册，agent 调不到）。
-    for expected in [
-        // 既有 10 个
-        "rsiot_list_devices",
-        "rsiot_read_tags",
-        "rsiot_get_status",
-        "rsiot_list_instances",
-        "rsiot_get_recent_logs",
-        "rsiot_send_device_command",
-        "rsiot_start_instance",
-        "rsiot_stop_instance",
-        "rsiot_save_lua_script",
-        "rsiot_get_config",
-        // 新增 13 个
-        "rsiot_start_packet_trace",
-        "rsiot_list_packet_trace",
-        "rsiot_stop_packet_trace",
-        "rsiot_get_instance_stats",
-        "rsiot_reload_lua_instance",
-        "rsiot_list_lua_scripts",
-        "rsiot_get_instance_config",
-        "rsiot_set_instance",
-        "rsiot_delete_instance",
-        "rsiot_set_device",
-        "rsiot_delete_device",
-        "rsiot_list_plugins",
-        "rsiot_get_sysinfo",
-        // 新增 2 个（模型注册表/effective 读视图）
-        "rsiot_list_devmodels",
-        "rsiot_list_effective_tags",
-    ] {
+    // 工具清单必须与 risk 表（唯一权威源）完全一致：漏注册/多注册都红。
+    let expected: Vec<&str> = rs_iot::mcp::server::TOOL_RISKS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        names.len(),
+        expected.len(),
+        "list_tools count must equal TOOL_RISKS; got {names:?}"
+    );
+    for name in &expected {
         assert!(
-            names.contains(&expected),
-            "tool {expected} must be listed; got {names:?}"
+            names.contains(name),
+            "tool {name} must be listed; got {names:?}"
         );
     }
-    assert_eq!(names.len(), 25, "exactly 25 tools; got {names:?}");
+    for name in &names {
+        assert!(
+            expected.contains(name),
+            "unregistered tool {name} exposed (add it to TOOL_RISKS)"
+        );
+    }
 
     let _ = client.cancel().await;
     server_task.abort();

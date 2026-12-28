@@ -9,8 +9,9 @@ token     = "test-serve-token-123"   # must equal gateway.toml serve_token
 
 [[plugins]]
 name    = "rsiot"
-command = "__ROOT__/bin/rsiot-mcp.exe"
-args    = []
+# 主形态：核心二进制 + mcp 子命令；旧配置可用兼容薄壳 rsiot-mcp.exe
+command = "__ROOT__/bin/rs-iot.exe"
+args    = ["mcp"]
 env     = { RSIOT_BASE = "http://127.0.0.1:8790", RSIOT_JWT = "__JWT__" }
 
 [sandbox]

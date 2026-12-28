@@ -22,7 +22,7 @@
 - **层3 鉴权**：serve 只认 `Cookie: reasonix_token=<token>`（v2.58.1 `internal/frontend/serve/auth.go:43` `cookieToken = "reasonix_token"` 未变）；gateway 注入 cookie 的方式继续有效
 - **SSE**：`GET /events` 仍为裸 NDJSON（无 `event:` 头，kind 在 JSON body 内，`: ping` 心跳）——gateway 裸字节流透传（不用 axum Sse）的前提不变。v2.58.1 仅核对了 `/events` 路由仍注册，**未逐帧复验帧格式**
 - **端点面**：`/submit` `/approve` `/cancel` `/answer` `/new` `/resume` `/delete-session` `/plan` `/goal` `/tool-approval-mode` `/status` `/sessions` `/history` `/models` `/events` 共 15 个，v2.58.1 `internal/frontend/serve/*.go` 路由注册逐条核对 **15/15 仍存在**
-- **MCP stdio spawn**：`[[plugins]]` 声明 + spawn stdio MCP 子进程（rsiot-mcp 25 工具）工作正常；agent 经 `use_capability` 发现并调用 `mcp-tool:rsiot/<tool>` 闭环实测通过。v2.58.1 `mcp-tool:<name>/<tool>` capability ID 前缀在测试代码里仍在用（v2.35.0 与 HEAD 均有），**MCP 工具 ID 前缀未变**
+- **MCP stdio spawn**：`[[plugins]]` 声明 + spawn stdio MCP 子进程（2026-12-28 起主形态 `rs-iot mcp`，薄壳 `rsiot-mcp` 等价；均 92 工具）工作正常；agent 经 `use_capability` 发现并调用 `mcp-tool:rsiot/<tool>` 闭环实测通过。v2.58.1 `mcp-tool:<name>/<tool>` capability ID 前缀在测试代码里仍在用（v2.35.0 与 HEAD 均有），**MCP 工具 ID 前缀未变**
 - **gateway 注入**：`forward_agent_submit` 的工具提示注入用户消息头部，serve 正常接收（v2.58.1 未复跑）
 
 ## 三、断裂面（v1.25.3 → v2.35.0 行为变更，部署会踩）

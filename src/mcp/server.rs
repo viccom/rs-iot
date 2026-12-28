@@ -5,18 +5,18 @@
 //! 故 6 层校验砍到 3 档（read_only / write / 关键设备禁写）。
 //!
 //! 所有工具共用 `backend_to_result` helper（成功包 pretty JSON Text / 失败包 error Text），
-//! 工具方法体压到 2-3 行，避免 7 个工具写 7 遍 match。
+//! 工具方法体压到 2-3 行，避免逐工具重复 match。
 
 use std::sync::Arc;
 
 use rmcp::{
-    handler::server::wrapper::Parameters,
+    handler::server::{tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 
-use crate::backend::{BackendError, RsiotBackend};
+use crate::mcp::backend::{BackendError, RsiotBackend};
 
 // ============ 工具参数 structs ============
 
@@ -43,6 +43,22 @@ pub struct GetRecentLogsRequest {
     pub target: Option<String>,
     #[schemars(description = "Max entries to return (default 200)")]
     pub limit: Option<usize>,
+}
+
+/// `rsiot_get_packet_trace_logs`：读最近报文 trace（`io_trace` target）。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetPacketTraceLogsRequest {
+    #[schemars(description = "Max entries to return (default 200)")]
+    pub limit: Option<usize>,
+}
+
+/// `rsiot_get_log_file_tail`：读 `log.dir` 下日志文件尾部（历史日志）。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetLogFileTailRequest {
+    #[schemars(description = "Max tail lines (default 200, max 2000)")]
+    pub lines: Option<u32>,
+    #[schemars(description = "Log date YYYY-MM-DD; omit for the newest file")]
+    pub date: Option<String>,
 }
 
 /// 无参工具的占位 struct（rmcp `Parameters<T>` 要求一个具体类型）。
@@ -200,7 +216,7 @@ pub struct ListEffectiveTagsRequest {
 /// 空格/`#`/非 ASCII 等字符破坏 URL 或注入额外参数。本 helper 把这些字符转 `%XX`。
 ///
 /// 保留 unreserved（`A-Za-z0-9-_.~`，RFC 3986）原样，其余一律 `%XX` 编码（保守，宁可多编）。
-fn encode_query_value(s: &str) -> String {
+pub(crate) fn encode_query_value(s: &str) -> String {
     s.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -210,6 +226,19 @@ fn encode_query_value(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// 拼 GET 查询串（`None` 值跳过；值经 percent-encode）。`base` 不含 `?`。
+pub(crate) fn get_with_query(base: &str, params: &[(&str, Option<String>)]) -> String {
+    let qs: Vec<String> = params
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={}", encode_query_value(v))))
+        .collect();
+    if qs.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", qs.join("&"))
+    }
 }
 
 // ============ risk 框架 ============
@@ -226,45 +255,112 @@ pub enum ToolRisk {
     CriticalWrite,
 }
 
-/// 工具名 → risk 档静态查表（纯函数，零运行时分配；漏登名字会在拦截测试暴露）。
+/// 工具名 → risk 档全量表（唯一权威源）。
 ///
-/// 未知名字按 `CriticalWrite` 保守对待（**fail-closed**：新增工具漏登记进表时，
-/// 默认被 risk 拦截而非静默放行——"默认最严"对表外名字同样成立）。完整性由
-/// `all_tools_registered_in_risk_table` 测试锁定（25 工具逐一断言非 default）。
+/// 新增工具必须在此登记，未登记名字按 `CriticalWrite` **fail-closed**。
+/// 完整性由 `server::tests::all_tools_registered_in_risk_table`（无重复 + 计数）
+/// 与 `tests/mcp_protocol.rs`（list_tools 集合 == 本表）双向锁定。
+pub const TOOL_RISKS: &[(&str, ToolRisk)] = &[
+    ("rsiot_list_devices", ToolRisk::ReadOnly),
+    ("rsiot_read_tags", ToolRisk::ReadOnly),
+    ("rsiot_get_status", ToolRisk::ReadOnly),
+    ("rsiot_list_instances", ToolRisk::ReadOnly),
+    ("rsiot_get_recent_logs", ToolRisk::ReadOnly),
+    ("rsiot_get_packet_trace_logs", ToolRisk::ReadOnly),
+    ("rsiot_get_log_file_tail", ToolRisk::ReadOnly),
+    ("rsiot_get_config", ToolRisk::ReadOnly),
+    ("rsiot_list_packet_trace", ToolRisk::ReadOnly),
+    ("rsiot_get_instance_stats", ToolRisk::ReadOnly),
+    ("rsiot_list_lua_scripts", ToolRisk::ReadOnly),
+    ("rsiot_get_instance_config", ToolRisk::ReadOnly),
+    ("rsiot_list_plugins", ToolRisk::ReadOnly),
+    ("rsiot_get_sysinfo", ToolRisk::ReadOnly),
+    ("rsiot_list_devmodels", ToolRisk::ReadOnly),
+    ("rsiot_list_effective_tags", ToolRisk::ReadOnly),
+    ("rsiot_list_alarms", ToolRisk::ReadOnly),
+    ("rsiot_query_history", ToolRisk::ReadOnly),
+    ("rsiot_get_history_stats", ToolRisk::ReadOnly),
+    ("rsiot_batch_history", ToolRisk::ReadOnly),
+    ("rsiot_export_legacy_tags", ToolRisk::ReadOnly),
+    ("rsiot_list_devreg", ToolRisk::ReadOnly),
+    ("rsiot_export_devmodel", ToolRisk::ReadOnly),
+    ("rsiot_get_devmodel_catalog", ToolRisk::ReadOnly),
+    ("rsiot_get_sync_status", ToolRisk::ReadOnly),
+    ("rsiot_list_discoveries", ToolRisk::ReadOnly),
+    ("rsiot_get_rtdata_summary", ToolRisk::ReadOnly),
+    ("rsiot_list_instance_configs", ToolRisk::ReadOnly),
+    ("rsiot_get_inststatus", ToolRisk::ReadOnly),
+    ("rsiot_list_integrations", ToolRisk::ReadOnly),
+    ("rsiot_get_integration", ToolRisk::ReadOnly),
+    ("rsiot_get_integration_logs", ToolRisk::ReadOnly),
+    ("rsiot_get_integration_view", ToolRisk::ReadOnly),
+    ("rsiot_get_lua_script", ToolRisk::ReadOnly),
+    ("rsiot_list_lua_script_versions", ToolRisk::ReadOnly),
+    ("rsiot_validate_lua_script", ToolRisk::ReadOnly),
+    ("rsiot_get_lua_capabilities", ToolRisk::ReadOnly),
+    ("rsiot_list_lua_packages", ToolRisk::ReadOnly),
+    ("rsiot_get_lua_package", ToolRisk::ReadOnly),
+    ("rsiot_list_lua_packages_catalog", ToolRisk::ReadOnly),
+    ("rsiot_list_lua_stdlib", ToolRisk::ReadOnly),
+    ("rsiot_list_hmi_docs", ToolRisk::ReadOnly),
+    ("rsiot_get_hmi_doc", ToolRisk::ReadOnly),
+    ("rsiot_list_hmi_doc_versions", ToolRisk::ReadOnly),
+    ("rsiot_get_hmi_doc_version", ToolRisk::ReadOnly),
+    ("rsiot_send_device_command", ToolRisk::Write),
+    ("rsiot_start_instance", ToolRisk::Write),
+    ("rsiot_stop_instance", ToolRisk::Write),
+    ("rsiot_save_lua_script", ToolRisk::Write),
+    ("rsiot_start_packet_trace", ToolRisk::Write),
+    ("rsiot_stop_packet_trace", ToolRisk::Write),
+    ("rsiot_reload_lua_instance", ToolRisk::Write),
+    ("rsiot_ack_alarms", ToolRisk::Write),
+    ("rsiot_clear_alarm", ToolRisk::Write),
+    ("rsiot_set_tag", ToolRisk::Write),
+    ("rsiot_batch_tags", ToolRisk::Write),
+    ("rsiot_rollback_lua_script", ToolRisk::Write),
+    ("rsiot_pack_lua_package", ToolRisk::Write),
+    ("rsiot_put_hmi_doc", ToolRisk::Write),
+    ("rsiot_set_instance", ToolRisk::CriticalWrite),
+    ("rsiot_delete_instance", ToolRisk::CriticalWrite),
+    ("rsiot_set_device", ToolRisk::CriticalWrite),
+    ("rsiot_delete_device", ToolRisk::CriticalWrite),
+    ("rsiot_delete_tag", ToolRisk::CriticalWrite),
+    ("rsiot_set_devreg", ToolRisk::CriticalWrite),
+    ("rsiot_batch_devreg", ToolRisk::CriticalWrite),
+    ("rsiot_delete_devreg", ToolRisk::CriticalWrite),
+    ("rsiot_retarget_devreg", ToolRisk::CriticalWrite),
+    ("rsiot_migrate_inline_devices", ToolRisk::CriticalWrite),
+    ("rsiot_set_devmodel", ToolRisk::CriticalWrite),
+    ("rsiot_update_devmodel", ToolRisk::CriticalWrite),
+    ("rsiot_clone_devmodel", ToolRisk::CriticalWrite),
+    ("rsiot_delete_devmodel", ToolRisk::CriticalWrite),
+    ("rsiot_pull_devmodels", ToolRisk::CriticalWrite),
+    ("rsiot_sync_apply", ToolRisk::CriticalWrite),
+    ("rsiot_sync_adopt", ToolRisk::CriticalWrite),
+    ("rsiot_sync_detach", ToolRisk::CriticalWrite),
+    ("rsiot_sync_retire", ToolRisk::CriticalWrite),
+    ("rsiot_adopt_discovery", ToolRisk::CriticalWrite),
+    ("rsiot_clear_discoveries", ToolRisk::CriticalWrite),
+    ("rsiot_set_integration_config", ToolRisk::CriticalWrite),
+    ("rsiot_integration_action", ToolRisk::CriticalWrite),
+    ("rsiot_purge", ToolRisk::CriticalWrite),
+    ("rsiot_import_lua_packages", ToolRisk::CriticalWrite),
+    ("rsiot_sync_lua_packages", ToolRisk::CriticalWrite),
+    ("rsiot_rollback_lua_package", ToolRisk::CriticalWrite),
+    ("rsiot_detach_lua_package", ToolRisk::CriticalWrite),
+    ("rsiot_clone_lua_package", ToolRisk::CriticalWrite),
+    ("rsiot_remove_lua_package", ToolRisk::CriticalWrite),
+    ("rsiot_sync_lua_stdlib", ToolRisk::CriticalWrite),
+    ("rsiot_delete_hmi_doc", ToolRisk::CriticalWrite),
+    ("rsiot_rollback_hmi_doc", ToolRisk::CriticalWrite),
+];
+
 fn tool_risk(name: &str) -> ToolRisk {
-    use ToolRisk::*;
-    match name {
-        // 只读（14）
-        "rsiot_list_devices"
-        | "rsiot_read_tags"
-        | "rsiot_get_status"
-        | "rsiot_list_instances"
-        | "rsiot_get_recent_logs"
-        | "rsiot_get_config"
-        | "rsiot_list_packet_trace"
-        | "rsiot_get_instance_stats"
-        | "rsiot_list_lua_scripts"
-        | "rsiot_get_instance_config"
-        | "rsiot_list_plugins"
-        | "rsiot_get_sysinfo"
-        | "rsiot_list_devmodels"
-        | "rsiot_list_effective_tags" => ReadOnly,
-        // 普通写（描述声明 + annotations，放行）
-        "rsiot_send_device_command"
-        | "rsiot_start_instance"
-        | "rsiot_stop_instance"
-        | "rsiot_save_lua_script"
-        | "rsiot_start_packet_trace"
-        | "rsiot_stop_packet_trace"
-        | "rsiot_reload_lua_instance" => Write,
-        // 关键写（受 RiskPolicy 总开关管制）
-        "rsiot_set_instance"
-        | "rsiot_delete_instance"
-        | "rsiot_set_device"
-        | "rsiot_delete_device" => CriticalWrite,
-        // fail-closed：未登记（含未来新增漏登记）按最严拦，不放行。
-        _ => CriticalWrite,
-    }
+    TOOL_RISKS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, r)| *r)
+        .unwrap_or(ToolRisk::CriticalWrite)
 }
 
 /// risk 拦截策略。
@@ -334,9 +430,9 @@ impl RiskPolicy {
             // P1 扩展点：此处可读 request.arguments 取 dev_id/inst_id，
             // 命中 critical_device_ids 即拒（即使总开关放开）。
             Some(CallToolResult::error(vec![ContentBlock::text(format!(
-                "{name} blocked: CriticalWrite tool (creates/deletes instance or device). \
-                 Set RSIOT_MCP_DENY_CRITICAL_WRITES=1 to enforce; \
-                 production: prefer explicit per-device policy."
+                "{name} blocked: CriticalWrite tool (structural/executable change). \
+                 RSIOT_MCP_DENY_CRITICAL_WRITES=1 is set; unset it (or use an explicit \
+                 per-device policy) to allow this call through the approval layer."
             ))]))
         } else {
             None
@@ -352,9 +448,11 @@ impl RiskPolicy {
 /// `#[tool_router]` 注册所有 `#[tool]` 方法；`#[tool_handler]` 自动生成
 /// `call_tool`/`list_tools`/`get_tool`/`get_info`（rmcp 官方模式，见 docs.rs/rmcp）。
 pub struct RsiotMcpServer {
-    backend: Arc<dyn RsiotBackend>,
+    pub(crate) backend: Arc<dyn RsiotBackend>,
     /// CriticalWrite 硬闸（默认放行给 serve 审批；main 从 `RSIOT_MCP_DENY_CRITICAL_WRITES` 构造）。
     risk_policy: RiskPolicy,
+    /// 组合后的工具路由器（core + ops + lua + hmi；rmcp 3 支持多 impl 块合并）。
+    tool_router: ToolRouter<Self>,
 }
 
 impl RsiotMcpServer {
@@ -363,7 +461,19 @@ impl RsiotMcpServer {
         Self {
             backend,
             risk_policy,
+            tool_router: Self::shared_tool_router().clone(),
         }
+    }
+
+    /// 组合路由器只构造一次（91 条路由）；B 阶段每会话 `new` 不再重复建表。
+    fn shared_tool_router() -> &'static ToolRouter<Self> {
+        static ROUTER: std::sync::OnceLock<ToolRouter<RsiotMcpServer>> = std::sync::OnceLock::new();
+        ROUTER.get_or_init(|| {
+            Self::tool_router_core()
+                + Self::tool_router_ops()
+                + Self::tool_router_lua()
+                + Self::tool_router_hmi()
+        })
     }
 }
 
@@ -372,7 +482,7 @@ impl RsiotMcpServer {
 /// - 成功：JSON pretty-print 成 Text 给 agent（可读，无需结构化 schema）。
 /// - 失败：错误包成 error ContentBlock（`is_error=true`），不走协议级 Err
 ///   （协议 Err 是参数解析失败等；backend 不可达是工具层错误，agent 应看到可读文本）。
-fn backend_to_result(
+pub(crate) fn backend_to_result(
     result: Result<serde_json::Value, BackendError>,
     tool_name: &str,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -387,7 +497,7 @@ fn backend_to_result(
     }
 }
 
-#[tool_router]
+#[tool_router(router = tool_router_core, vis = "pub(crate)")]
 impl RsiotMcpServer {
     // ---- 只读工具（agent 自动放行，对标 readOnlyHint）----
 
@@ -483,6 +593,50 @@ impl RsiotMcpServer {
             format!("/api/v1/logs/recent?{}", qs.join("&"))
         };
         backend_to_result(self.backend.get(&path).await, "rsiot_get_recent_logs")
+    }
+
+    /// `rsiot_get_packet_trace_logs`：读报文 trace 原始字节（`io_trace` target）。
+    ///
+    /// 先 `rsiot_start_packet_trace` 激活；本工具从日志 ring buffer 拉最近
+    /// `io_trace` 行（hex/ascii）——远程 Agent 诊断协议问题的专用读口。Read-only。
+    #[tool(
+        description = "Read recent raw packet-trace lines (tracing target io_trace: TX/RX hex/ascii) from the log ring buffer. Start a trace with rsiot_start_packet_trace and stop it with rsiot_stop_packet_trace; note the ring buffer may still contain lines from a recently stopped trace (check timestamps). Read-only.",
+        annotations(read_only_hint = true)
+    )]
+    async fn rsiot_get_packet_trace_logs(
+        &self,
+        Parameters(req): Parameters<GetPacketTraceLogsRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let path = get_with_query(
+            "/api/v1/logs/recent",
+            &[
+                ("target", Some("io_trace".to_string())),
+                ("limit", req.limit.map(|v| v.to_string())),
+            ],
+        );
+        backend_to_result(self.backend.get(&path).await, "rsiot_get_packet_trace_logs")
+    }
+
+    /// `rsiot_get_log_file_tail`：读日志文件尾部（`log.dir` 下的 `rs-iot.log*`）。
+    ///
+    /// 用于诊断早于内存 ring buffer 的问题；日期严格 `YYYY-MM-DD`，只读
+    /// `log.dir` 内文件，最多返回 2000 行 / 8 MiB 窗口。Read-only。
+    #[tool(
+        description = "Read the tail of a log file under log.dir (default: newest rs-iot.log.YYYY-MM-DD; optional date and lines, max 2000). Use when the issue is older than the in-memory ring buffer (rsiot_get_recent_logs). Read-only.",
+        annotations(read_only_hint = true)
+    )]
+    async fn rsiot_get_log_file_tail(
+        &self,
+        Parameters(req): Parameters<GetLogFileTailRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let path = get_with_query(
+            "/api/v1/logs/file",
+            &[
+                ("lines", req.lines.map(|v| v.to_string())),
+                ("date", req.date),
+            ],
+        );
+        backend_to_result(self.backend.get(&path).await, "rsiot_get_log_file_tail")
     }
 
     // ---- 写工具（reasonix Ask 权限模式拦截，工具描述声明 requires approval）----
@@ -583,7 +737,7 @@ impl RsiotMcpServer {
     /// `rsiot_start_packet_trace`：激活实例报文 trace。映射 `POST /api/v1/inst/trace`。
     ///
     /// 实例须 Running（未运行 → 404）。返回 deadline_ms（trace 到时自动失效）。
-    /// 激活后配合 `rsiot_get_recent_logs(target="io_trace")` 拉报文 hex。
+    /// 激活后用 `rsiot_get_packet_trace_logs` 读 `io_trace` 原始报文行。
     #[tool(
         description = "Start packet-level trace for a RUNNING instance (raw TX/RX bytes go to io_trace log target). Returns deadline_ms. Instance must be Running or rs-iot returns 404. Requires approval."
     )]
@@ -697,9 +851,10 @@ impl RsiotMcpServer {
 
     /// `rsiot_get_instance_config`：读实例完整配置。映射 `GET /api/v1/inst/get?inst_id=`。
     ///
-    /// 注意：返回的配置**未脱敏**（External 实例可能含连接串/token 相关字段）。
+    /// 返回经 `redact_inst` 脱敏：`app_config.password` 的字面值被遮蔽为 `***`；
+    /// `secret:<ref>` 引用保持引用形态（不是明文凭据）。
     #[tool(
-        description = "Read full instance config by inst_id. WARNING: not redacted — may contain credentials for External instances. Read-only.",
+        description = "Read one instance config by inst_id (literal app_config.password is masked as ***; secret:<ref> stays a reference). Read-only.",
         annotations(read_only_hint = true)
     )]
     async fn rsiot_get_instance_config(
@@ -875,7 +1030,7 @@ impl RsiotMcpServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl rmcp::ServerHandler for RsiotMcpServer {
     /// 手写 call_tool：risk 拦截 + 透传。
     ///
@@ -899,105 +1054,15 @@ impl rmcp::ServerHandler for RsiotMcpServer {
             return Ok(blocked.into());
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        Self::tool_router().call(tcc).await
+        self.tool_router.call(tcc).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
+    use crate::mcp::test_support::{text_of, ErrBackend, FakeBackend};
     use serde_json::{json, Value};
-    use std::sync::Mutex;
-
-    /// 假 backend：可预设 get 返回值 + 记录收到的 path/body（验证工具拼的 URL 与 body 正确）。
-    struct FakeBackend {
-        get_value: Value,
-        post_value: Value,
-        paths: Mutex<Vec<String>>,
-        posts: Mutex<Vec<(String, Value)>>,
-        deletes: Mutex<Vec<String>>,
-    }
-
-    impl FakeBackend {
-        fn new(get_value: Value) -> Self {
-            Self {
-                get_value,
-                post_value: Value::Null,
-                paths: Mutex::new(Vec::new()),
-                posts: Mutex::new(Vec::new()),
-                deletes: Mutex::new(Vec::new()),
-            }
-        }
-        /// 取出收到的所有 path（get + post + delete）。
-        fn recorded_paths(&self) -> Vec<String> {
-            self.paths.lock().expect("paths lock").clone()
-        }
-        /// 取出收到的所有 (path, body) post 调用（验证写工具拼的 body）。
-        fn recorded_posts(&self) -> Vec<(String, Value)> {
-            self.posts.lock().expect("posts lock").clone()
-        }
-        /// 取出收到的所有 delete path（验证 stop_packet_trace 拼的 query）。
-        fn recorded_deletes(&self) -> Vec<String> {
-            self.deletes.lock().expect("deletes lock").clone()
-        }
-    }
-
-    #[async_trait]
-    impl RsiotBackend for FakeBackend {
-        async fn get(&self, path: &str) -> Result<Value, BackendError> {
-            self.paths
-                .lock()
-                .expect("paths lock")
-                .push(path.to_string());
-            Ok(self.get_value.clone())
-        }
-        async fn post(&self, path: &str, body: &Value) -> Result<Value, BackendError> {
-            self.paths
-                .lock()
-                .expect("paths lock")
-                .push(path.to_string());
-            self.posts
-                .lock()
-                .expect("posts lock")
-                .push((path.to_string(), body.clone()));
-            Ok(self.post_value.clone())
-        }
-        async fn delete(&self, path: &str) -> Result<Value, BackendError> {
-            self.paths
-                .lock()
-                .expect("paths lock")
-                .push(path.to_string());
-            self.deletes
-                .lock()
-                .expect("deletes lock")
-                .push(path.to_string());
-            Ok(self.post_value.clone())
-        }
-    }
-
-    /// 始终失败的 backend（测错误路径）。
-    struct ErrBackend;
-    #[async_trait]
-    impl RsiotBackend for ErrBackend {
-        async fn get(&self, _: &str) -> Result<Value, BackendError> {
-            Err(BackendError::Unreachable("connection refused".into()))
-        }
-        async fn post(&self, _: &str, _: &Value) -> Result<Value, BackendError> {
-            Err(BackendError::Unreachable("connection refused".into()))
-        }
-        async fn delete(&self, _: &str) -> Result<Value, BackendError> {
-            Err(BackendError::Unreachable("connection refused".into()))
-        }
-    }
-
-    /// 辅助：从 CallToolResult 取 Text 内容（成功路径断言用）。
-    fn text_of(result: &CallToolResult) -> &str {
-        match &result.content[0] {
-            ContentBlock::Text(t) => &t.text,
-            other => panic!("expected Text, got {other:?}"),
-        }
-    }
 
     // ---- encode_query_value（输入边界防护，规则5）----
 
@@ -1725,6 +1790,45 @@ mod tests {
         );
     }
 
+    // ---- 日志/报文（远程 Agent 诊断面）----
+
+    #[tokio::test]
+    async fn log_file_tail_builds_query() {
+        let backend = Arc::new(FakeBackend::new(json!({"lines": []})));
+        let server = RsiotMcpServer::new(
+            backend.clone() as Arc<dyn RsiotBackend>,
+            RiskPolicy::default(),
+        );
+        server
+            .rsiot_get_log_file_tail(Parameters(GetLogFileTailRequest {
+                lines: Some(50),
+                date: Some("2026-12-27".into()),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.recorded_paths().last().unwrap().as_str(),
+            "/api/v1/logs/file?lines=50&date=2026-12-27"
+        );
+    }
+
+    #[tokio::test]
+    async fn packet_trace_logs_target_io_trace() {
+        let backend = Arc::new(FakeBackend::new(json!([])));
+        let server = RsiotMcpServer::new(
+            backend.clone() as Arc<dyn RsiotBackend>,
+            RiskPolicy::default(),
+        );
+        server
+            .rsiot_get_packet_trace_logs(Parameters(GetPacketTraceLogsRequest { limit: Some(50) }))
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.recorded_paths().last().unwrap().as_str(),
+            "/api/v1/logs/recent?target=io_trace&limit=50"
+        );
+    }
+
     // ---- risk 硬闸（RiskPolicy::check 纯函数路径）----
 
     #[test]
@@ -1780,54 +1884,59 @@ mod tests {
         assert_eq!(tool_risk("rsiot_send_device_command"), Write);
         assert_eq!(tool_risk("rsiot_set_instance"), CriticalWrite);
         assert_eq!(tool_risk("rsiot_delete_device"), CriticalWrite);
+        assert_eq!(tool_risk("rsiot_batch_history"), ReadOnly);
+        assert_eq!(tool_risk("rsiot_get_history_stats"), ReadOnly);
+        assert_eq!(tool_risk("rsiot_pull_devmodels"), CriticalWrite);
+        assert_eq!(tool_risk("rsiot_import_lua_packages"), CriticalWrite);
+        assert_eq!(tool_risk("rsiot_rollback_lua_script"), Write);
         // 未知名字 fail-closed 按最严（新增工具漏登记时被拦，而非静默放行）。
         assert_eq!(tool_risk("rsiot_unknown_tool"), CriticalWrite);
     }
 
-    /// 完整性测试（fail-closed 保障）：25 个工具逐一断言登记档位与期望一致。
+    /// 完整性测试：risk 表无重复、命名规范、计数与家族覆盖。
     ///
-    /// 验证意图（规则7）：`_ => CriticalWrite` 的 fail-closed 默认只在"漏登记"时生效，
-    /// 而本测试把 25 个名字的期望档位全枚举——新增工具若漏登记进 risk 表，
-    /// 这里会因档位不符而失败（而非靠 default 静默放行）。与 protocol.rs 的
-    /// `handshake_lists_all_tools`(list_tools 注册完整性)互补:那边锁"注册",这边锁"risk 登记"。
+    /// 与 protocol.rs 的 `handshake_lists_all_tools`（list_tools == 本表）互补：
+    /// 那边锁"注册/表一致"，这边锁"表本身无重复、计数不漂移、家族不漏登记"。
     #[test]
     fn all_tools_registered_in_risk_table() {
+        use std::collections::HashSet;
         use ToolRisk::*;
-        // (工具名, 期望档位) 全量 25 个。
-        let expected: &[(&str, ToolRisk)] = &[
-            ("rsiot_list_devices", ReadOnly),
-            ("rsiot_list_devmodels", ReadOnly),
-            ("rsiot_list_effective_tags", ReadOnly),
-            ("rsiot_read_tags", ReadOnly),
-            ("rsiot_get_status", ReadOnly),
-            ("rsiot_list_instances", ReadOnly),
-            ("rsiot_get_recent_logs", ReadOnly),
-            ("rsiot_get_config", ReadOnly),
-            ("rsiot_list_packet_trace", ReadOnly),
-            ("rsiot_get_instance_stats", ReadOnly),
-            ("rsiot_list_lua_scripts", ReadOnly),
-            ("rsiot_get_instance_config", ReadOnly),
-            ("rsiot_list_plugins", ReadOnly),
-            ("rsiot_get_sysinfo", ReadOnly),
-            ("rsiot_send_device_command", Write),
-            ("rsiot_start_instance", Write),
-            ("rsiot_stop_instance", Write),
-            ("rsiot_save_lua_script", Write),
-            ("rsiot_start_packet_trace", Write),
-            ("rsiot_stop_packet_trace", Write),
-            ("rsiot_reload_lua_instance", Write),
-            ("rsiot_set_instance", CriticalWrite),
-            ("rsiot_delete_instance", CriticalWrite),
-            ("rsiot_set_device", CriticalWrite),
-            ("rsiot_delete_device", CriticalWrite),
-        ];
-        for (name, want) in expected {
+        let mut seen = HashSet::new();
+        for (name, _) in TOOL_RISKS {
+            assert!(name.starts_with("rsiot_"), "{name} must start with rsiot_");
+            assert!(seen.insert(*name), "duplicate tool in TOOL_RISKS: {name}");
+        }
+        assert_eq!(
+            TOOL_RISKS.len(),
+            92,
+            "tool count changed; update tests/mcp_protocol.rs expectations"
+        );
+        for name in [
+            "rsiot_list_alarms",
+            "rsiot_query_history",
+            "rsiot_list_devreg",
+            "rsiot_export_devmodel",
+            "rsiot_get_lua_capabilities",
+            "rsiot_list_hmi_docs",
+        ] {
+            assert_eq!(tool_risk(name), ReadOnly, "{name} must be ReadOnly");
+        }
+        for name in ["rsiot_ack_alarms", "rsiot_set_tag", "rsiot_put_hmi_doc"] {
+            assert_eq!(tool_risk(name), Write, "{name} must be Write");
+        }
+        for name in [
+            "rsiot_purge",
+            "rsiot_set_devmodel",
+            "rsiot_sync_lua_packages",
+            "rsiot_delete_hmi_doc",
+        ] {
             assert_eq!(
                 tool_risk(name),
-                *want,
-                "tool {name} must be registered in risk table as {want:?}"
+                CriticalWrite,
+                "{name} must be CriticalWrite"
             );
         }
+        assert_eq!(tool_risk("rsiot_unknown_tool"), CriticalWrite);
     }
 
     // ---- 错误路径（所有工具共用 backend_to_result）----
