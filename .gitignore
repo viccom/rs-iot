@@ -32,3 +32,4 @@ field-kit-dist.zip
 
 # 网关本地运行配置备份（含 jwt_secret/serve_token，同 gateway.toml 不得入库）
 gateway.toml.bak
+rsiot-web.toml
