@@ -6,6 +6,7 @@
 > **代码**：`src/api/mod.rs`（`mod frontend` / 路由 / `is_public_path`）、`Cargo.toml`（删 `mime_guess`，`rust-embed` 去 `mime-guess` feature 后保留）；删除 `src/api/frontend.rs`（已删除）、`src/api/static/{index.html,scada.html}`（已删除）
 > **测试**：`just check`（fmt/docs/layers/clippy 四档/单测/协议 e2e/ecat）全绿；`grep -r apitest\|/scada src/ tests/` 零残留
 > **遗留**：无。前端新方案（多前端入口 / AI 助手 / 版本化）见 §影响 的后续项
+> **后续演进**（非取代，本决策仍有效）：组件重定位——gateway 功能冻结→最终下线、rsiot-web 平替其传输职能、rsiot-mcp 并入核心、SCADA 立项为衍生产品线——见 [产品形态规划](../designs/2026-12-28-product-distribution-forms.md)
 > **关联**：[前端 v2 切换记录](../ops/frontend-v2-cutover.md)、[gateway 技术选型（更早）](2026-08-12-gateway-tech-selection.md)、[多系统网关分层设计](../designs/2026-08-18-multi-system-gateway-design.md)
 
 ## 1. 问题

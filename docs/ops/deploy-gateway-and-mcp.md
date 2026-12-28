@@ -1,6 +1,7 @@
 # 部署指南：rsiot-gateway + rsiot-mcp + reasonix
 
 > **状态**：implemented（注意：写于 2026-08-12，gateway 仍为单 crate（`crates/rsiot-gateway`），未见 gateway-core 拆分更新）
+> **形态演进注记（2026-12-28）**：gateway 已功能冻结、规划最终下线，rsiot-mcp 规划并入核心（A 子命令）——见 [产品形态规划](../designs/2026-12-28-product-distribution-forms.md) §4.1/§4.3。在过渡完成前本文步骤仍是现行部署权威（gateway 在线运行中），下线时回写归档。
 > v3 AI Agent 集成的现场部署。三件套：rsiot-mcp（MCP server 子进程）+ rsiot-gateway（API Gateway）+ reasonix serve（AI agent）。
 > 前置：rs-iot 主程序已部署运行（:8790）。设计见 `../designs/2026-08-11-ai-agent-integration-v3-design.md` + `../decisions/2026-08-12-gateway-tech-selection.md`。
 > **版本兼容**：本文 §三.1 按 reasonix **v1.25.3** 基线原样保留；**v2.35.0** 起行为有变（[serve] token 失效 / MCP 审批门 / --config 移除），差异与对策见 §三.2 与权威文档 [reasonix-version-compat.md](reasonix-version-compat.md)。本机 reasonix 已到 **v2.58.1**：§三.2 三条对策经代码核对仍成立；另 `-dir` flag 可显式指定项目根（v2.43.0 起已有，相对本文基线 v2.35.0 是新增）、v2.58.0 移除了一批任务/配置键（rs-iot 模板未用到）；v2.58.1 下未复跑端到端，详见兼容文档 §四。

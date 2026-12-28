@@ -1,7 +1,8 @@
 # 多系统 API Gateway 分层设计（gateway-core 泛化）
 
-> **状态**：accepted（定稿待实施）
-> **日期**：2026-08-18（定稿）
+> **状态**：superseded（2026-12-28 被取代，不再按本路线实施）
+> **取代者**：[产品形态规划](2026-12-28-product-distribution-forms.md) §4.3——用户裁决 gateway 功能冻结、最终下线（AI 面迁薄客户端 B、前端宿主由 rsiot-web 平替），gateway-core 泛化失去目标
+> **日期**：2026-08-18（定稿）；2026-12-28 回写取代
 > **实施**：未开始
 > **代码**：目标 `crates/gateway-core/`（新建通用引擎）+ `crates/rsiot-gateway/`（改薄组装）
 > **测试**：随实施建立（现有 gateway 单测迁移守护）
