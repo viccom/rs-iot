@@ -5724,7 +5724,6 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "lux",
- "mime_guess",
  "mlua",
  "notify",
  "omron-fins",

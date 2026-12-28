@@ -61,7 +61,7 @@ pub async fn serve(uri: Uri) -> Response {
             .unwrap()
     } else if path.contains('.') {
         // 带扩展名的路径视为静态文件缺失 → 404（防断链资源被当 HTML 返致控制台 Unexpected token）。
-        // 注意：判断的是"路径任意段含点"，vue-router history 路由惯例不含点（/login /scada），
+        // 注意：判断的是"路径任意段含点"，vue-router 路由惯例不含点（/login /overview /instances），
         // 含点路径基本只有静态资源（/assets/*.js），故此启发式安全。
         (StatusCode::NOT_FOUND, "not found").into_response()
     } else {
