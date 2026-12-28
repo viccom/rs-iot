@@ -51,6 +51,8 @@ const logQ = ref('')
 const logLive = ref(false)
 const pktDir = ref<'all' | 'tx' | 'rx'>('all')
 const pktQ = ref('')
+/** 报文列互斥视图：hex 与 ascii 只显示其一（同一协议下并列两种没有意义，且挤占宽度）。 */
+const pktView = ref<'hex' | 'ascii'>('hex')
 const { toast, show: showToast } = useToast(2800)
 /** RV-10：各异步请求序号（切实例/切页签丢弃过期响应）。 */
 let statsSeq = 0
@@ -68,6 +70,11 @@ const DIRS = [
   { value: 'all', label: '全部' },
   { value: 'tx', label: 'TX 发' },
   { value: 'rx', label: 'RX 收' },
+] as const
+/** 报文列视图：hex 与 ascii 互斥（同一协议下并列两种无意义）。 */
+const VIEWS = [
+  { value: 'hex', label: 'HEX' },
+  { value: 'ascii', label: 'ASCII' },
 ] as const
 
 const TABS = [
@@ -344,6 +351,7 @@ watch(
     logQ.value = ''
     pktDir.value = 'all'
     pktQ.value = ''
+    pktView.value = 'hex'
     refreshedFor = 0
     nowMs.value = Date.now()
     startClock()
@@ -517,7 +525,17 @@ const filteredPackets = computed(() => {
         >
           {{ d.label }}
         </button>
-        <input v-model="pktQ" class="search" :placeholder="semanticTrace ? '搜索语义日志' : '搜索 hex / ASCII'" aria-label="搜索报文" />
+        <input v-model="pktQ" class="search" :placeholder="semanticTrace ? '搜索语义日志' : (pktView === 'hex' ? '搜索 hex' : '搜索 ASCII')" aria-label="搜索报文" />
+        <button
+          v-for="v in VIEWS"
+          :key="v.value"
+          type="button"
+          class="chip"
+          :aria-pressed="pktView === v.value ? 'true' : 'false'"
+          @click="pktView = v.value"
+        >
+          {{ v.label }}
+        </button>
         <span class="spacer" />
         <Badge :tone="traceState === 'ok' ? (traceIsActive ? 'warn' : 'off') : 'off'">{{ traceBadgeText }}</Badge>
         <Button
@@ -550,17 +568,16 @@ const filteredPackets = computed(() => {
           </tbody>
         </table>
         <table v-else>
-          <thead><tr><th>向</th><th class="num">长</th><th>报文（hex）</th><th>ASCII</th><th>时间</th></tr></thead>
+          <thead><tr><th>向</th><th class="num">长</th><th>{{ pktView === 'hex' ? '报文（hex）' : '报文（ASCII）' }}</th><th>时间</th></tr></thead>
           <tbody>
             <tr v-for="p in filteredPackets" :key="p.__seq">
               <td><Badge :tone="p.dir === 'TX' ? 'info' : 'ok'">{{ p.dir }}</Badge></td>
               <td class="num">{{ p.len }} B</td>
-              <td class="mono cell-sub" :title="p.hex">{{ p.hex }}</td>
-              <td class="mono cell-sub">{{ p.ascii }}</td>
+              <td class="mono cell-sub pkt-cell" :title="pktView === 'hex' ? p.hex : p.ascii">{{ pktView === 'hex' ? p.hex : p.ascii }}</td>
               <td class="cell-sub">{{ p.ts }}</td>
             </tr>
             <tr v-if="filteredPackets.length === 0">
-              <td colspan="5">
+              <td colspan="4">
                 <div class="muted-box">
                   {{ traceState === 'no-raw' ? `插件 ${entry?.app_code ?? ''} 未接入裸报文 trace，没有裸报文可显示；请在「运行日志」查看采集与连接日志` : traceState === 'ok' ? '暂无报文（点「激活 trace 60s」后 60s 内收发字节进入报文流）' : '暂无报文' }}
                 </div>

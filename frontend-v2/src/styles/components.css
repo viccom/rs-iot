@@ -1983,3 +1983,10 @@ th .sort-btn {
   justify-content: center;
   color: var(--iot-muted);
 }
+
+/* 报文表：hex 与 ascii 互斥单列（原两列合并）。长报文按字节对换行，不横向撑爆抽屉。 */
+.pkt-cell {
+  word-break: break-all;
+  white-space: normal;
+  max-width: 520px;
+}
