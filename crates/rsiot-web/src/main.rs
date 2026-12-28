@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use anyhow::Context;
-use rsiot_web::{build_router, resolve_config, validate_base, WebState};
+use rsiot_web::{build_router, resolve_config, validate_base, validate_dist, WebState};
 
 /// 优雅停机时在飞请求的 drain 上限：SIGTERM 后最多等这么久让在飞请求收尾，
 /// 超过即强制退出。**必须有界**——SSE 长连接可能永不结束，无上限会让停机挂死
@@ -25,12 +25,14 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = resolve_config()?;
     let rsiot_base = validate_base(&cfg.rsiot_base)?;
-    let st = WebState::new(rsiot_base.clone())?;
+    let dist = cfg.dist.as_deref().map(validate_dist).transpose()?;
+    let st = WebState::new_with_dist(rsiot_base.clone(), dist)?;
+    let dist_for_log = st.dist.clone();
     let app = build_router(st);
     let listener = tokio::net::TcpListener::bind(&cfg.listen)
         .await
         .with_context(|| format!("bind {}", cfg.listen))?;
-    tracing::info!(listen = %cfg.listen, rsiot = %rsiot_base, "rsiot-web started");
+    tracing::info!(listen = %cfg.listen, rsiot = %rsiot_base, dist = ?dist_for_log, "rsiot-web started");
 
     // 停机握手：shutdown_signal 收到信号后经 watch 通知主流程启动 drain 计时。
     let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
