@@ -1,8 +1,8 @@
 # 薄客户端 A（Tauri 壳）设计计划：通用桌面编排 + 托管 rs-iot 生态程序
 
-> **状态**：partially-implemented（T1/T3/T4/T5 已落地；T2 首启模块已落、集成测试待补；T6/T7/T8 待实施）
+> **状态**：partially-implemented（T1–T7 已落地；T8 打包脚本与真实栈联调已落，Windows 真机断言待做）
 > **日期**：2026-12-28
-> **实施**：2026-12-29 TCA-T4/T5（前端外置化 + dist 复制重定 + webapp-host 反代/静态修正；`rsiot-web` 可选 `dist`/`RSIOT_WEB_DIST`）；详见 §九
+> **实施**：2026-12-29 TCA-T4/T5（前端外置化 + dist 复制重定 + webapp-host 反代/静态修正；`rsiot-web` 可选 `dist`/`RSIOT_WEB_DIST`）、TCA-T2/T6/T7/T8（首启配置与口令轮换、CLI 契约、单窗口壳、打包脚本 + 真实栈联调）；详见 §九
 > **任务前缀**：TCA
 > **代码**：新仓 `rsiot-desktop/`（`core/`+`cli/`+`src-tauri/`+`webapp-host/`+`packaging/`）——**独立新仓，不依赖 simulator-v2 仓**（内核 vendored 复制）
 > **测试**：`core/tests/`（生命周期/配置生成/原子状态/PID 归属/服务目录）、`webapp-host/tests/`（静态+反代）、真机 UIA 断言集（§六）
@@ -211,8 +211,35 @@ data/  logs/                 # 首启生成
    - 测试：`rsiot-desktop/webapp-host/tests/host.rs`、`rsiot-desktop/webapp-host/tests/external_dists.rs`（真实 `web/{admin,hmi,sim}` 冒烟 + C-7/C-8 契约断言）。
 4. **hmi 模型路径核对**：`hmi-studio-v2/dist` 已按 `BASE_URL=/hmi/` 构建，模型引用为 `/hmi/models/*`（`/uploads/models/` 仅是遗留 URL 识别前缀），无需宿主额外根 `/models` 挂载。
 
+### T2 首启配置 + 凭据（已实施，含一处设计修正）
+
+- `core/src/first_run.rs`：`ensure_in(config, user_data_home)` 幂等生成 `rs-iot.toml`（强随机 `jwt_secret`、`api_port` 取 `[host].rsiot_base` 端口、lux = +1、`[lux]/[log]` 指向数据目录、`mqtt.host=""`）、`host.toml`（`[host]` 原样 + 挂载点解析为绝对路径）、`credentials.json`（0600，含 `applied` 标记）。数据目录按 D4：`portable.marker` → `./data`，否则 per-user（XDG / `%LOCALAPPDATA%`），两者皆无时明确报错并提示便携模式。
+- `[app] first_run = true` 为显式开关（通用编排配置不受影响）；`start_services` 在启动前调用 `ensure`，服务 `args`/`env` 支持 `{data_dir}` 占位符；未点名 `start` 只起核心链（`required != false`），可选程序须显式点名（D14，原 `required` 字段未被使用）。
+- **设计修正（必须）**：核心 `identity::bootstrap` 硬编码幂等创建 `admin/admin`，且没有任何配置项可指定初始口令（§8 核心首启强引导仍是外周遗留）。因此“生成随机口令写文件”本身不成立——桌面侧新增 `rotate_admin_password`：核心 ready 后用 `admin/admin` 登录 → `POST /api/v1/user/changepass` 换成随机口令；默认口令 401 且随机口令可登录 → 已应用；两者皆 401 → 用户已手改（凭据文件标 `manual`）。纯 loopback HTTP/1.1 实现（无新依赖），幂等、非致命（失败只告警），`doctor` 显示 `pending/ok`，`rsiotctl secure-admin` 可重试。真实栈联调已实证：`admin/admin` → 401，随机口令经 `/api/gw/login` → 200。
+- 测试：`core/tests/first_run.rs`（7）、`core/tests/admin_rotate.rs`（4，mock 核心）、`core/tests/rsiot_stack.rs`（真实 rs-iot，门控 `RSIOT_DESKTOP_STACK_RSIOT`）。
+
+### T6 CLI（已实施）
+
+- `run_cli` 返回退出码契约：`0` 成功 · `2` 用法/配置错误（含未知命令、点名未知服务、配置缺失/损坏）· `3` 运行失败或 `doctor` 发现问题。
+- 新命令：`init [--show-password]`（首启生成，口令默认不打 stdout）、`secure-admin`（口令轮换重试）、`doctor [--json]`（配置 / 数据目录 / 三份首启文件状态 / 各服务程序可定位（含 PATH 与 `.exe` 互补）/ 健康端口 free|listening / 目录可写）。
+- 跨平台程序名：Windows 为无扩展名配置补 `.exe`；Linux/macOS 为 `x.exe` 配置回落 `x`（同一份 console.toml 两端可用）。
+- 测试：`core/tests/cli.rs`（7）。
+
+### T7 单窗口壳（代码已落，Docker `cargo check`/clippy 通过；真机断言待做）
+
+- `webapp-host/assets/shell/`（改造自范本壳 UI，NOTICE 已记）：顶栏入口切换 + 单 iframe + 服务抽屉（状态/启停/进度/日志尾巴/关窗行为）+ 首启凭据弹窗（复制口令、勾选已改密后删除凭据文件）。
+- `open_web_entry` 改为服务就绪校验后 `emit("web-entry")`，壳只改 iframe src（不再叠第二个 WebView 窗口）；`auto_start`/`auto_open` 在壳内接通；新增 `initial_credentials` / `dismiss_credentials` 命令；CSP `frame-src` 放行回环任意端口。
+- `Cargo.toml` workspace `exclude = ["src-tauri"]`（壳独立锁文件/依赖，D1/D13）。
+
+### T8 打包与真实栈联调（脚本与 Linux 栈已落；Windows 真机断言待做）
+
+- `packaging/build-tauri-linux.sh`（Docker，产物 `target/tauri-linux/release/rsiot-desktop`）、`packaging/build-tauri-windows.sh`（cargo xwin，`target/tauri-windows/.../rsiot-desktop.exe`）、`packaging/build-package.sh`（便携包：`rsiotctl`/`webapp-host`/可选壳 + `bin/{rs-iot,simulator}` + `web/` + `console.toml` + `portable.marker` + 仿真器演示模型（`simulator-v2/examples/plant-demo.yaml` → `plant.demo.yaml`，`rest.bind` 改写 21030；`scripts/{plant_demo,pv_model}.lua`，HMI 因果演示画面依赖）+ `buildinfo.txt`（逐文件 sha256 + 来源 commit）+ 可选 zip；包内 `rsiotctl doctor` 门禁）。
+- 本机 Linux 便携包实测（2026-12-29）：`build-package.sh --zip` 产出 188 MB 目录 / 61 MB zip；纯包内 `rsiotctl start` → `/`、`/hmi/` 200，`start simulator` → `/sim/`、`/api/sim/features`、`/api/sim/config/plant` 200；`admin/admin` 401、随机口令 200；`doctor` 全 ok；`stop` 后 21000/21001/21010/21030 全部释放。打包门禁曾抓到 `program = "webapp-host.exe"` 裸名在 Linux 无法解析 → `service_program` 增加“包根同名文件 + 平台互补扩展名”解析。
+- `core/tests/rsiot_stack.rs`（门控）已在本机用真实 `rs-iot`（release）+ `webapp-host`（debug）+ `simulator-v2`（release）通过：首启生成 → 核心链启动 → `/metrics`、`/`、`/hmi/`、`/hmi/models/*` → 反代语义（`/api/rsiot/api/v1/*` 401、未知 `/api/*` 404）→ 口令轮换（`admin/admin` 401、随机口令 200、Bearer 可用）→ 显式 `start simulator` → `/sim/`、`/api/sim/*` → `stop` 后 21000/21010/21030 全部释放。
+- 联调暴露并修复：`webapp-host` 对绝对挂载路径先 `trim_start_matches('/')` 再 join，导致首启生成的 `host.toml`（绝对挂载）全部 404；现绝对路径原样使用（含测试）。
+
 ### 验证（2026-12-29，本机）
 
-- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host`、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`
+- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host`（core 21 单测 + 12 生命周期 + 4 配置契约 + 7 CLI + 7 首启 + 4 口令轮换；host 5 + 11 + 3 = 75）+ 门控 `--test rsiot_stack`（真实 rs-iot/simulator，1）、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`；壳：Docker 镜像内 `cargo check --lib` + `cargo clippy --all-targets -- -D warnings`、`node --check` 壳 JS
 - `rs-iot`：`cargo test -j 2 -p rsiot-web`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p rsiot-web --all-targets -- -D warnings`、`python3 scripts/check_docs.py`、`python3 scripts/check_layers.py`
 - `simulator-v2`：`cargo test -j 2 -p simulator --test web_e2e --test console_dir_e2e`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p simulator --all-targets -- -D warnings`、`python3 tools/check_schema.py`
