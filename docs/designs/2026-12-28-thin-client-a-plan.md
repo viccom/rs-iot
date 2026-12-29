@@ -1,5 +1,7 @@
 # 薄客户端 A（Tauri 壳）设计计划：通用桌面编排 + 托管 rs-iot 生态程序
 
+> **复盘**：Windows 真机交付 4 轮反馈的坑与根因见 `rsiot-desktop/docs/2026-12-29-windows-delivery-postmortem.md`
+> （跨站双 origin、复用旧产物无门禁、真机断言长期未做；已加 verify-package-shape/SIMULATOR_FEATURES 门禁）。
 > **状态**：partially-implemented（T1–T8 代码与 Linux 真实栈联调已落地，D6/D9 裁决已补齐；Windows 真机断言待做）
 > **日期**：2026-12-28
 > **实施**：2026-12-29 TCA-T4/T5（前端外置化 + dist 复制重定 + webapp-host 反代/静态修正；`rsiot-web` 可选 `dist`/`RSIOT_WEB_DIST`）、TCA-T2/T6/T7/T8（首启配置与口令轮换、CLI 契约、单窗口壳、打包脚本 + 真实栈联调）、D6 profile 切换 + D9 catalog 补齐；详见 §九
