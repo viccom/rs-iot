@@ -247,8 +247,40 @@ data/  logs/                 # 首启生成
 - 测试：`core/tests/catalog.rs`（6）、`core/tests/profile.rs`（4，含切换时停核心/重写/重启宿主/切回恢复）；真实栈 `rsiot_stack` 追加 remote 切换断言（真核心停止、宿主重启、`/api/rsiot/*` 502、切回 401 恢复）。
 - 顺带：`webapp-host` 的 502 测试改用临时死端口（本机 21000 曾被外部 `node scripts/sim-dev.mjs` 占用导致假红）。
 
+### Windows 交叉编译（2026-12-29 本机实测；T7/T8 的 Windows 侧推进）
+
+`packaging/build-tauri-windows.sh`（`cargo xwin`，`x86_64-pc-windows-msvc`）**首次即构建成功**（4m44s，无我方 crate 警告）：
+产物 `target/tauri-windows/x86_64-pc-windows-msvc/release/rsiot-desktop.exe`，9.6 MB，
+`file` = `PE32+ executable (GUI) x86-64, for MS Windows`，sha256 `b8f06a7e…`；
+`objdump -p` 导入表只有系统 DLL（`kernel32/user32/combase/…`），**无 `WebView2Loader.dll`**
+（wry 静态加载，目标机需装 WebView2 Runtime）；壳 UI（`assets/shell` 的 index/app.js/app.css）已按
+`frontendDist` 嵌入。`core` 的 `#[cfg(windows)]` 分支（taskkill/进程树/`.exe` 解析）随该目标编译通过。
+
+按报错修掉的三处真问题：
+
+1. **`#[cfg(windows)]` 目标下的死代码**：`core/src/lib.rs` 的 `cli_tests` 帮助函数只被 `#[cfg(unix)]`
+   用例使用；`core/tests/{cli,profile,first_run,cli_lifecycle}.rs` 里 unix 专属导入/API
+   （`std::os::unix::fs::PermissionsExt`、`sh` 夹具、`status_json`、`count_processes_containing`）在
+   Windows 目标下报 dead-code/unused。修法：帮助函数补一个跨平台用例
+   （`status_works_without_spawning_anything`，断言不启动进程也能出状态）、unix 专属项加 `#[cfg(unix)]`、
+   doctor 夹具改用 `shell_program()`（Windows 用 `cmd`）。
+   验证：`cargo clippy -p rsiot-desktop-core --target x86_64-pc-windows-msvc --all-targets -- -D warnings` 通过。
+2. **`build-package.sh --platform windows` 会把 Linux ELF 打进 `.exe` 包**（脚本原先固定
+   `cargo build --release` + `target/release`，实测 `file target/release/webapp-host` = ELF）。
+   改为 windows 档走 `cargo xwin build`，并对每个输入/产出二进制用 `file` 校验平台格式；
+   双向实证：ELF 冒充 `RSIOT_BIN` → 退出码 1 并报 “rs-iot 不是 Windows 可执行文件”；
+   PE 占位输入 → 包内 `rsiotctl.exe`/`webapp-host.exe` 全为 PE32+（56 MB 包，`buildinfo.txt` 记录真实构建命令）。
+3. **`build-tauri-windows.sh` 原先不检查前置**（`cargo-xwin`/`llvm-rc`/rustup target 缺失时报错晦涩）。
+   现启动前逐项检查并给修复指引；增量复跑 0.24s 通过。`ring`（reqwest→rustls）在 msvc 目标必须走
+   xwin（直接 `cargo clippy --target *-msvc -p webapp-host` 会因 “GNU compiler is not supported” 失败），
+   属预期，已在本仓 README 记录。
+
+真实栈测试新增端口预检与覆盖（`RSIOT_DESKTOP_STACK_PORT_CORE/_HOST/_SIM`）：默认 21xxx 被别的进程占用时
+显式跳过（内核的 TCP 健康检查会被他人监听满足 → 否则是令人困惑的假失败）；本轮在 21100/21110/21130
+上**真跑通过**全链路（首启生成 → 核心/宿主 → 三前端 → 反代 → 口令轮换 → remote 切换 → stop 端口释放）。
+
 ### 验证（2026-12-29，本机）
 
-- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host`（core 21 单测 + 12 生命周期 + 4 配置契约 + 6 catalog + 4 profile + 7 CLI + 7 首启 + 4 口令轮换；host 5 + 11 + 3 = 84）+ 门控 `--test rsiot_stack`（真实 rs-iot/simulator 含 profile 切换，1）、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`；壳：Docker 镜像内 `cargo check --lib` + `cargo clippy --all-targets -- -D warnings`、`node --check` 壳 JS
+- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host` → **85 通过 / 0 失败**（core：22 单测 + 12 生命周期 + 4 配置契约 + 6 catalog + 4 profile + 7 CLI + 7 首启 + 4 口令轮换 = 66；host：5 + 11 + 3 = 19）；门控 `--test rsiot_stack`（真实 rs-iot/simulator 含 profile 切换；未设 `RSIOT_DESKTOP_STACK_RSIOT` 时空跑跳过）；`cargo clippy -p rsiot-desktop-core --target x86_64-pc-windows-msvc --all-targets -- -D warnings` 通过；Windows 壳 `cargo xwin` 构建成功（PE32+，见上节）、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`；壳：Docker 镜像内 `cargo check --lib` + `cargo clippy --all-targets -- -D warnings`、`node --check` 壳 JS
 - `rs-iot`：`cargo test -j 2 -p rsiot-web`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p rsiot-web --all-targets -- -D warnings`、`python3 scripts/check_docs.py`、`python3 scripts/check_layers.py`
 - `simulator-v2`：`cargo test -j 2 -p simulator --test web_e2e --test console_dir_e2e`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p simulator --all-targets -- -D warnings`、`python3 tools/check_schema.py`
