@@ -1,8 +1,8 @@
 # 薄客户端 A（Tauri 壳）设计计划：通用桌面编排 + 托管 rs-iot 生态程序
 
-> **状态**：partially-implemented（T1–T7 已落地；T8 打包脚本与真实栈联调已落，Windows 真机断言待做）
+> **状态**：partially-implemented（T1–T8 代码与 Linux 真实栈联调已落地，D6/D9 裁决已补齐；Windows 真机断言待做）
 > **日期**：2026-12-28
-> **实施**：2026-12-29 TCA-T4/T5（前端外置化 + dist 复制重定 + webapp-host 反代/静态修正；`rsiot-web` 可选 `dist`/`RSIOT_WEB_DIST`）、TCA-T2/T6/T7/T8（首启配置与口令轮换、CLI 契约、单窗口壳、打包脚本 + 真实栈联调）；详见 §九
+> **实施**：2026-12-29 TCA-T4/T5（前端外置化 + dist 复制重定 + webapp-host 反代/静态修正；`rsiot-web` 可选 `dist`/`RSIOT_WEB_DIST`）、TCA-T2/T6/T7/T8（首启配置与口令轮换、CLI 契约、单窗口壳、打包脚本 + 真实栈联调）、D6 profile 切换 + D9 catalog 补齐；详见 §九
 > **任务前缀**：TCA
 > **代码**：新仓 `rsiot-desktop/`（`core/`+`cli/`+`src-tauri/`+`webapp-host/`+`packaging/`）——**独立新仓，不依赖 simulator-v2 仓**（内核 vendored 复制）
 > **测试**：`core/tests/`（生命周期/配置生成/原子状态/PID 归属/服务目录）、`webapp-host/tests/`（静态+反代）、真机 UIA 断言集（§六）
@@ -238,8 +238,17 @@ data/  logs/                 # 首启生成
 - `core/tests/rsiot_stack.rs`（门控）已在本机用真实 `rs-iot`（release）+ `webapp-host`（debug）+ `simulator-v2`（release）通过：首启生成 → 核心链启动 → `/metrics`、`/`、`/hmi/`、`/hmi/models/*` → 反代语义（`/api/rsiot/api/v1/*` 401、未知 `/api/*` 404）→ 口令轮换（`admin/admin` 401、随机口令 200、Bearer 可用）→ 显式 `start simulator` → `/sim/`、`/api/sim/*` → `stop` 后 21000/21010/21030 全部释放。
 - 联调暴露并修复：`webapp-host` 对绝对挂载路径先 `trim_start_matches('/')` 再 join，导致首启生成的 `host.toml`（绝对挂载）全部 404；现绝对路径原样使用（含测试）。
 
+### D6 profile 切换 / D9 服务目录（补齐，2026-12-29）
+
+计划裁决中原本未实现的两项，本轮按 TDD 补齐：
+
+- **D9 catalog**：`[catalog.<name>]` 内置模板（program/args/health/timeout/required + `enabled`），`[[services]].template` 引用；合并规则“实例非空字段覆盖模板，其余继承”；引用不存在/已禁用模板一律加载期报错。`packaging/console.toml` 已改为三服务全部走模板（`rsiot`/`host`/`simulator`），实例只写 id/name/覆盖项。`rsiotctl catalog [--json]` 列出模板、启用状态与引用实例；`snapshot` 暴露 `template`。全部配置结构加 `#[serde(deny_unknown_fields)]`（未知键 fail-fast，T1 原要求）。
+- **D6 profile 切换**：活动 profile 解析顺序 env `RSIOT_DESKTOP_PROFILE` > 状态文件 `<state_dir>/profile` > `[app].default_profile` > `local`；`[profile.<name>]` 新增 `skip`（如 remote 跳过本地核心）。`start` 不拉起 skip 服务、显式点名报错；`status`/`snapshot` 暴露 `skipped`、活动 profile、是否远端、生效 `rsiot_base`。`rsiotctl profile [name]`（及壳顶栏下拉 → `set_profile`）切换：停掉新 profile 跳过且在跑的服务 → 停宿主 → 按 profile 重写 `host.toml` 的 `rsiot_base`（变化时）→ 拉起新 profile 核心链（宿主重启）；远端核心（非回环）不做首启口令轮换、壳不弹本机凭据。
+- 测试：`core/tests/catalog.rs`（6）、`core/tests/profile.rs`（4，含切换时停核心/重写/重启宿主/切回恢复）；真实栈 `rsiot_stack` 追加 remote 切换断言（真核心停止、宿主重启、`/api/rsiot/*` 502、切回 401 恢复）。
+- 顺带：`webapp-host` 的 502 测试改用临时死端口（本机 21000 曾被外部 `node scripts/sim-dev.mjs` 占用导致假红）。
+
 ### 验证（2026-12-29，本机）
 
-- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host`（core 21 单测 + 12 生命周期 + 4 配置契约 + 7 CLI + 7 首启 + 4 口令轮换；host 5 + 11 + 3 = 75）+ 门控 `--test rsiot_stack`（真实 rs-iot/simulator，1）、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`；壳：Docker 镜像内 `cargo check --lib` + `cargo clippy --all-targets -- -D warnings`、`node --check` 壳 JS
+- `rsiot-desktop`：`cargo test -j 2 -p rsiot-desktop-core -p webapp-host`（core 21 单测 + 12 生命周期 + 4 配置契约 + 6 catalog + 4 profile + 7 CLI + 7 首启 + 4 口令轮换；host 5 + 11 + 3 = 84）+ 门控 `--test rsiot_stack`（真实 rs-iot/simulator 含 profile 切换，1）、`cargo fmt --all --check`、`cargo clippy -j 2 -p webapp-host -p rsiot-desktop-core --all-targets -- -D warnings`；壳：Docker 镜像内 `cargo check --lib` + `cargo clippy --all-targets -- -D warnings`、`node --check` 壳 JS
 - `rs-iot`：`cargo test -j 2 -p rsiot-web`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p rsiot-web --all-targets -- -D warnings`、`python3 scripts/check_docs.py`、`python3 scripts/check_layers.py`
 - `simulator-v2`：`cargo test -j 2 -p simulator --test web_e2e --test console_dir_e2e`、`cargo fmt --all -- --check`、`cargo clippy -j 2 -p simulator --all-targets -- -D warnings`、`python3 tools/check_schema.py`
