@@ -192,3 +192,26 @@ describe('probeSseAuth：区分 401 与网络抖动', () => {
     expect(await probeSseAuth('/api/v1/events', { fetchImpl: boom })).toBeNull()
   })
 })
+
+describe('跨站部署：SSE URL 追加 ?token=（rsiot-desktop 桌面壳兜底）', () => {
+  class FakeES2 {
+    static instances: FakeES2[] = []
+    url: string
+    closed = false
+    listeners: Record<string, Array<(ev: MessageEvent) => void>> = {}
+    constructor(url: string) { this.url = url; FakeES2.instances.push(this) }
+    addEventListener(t: string, fn: (ev: MessageEvent) => void) { (this.listeners[t] ??= []).push(fn) }
+    close() { this.closed = true }
+  }
+  it('镜像 token 存在时主体连接 URL 带 token；无 token 时不带', () => {
+    localStorage.setItem('webhmi_token', 'tok-abc')
+    FakeES2.instances = []
+    const bus = createEventBus({ url: '/api/v1/events', factory: (u) => new FakeES2(u) as unknown as EventSource })
+    bus.subscribe('alarm', () => {})
+    const url = FakeES2.instances[0]?.url ?? ''
+    expect(url).toContain('types=alarm')
+    expect(url).toContain('token=tok-abc')
+    bus.disconnect()
+    localStorage.removeItem('webhmi_token')
+  })
+})

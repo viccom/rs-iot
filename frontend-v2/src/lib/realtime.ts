@@ -1,6 +1,8 @@
 // frontend-v2/src/lib/realtime.ts
 // SSE 封装（AUV2-T8/T5 计划 §3.3；FIX2 增事件总线；RV-13）：默认 URL 走 apiBase、onopen 复位退避、重连回调、监听器异常隔离。
 import { apiBase } from '../api/http'
+import { safeGet } from './storage'
+import { TOKEN_KEY } from './session'
 export interface RealtimeFrame {
   event: string
   data: string
@@ -160,7 +162,14 @@ export function createEventBus(opts: RealtimeBusOptions = {}): RealtimeBus {
   function urlWithTypes(): string {
     const base = opts.url ?? `${apiBase()}/events`
     const types = typesParam()
-    return types ? `${base}${base.includes('?') ? '&' : '?'}types=${types}` : base
+    let url = types ? `${base}${base.includes('?') ? '&' : '?'}types=${types}` : base
+    // 跨站部署兜底（rsiot-desktop 桌面壳：外壳在 tauri.localhost、iframe 在 127.0.0.1，
+    // login 的 Set-Cookie 是跨站响应、SameSite=Lax 下被浏览器丢弃 → iframe 同源 SSE 也无
+    // cookie → 401「实时中断」）。EventSource 不能设 header，故把镜像 token 放进 `?token=`：
+    // rsiot-desktop 宿主 proxy 转成 Authorization，rs-iot 核心认 Bearer；同浏览器直连时被忽略。
+    const token = safeGet(TOKEN_KEY)
+    if (token) url += `${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+    return url
   }
 
   function open() {
