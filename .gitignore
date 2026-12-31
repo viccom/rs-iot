@@ -12,6 +12,8 @@ FIELD_E2E_LOCAL.md
 .playwright-mcp/
 gateway.toml
 config.toml
+# 例外：.cargo/config.toml 是构建配置（Windows 交叉目标 rustflags），不是运行态实例配置，必须入库
+!/.cargo/config.toml
 __pycache__/
 
 # lua 脚本历史版本快照（运行时数据，save_script 自动生成，不入库）
