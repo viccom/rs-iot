@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub mod auth;
 #[cfg(feature = "lua-http")]
 pub(crate) mod catalog_policy;
+/// 市场/catalog URL 形态校验：纯函数，裁剪档（`PUT /config`）也要用。
+pub(crate) mod catalog_url;
 pub mod routes_alarm;
 pub mod routes_command;
 pub mod routes_device;

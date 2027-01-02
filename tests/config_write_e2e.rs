@@ -194,6 +194,60 @@ async fn put_config_applies_whitelisted_subset_persists_and_is_hot_visible() {
     assert_eq!(reloaded.lua_package_cache_versions, 2);
     assert_eq!(reloaded.jwt_secret, "it-secret-0123456789abcdef012345");
 
+    // 市场地址开箱默认 = 官方；可写回覆盖；空串 = 显式禁用（持久化后 reload 为 None）。
+    assert_eq!(
+        before["lua_package_catalog_url"],
+        rs_iot::config::OFFICIAL_LUA_CATALOG_URL
+    );
+    assert_eq!(
+        before["devmodel_catalog_url"],
+        rs_iot::config::OFFICIAL_DEVMODEL_CATALOG_URL
+    );
+    let (status, raw) = put_config(
+        &app,
+        &token,
+        serde_json::json!({
+            "lua_package_catalog_url": "https://mirror.example/catalog",
+            "devmodel_catalog_url": ""
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    let after_markets = get_config(&app, &token).await;
+    assert_eq!(
+        after_markets["lua_package_catalog_url"],
+        "https://mirror.example/catalog"
+    );
+    assert_eq!(
+        after_markets["devmodel_catalog_url"], "",
+        "empty string is the on-the-wire form of a disabled market"
+    );
+    let reloaded = AppConfig::load_or_default(Some(&config_path)).expect("reload markets");
+    assert_eq!(
+        reloaded.lua_package_catalog_url.as_deref(),
+        Some("https://mirror.example/catalog")
+    );
+    assert_eq!(
+        reloaded.devmodel_catalog_url, None,
+        "disabled market stays disabled"
+    );
+
+    // 市场地址只接受 http(s)；畸形值 400 且不改内存。
+    for bad in ["ftp://x/catalog", "not a url", "   ", " https://x/catalog "] {
+        let (status, body) = put_config(
+            &app,
+            &token,
+            serde_json::json!({"lua_package_catalog_url": bad}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+    }
+    let unchanged_markets = get_config(&app, &token).await;
+    assert_eq!(
+        unchanged_markets["lua_package_catalog_url"],
+        "https://mirror.example/catalog"
+    );
+
     // 非白名单/越界 → 400，且内存配置不变。
     for (label, payload) in [
         ("jwt_secret", serde_json::json!({"jwt_secret": "hacked"})),

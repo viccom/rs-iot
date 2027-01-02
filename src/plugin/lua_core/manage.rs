@@ -86,7 +86,9 @@ pub(crate) struct CatalogTrustDecision {
 /// 按目录 URL 解析本次 sync 的信任锚（P0）。
 ///
 /// - 命中 trust 条目：只用该条目 `keys`；`publishers` 非空时作为白名单。
-/// - 未命中：回退全局 `lua_package_verify_keys` + 内置官方钥（`trust_bound=false`，
+/// - 未命中但 URL 是**官方目录**（`OFFICIAL_LUA_CATALOG_URL`）：用内置官方公钥
+///   （`trust_bound=true`，默认市场开箱可用，不需要用户手配 trust）。
+/// - 其余未命中：回退全局 `lua_package_verify_keys` + 内置官方钥（`trust_bound=false`，
 ///   调用方应回告 warning）。
 /// - 重复 url / 空 keys → `catalog_invalid`。
 #[cfg(any(feature = "lua-http", test))]
@@ -132,6 +134,14 @@ pub(crate) fn catalog_verify_keys(
             })
         }
         None => {
+            if target == normalize_catalog_url(crate::config::OFFICIAL_LUA_CATALOG_URL) {
+                let key = decode_key_hex(crate::config::OFFICIAL_LUA_CATALOG_VERIFY_KEY)?;
+                return Ok(CatalogTrustDecision {
+                    keys: vec![key],
+                    allowed_publishers: Vec::new(),
+                    trust_bound: true,
+                });
+            }
             let mut keys = global_keys
                 .iter()
                 .map(|key| decode_key_hex(key))
@@ -285,5 +295,35 @@ mod tests {
         }];
         let err = catalog_verify_keys("https://hub.example/catalog", &empty, &[]).unwrap_err();
         assert_eq!(err.code, "catalog_invalid");
+    }
+
+    /// 官方目录不配任何 trust 也能验签：默认市场自带默认信任锚。
+    #[test]
+    fn official_catalog_is_trusted_without_explicit_trust_config() {
+        let decision = catalog_verify_keys(crate::config::OFFICIAL_LUA_CATALOG_URL, &[], &[])
+            .expect("official catalog must resolve trust out of the box");
+        assert!(
+            decision.trust_bound,
+            "official catalog is bound by the built-in anchor"
+        );
+        let official =
+            decode_key_hex(crate::config::OFFICIAL_LUA_CATALOG_VERIFY_KEY).expect("official key");
+        assert_eq!(decision.keys, vec![official]);
+        assert!(decision.allowed_publishers.is_empty());
+    }
+
+    /// 用户显式为官方目录配了 trust → 以用户配置为准（可轮换/收紧 publisher）。
+    #[test]
+    fn explicit_trust_for_official_catalog_overrides_builtin_anchor() {
+        let trust = vec![CatalogTrust {
+            url: crate::config::OFFICIAL_LUA_CATALOG_URL.into(),
+            keys: vec![hex_key(9)],
+            publishers: vec!["viccom".into()],
+        }];
+        let decision =
+            catalog_verify_keys(crate::config::OFFICIAL_LUA_CATALOG_URL, &trust, &[]).unwrap();
+        assert!(decision.trust_bound);
+        assert_eq!(decision.keys, vec![[9u8; 32]], "不得把内置钥混进来");
+        assert_eq!(decision.allowed_publishers, vec!["viccom"]);
     }
 }

@@ -29,6 +29,40 @@ pub const DEFAULT_JWT_SECRET: &str = "qwerty1234567890asdfgh1234567890";
 /// 配置项经 `BridgeRegistry::with_hb_timeout()` 生效（下限 1s 钳制），本常量只是缺省。
 pub const DEFAULT_HEARTBEAT_TIMEOUT_SECS: u64 = 15;
 
+/// 官方脚本市场目录（iot-script-hub，只读公开）。
+///
+/// 开箱默认：不配置也能 `/lua/packages/catalog|sync`；要指向自建/镜像时覆盖
+/// `lua_package_catalog_url`，设为空串 `""` 则显式禁用（离线盒）。
+pub const OFFICIAL_LUA_CATALOG_URL: &str = "https://luascr.px.metme.top/catalog";
+/// 官方设备模型市场（device-model-platform，只读公开）。
+pub const OFFICIAL_DEVMODEL_CATALOG_URL: &str = "https://models.px.metme.top";
+/// 官方脚本市场目录验签公钥（32 字节 ed25519，hex；公钥非秘密）。
+///
+/// 由 Hub 签名私钥派生、经线上 `index.json` + `.sig` 验签核对（2026-12-24，
+/// 见 iot-script-hub 仓库 `docs/ops/2026-12-24-deployment.md` §7）。
+/// 内置为默认信任锚：默认目录若还要用户手配信任，就等于没有默认市场。
+pub const OFFICIAL_LUA_CATALOG_VERIFY_KEY: &str =
+    "748846d5147e52dba4ae520a28d8315c8b5227a7bb9bca2f0238d93d2b229890";
+
+/// 默认脚本市场 = 官方目录。
+fn default_lua_catalog_url() -> Option<String> {
+    Some(OFFICIAL_LUA_CATALOG_URL.to_owned())
+}
+
+/// 默认设备模型市场 = 官方平台。
+fn default_devmodel_catalog_url() -> Option<String> {
+    Some(OFFICIAL_DEVMODEL_CATALOG_URL.to_owned())
+}
+
+/// 市场地址序列化：`None` 写成空串 `""`（显式禁用），否则原值——
+/// 否则禁用状态落盘后被 `serde(default)` 还原成官方地址。
+fn serialize_catalog_url<S>(value: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(value.as_deref().unwrap_or(""))
+}
+
 /// 单条目录源信任绑定（P0）：该 catalog URL 只接受这些 ed25519 公钥签名的索引；
 /// `publishers` 非空时只允许 sync 白名单内 publisher 的包。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,8 +121,13 @@ pub struct AppConfig {
     /// Lua 脚本根目录（默认 `scripts`）。测试与非常规部署可覆盖；所有
     /// `/api/v1/lua/*` 文件端点与包管理器共用同一根目录，避免读写分叉。
     pub lua_scripts_root: String,
-    /// Lua 包目录源基址（如 `https://script-hub.example/catalog`）。省略时
-    /// `POST /api/v1/lua/packages/sync` 必须显式传 `catalog_url`。
+    /// Lua 包目录源基址。缺省 = 官方市场 [`OFFICIAL_LUA_CATALOG_URL`]（开箱可用，
+    /// 自动信任官方公钥）；指向自建/镜像时覆盖本键并配 `lua_package_catalog_trust`；
+    /// 空串 `""` = 显式禁用（此时 sync 必须显式传 `catalog_url`）。
+    #[serde(
+        default = "default_lua_catalog_url",
+        serialize_with = "serialize_catalog_url"
+    )]
     pub lua_package_catalog_url: Option<String>,
     /// Lua 包目录源 Bearer token（可选；绝不回显/落日志）。
     pub lua_package_catalog_token: Option<String>,
@@ -101,9 +140,13 @@ pub struct AppConfig {
     pub lua_package_catalog_trust: Vec<CatalogTrust>,
     /// 每个包本地缓存保留的版本数（默认 3；当前安装版本永不淘汰）。
     pub lua_package_cache_versions: usize,
-    /// 设备模型平台基址（V2G-G7 主动拉取，如 `https://models.px.metme.top`）。
-    /// 省略时 `GET /devmodel/catalog` 与 `POST /devmodel/pull` 必须显式传 `catalog_url`。
+    /// 设备模型平台基址（V2G-G7 主动拉取）。缺省 = 官方市场
+    /// [`OFFICIAL_DEVMODEL_CATALOG_URL`]（开箱可用）；空串 `""` = 显式禁用。
     /// 复用 `lua-http` 的 reqwest 出站栈。
+    #[serde(
+        default = "default_devmodel_catalog_url",
+        serialize_with = "serialize_catalog_url"
+    )]
     pub devmodel_catalog_url: Option<String>,
     /// 设备模型平台 Bearer token（可选；绝不回显/落日志）。
     pub devmodel_catalog_token: Option<String>,
@@ -187,12 +230,12 @@ impl Default for AppConfig {
             lua_stdlib_upstream: "https://rsiot.github.io/lualib/".into(),
             lua_stdlib_pin: None,
             lua_scripts_root: "scripts".into(),
-            lua_package_catalog_url: None,
+            lua_package_catalog_url: default_lua_catalog_url(),
             lua_package_catalog_token: None,
             lua_package_verify_keys: Vec::new(),
             lua_package_catalog_trust: Vec::new(),
             lua_package_cache_versions: 3,
-            devmodel_catalog_url: None,
+            devmodel_catalog_url: default_devmodel_catalog_url(),
             devmodel_catalog_token: None,
             devmodel_projection: "rs-iot-edge@3".into(),
             networking: NetworkingConfig::default(),
@@ -945,6 +988,7 @@ impl AppConfig {
                     RsIotError::Config(format!("parse config {}: {e}", p.display()))
                 })?;
                 cfg.meta.sanitize();
+                cfg.normalize_catalog_urls();
                 // H-4（2026-11-01 审查）：bridge 零值钳制——max_connections=0 会让
                 // Semaphore::new(0) 全部握手永久等待（bridge 静默瘫痪）；
                 // accept_hello_timeout_secs=0 会让每个握手立即超时（fail-closed 全拒）。
@@ -956,6 +1000,27 @@ impl AppConfig {
             _ => Ok(Self::default()),
         }
     }
+
+    /// 市场地址归一：空串 = 显式禁用（`None`）；其余去首尾空白。
+    ///
+    /// 必须在**每个**构造/写回入口调用（`load_or_default`、`PUT /api/v1/config`）：
+    /// serde 对 `Option` 字段缺失/null/空串三种形态各有内建处理，用
+    /// `deserialize_with` 拦不全。
+    pub fn normalize_catalog_urls(&mut self) {
+        self.lua_package_catalog_url = self
+            .lua_package_catalog_url
+            .take()
+            .and_then(|value| trim_non_empty(&value));
+        self.devmodel_catalog_url = self
+            .devmodel_catalog_url
+            .take()
+            .and_then(|value| trim_non_empty(&value));
+    }
+}
+
+fn trim_non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// [meta] 画面/主题文档版本管理配置（P0，design 2026-10-30-screen-versioning §5.1）。
@@ -1084,7 +1149,11 @@ ring_buffer_capacity = 500"#,
     fn lua_package_config_defaults_and_override() {
         let cfg: AppConfig = toml::from_str("").unwrap();
         assert_eq!(cfg.lua_scripts_root, "scripts");
-        assert_eq!(cfg.lua_package_catalog_url, None);
+        assert_eq!(
+            cfg.lua_package_catalog_url.as_deref(),
+            Some(OFFICIAL_LUA_CATALOG_URL),
+            "script market must work out of the box"
+        );
         assert_eq!(cfg.lua_package_catalog_token, None);
         assert!(cfg.lua_package_verify_keys.is_empty());
         assert_eq!(cfg.lua_package_cache_versions, 3);
@@ -1108,9 +1177,33 @@ lua_package_cache_versions = 5
         assert_eq!(cfg.lua_package_cache_versions, 5);
     }
 
+    /// 空串 = 显式禁用市场（离线盒不连外网）；`None` 不再出现。
+    #[test]
+    fn catalog_urls_can_be_explicitly_disabled_with_empty_string() {
+        let mut cfg: AppConfig = toml::from_str(
+            r#"
+lua_package_catalog_url = ""
+devmodel_catalog_url = ""
+"#,
+        )
+        .unwrap();
+        cfg.normalize_catalog_urls();
+        assert_eq!(cfg.lua_package_catalog_url, None);
+        assert_eq!(cfg.devmodel_catalog_url, None);
+        // 文件里的纯空白也视为禁用（与 PUT 的严格空串口径不同：文件是人手编辑的）
+        let mut cfg: AppConfig = toml::from_str(r#"devmodel_catalog_url = "   ""#).unwrap();
+        cfg.normalize_catalog_urls();
+        assert_eq!(cfg.devmodel_catalog_url, None);
+    }
+
     #[test]
     fn devmodel_projection_default_and_override() {
         let cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(
+            cfg.devmodel_catalog_url.as_deref(),
+            Some(OFFICIAL_DEVMODEL_CATALOG_URL),
+            "device model market must work out of the box"
+        );
         assert_eq!(cfg.devmodel_projection, "rs-iot-edge@3");
 
         let cfg: AppConfig = toml::from_str(r#"devmodel_projection = "rs-iot-edge@4""#).unwrap();

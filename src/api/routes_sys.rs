@@ -352,6 +352,25 @@ fn apply_config_patch(
                 next.devmodel_projection = raw.to_owned();
                 applied.push("devmodel_projection".to_owned());
             }
+            "lua_package_catalog_url" | "devmodel_catalog_url" => {
+                let raw = value.as_str().ok_or(format!(
+                    "{key} must be a string (URL, or empty string to disable the market)"
+                ))?;
+                // 只有**严格空串** = 显式禁用；纯空白是打错值，必须拒绝而不是静默禁用。
+                let next_url = if raw.is_empty() {
+                    None
+                } else {
+                    crate::api::catalog_url::validate_catalog_url(raw)
+                        .map_err(|message| format!("{key}: {message}"))?;
+                    Some(raw.to_owned())
+                };
+                if key == "lua_package_catalog_url" {
+                    next.lua_package_catalog_url = next_url;
+                } else {
+                    next.devmodel_catalog_url = next_url;
+                }
+                applied.push(key.clone());
+            }
             "lua_package_cache_versions" => {
                 let n = value
                     .as_u64()

@@ -477,6 +477,8 @@ pub async fn run_app_with_shutdown(
         shutdown.clone(),
     );
 
+    // 仅 `lua-http` 档的 netop auto_start 使用；裁剪档下不能留死变量（clippy -D warnings）。
+    #[cfg(feature = "lua-http")]
     let config_arc = std::sync::Arc::new(cfg.clone());
     // REST :api_port（bind 失败仅告警，不中断数据流）
     let state = api::AppState {

@@ -82,7 +82,7 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - `sysstatus` 的 `history` 块：`{"feature":<bool>,"enabled":<bool>,"engine":"ok"|"disabled"|"init_failed","series":<int>,"engine_stats":{...},"archived_tags":<int>,"deadbands":{...},"stats":{...}|null}`——L1 feature 是否编入 / L2 `[history].enabled` 是否启用 / 引擎状态。**engine=`ok` 时**：`series` 与 `engine_stats` 取 Chronix `statistics()`（`segments`/`measurements`/`disk_usage_bytes`/`wal_sequence`/`tombstones`/`leased_segments`/`memory:{memtable,interner,wal_buffer,catalog}`）；`archived_tags` 为 effective 快照 history=true 计数；`deadbands` 为 `{evaluated,ratio}`；`stats` 为应用层十四计数器与五桶 `errors_by_kind`。**engine 非 `ok` 时**这些字段整体省略，`stats` 为 null。语义见 §4.18。
 - `startinst` 南北向均支持（R4 起：南向 `start_source`、北向 `start_sink`，见上行表格）——历史版本曾 400 拒绝北向，已废止
 - `config` 返回**脱敏回显**：顶层 `jwt_secret`、`mqtt.username`/`mqtt.password` 与 `lux.password` 遮蔽为 `"***"`（保留键、替换值），其余字段原样——诊断需看 lux 端口/`data_dir`、bridge bind、log 级别等（供运维与 MCP `get_config` 工具读配置形态）
-- `PUT /api/v1/config`（agent `rsiot.config` 写回的最小面）：**白名单子集覆盖**（merge 语义，只改列出的键）——`meta.versions_ttl_secs`（1..=315360000）、`meta.versions_cap`（1..=500）、`devmodel_projection`（1..=128 字符）、`lua_package_cache_versions`（1..=100）；其余键（`jwt_secret`/`mqtt`/`lux`/`api_port`/`api_bind_host`/`bridge`/`networking`/`vnt2`/各类 token/`log.*` 等）一律 `400`。成功：先原子写回 `--config` 文件（同目录临时文件 + rename），再**热替换**生效配置（`GET /config` 立即可见）；未带 `--config` 启动时 `409`；写盘失败 `500` 且不改内存
+- `PUT /api/v1/config`（agent `rsiot.config` 写回的最小面）：**白名单子集覆盖**（merge 语义，只改列出的键）——`meta.versions_ttl_secs`（1..=315360000）、`meta.versions_cap`（1..=500）、`devmodel_projection`（1..=128 字符）、`lua_package_cache_versions`（1..=100）、**`lua_package_catalog_url` / `devmodel_catalog_url`**（合法 http(s) URL；**严格空串 `""` = 显式禁用市场**，纯空白/非 http(s) → `400`）；其余键（`jwt_secret`/`mqtt`/`lux`/`api_port`/`api_bind_host`/`bridge`/`networking`/`vnt2`/各类 token/`log.*` 等）一律 `400`。成功：先原子写回 `--config` 文件（同目录临时文件 + rename），再**热替换**生效配置（`GET /config` 立即可见）；未带 `--config` 启动时 `409`；写盘失败 `500` 且不改内存
 - `[history]` 节（L2 部署期开关，缺省整节走默认 `enabled=false`）键清单：`enabled`/`data_dir`/`memory_limit_mb`/`flush_threshold_percent`/`row_group_size`/`cardinality_limit`/`retention_days`/`wal_sync_ms`/`wal_size_limit_mb`/`channel_capacity`/`batch_max_rows`/`close_timeout_secs`/`writer_threads`/`flush_concurrency`/`compaction_concurrency`/`maintenance_interval_secs`/`compaction_pass_budget_secs`/`compaction_count_trigger`/`wal_group_commit_delay_ms`/`query_timeout_secs`/`ooo_tolerance_shards`/`query_parallelism`/`max_active_queries`/`health_degrading_ratio`/`health_dropping_ratio`/`alarm_drop_rate_per_sec`/`alarm_drop_ratio`（全键定义 `src/config.rs::HistoryConfig`；Chronix 后已删除 `chunk_points`/`partition_secs`/`flush_interval_ms`/`seal_min_points`/`max_head_age_secs`/`catalog_persist_secs`）。`memory_limit_mb<64` 直接 `init_failed`；其余边界：`memory_limit_mb`/`wal_size_limit_mb ∈ [1,2^20]`、`flush_threshold_percent ∈ [5,30]`、`row_group_size ∈ [1,65536]`（默认 4096）、`retention_days ∈ [1,36500]`、`channel_capacity ∈ [1,2^24]`、`batch_max_rows ∈ [1,2^20]`、`cardinality_limit ∈ [0,2^24]`、`writer_threads ∈ [1,64]`、`flush/compaction_concurrency ∈ [1,1024]`、`maintenance_interval_secs ∈ [1,3600]`、`compaction_pass_budget_secs ∈ [0,3600]`、`compaction_count_trigger ∈ [2,32]`、`wal_group_commit_delay_ms ∈ [0,1000]`、`query_timeout_secs ∈ [0,3600]`、`ooo_tolerance_shards ∈ [0,64]`、`query_parallelism ∈ [0,64]`（0/1=Serial）、`max_active_queries ∈ [0,64]`、`data_dir` 非空。`wal_sync_ms=0 → PerWrite`，`>0 → PerBatch`；`cardinality_limit=0` 自动档固定 1,000,000（D7）。**告警/健康阈值**：`health_degrading_ratio`（默认 0.005）、`health_dropping_ratio`（默认 0.05，须 > degrading）、`alarm_drop_rate_per_sec`（默认 10.0）、`alarm_drop_ratio`（默认 0.01）。目标 100k/s 档见 `docs/ops/history-100k-tuning.md`。
 - `[meta]` 节（P0 版本管理，2026-10-30）：`versions_ttl_secs`（版本正文 TTL 秒，默认 2592000=30 天；0 视为默认）/ `versions_cap`（每画面保留版本数上限，默认 50，钳制 1..=500；元数据超 2×cap 触发紧缩）——全键定义 `src/config.rs::MetaConfig`，语义见 §4.19
 - `[lux] password`（D-LUX-1）：`bind_host` 非 loopback（非 `127.0.0.1`/`::1`/`localhost`）时**必须**设置，否则启动即拒（错误信息指路：设密码或改回 loopback 绑定）；设置后 RESP 端口强制 AUTH。loopback 部署缺省空串，维持无密码单机信任模型
@@ -690,6 +690,19 @@ curl -s -XPOST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
 - **只读闸**：`devmodel/set` 带 provenance → 400；`devmodel/update` 请求体带 provenance（本地记录）→ 400、目标为托管记录 → 409 `platform_managed`；`devmodel/delete` 与 `discovery/adopt` 遇托管记录 → 409 `platform_managed`。`devreg/*` 不设闸（设备个体永远本地）。
 - **错误体**：`{"error":{"code":"...","message":"...", ...}}`；`code` ∈ `validation_failed` / `not_found` / `immutability_violation` / `local_collision` / `platform_managed` / `not_platform_managed` / `referenced` / `reference_conflict` / `internal_error`。
 - **主动拉取（V2G-G7 方案 A）**：网关侧市场页自助选型——`devmodel/catalog` 代理平台 `GET /sync/catalog`（只读投影 + 标本地 `synced`）；`devmodel/pull` 拉平台 `GET /sync/bundle` 交给 `sync/apply`（复用全部校验）。配置 `devmodel_catalog_url`/`devmodel_catalog_token`/`devmodel_projection`（缺省 `rs-iot-edge@3`；请求显式传入优先）；平台被动推送 `sync/apply` 通道**原样保留**，两者不排斥。出站复用 `lua-http` 的 reqwest 栈。
+
+### 市场开箱默认（2027-01-02）
+
+两个市场地址**不再要求显式配置**，缺省即官方只读市场，开箱可用：
+
+| 配置键 | 缺省值 | 说明 |
+|---|---|---|
+| `lua_package_catalog_url` | `https://luascr.px.metme.top/catalog` | 官方脚本市场；内置官方验签公钥（`OFFICIAL_LUA_CATALOG_VERIFY_KEY`），**不配 `lua_package_catalog_trust` 也能验签** |
+| `devmodel_catalog_url` | `https://models.px.metme.top` | 官方设备模型市场 |
+
+- 指向**自建/镜像**：覆盖对应键；脚本市场自建时仍须配 `[[lua_package_catalog_trust]]` 绑定自建公钥（官方目录显式配了 trust 时以用户配置为准，可轮换/收紧 publisher）。
+- **禁用市场**（离线盒）：把键设为**严格空串** `""`；此时 `catalog`/`sync`/`pull` 必须显式传 `catalog_url`，否则 `400`。`GET /config` 对禁用市场回 `""`。
+- 与 stdlib 的 `lua_stdlib_upstream` 同款「默认官方、可覆盖、可禁用」口径；此前缺省为「未配置 → 400」，用户必须先手配两个地址才能用市场。
 
 ### 4.21 插件 app_config schema（`routes_sys::plugins`，V2G-G5）
 
