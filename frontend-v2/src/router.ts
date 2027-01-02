@@ -102,7 +102,8 @@ export const appRoutes: RouteRecordRaw[] = [
 ]
 
 export const router = createRouter({
-  history: createWebHistory(),
+  // 跟随构建基址：默认 `/`；iot-fleet 单域名控制台构建为 `/console/`
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: appRoutes,
 })
 

@@ -19,6 +19,9 @@ const proxyTarget = process.env.RSIOT_PROXY_TARGET || 'http://127.0.0.1:8080'
 const GATEWAY_API_BASE = '/api/rsiot/api/v1'
 
 export default defineConfig(({ mode }) => ({
+  // 静态资源基址：rs-iot 自己的 gateway 嵌入构建用默认 `/`；
+  // iot-fleet 控制台（单域名 `/console/` 前缀）用 VITE_BASE=/console/ 构建。
+  base: process.env.VITE_BASE || '/',
   plugins: [vue()],
   // 构建期把 VITE_API_BASE 烘焙进产物：优先环境变量，其次 production 的 gateway 基址，
   // 其余（development / test）留空 → runtime 回落 `/api/v1`。
@@ -33,5 +36,6 @@ export default defineConfig(({ mode }) => ({
       '/api': { target: proxyTarget, changeOrigin: true },
     },
   },
-  build: { outDir: 'dist' },
+  // outDir 可用 VITE_OUT_DIR 覆盖，避免覆盖分布在别处的默认产物（如 dist-console）。
+  build: { outDir: process.env.VITE_OUT_DIR || 'dist' },
 }))
