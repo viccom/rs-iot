@@ -101,7 +101,7 @@ async fn init_failed_real_lock_503_and_failsoft() {
     let ring = Arc::new(rs_iot::log_ringbuffer::LogRingBuffer::new(200));
     let bus = rs_iot::event_bus::EventBus::dummy();
     let app_handle =
-        tokio::spawn(async move { run_app_with_shutdown(cfg, app_token, ring, bus).await });
+        tokio::spawn(async move { run_app_with_shutdown(cfg, None, app_token, ring, bus).await });
 
     // ---- 4. 轮询端口就绪（HTTP 可连；/metrics 免 JWT 白名单，超时 10s） ----
     let base = format!("http://127.0.0.1:{api_port}");

@@ -65,8 +65,10 @@ pub struct AppState {
     pub log_ringbuffer: std::sync::Arc<crate::log_ringbuffer::LogRingBuffer>,
     /// SSE 事件总线（GET /api/v1/events 订阅；与 HostContext/TraceRegistry 共享同一 bus）。
     pub event_bus: crate::event_bus::EventBus,
-    /// 应用配置快照（GET /api/v1/config 脱敏读；只读 Arc 共享零成本）。
-    pub config: std::sync::Arc<crate::config::AppConfig>,
+    /// 应用配置句柄（可热替换：`PUT /api/v1/config` 写回成功后 GET /config 立即可见）。
+    pub config: crate::config::SharedConfig,
+    /// 启动时 `--config` 指定的配置文件路径；`None` 表示无配置文件（写回不可用）。
+    pub config_path: Option<std::path::PathBuf>,
     /// 历史引擎旁路计数（Phase 3 前置可见性）：None = 引擎未运行
     /// （disabled/init_failed），/metrics 据此省略 history family。
     /// `rows.rs` 无条件编译（P6），本字段随之一致无条件编译。
@@ -90,6 +92,19 @@ pub struct AppState {
     /// 启动消费循环（零开销承诺，P8）。无条件编译（T5 将接 subscribe producer
     /// 消费本服务做精准 HGETALL）。
     pub rtdata_watch: Arc<crate::rtdata_watch::RtdataWatchService>,
+}
+
+impl AppState {
+    /// 当前生效配置快照（读锁只取 Arc，零拷贝）。
+    #[must_use]
+    pub fn config(&self) -> std::sync::Arc<crate::config::AppConfig> {
+        crate::config::load(&self.config)
+    }
+
+    /// 热替换生效配置（配置写回成功后调用）。
+    pub fn replace_config(&self, cfg: crate::config::AppConfig) {
+        crate::config::store(&self.config, cfg);
+    }
 }
 
 /// 白名单路径（无需 JWT）。
@@ -237,7 +252,10 @@ pub fn build_router(state: AppState) -> axum::Router {
         // 系统信息与插件实例
         .route("/api/v1/sysinfo", get(routes_sys::sysinfo))
         .route("/api/v1/sysstatus", get(routes_sys::sysstatus))
-        .route("/api/v1/config", get(routes_sys::config))
+        .route(
+            "/api/v1/config",
+            get(routes_sys::config).put(routes_sys::put_config),
+        )
         .route("/api/v1/plugins", get(routes_sys::plugins))
         .route("/api/v1/inststatus", get(routes_sys::inststatus))
         .route("/api/v1/startinst", post(routes_sys::startinst))

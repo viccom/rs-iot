@@ -974,7 +974,7 @@ mod tests {
         let client = lux_test_client().await;
         let ring = crate::log_ringbuffer::LogRingBuffer::new(8);
         let ctx = Ctx {
-            config: &cfg,
+            config: std::sync::Arc::new(cfg.clone()),
             hwid: "node0001",
             lux: &client,
             logs: &ring,

@@ -94,6 +94,7 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
         let ok = rt
             .block_on(rs_iot::run_app_with_shutdown(
                 cfg,
+                None,
                 shutdown_clone,
                 log_ringbuffer,
                 event_bus,

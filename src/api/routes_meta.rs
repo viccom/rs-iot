@@ -644,7 +644,7 @@ async fn versions_list(st: &AppState, kind: &MetaKind, id: &str) -> Response {
     if !valid_id(id) {
         return err(StatusCode::BAD_REQUEST, "invalid id");
     }
-    let cap = st.config.meta.versions_cap;
+    let cap = st.config().meta.versions_cap;
     // HGETALL 直接判错（db::hgetall 吞错成空对象——lux 故障必须如实 500）。
     let raw = match st
         .lux
@@ -933,7 +933,7 @@ async fn capture_version(
     old_doc: &str,
     author: &str,
 ) -> Result<(), String> {
-    let ttl = st.config.meta.versions_ttl_secs.max(1);
+    let ttl = st.config().meta.versions_ttl_secs.max(1);
     let ttl_str = ttl.to_string();
     crate::db::execute_write(
         &st.lux,
@@ -964,7 +964,7 @@ async fn capture_version(
 /// 丢元数据，正文仍在但短期不出现在列表——概率极低、后果可自愈，§7 登记）。
 /// 每次写入至多触发一次。
 async fn compact_if_needed(st: &AppState, kind: &MetaKind, id: &str) -> Result<(), String> {
-    let cap = st.config.meta.versions_cap;
+    let cap = st.config().meta.versions_cap;
     let hlen = match st
         .lux
         .execute_value("HLEN", &[&sv_meta_key(kind, id)])

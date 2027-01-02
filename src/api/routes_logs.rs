@@ -118,7 +118,7 @@ fn latest_log_file(dir: &Path) -> Option<PathBuf> {
 /// 远程 Agent 诊断早于 ring buffer 的问题用；JWT 保护；只允许 `log.dir` 下
 /// `rs-iot.log*` 文件，日期严格 `YYYY-MM-DD`（无路径穿越）。
 pub async fn file_tail(State(st): State<AppState>, Query(q): Query<FileTailQuery>) -> Response {
-    let dir = st.config.log.dir.trim().to_string();
+    let dir = st.config().log.dir.trim().to_string();
     if dir.is_empty() {
         return (StatusCode::BAD_REQUEST, "log.dir is not configured").into_response();
     }

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 /// 构造聚合上下文（integration 不依赖 api::AppState，由本层适配）。
 fn ctx(st: &AppState) -> integration::Ctx<'_> {
     integration::Ctx {
-        config: &st.config,
+        config: st.config(),
         hwid: st.hwid.as_ref(),
         lux: &st.lux,
         logs: &st.log_ringbuffer,

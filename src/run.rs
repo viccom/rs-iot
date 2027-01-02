@@ -7,9 +7,10 @@ use std::sync::Arc;
 /// init_tracing 解构注入）。
 pub(crate) async fn run(
     cfg: rs_iot::config::AppConfig,
+    config_path: Option<std::path::PathBuf>,
     log_ringbuffer: Arc<rs_iot::log_ringbuffer::LogRingBuffer>,
     event_bus: rs_iot::event_bus::EventBus,
 ) -> Result<()> {
-    rs_iot::run_app(cfg, log_ringbuffer, event_bus).await?;
+    rs_iot::run_app(cfg, config_path, log_ringbuffer, event_bus).await?;
     Ok(())
 }

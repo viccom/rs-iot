@@ -66,7 +66,8 @@ async fn test_app(name: &str) -> (axum::Router, lux::ServerHandle, lux::Embedded
         trace_registry,
         log_ringbuffer: Arc::new(LogRingBuffer::new(2000)),
         event_bus,
-        config: std::sync::Arc::new(rs_iot::config::AppConfig::default()),
+        config: rs_iot::config::shared(rs_iot::config::AppConfig::default()),
+        config_path: None,
         history_stats: None,
         history_engine_state: std::sync::Arc::from("disabled"),
         history_reader: None,
@@ -169,13 +170,14 @@ async fn test_app_tier(
         trace_registry,
         log_ringbuffer: Arc::new(LogRingBuffer::new(2000)),
         event_bus,
-        config: Arc::new(rs_iot::config::AppConfig {
+        config: rs_iot::config::shared(rs_iot::config::AppConfig {
             rtdata: rs_iot::config::RtdataConfig {
                 sub_impl: tier.sub_impl(),
                 ..Default::default()
             },
             ..Default::default()
         }),
+        config_path: None,
         history_stats: None,
         history_engine_state: Arc::from("disabled"),
         history_reader: None,

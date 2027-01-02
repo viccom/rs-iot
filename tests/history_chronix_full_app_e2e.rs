@@ -99,7 +99,8 @@ async fn full_app_pipeline_to_rest_history() {
     let app_token = shutdown.clone();
     let ring = Arc::new(rs_iot::log_ringbuffer::LogRingBuffer::new(200));
     let bus = rs_iot::event_bus::EventBus::dummy();
-    let app = tokio::spawn(async move { run_app_with_shutdown(cfg, app_token, ring, bus).await });
+    let app =
+        tokio::spawn(async move { run_app_with_shutdown(cfg, None, app_token, ring, bus).await });
 
     let base = format!("http://127.0.0.1:{api_port}");
     let http = reqwest::Client::builder()

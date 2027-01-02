@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
             // ring_buffer + event_bus 注入 run_app → AppState（GET 端点 / SSE 共享）。
             let (_log_guard, log_ringbuffer, event_bus) =
                 rs_iot::init_tracing(Some(&cfg.log), cfg.event_bus_capacity);
-            run::run(cfg, log_ringbuffer, event_bus).await?;
+            run::run(cfg, cli.config.clone(), log_ringbuffer, event_bus).await?;
         }
         Command::Install => {
             // init_tracing(None) 恒返回 None guard（仅终端），ring_buffer/event_bus 不用丢弃

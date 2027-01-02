@@ -888,6 +888,52 @@ impl Default for LogConfig {
     }
 }
 
+/// 可热替换的生效配置句柄（读零拷贝：只克隆内部 Arc）。
+///
+/// 写回成功后用 [`store`] 热替换；所有 `AppState::config()` 读取立即看到新值。
+pub type SharedConfig = std::sync::Arc<std::sync::RwLock<std::sync::Arc<AppConfig>>>;
+
+/// 把配置包成可热替换句柄。
+#[must_use]
+pub fn shared(cfg: AppConfig) -> SharedConfig {
+    std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(cfg)))
+}
+
+/// 读取当前生效配置快照（读锁只取 Arc，不克隆整份配置）。
+#[must_use]
+pub fn load(handle: &SharedConfig) -> std::sync::Arc<AppConfig> {
+    handle
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// 热替换当前生效配置。
+pub fn store(handle: &SharedConfig, cfg: AppConfig) {
+    *handle
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = std::sync::Arc::new(cfg);
+}
+
+impl AppConfig {
+    /// 原子写回配置文件（同目录临时文件 + rename）。
+    ///
+    /// 注意：会以完整配置重写文件（原文件注释/排版不保留）。
+    ///
+    /// # Errors
+    /// 序列化或文件写入/改名失败时返回 [`RsIotError::Config`]。
+    pub fn save_to_path(&self, path: &Path) -> Result<(), RsIotError> {
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| RsIotError::Config(format!("serialize config: {e}")))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, body)
+            .map_err(|e| RsIotError::Config(format!("write config {}: {e}", tmp.display())))?;
+        std::fs::rename(&tmp, path)
+            .map_err(|e| RsIotError::Config(format!("rename config {}: {e}", path.display())))?;
+        Ok(())
+    }
+}
+
 impl AppConfig {
     /// 加载配置文件；路径为 None 或文件不存在时返回默认配置。
     pub fn load_or_default(path: Option<&Path>) -> Result<Self, RsIotError> {

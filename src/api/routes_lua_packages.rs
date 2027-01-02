@@ -15,7 +15,7 @@ use crate::plugin::lua_core::manage;
 use crate::types::InstConfig;
 
 fn root(st: &AppState) -> PathBuf {
-    PathBuf::from(&st.config.lua_scripts_root)
+    PathBuf::from(&st.config().lua_scripts_root)
 }
 
 fn map_error(error: manage::PackageError) -> Response {
@@ -69,7 +69,7 @@ pub async fn rollback(
         &root,
         &install_name,
         &body.version,
-        st.config.lua_package_cache_versions,
+        st.config().lua_package_cache_versions,
     ) {
         Ok(outcome) => outcome,
         Err(error) => return map_error(error),
@@ -213,7 +213,7 @@ pub async fn import(
                 &bytes,
                 &meta,
                 query.overwrite_modified,
-                st.config.lua_package_cache_versions,
+                st.config().lua_package_cache_versions,
             ) {
                 Ok(outcome) => {
                     let reloaded = manage::reload_instances_referencing(
@@ -235,7 +235,7 @@ pub async fn import(
             }
         }
         "application/vnd.iot.luabundle" => {
-            let keys = match manage::package_verify_keys(&st.config.lua_package_verify_keys) {
+            let keys = match manage::package_verify_keys(&st.config().lua_package_verify_keys) {
                 Ok(keys) => keys,
                 Err(error) => return map_error(error),
             };
@@ -255,7 +255,7 @@ pub async fn import(
                 &keys,
                 selection.as_deref(),
                 query.overwrite_modified,
-                st.config.lua_package_cache_versions,
+                st.config().lua_package_cache_versions,
             ) {
                 Ok(outcome) => {
                     let names: Vec<String> = outcome
@@ -308,7 +308,7 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
     let catalog_url = body
         .catalog_url
         .clone()
-        .or_else(|| st.config.lua_package_catalog_url.clone());
+        .or_else(|| st.config().lua_package_catalog_url.clone());
     let Some(catalog_url) = catalog_url else {
         return error_json(
             StatusCode::BAD_REQUEST,
@@ -339,8 +339,8 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
     };
     let trust = match manage::catalog_verify_keys(
         &catalog_url,
-        &st.config.lua_package_catalog_trust,
-        &st.config.lua_package_verify_keys,
+        &st.config().lua_package_catalog_trust,
+        &st.config().lua_package_verify_keys,
     ) {
         Ok(trust) => trust,
         Err(error) => return map_error(error),
@@ -359,9 +359,9 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
     // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
     let token = match crate::api::catalog_policy::resolve_catalog_token(
         body.catalog_url.as_deref(),
-        st.config.lua_package_catalog_url.as_deref(),
+        st.config().lua_package_catalog_url.as_deref(),
         body.catalog_token.as_deref(),
-        st.config.lua_package_catalog_token.as_deref(),
+        st.config().lua_package_catalog_token.as_deref(),
     ) {
         Ok(token) => token,
         Err(message) => {
@@ -378,7 +378,7 @@ pub async fn sync(State(st): State<AppState>, body: Option<Json<SyncBody>>) -> R
         &root,
         request,
         &keys,
-        st.config.lua_package_cache_versions,
+        st.config().lua_package_cache_versions,
         token,
     )
     .await
@@ -442,7 +442,7 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
     let catalog_url = q
         .catalog_url
         .clone()
-        .or_else(|| st.config.lua_package_catalog_url.clone());
+        .or_else(|| st.config().lua_package_catalog_url.clone());
     let Some(catalog_url) = catalog_url else {
         return error_json(
             StatusCode::BAD_REQUEST,
@@ -461,8 +461,8 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
     }
     let trust = match manage::catalog_verify_keys(
         &catalog_url,
-        &st.config.lua_package_catalog_trust,
-        &st.config.lua_package_verify_keys,
+        &st.config().lua_package_catalog_trust,
+        &st.config().lua_package_verify_keys,
     ) {
         Ok(trust) => trust,
         Err(error) => return map_error(error),
@@ -475,9 +475,9 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
     // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
     let token = match crate::api::catalog_policy::resolve_catalog_token(
         q.catalog_url.as_deref(),
-        st.config.lua_package_catalog_url.as_deref(),
+        st.config().lua_package_catalog_url.as_deref(),
         q.catalog_token.as_deref(),
-        st.config.lua_package_catalog_token.as_deref(),
+        st.config().lua_package_catalog_token.as_deref(),
     ) {
         Ok(token) => token,
         Err(message) => {

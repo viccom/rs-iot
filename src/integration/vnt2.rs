@@ -1064,7 +1064,7 @@ mod tests {
         let client = lux_client("disabled").await;
         let ring = crate::log_ringbuffer::LogRingBuffer::new(8);
         let ctx = Ctx {
-            config: &cfg,
+            config: std::sync::Arc::new(cfg.clone()),
             hwid: "hw",
             lux: &client,
             logs: &ring,
@@ -1084,7 +1084,7 @@ mod tests {
         let client = lux_client("view").await;
         let ring = crate::log_ringbuffer::LogRingBuffer::new(8);
         let ctx = Ctx {
-            config: &cfg,
+            config: std::sync::Arc::new(cfg.clone()),
             hwid: "hw",
             lux: &client,
             logs: &ring,

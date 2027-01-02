@@ -16,7 +16,7 @@ pub async fn sysinfo(State(st): State<AppState>) -> Json<serde_json::Value> {
 
 /// 历史链三档健康判定（纯函数，单测锁边界；阈值自 `[history]`
 /// `health_degrading_ratio`/`health_dropping_ratio` 注入——sysstatus
-/// handler 经 `st.config.history` 传参，默认 0.5% / 5%）。
+/// handler 经 `st.config().history` 传参，默认 0.5% / 5%）。
 ///
 /// 口径：**累计占比** dropped/(sent+dropped)——sysstatus 是无状态 handler，
 /// 手头只有一次计数器快照，占比口径简单可解释（自进程启动以来的丢弃面）；
@@ -94,22 +94,22 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
             let errors = h.errors.load(std::sync::atomic::Ordering::Relaxed);
             let mut history = serde_json::json!({
                 "feature": cfg!(feature = "history"),
-                "enabled": st.config.history.enabled,
+                "enabled": st.config().history.enabled,
                 "engine": st.history_engine_state.as_ref(),
                 // P4 僵尸上行：Closed 桶首增锁存（引擎僵尸/关停时 writer 置位，
                 // 一次为真永不复位）——静态三态仍报 "ok"，运行态异常由此可见。
                 "degraded": h.closed_latched.load(std::sync::atomic::Ordering::Relaxed),
                 // Task 17 三档：累计占比口径（dropped/(sent+dropped)，见
                 // history_health）；阈值 Task B/#4 配置化——handler 从
-                // st.config.history 直读（AppState 已持有只读 Arc<AppConfig>，
+                // st.config().history 直读（AppState 已持有只读 Arc<AppConfig>，
                 // 零新增传递面）；与 degraded 并存不 overload（引擎缺席的
                 // None 分支整体省略 health，同 stats=null 省略语义）。
                 "health": history_health(
                     dropped,
                     sent,
                     errors,
-                    st.config.history.health_degrading_ratio,
-                    st.config.history.health_dropping_ratio,
+                    st.config().history.health_degrading_ratio,
+                    st.config().history.health_dropping_ratio,
                 ),
                 "archived_tags": archived_tags,
                 "deadbands": {
@@ -183,7 +183,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
         }
         None => serde_json::json!({
             "feature": cfg!(feature = "history"),
-            "enabled": st.config.history.enabled,
+            "enabled": st.config().history.enabled,
             "engine": st.history_engine_state.as_ref(),
             "stats": serde_json::Value::Null,
         }),
@@ -194,7 +194,7 @@ pub async fn sysstatus(State(st): State<AppState>) -> Json<serde_json::Value> {
         "instances": st.mgr.status(),
         // RPX R0.6：反代编排配置态摘要（**不做网络探测**——热路径不出网；
         // 实时探针见 GET /api/v1/integrations/mole-reverse-proxy）。
-        "netop": crate::netop::config_summary(&st.config.networking, st.hwid.as_ref(), &st.lux).await,
+        "netop": crate::netop::config_summary(&st.config().networking, st.hwid.as_ref(), &st.lux).await,
         "metrics": {
             "ctl_send_count": m.ctl_send_count.load(std::sync::atomic::Ordering::Relaxed),
             "ctl_dropped_count": m.ctl_dropped_count.load(std::sync::atomic::Ordering::Relaxed),
@@ -278,12 +278,133 @@ pub fn capabilities_payload() -> serde_json::Value {
 /// 结构保留便于 agent 理解配置形态。
 /// 对标 v1 §六安全边界"遮 jwt_secret/password/mqtt.password"。
 pub async fn config(State(st): State<AppState>) -> Json<serde_json::Value> {
-    let mut v = redact_config(&st.config);
+    let mut v = redact_config(&st.config());
     // `/config` 反映**生效配置**：把 lux `integration_config` 覆盖层并入
     // `[networking]` / `[vnt2]`（否则只在覆盖层里配的 token 会显示成 null，
     // 与「GET /config 对 token 脱敏为 ***」的文档口径不符）。
     merge_integration_overlays(&st, &mut v).await;
     Json(v)
+}
+
+/// `rsiot.config` 写回白名单（v1）：只允许低风险、按请求生效的键。
+///
+/// 明确禁止：`jwt_secret`、`mqtt`、`lux`、`api_port`/`api_bind_host`、`bridge`、
+/// `networking`、`vnt2`、各类 token、`lua_scripts_root` 等。未知/禁止键一律 400。
+fn apply_config_patch(
+    current: &crate::config::AppConfig,
+    body: &serde_json::Value,
+) -> Result<crate::config::AppConfig, String> {
+    let Some(obj) = body.as_object() else {
+        return Err("config patch must be a JSON object".to_owned());
+    };
+    if obj.is_empty() {
+        return Err("config patch must not be empty".to_owned());
+    }
+    let mut next = current.clone();
+    let mut applied: Vec<String> = Vec::new();
+    for (key, value) in obj {
+        match key.as_str() {
+            "meta" => {
+                let Some(meta) = value.as_object() else {
+                    return Err("meta must be an object".to_owned());
+                };
+                if meta.is_empty() {
+                    return Err("meta must not be empty".to_owned());
+                }
+                for (field, raw) in meta {
+                    match field.as_str() {
+                        "versions_ttl_secs" => {
+                            let n = raw
+                                .as_u64()
+                                .ok_or("meta.versions_ttl_secs must be an unsigned integer")?;
+                            if n == 0 || n > 315_360_000 {
+                                return Err(
+                                    "meta.versions_ttl_secs must be 1..=315360000".to_owned()
+                                );
+                            }
+                            next.meta.versions_ttl_secs = n;
+                            applied.push("meta.versions_ttl_secs".to_owned());
+                        }
+                        "versions_cap" => {
+                            let n = raw
+                                .as_u64()
+                                .ok_or("meta.versions_cap must be an unsigned integer")?;
+                            if !(1..=500).contains(&n) {
+                                return Err("meta.versions_cap must be 1..=500".to_owned());
+                            }
+                            next.meta.versions_cap = n as usize;
+                            applied.push("meta.versions_cap".to_owned());
+                        }
+                        other => {
+                            return Err(format!("config key meta.{other} is not writable"));
+                        }
+                    }
+                }
+            }
+            "devmodel_projection" => {
+                let raw = value
+                    .as_str()
+                    .ok_or("devmodel_projection must be a string")?
+                    .trim();
+                if raw.is_empty() || raw.len() > 128 {
+                    return Err("devmodel_projection must be 1..=128 chars".to_owned());
+                }
+                next.devmodel_projection = raw.to_owned();
+                applied.push("devmodel_projection".to_owned());
+            }
+            "lua_package_cache_versions" => {
+                let n = value
+                    .as_u64()
+                    .ok_or("lua_package_cache_versions must be an unsigned integer")?;
+                if !(1..=100).contains(&n) {
+                    return Err("lua_package_cache_versions must be 1..=100".to_owned());
+                }
+                next.lua_package_cache_versions = n as usize;
+                applied.push("lua_package_cache_versions".to_owned());
+            }
+            other => return Err(format!("config key {other} is not writable")),
+        }
+    }
+    next.meta.sanitize();
+    Ok(next)
+}
+
+/// `PUT /api/v1/config`：白名单子集写回（持久化到 `--config` 文件 + 热替换）。
+///
+/// 请求体是配置子集覆盖（merge 语义），如 `{"meta":{"versions_cap":20}}`；
+/// 只改列出的键，其余保持现状。持久化失败不改内存；成功返回
+/// `{status:"ok", persisted:true, applied:[...], config:<脱敏快照>}`。
+pub async fn put_config(
+    State(st): State<AppState>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let current = st.config();
+    let next = match apply_config_patch(&current, &body) {
+        Ok(next) => next,
+        Err(message) => return err(StatusCode::BAD_REQUEST, &message),
+    };
+    let Some(path) = st.config_path.clone() else {
+        return err(
+            StatusCode::CONFLICT,
+            "rs-iot was started without --config; config write-back is unavailable",
+        );
+    };
+    if let Err(error) = next.save_to_path(&path) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("persist config failed: {error}"),
+        );
+    }
+    let mut redacted = redact_config(&next);
+    merge_integration_overlays(&st, &mut redacted).await;
+    st.replace_config(next);
+    Json(serde_json::json!({
+        "status": "ok",
+        "persisted": true,
+        "applied": body.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+        "config": redacted,
+    }))
+    .into_response()
 }
 
 /// 把 `integration_config` 覆盖层并入 `/config` 快照并再次脱敏。
@@ -667,7 +788,7 @@ port = 1883
     }
 
     /// Task B/#4：自定义阈值判档——阈值从 HistoryConfig 传入（sysstatus
-    /// handler 同源接线 `st.config.history`）。degrading 收紧到 0.001 时
+    /// handler 同源接线 `st.config().history`）。degrading 收紧到 0.001 时
     /// 0.5% 占比（默认阈下恰不越界为 ok）转 degrading；dropping 收紧到
     /// 0.02 时 5% 占比直接 dropping。
     #[test]

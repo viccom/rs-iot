@@ -271,8 +271,8 @@ pub enum IntegrationError {
 
 /// 聚合上下文（由 API 层构造；避免 integration 反向依赖 api::AppState）。
 pub struct Ctx<'a> {
-    /// 应用配置。
-    pub config: &'a AppConfig,
+    /// 应用配置（可热替换快照；Arc 克隆零成本）。
+    pub config: std::sync::Arc<AppConfig>,
     /// 网关 hwid（client_id 回退）。
     pub hwid: &'a str,
     /// 配置库客户端（解析 `secret:<ref>`）。
@@ -768,7 +768,7 @@ mod tests {
         let cfg = AppConfig::default();
         let client = lux_test_client().await;
         let ctx = Ctx {
-            config: &cfg,
+            config: std::sync::Arc::new(cfg.clone()),
             hwid: "hw",
             lux: &client,
             logs: &ring,

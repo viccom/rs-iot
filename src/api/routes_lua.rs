@@ -35,7 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 生效的 Lua 脚本根目录（所有 Lua 文件端点与包管理器共用）。
 pub(crate) fn scripts_root(st: &AppState) -> PathBuf {
-    PathBuf::from(&st.config.lua_scripts_root)
+    PathBuf::from(&st.config().lua_scripts_root)
 }
 
 /// `?inst_id=<inst>` 查询参数。
@@ -876,9 +876,12 @@ pub async fn stdlib_sync(State(st): State<AppState>, body: Option<Json<SyncReq>>
     let upstream = req
         .upstream
         .clone()
-        .unwrap_or_else(|| st.config.lua_stdlib_upstream.clone());
-    let (pin, pin_desc) =
-        resolve_effective_pin(req.pin.as_deref(), st.config.lua_stdlib_pin.as_ref(), &root);
+        .unwrap_or_else(|| st.config().lua_stdlib_upstream.clone());
+    let (pin, pin_desc) = resolve_effective_pin(
+        req.pin.as_deref(),
+        st.config().lua_stdlib_pin.as_ref(),
+        &root,
+    );
     // §3.7 同步审计日志：who 由 JWT 访问日志侧承载，此处落 what/when/result。
     tracing::info!("[lua][audit] stdlib sync 开始：upstream={upstream}，pin 策略={pin_desc}");
     match crate::plugin::lua_core::manage::stdlib_sync(&upstream, &root, pin.as_deref()).await {

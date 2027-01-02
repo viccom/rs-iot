@@ -279,7 +279,7 @@ pub async fn subscribe(State(st): State<AppState>, Query(q): Query<SubQuery>) ->
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(8);
     let lux = st.rtdata_lux.clone();
     let watch = st.rtdata_watch.clone();
-    let sub_impl = st.config.rtdata.sub_impl;
+    let sub_impl = st.config().rtdata.sub_impl;
     tokio::spawn(async move {
         run(&lux, &watch, sub_impl, dev_filter, tag_filter, interval, tx).await;
         tracing::debug!("[rtdata-subscribe] client disconnected");

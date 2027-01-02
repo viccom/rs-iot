@@ -212,6 +212,7 @@ async fn shutdown_signal() {
 #[tracing::instrument(skip(cfg, log_ringbuffer, event_bus))]
 pub async fn run_app(
     cfg: config::AppConfig,
+    config_path: Option<std::path::PathBuf>,
     log_ringbuffer: std::sync::Arc<crate::log_ringbuffer::LogRingBuffer>,
     event_bus: crate::event_bus::EventBus,
 ) -> Result<(), RsIotError> {
@@ -222,7 +223,7 @@ pub async fn run_app(
         tracing::info!("shutdown signal received, shutting down");
         s.cancel();
     });
-    run_app_with_shutdown(cfg, shutdown, log_ringbuffer, event_bus).await
+    run_app_with_shutdown(cfg, config_path, shutdown, log_ringbuffer, event_bus).await
 }
 
 /// 服务态入口（M4 Windows Service / systemd）：shutdown 由外部（SCM/sigterm）触发。
@@ -233,6 +234,7 @@ pub async fn run_app(
 #[tracing::instrument(skip(cfg, shutdown, log_ringbuffer, event_bus))]
 pub async fn run_app_with_shutdown(
     cfg: config::AppConfig,
+    config_path: Option<std::path::PathBuf>,
     shutdown: CancellationToken,
     log_ringbuffer: std::sync::Arc<crate::log_ringbuffer::LogRingBuffer>,
     event_bus: crate::event_bus::EventBus,
@@ -488,7 +490,8 @@ pub async fn run_app_with_shutdown(
         trace_registry: trace_registry.clone(),
         log_ringbuffer,
         event_bus,
-        config: config_arc.clone(),
+        config: config::shared(cfg.clone()),
+        config_path,
         history_stats,
         history_engine_state,
         history_reader,

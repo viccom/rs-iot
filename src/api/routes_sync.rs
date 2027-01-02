@@ -175,7 +175,7 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
     let base = q
         .catalog_url
         .clone()
-        .or_else(|| st.config.devmodel_catalog_url.clone());
+        .or_else(|| st.config().devmodel_catalog_url.clone());
     let Some(base) = base else {
         return error_json(
             StatusCode::BAD_REQUEST,
@@ -195,9 +195,9 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
     // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
     let token = match crate::api::catalog_policy::resolve_catalog_token(
         q.catalog_url.as_deref(),
-        st.config.devmodel_catalog_url.as_deref(),
+        st.config().devmodel_catalog_url.as_deref(),
         q.catalog_token.as_deref(),
-        st.config.devmodel_catalog_token.as_deref(),
+        st.config().devmodel_catalog_token.as_deref(),
     ) {
         Ok(token) => token,
         Err(message) => {
@@ -210,7 +210,7 @@ pub async fn catalog(State(st): State<AppState>, Query(q): Query<CatalogQuery>) 
         }
     };
     let projection =
-        match resolve_projection(q.projection.as_deref(), &st.config.devmodel_projection) {
+        match resolve_projection(q.projection.as_deref(), &st.config().devmodel_projection) {
             Ok(value) => value,
             Err(message) => {
                 return error_json(
@@ -266,7 +266,7 @@ pub async fn pull(State(st): State<AppState>, Json(req): Json<PullBody>) -> Resp
     let base = req
         .catalog_url
         .clone()
-        .or_else(|| st.config.devmodel_catalog_url.clone());
+        .or_else(|| st.config().devmodel_catalog_url.clone());
     let Some(base) = base else {
         return error_json(
             StatusCode::BAD_REQUEST,
@@ -286,9 +286,9 @@ pub async fn pull(State(st): State<AppState>, Json(req): Json<PullBody>) -> Resp
     // H2：URL 覆盖时不得回退配置 token（避免配置 token 被发往任意 URL）。
     let token = match crate::api::catalog_policy::resolve_catalog_token(
         req.catalog_url.as_deref(),
-        st.config.devmodel_catalog_url.as_deref(),
+        st.config().devmodel_catalog_url.as_deref(),
         req.catalog_token.as_deref(),
-        st.config.devmodel_catalog_token.as_deref(),
+        st.config().devmodel_catalog_token.as_deref(),
     ) {
         Ok(token) => token,
         Err(message) => {
@@ -301,7 +301,7 @@ pub async fn pull(State(st): State<AppState>, Json(req): Json<PullBody>) -> Resp
         }
     };
     let projection =
-        match resolve_projection(req.projection.as_deref(), &st.config.devmodel_projection) {
+        match resolve_projection(req.projection.as_deref(), &st.config().devmodel_projection) {
             Ok(value) => value,
             Err(message) => {
                 return error_json(

@@ -66,10 +66,11 @@ async fn test_app_meta(meta: MetaConfig) -> (axum::Router, lux::ServerHandle) {
         trace_registry,
         log_ringbuffer: Arc::new(LogRingBuffer::new(2000)),
         event_bus: event_bus.clone(),
-        config: Arc::new(AppConfig {
+        config: rs_iot::config::shared(AppConfig {
             meta,
             ..Default::default()
         }),
+        config_path: None,
         history_stats: None,
         history_engine_state: Arc::from("disabled"),
         history_reader: None,
