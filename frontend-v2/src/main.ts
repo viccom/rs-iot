@@ -6,6 +6,7 @@ import { router } from './router'
 import { applyTheme, readStoredTheme } from './lib/theme'
 import { redirectToLogin } from './lib/session'
 import { setUnauthorizedHandler } from './api/http'
+import { initPlatformEmbed } from './lib/platformEmbed'
 import './styles/tokens.css'
 import './styles/base.css'
 import './styles/components.css'
@@ -27,4 +28,7 @@ const app = createApp(App)
 app.config.errorHandler = (err, _instance, info) => {
   console.error('[app] error', info, err)
 }
-app.use(createPinia()).use(router).mount('#app')
+// iot-fleet 平台嵌入（前后端分离）：先换会话再挂载，路由守卫才能看到已注入的会话镜像。
+void initPlatformEmbed().finally(() => {
+  app.use(createPinia()).use(router).mount('#app')
+})
